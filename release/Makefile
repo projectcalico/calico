@@ -116,12 +116,8 @@ hashrelease-build: bin/release
 hashrelease-publish: bin/release ../bin/helm
 	@bin/release hashrelease publish
 
-# Ensures gotestsum is in the bin dir relative to repo root
-../bin/gotestsum:
-	@$(MAKE) -C ../ bin/gotestsum
-
 # Reads the pin hashrelease-build wrote to tmp/, so a later CI step must restore it first.
-hashrelease-validate: bin/release ../bin/helm ../bin/gotestsum
+hashrelease-validate: bin/release ../bin/helm
 	@bin/release hashrelease validate
 
 hashrelease-svr-gc: bin/release

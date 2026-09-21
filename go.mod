@@ -3,6 +3,7 @@ module github.com/projectcalico/calico
 go 1.27.5
 
 tool (
+	github.com/google/go-containerregistry/cmd/crane
 	github.com/projectcalico/calico/hack/cmd/format-crd-yaml
 	golang.org/x/tools/cmd/goimports
 	gotest.tools/gotestsum
