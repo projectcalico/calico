@@ -17,7 +17,11 @@ RUST_BUILD_VER=1.99.1
 
 CALICO_BASE_VER=ubi9-1796761400
 
-# Version of various tools used in the build and tests.
+# Version of various tools used in the build and tests. Tools that are Go
+# programs (crane, gotestsum, setup-envtest, goimports) are not pinned here:
+# they are `tool` directives in the root go.mod, so Renovate's gomod manager
+# updates them with the rest of the module graph. See the GO_TOOL comment in
+# lib.Makefile.
 COREDNS_VERSION=1.5.2
 DOCKER_DIND_VERSION=28.5.2
 ETCD_VERSION=v3.5.31
