@@ -1,0 +1,20 @@
+# Wasm output is architecture-agnostic, but the *toolchain* benefits from
+# running native — building on an arm64 host with an arm64 image avoids
+# qemu emulation. TinyGo upstream ships amd64 + arm64 Linux tarballs only
+# (no ppc64le/s390x), so the matrix here matches the upstream coverage.
+tinygo:
+  version: 0.45.0
+  checksum:
+    sha256:
+      amd64: a8557e525b8b125b02ca52b6ece5ec3bd9bda8e6d9a04321a3b3a9c5c82bc8a8
+      arm64: 20884c786bd891a6dc7f195d9fd71ddf2a9554039a039d9d5b986667cfb81576
+# TinyGo 0.45 needs Go 1.26 or newer and supports up to 1.27. Pin the Go
+# that TinyGo runs, so a build never has to download another toolchain:
+# consumers run the container as the host user, which cannot write the
+# sumdb cache that a GOTOOLCHAIN switch needs.
+golang:
+  version: 1.27.4
+  checksum:
+    sha256:
+      amd64: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+      arm64: 3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92

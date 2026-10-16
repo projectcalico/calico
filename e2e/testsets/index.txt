@@ -155,6 +155,12 @@
 .argoci/cron/renovate.yaml | renovate | (no tests) | -
 .argoci/cron/resync-scale.yaml | perf-results | (no tests) | -
 .argoci/cron/resync-scale.yaml | resync-scale | (no tests) | -
+.argoci/cron/toolchain-base.yaml | base-decide | (no tests) | -
+.argoci/cron/toolchain-base.yaml | base-publish [amd64] | (no tests) | -
+.argoci/cron/toolchain-base.yaml | base-publish [arm64] | (no tests) | -
+.argoci/cron/toolchain-base.yaml | base-publish [ppc64le] | (no tests) | -
+.argoci/cron/toolchain-base.yaml | base-publish [s390x] | (no tests) | -
+.argoci/cron/toolchain-base.yaml | base-publish-manifest | (no tests) | -
 .argoci/modules/20-e2e.yaml | e2e-kind [conformance-bird] | modules/20-e2e/e2e-kind-conformance-bird | 77
 .argoci/modules/20-e2e.yaml | e2e-kind [conformance-felix] | modules/20-e2e/e2e-kind-conformance-felix | 78
 .argoci/modules/20-e2e.yaml | e2e-kind [sig-calico-bpf] | modules/20-e2e/e2e-kind-sig-calico-bpf | 128
