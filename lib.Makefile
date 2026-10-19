@@ -953,16 +953,12 @@ fix-changed go-fmt-changed goimports-changed:
 	  if [ -z "$(CI_GIT_COMMIT_RANGE)" ]; then \
 	    parent_branch=`release_prefix=$(RELEASE_BRANCH_PREFIX)-v git_repo_slug=$(GIT_REPO_SLUG) $(REPO_REL_DIR)/hack/find-parent-release-branch.sh`; \
 	  fi; \
-	  $(call run_with_env,release_prefix=$(RELEASE_BRANCH_PREFIX)-v git_repo_slug=$(GIT_REPO_SLUG) parent_branch=$$parent_branch CI_GIT_COMMIT_RANGE=$(CI_GIT_COMMIT_RANGE),$(REPO_REL_DIR)/hack/format-changed-files.sh); \
+	  release_prefix=$(RELEASE_BRANCH_PREFIX)-v \
+	  git_repo_slug=$(GIT_REPO_SLUG) \
+	  parent_branch=$$parent_branch \
+	  CI_GIT_COMMIT_RANGE=$(CI_GIT_COMMIT_RANGE) \
+	  $(REPO_REL_DIR)/hack/format-changed-files.sh; \
 	fi
-
-# $(call run_with_env,VAR=val ...,command): in the go-build container, or directly
-# under NATIVE_GO_BUILD. Values must not contain spaces.
-ifeq ($(NATIVE_GO_BUILD),true)
-run_with_env = env $(1) $(2)
-else
-run_with_env = $(DOCKER_RUN) $(addprefix -e ,$(1)) $(CALICO_BUILD) $(2)
-endif
 
 # $(call format_crd_yaml,dir): format the CRD YAML files in dir in place, as
 # prettier would. -C because api/ is a module of its own; GOOS/GOARCH cleared so
@@ -971,15 +967,13 @@ format_crd_yaml = $(DOCKER_GO_BUILD) sh -c 'GOOS= GOARCH= go -C $(BUILD_REPO_ROO
 	$(BUILD_REPO_ROOT)/$(patsubst $(REPO_ROOT)/%,%,$(CURDIR))/$(1)/*.yaml'
 
 .PHONY: fix-all go-fmt-all goimports-all
-# $(DOCKER_GO_BUILD) is empty under NATIVE_GO_BUILD, so this runs the formatter directly.
 fix-all go-fmt-all goimports-all:
-	$(DOCKER_GO_BUILD) $(REPO_REL_DIR)/hack/format-all-files.sh
+	$(REPO_REL_DIR)/hack/format-all-files.sh
 
-GOMODDER=$(REPO_REL_DIR)/hack/cmd/gomodder/main.go
-
+# gomodder checks every module in the repo, so it always runs from the root.
 .PHONY: verify-go-mods
 verify-go-mods:
-	$(DOCKER_GO_BUILD_RECURSIVE) go run $(GOMODDER)
+	go -C $(REPO_ROOT) tool gomodder
 
 .PHONY: pre-commit
 pre-commit:

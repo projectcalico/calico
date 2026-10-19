@@ -37,8 +37,8 @@ ut:
 
 fv:
 	$(DOCKER_GO_BUILD_RECURSIVE) \
-		sh -c 'go run ./cmd/calico-selector set-name "has(a)"&& \
-               go run ./cmd/calico-selector print-tree "a == \"b\" || has(d) || has(e) && has(g)"'
+		sh -c 'go tool calico-selector set-name "has(a)"&& \
+               go tool calico-selector print-tree "a == \"b\" || has(d) || has(e) && has(g)"'
 
 st:
 	@echo "No STs available"
