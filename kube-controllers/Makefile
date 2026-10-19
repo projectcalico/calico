@@ -100,7 +100,7 @@ bin/test2json:
 test: ut
 
 .PHONY: ut fv fv-prereqs fv-no-prereqs ut-no-prereqs
-ut: $(TEST_BINARIES) setup-envtest bin/test2json
+ut: $(TEST_BINARIES) setup-envtest bin/test2json bin/gotestsum
 	$(call run_uts,!docker)
 
 fv: fv-prereqs
@@ -109,7 +109,7 @@ fv: fv-prereqs
 fv-prereqs: $(REPO_ROOT)/cmd/calico/.image.created-$(ARCH)
 
 # Plain go tests never need docker, so fv leaves them to ut.
-fv-no-prereqs: $(TEST_BINARIES) setup-envtest bin/test2json
+fv-no-prereqs: $(TEST_BINARIES) setup-envtest bin/test2json bin/gotestsum
 	GINKGO_ONLY=true REPORT_SUFFIX=_fv $(call run_uts,docker)
 
 ut-no-prereqs: ut fv-no-prereqs
@@ -124,8 +124,8 @@ run_uts = KUBE_IMAGE=$(CALICO_BUILD) \
 		   CRDS=$(REPO_ROOT)/$(CALICO_CRD_PATH) \
 		   CERTS_PATH=$(CERTS_PATH) \
 		   KUBEBUILDER_ASSETS=$$(ls -d $(ENVTEST_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1) \
-		   GOTESTSUM="$(GO_TOOL) gotestsum" \
-		   TEST2JSON=$(abspath bin/test2json) \
+		   GOTESTSUM=$(REPO_ROOT)/bin/gotestsum \
+		   TEST2JSON=$(REPO_ROOT)/bin/test2json \
 		   GINKGO_ARGS="$(GINKGO_ARGS) --ginkgo.label-filter=$(1)$(if $(GINKGO_LABEL_FILTER),&&($(GINKGO_LABEL_FILTER)))" \
 		   ./run-uts $(WHAT)
 
