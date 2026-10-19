@@ -82,3 +82,5 @@ replace (
 	k8s.io/mount-utils => k8s.io/mount-utils v0.38.0-beta.0
 	k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.38.0-beta.0
 )
+
+tool github.com/onsi/ginkgo/v2/ginkgo
