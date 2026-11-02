@@ -16,6 +16,8 @@ package istio
 
 import (
 	"context"
+	"crypto/x509"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -1273,6 +1275,124 @@ var _ = Describe("Istio controller tests", func() {
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceReadError, "cannot read", nil, mock.Anything)
 		})
+
+		bundle := func() string {
+			cacerts := &corev1.Secret{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: istio.CACertsSecretName, Namespace: istio.IstioNamespace}, cacerts)).To(Succeed())
+			return string(cacerts.Data[istio.RootCertKey])
+		}
+		published := func() string {
+			cm := &corev1.ConfigMap{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: istio.TrustExportConfigMapName, Namespace: istio.IstioNamespace}, cm)).To(Succeed())
+			return cm.Data[istio.RootCertKey]
+		}
+
+		It("trusts the extension's roots without publishing them", func() {
+			peer := newTestCert("peer-root", nil, true)
+			ext.trustRoots = []*x509.Certificate{peer.cert}
+
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(ext.trustInputs.Status).To(BeIdenticalTo(mockStatus))
+			Expect(ext.trustInputs.RenderInputs.Extension).To(Equal(extensionConfigMapName), "TrustRoots runs after ExtendInputs")
+			Expect(istio.TrustDomain(ext.trustInstance)).To(Equal(istio.DefaultTrustDomain))
+			Expect(bundle()).To(ContainSubstring(string(peer.certPEM)))
+			Expect(published()).NotTo(BeEmpty())
+			Expect(published()).NotTo(ContainSubstring(string(peer.certPEM)))
+			mockStatus.AssertCalled(GinkgoT(), "ClearDegraded")
+		})
+
+		It("trusts the roots of a partial TrustRoots and reports it after a partial ExtendInputs", func() {
+			peer := newTestCert("peer-root", nil, true)
+			ext.trustRoots = []*x509.Certificate{peer.cert}
+			ext.trustErr = extensions.Partialf(operatorv1.ResourceReadError, "peer roots left out")
+			ext.extendErr = extensions.Partialf(operatorv1.ResourceValidationError, "peer left out")
+
+			result, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(utils.StandardRetry), "the unreadable roots are retried")
+
+			Expect(bundle()).To(ContainSubstring(string(peer.certPEM)))
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceValidationError, "peer left out; peer roots left out", nil, mock.Anything)
+			mockStatus.AssertNotCalled(GinkgoT(), "ClearDegraded")
+		})
+
+		It("warns that the extension's roots do not apply while istiod signs with a cacerts the operator did not create", func() {
+			root := newTestCert("hand-made-root", nil, true)
+			handMade := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: istio.CACertsSecretName, Namespace: istio.IstioNamespace},
+				Data: map[string][]byte{
+					istio.CACertKey:    root.certPEM,
+					istio.CAKeyKey:     root.keyPEM,
+					istio.CertChainKey: root.certPEM,
+					istio.RootCertKey:  root.certPEM,
+				},
+			}
+			Expect(cli.Create(ctx, handMade)).To(Succeed())
+			peer := newTestCert("peer-root", nil, true)
+			ext.trustRoots = []*x509.Certificate{peer.cert}
+
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(bundle()).NotTo(ContainSubstring(string(peer.certPEM)))
+			mockStatus.AssertCalled(GinkgoT(), "SetWarning", extensionRootsWarningKey, mock.MatchedBy(func(msg string) bool {
+				return strings.Contains(msg, "the trust roots the extension adds do not apply")
+			}))
+		})
+
+		It("leaves out an extension root that is not a CA and degrades", func() {
+			peer := newTestCert("peer-root", nil, true)
+			leaf := newTestCert("peer-leaf", peer, false)
+			ext.trustRoots = []*x509.Certificate{leaf.cert, nil, peer.cert}
+
+			result, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(bundle()).To(ContainSubstring(string(peer.certPEM)))
+			Expect(bundle()).NotTo(ContainSubstring(string(leaf.certPEM)))
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceValidationError,
+				"the Istio extension returned 2 trust roots that are not CA certificates; they are not trusted", nil, mock.Anything)
+			mockStatus.AssertNotCalled(GinkgoT(), "ClearDegraded")
+			Expect(result.RequeueAfter).To(BeZero())
+		})
+
+		It("keeps the CA notice when the extension fails", func() {
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, utils.DefaultInstanceKey, current)).NotTo(HaveOccurred())
+			current.Spec.CertificateAuthority = &operatorv1.IstioCertificateAuthority{Secret: &operatorv1.IstioCASecret{Name: "some-ca"}}
+			Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+			root := newTestCert("hand-made-root", nil, true)
+			Expect(cli.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: istio.CACertsSecretName, Namespace: istio.IstioNamespace},
+				Data: map[string][]byte{
+					istio.CACertKey:    root.certPEM,
+					istio.CAKeyKey:     root.keyPEM,
+					istio.CertChainKey: root.certPEM,
+					istio.RootCertKey:  root.certPEM,
+				},
+			})).To(Succeed())
+			ext.trustErr = fmt.Errorf("cannot read")
+
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).To(MatchError("cannot read"))
+
+			mockStatus.AssertCalled(GinkgoT(), "SetWarning", caWarningKey, mock.MatchedBy(func(msg string) bool {
+				return strings.Contains(msg, "spec.certificateAuthority and spec.trustAnchors do not apply")
+			}))
+		})
+
+		It("renders nothing after a fatal TrustRoots", func() {
+			ext.trustErr = fmt.Errorf("cannot read")
+
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).To(MatchError("cannot read"))
+
+			err = cli.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, &appsv1.Deployment{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceReadError, "Error reading the Istio extension's trust roots", "cannot read", mock.Anything)
+		})
 	})
 })
 
@@ -1308,11 +1428,15 @@ const extensionConfigMapName = "istio-extension-payload"
 
 // fakeIstioExtension records what the controller hands each hook.
 type fakeIstioExtension struct {
+	trustRoots []*x509.Certificate
+	trustErr   error
 	extendErr  error
 	watchesErr error
 
-	extendInputs controller.Inputs
-	watched      ctrlruntime.Controller
+	trustInputs   controller.Inputs
+	trustInstance *operatorv1.Istio
+	extendInputs  controller.Inputs
+	watched       ctrlruntime.Controller
 }
 
 func (*fakeIstioExtension) PolicySyncRequired(context.Context, client.Client) (bool, error) {
@@ -1335,6 +1459,12 @@ func (acceptingController) WatchObject(client.Object, handler.EventHandler, ...p
 
 func (acceptingController) Watch(source.Source) error {
 	return nil
+}
+
+func (f *fakeIstioExtension) TrustRoots(_ context.Context, ci controller.Inputs, instance *operatorv1.Istio) ([]*x509.Certificate, error) {
+	f.trustInputs = ci
+	f.trustInstance = instance
+	return f.trustRoots, f.trustErr
 }
 
 func (f *fakeIstioExtension) ExtendInputs(_ context.Context, ci controller.Inputs) (controller.Inputs, error) {
