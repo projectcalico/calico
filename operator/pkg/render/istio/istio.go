@@ -47,8 +47,8 @@ type Configuration struct {
 	Scheme         *runtime.Scheme
 	ClusterID      string
 
-	// Live is nil when nothing should wait for istiod, for example on a new
-	// install.
+	// Live is what runs in the cluster, which the data plane and a ztunnel
+	// trust roll wait on. Nil means nothing waits.
 	Live *LiveWorkloads
 
 	// LocalCA is the CA istiod signs with in this render. Nil renders no cacerts
@@ -387,6 +387,13 @@ func (c *IstioComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obj
 		}
 		template.Annotations[CACertsHashAnnotation] = hash
 	}
+	if hash := c.ztunnelTrustHash(); hash != "" {
+		template := &res.ZTunnelDaemonSet.Spec.Template
+		if template.Annotations == nil {
+			template.Annotations = map[string]string{}
+		}
+		template.Annotations[ZTunnelTrustHashAnnotation] = hash
+	}
 	if c.cfg.LocalCA != nil {
 		objs = append(objs, c.cacertsSecret())
 	}
@@ -419,6 +426,67 @@ func (c *IstioComponent) cacertsHash() string {
 		return rmeta.SecretsAnnotationHash(c.cfg.CurrentCACerts)
 	}
 	return ""
+}
+
+// ztunnelTrustPending is a trust hash no bundle has.
+const ztunnelTrustPending = "pending"
+
+// ztunnelTrustHash is the hash of the roots ztunnel trusts beside the signers'.
+// A ztunnel learns roots only with a fresh workload certificate, so without a
+// roll a root added or withdrawn waits up to a certificate TTL to take effect.
+// A signer transition waits out that refresh by design, so the signers' roots
+// stay out of the hash. A root that moves between a customer CA's signer and
+// its extra roots still moves the hash, which costs one roll that changes
+// nothing. The hash moves only once istiod serves the bundle: a ztunnel that
+// restarts earlier gets the old one and keeps it until its next refresh.
+func (c *IstioComponent) ztunnelTrustHash() string {
+	live := c.cfg.Live
+	running := live != nil && live.ZTunnel != nil
+	var current string
+	if running {
+		current = live.ZTunnel.Spec.Template.Annotations[ZTunnelTrustHashAnnotation]
+	}
+	if c.cfg.LocalCA == nil {
+		return current
+	}
+	desired := c.servedZTunnelTrustHash()
+	switch {
+	case live == nil || IstiodRolledOut(live.Istiod, c.cacertsSecret()):
+		return desired
+	case running:
+		return current
+	case live.Istiod == nil:
+		// A new istiod starts on the new bundle.
+		return desired
+	}
+	// A ztunnel created now gets the old bundle, so it must roll again once
+	// istiod serves the new one, even when no root is left beside the signer's.
+	return ztunnelTrustPending
+}
+
+// servedZTunnelTrustHash is the trust hash of the rendered bundle, empty when
+// it holds no root beside the signers'.
+func (c *IstioComponent) servedZTunnelTrustHash() string {
+	if len(c.cfg.LocalCA.ExtraRoots) == 0 && len(c.cfg.AdditionalRoots) == 0 {
+		return ""
+	}
+	return rmeta.AnnotationHash(ComposeRootBundle(c.cfg.LocalCA.ExtraRoots, c.cfg.AdditionalRoots))
+}
+
+// TrustRollHold says why ztunnel does not yet restart for a changed set of
+// trust anchors. It is empty when nothing waits.
+func (c *IstioComponent) TrustRollHold() string {
+	if c.cfg.LocalCA == nil || c.ztunnelTrustHash() == c.servedZTunnelTrustHash() {
+		return ""
+	}
+	state := rolloutState(c.cfg.Live.Istiod)
+	if c.cfg.Live.IstiodIgnored {
+		// The operator does not update an ignored istiod, so this hold lasts
+		// until the user lets go of it.
+		state = "the operator is told to ignore that Deployment, so it does not get them"
+	}
+	return fmt.Sprintf("The ztunnel restart that applies changed Istio trust anchors waits for Deployment %s/%s to serve them: %s",
+		IstioNamespace, IstioIstiodDeploymentName, state)
 }
 
 // ztunnelEnv is the environment the operator sets on ztunnel beyond the chart's.
