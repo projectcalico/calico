@@ -53,8 +53,17 @@ class CalicoPlugin(Ml2Plugin, l3_db.L3_NAT_db_mixin):
         cfg.CONF.set_override("mechanism_drivers", ["calico"], group="ml2")
         LOG.info("Forcing ML2 type_drivers to 'local, flat'")
         cfg.CONF.set_override("type_drivers", ["local", "flat"], group="ml2")
-        LOG.info("Forcing ML2 tenant_network_types to 'local'")
-        cfg.CONF.set_override("tenant_network_types", ["local"], group="ml2")
+
+        # Neutron 2026.1 has renamed ML2's tenant_network_types option to
+        # project_network_types, keeping the old name only as a deprecated alias for
+        # config files.  set_override() doesn't accept the alias, so use whichever name
+        # this Neutron defines.
+        try:
+            cfg.CONF.set_override("project_network_types", ["local"], group="ml2")
+            LOG.info("Forced ML2 project_network_types to 'local'")
+        except cfg.NoSuchOptError:
+            cfg.CONF.set_override("tenant_network_types", ["local"], group="ml2")
+            LOG.info("Forced ML2 tenant_network_types to 'local'")
 
         # Here we add, rather than forcing the entire value, because DevStack
         # testing configures 'port-security' here.
