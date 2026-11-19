@@ -63,6 +63,8 @@ const dataPlaneHoldWarningKey = "istio-data-plane-hold"
 
 const extensionRootsWarningKey = "istio-extension-trust-roots"
 
+const trustRollHoldWarningKey = "istio-trust-roll-hold"
+
 var (
 	// blank assignment to verify that ReconcileIstio implements reconcile.Reconciler
 	_ reconcile.Reconciler = &ReconcileIstio{}
@@ -124,9 +126,15 @@ func addWatches(c ctrlruntime.Controller, r *ReconcileIstio) error {
 	if err = utils.AddConfigMapWatch(c, istio.TrustExportConfigMapName, istio.IstioNamespace, &handler.EnqueueRequestForObject{}); err != nil {
 		return fmt.Errorf("istio-controller failed to watch ConfigMap %s/%s: %w", istio.IstioNamespace, istio.TrustExportConfigMapName, err)
 	}
-	// The data plane and a CA signer transition wait for istiod to finish its rollout.
+	// The data plane, a CA signer transition and a ztunnel trust roll wait for
+	// istiod to finish its rollout.
 	if err = c.WatchObject(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{}, istiodRolloutPredicate()); err != nil {
 		return fmt.Errorf("istio-controller failed to watch Deployment %s/%s: %w", istio.IstioNamespace, istio.IstioIstiodDeploymentName, err)
+	}
+	// A ztunnel the user deletes or stops telling the operator to ignore is owed
+	// its trust roll and the data plane update at once.
+	if err = c.WatchObject(&appsv1.DaemonSet{}, &handler.EnqueueRequestForObject{}, ztunnelPredicate()); err != nil {
+		return fmt.Errorf("istio-controller failed to watch DaemonSet %s/%s: %w", istio.IstioNamespace, istio.IstioZTunnelDaemonSetName, err)
 	}
 
 	if err = utils.AddPeriodicReconcile(c, utils.PeriodicReconcileTime, &handler.EnqueueRequestForObject{}); err != nil {
@@ -362,6 +370,7 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 		AnchorSecretRoots: trust.anchorSecretRoots,
 		OwnRoots:          trust.ownRoots,
 		CurrentCACerts:    trust.current,
+		CACertsIgnored:    trust.current != nil && utils.IgnoreObject(trust.current),
 	}
 	istioComponentCRDs, istioComponent, err := istio.Istio(istioCfg)
 	if err != nil {
@@ -401,6 +410,12 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 		r.status.SetWarning(dataPlaneHoldWarningKey, hold)
 	} else {
 		r.status.ClearWarning(dataPlaneHoldWarningKey)
+	}
+	if hold := istioComponent.TrustRollHold(); hold != "" {
+		reqLogger.Info(hold)
+		r.status.SetWarning(trustRollHoldWarningKey, hold)
+	} else {
+		r.status.ClearWarning(trustRollHoldWarningKey)
 	}
 
 	_, err = utils.PatchFelixConfiguration(ctx, r.Client, fieldOwner, func(fc *v3.FelixConfiguration) (bool, error) {
@@ -491,18 +506,27 @@ func istiodRolloutPredicate() predicate.Predicate {
 	)
 }
 
-// liveWorkloads returns nil when there is no istiod to wait for. An istiod the
-// user told the operator to ignore never gets the new image, so waiting on it
-// would hold the data plane forever. A missing istiod is not ignored: the
+// ztunnelPredicate leaves status updates out: nothing waits on a ztunnel
+// rollout, and every pod of one changes the status.
+func ztunnelPredicate() predicate.Predicate {
+	return predicate.And(
+		predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return o.GetName() == istio.IstioZTunnelDaemonSetName && o.GetNamespace() == istio.IstioNamespace
+		}),
+		predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}),
+	)
+}
+
+// liveWorkloads reads the workloads a rollout waits on. An istiod the user told
+// the operator to ignore never gets the new image, so it is marked: waiting on
+// it would hold the data plane forever. A missing istiod is not ignored: the
 // operator creates it, and the data plane waits for its rollout.
 func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkloads, error) {
 	live := &istio.LiveWorkloads{}
 	istiod := &appsv1.Deployment{}
 	if err := r.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, istiod); err == nil {
-		if utils.IgnoreObject(istiod) {
-			return nil, nil
-		}
 		live.Istiod = istiod
+		live.IstiodIgnored = utils.IgnoreObject(istiod)
 	} else if !errors.IsNotFound(err) {
 		return nil, err
 	}
@@ -513,6 +537,7 @@ func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkload
 	if live.ZTunnel, err = r.getDaemonSet(ctx, istio.IstioZTunnelDaemonSetName); err != nil {
 		return nil, err
 	}
+	live.ZTunnelIgnored = live.ZTunnel != nil && utils.IgnoreObject(live.ZTunnel)
 	return live, nil
 }
 
