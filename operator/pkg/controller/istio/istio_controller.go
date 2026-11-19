@@ -63,6 +63,8 @@ const dataPlaneHoldWarningKey = "istio-data-plane-hold"
 
 const extensionRootsWarningKey = "istio-extension-trust-roots"
 
+const trustRollHoldWarningKey = "istio-trust-roll-hold"
+
 var (
 	// blank assignment to verify that ReconcileIstio implements reconcile.Reconciler
 	_ reconcile.Reconciler = &ReconcileIstio{}
@@ -124,7 +126,8 @@ func addWatches(c ctrlruntime.Controller, r *ReconcileIstio) error {
 	if err = utils.AddConfigMapWatch(c, istio.TrustExportConfigMapName, istio.IstioNamespace, &handler.EnqueueRequestForObject{}); err != nil {
 		return fmt.Errorf("istio-controller failed to watch ConfigMap %s/%s: %w", istio.IstioNamespace, istio.TrustExportConfigMapName, err)
 	}
-	// The data plane and a CA signer transition wait for istiod to finish its rollout.
+	// The data plane, a CA signer transition and a ztunnel trust roll wait for
+	// istiod to finish its rollout.
 	if err = c.WatchObject(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{}, istiodRolloutPredicate()); err != nil {
 		return fmt.Errorf("istio-controller failed to watch Deployment %s/%s: %w", istio.IstioNamespace, istio.IstioIstiodDeploymentName, err)
 	}
@@ -402,6 +405,12 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	} else {
 		r.status.ClearWarning(dataPlaneHoldWarningKey)
 	}
+	if hold := istioComponent.TrustRollHold(); hold != "" {
+		reqLogger.Info(hold)
+		r.status.SetWarning(trustRollHoldWarningKey, hold)
+	} else {
+		r.status.ClearWarning(trustRollHoldWarningKey)
+	}
 
 	_, err = utils.PatchFelixConfiguration(ctx, r.Client, fieldOwner, func(fc *v3.FelixConfiguration) (bool, error) {
 		return r.setIstioFelixConfiguration(ctx, instance, fc, false)
@@ -491,18 +500,16 @@ func istiodRolloutPredicate() predicate.Predicate {
 	)
 }
 
-// liveWorkloads returns nil when there is no istiod to wait for. An istiod the
-// user told the operator to ignore never gets the new image, so waiting on it
-// would hold the data plane forever. A missing istiod is not ignored: the
+// liveWorkloads reads the workloads a rollout waits on. An istiod the user told
+// the operator to ignore never gets the new image, so it is marked: waiting on
+// it would hold the data plane forever. A missing istiod is not ignored: the
 // operator creates it, and the data plane waits for its rollout.
 func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkloads, error) {
 	live := &istio.LiveWorkloads{}
 	istiod := &appsv1.Deployment{}
 	if err := r.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, istiod); err == nil {
-		if utils.IgnoreObject(istiod) {
-			return nil, nil
-		}
 		live.Istiod = istiod
+		live.IstiodIgnored = utils.IgnoreObject(istiod)
 	} else if !errors.IsNotFound(err) {
 		return nil, err
 	}
@@ -513,6 +520,7 @@ func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkload
 	if live.ZTunnel, err = r.getDaemonSet(ctx, istio.IstioZTunnelDaemonSetName); err != nil {
 		return nil, err
 	}
+	live.ZTunnelIgnored = live.ZTunnel != nil && utils.IgnoreObject(live.ZTunnel)
 	return live, nil
 }
 
