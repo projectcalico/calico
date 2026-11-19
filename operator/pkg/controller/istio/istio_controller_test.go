@@ -529,6 +529,35 @@ var _ = Describe("Istio controller tests", func() {
 			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(newZTunnel))
 		})
 
+		It("holds the ztunnel trust roll while istiod is ignored, until istiod serves the new roots", func() {
+			markRolledOut()
+			reconcileOnce()
+			trustHash := func() string {
+				return getZTunnel().Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+			}
+			before := trustHash()
+
+			d := getIstiod()
+			d.Annotations["unsupported.operator.tigera.io/ignore"] = "true"
+			Expect(cli.Update(ctx, d)).To(Succeed())
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).To(Succeed())
+			current.Spec.TrustAnchors = &operatorv1.IstioTrustAnchors{Additional: []operatorv1.IstioTrustAnchor{{PEM: string(newTestCert("extra", nil, true).certPEM)}}}
+			Expect(cli.Update(ctx, current)).To(Succeed())
+			reconcileOnce()
+			Expect(trustHash()).To(Equal(before))
+
+			d = getIstiod()
+			delete(d.Annotations, "unsupported.operator.tigera.io/ignore")
+			Expect(cli.Update(ctx, d)).To(Succeed())
+			reconcileOnce()
+			Expect(trustHash()).To(Equal(before))
+
+			markRolledOut()
+			reconcileOnce()
+			Expect(trustHash()).NotTo(Equal(before))
+		})
+
 		It("holds ztunnel while a deleted istiod is created again", func() {
 			newZTunnel := getZTunnel().Spec.Template.Spec.Containers[0].Image
 			downgradeTo(oldImage, nil)
