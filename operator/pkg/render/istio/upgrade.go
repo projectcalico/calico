@@ -35,6 +35,10 @@ type LiveWorkloads struct {
 	Istiod  *appsv1.Deployment
 	CNI     *appsv1.DaemonSet
 	ZTunnel *appsv1.DaemonSet
+	// IstiodIgnored lets a data plane image change go ahead of an istiod the
+	// operator does not manage. It still holds a trust roll, since ztunnel
+	// fetches its roots from that istiod.
+	IstiodIgnored bool
 }
 
 // dataPlaneObjects returns the istio-cni and ztunnel objects to apply.
@@ -61,7 +65,7 @@ func (c *IstioComponent) dataPlaneObjects() []client.Object {
 func (c *IstioComponent) heldDaemonSets() []*appsv1.DaemonSet {
 	res := c.resources
 	live := c.cfg.Live
-	if live == nil || istiodRolledOut(live.Istiod, c.IstioPilotImage) {
+	if live == nil || live.IstiodIgnored || istiodRolledOut(live.Istiod, c.IstioPilotImage) {
 		return nil
 	}
 	var held []*appsv1.DaemonSet
