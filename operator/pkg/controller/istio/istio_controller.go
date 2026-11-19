@@ -121,7 +121,8 @@ func addWatches(c ctrlruntime.Controller, r *ReconcileIstio) error {
 	if err = utils.AddConfigMapWatch(c, istio.TrustExportConfigMapName, istio.IstioNamespace, &handler.EnqueueRequestForObject{}); err != nil {
 		return fmt.Errorf("istio-controller failed to watch ConfigMap %s/%s: %w", istio.IstioNamespace, istio.TrustExportConfigMapName, err)
 	}
-	// The data plane and a CA signer transition wait for istiod to finish its rollout.
+	// The data plane, a CA signer transition and a ztunnel trust roll wait for
+	// istiod to finish its rollout.
 	if err = c.WatchObject(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{}, istiodRolloutPredicate()); err != nil {
 		return fmt.Errorf("istio-controller failed to watch Deployment %s/%s: %w", istio.IstioNamespace, istio.IstioIstiodDeploymentName, err)
 	}
@@ -471,10 +472,8 @@ func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkload
 	live := &istio.LiveWorkloads{}
 	istiod := &appsv1.Deployment{}
 	if err := r.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, istiod); err == nil {
-		if utils.IgnoreObject(istiod) {
-			return nil, nil
-		}
 		live.Istiod = istiod
+		live.IstiodIgnored = utils.IgnoreObject(istiod)
 	} else if !errors.IsNotFound(err) {
 		return nil, err
 	}
