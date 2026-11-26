@@ -1458,6 +1458,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		dp.loopSummarizer,
 		featureDetector,
 	)
+	if dp.tunnelCTRepointer != nil {
+		cryptoRouteTableWireguard.SetOnIfaceReplaced(dp.tunnelCTRepointer.OnTunnelReplaced)
+	}
 	dp.wireguardManager = newWireguardManager(cryptoRouteTableWireguard, config, 4)
 	dp.RegisterManager(dp.wireguardManager) // IPv4
 
@@ -1666,6 +1669,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			},
 			dp.loopSummarizer,
 			featureDetector)
+		if dp.tunnelCTRepointer != nil {
+			cryptoRouteTableWireguardV6.SetOnIfaceReplaced(dp.tunnelCTRepointer.OnTunnelReplaced)
+		}
 		dp.wireguardManagerV6 = newWireguardManager(cryptoRouteTableWireguardV6, config, 6)
 		dp.RegisterManager(dp.wireguardManagerV6)
 	}
