@@ -206,7 +206,15 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 					cc.ExpectSome(w[0], w[1])
 					cc.CheckConnectivity()
 
-					pc := w[0].StartPersistentConnection(w[1].IP, 8055, workload.PersistentConnectionOpts{
+					// Without keepalives the server sends nothing on its own that could repair the client's leg.
+					const serverIP = "10.65.1.3"
+					infrastructure.AssignIP("w-nka", serverIP, felixes[1].Hostname, client)
+					server := workload.Run(felixes[1], "w-nka", "default", serverIP, "8055", "tcp", workload.WithoutTCPKeepAlive())
+					server.ConfigureInInfra(infra)
+					cc.ExpectSome(w[0], server)
+					cc.CheckConnectivity()
+
+					pc := w[0].StartPersistentConnection(server.IP, 8055, workload.PersistentConnectionOpts{
 						MonitorConnectivity: true,
 					})
 					defer pc.Stop()
