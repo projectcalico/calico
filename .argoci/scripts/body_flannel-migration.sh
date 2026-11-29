@@ -126,6 +126,7 @@ E2E_TEST_CONFIG='ci-base.yaml suite/pre-migration-smoke.yaml cluster/ip-family/i
 
 # A post-migration run that never reaches Ginkgo must not publish these passes.
 rm -rf "${REPORT_DIR}/junit.xml" "${CI_HOME}/${CI_GIT_DIR}/report/junit.xml" \
+  "${REPORT_DIR}/junit-capability.xml" "${CI_HOME}/${CI_GIT_DIR}/report/junit-capability.xml" \
   "${CI_HOME}/${CI_GIT_DIR}/report/report.json" "${CI_HOME}/${CI_GIT_DIR}/report/sandcat" \
   "${HOME}/.sandcat-analyzed"
 
