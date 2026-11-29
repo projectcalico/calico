@@ -68,6 +68,8 @@ steps:
         value: gcp-kubeadm
       - name: STERN_CHECK
         value: DISABLED
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: beta-or-stable-ubuntu-2204-lts-arm64
         env:
@@ -117,6 +119,8 @@ steps:
         value: VXLAN
       - name: PROVISIONER
         value: aws-talos
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: stable
         env:
@@ -236,6 +240,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: amazonvpc
         env:
@@ -282,6 +288,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: calico
         env:
@@ -335,6 +343,8 @@ steps:
         value: stable-3
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: nftables-mode-kind-nftables-mode-ipv6-only
@@ -379,6 +389,8 @@ steps:
         value: stable-3
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: kubevirt-e2e-tests
@@ -422,5 +434,7 @@ steps:
         value: "2"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh

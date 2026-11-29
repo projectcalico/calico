@@ -71,6 +71,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
           - name: RELEASE_STREAM
@@ -109,6 +111,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
       - name: aws-kubeadm-calico-vpp-nohuge-yaml
@@ -137,6 +141,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: aws-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
     commands: |
@@ -174,6 +180,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
       - name: aws-kubeadm-calico-vpp-dpdk-yaml
@@ -202,6 +210,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: aws-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -242,6 +252,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -282,6 +294,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -319,6 +333,8 @@ steps:
         value: 172.16.0.0/16
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: calico-calico-vpp-eks-yaml
         env:
@@ -363,6 +379,8 @@ steps:
         value: 172.16.0.0/16
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: calico-calico-vpp-eks-dpdk-yaml
         env:
@@ -408,6 +426,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: aws-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |

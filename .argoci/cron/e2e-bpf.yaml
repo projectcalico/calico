@@ -67,6 +67,8 @@ steps:
         value: gcp-kubeadm
       - name: STERN_CHECK
         value: DISABLED
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: ubuntu-2204-lts-arm64
         env:
@@ -118,6 +120,8 @@ steps:
               cluster/capability/host-network-services.yaml
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: stable-1-none-
         env:
           - name: K8S_VERSION
@@ -145,6 +149,8 @@ steps:
               cluster/capability/host-network-services.yaml
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-encap
@@ -288,6 +294,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: ENABLE_WIREGUARD
             value: "true"
+          - name: USE_API_SERVER
+            value: "true"
       - name: "false"
         env:
           - name: E2E_TEST_CONFIG
@@ -317,6 +325,8 @@ steps:
               cluster/capability/connection-limits.yaml
           - name: ENABLE_WIREGUARD
             value: "false"
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-talos-no-encap-dsr
@@ -365,6 +375,8 @@ steps:
         value: --env EKS_CNI
       - name: PROVISIONER
         value: aws-talos
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     commands: |
@@ -441,6 +453,8 @@ steps:
     matrix:
       - name: "true"
         env:
+          - name: USE_API_SERVER
+            value: "true"
           - name: USE_VXLAN
             value: "true"
           - name: E2E_TEST_CONFIG
@@ -467,6 +481,8 @@ steps:
               cluster/capability/connection-limits.yaml
       - name: false-netkit
         env:
+          - name: USE_API_SERVER
+            value: "true"
           - name: USE_VXLAN
             value: "false"
           - name: LINUX_POD_INTERFACE_TYPE
@@ -529,6 +545,8 @@ steps:
         value: --env EKS_CNI
       - name: K8S_VERSION
         value: stable
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: azr-aks
         env:
@@ -578,6 +596,8 @@ steps:
         value: stable
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-bpf-aks-w-aks-cni-overlay
@@ -623,6 +643,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-kops-rhel8-2
@@ -665,6 +687,8 @@ steps:
         value: stable-3
       - name: PROVISIONER
         value: aws-kops
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_VENDORED_CNI
         value: "false"
     commands: |
@@ -713,6 +737,8 @@ steps:
           cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ipip
         env:
@@ -772,6 +798,8 @@ steps:
           cluster/capability/ambient-policy.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ipip
         env:
@@ -822,6 +850,8 @@ steps:
         value: "45"
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: aws
         env:
@@ -872,6 +902,8 @@ steps:
         value: --env EKS_CNI
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: calico
         env:
@@ -967,6 +999,8 @@ steps:
               cluster/capability/host-network-services.yaml
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "true"
       - name: dual-calicoiptables
         env:
           - name: IP_FAMILY
@@ -998,6 +1032,8 @@ steps:
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
               cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-kops-w-calico-cni-ipv6
@@ -1059,6 +1095,8 @@ steps:
               cluster/capability/host-network-services.yaml
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: calicoiptables-ipv6
         env:
           - name: DATAPLANE
@@ -1088,6 +1126,8 @@ steps:
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
               cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-kops-w-calico-cni-ipv4
@@ -1143,6 +1183,8 @@ steps:
               cluster/capability/host-network-services.yaml
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "true"
       - name: calicoiptables-ipv4
         env:
           - name: DATAPLANE
@@ -1172,6 +1214,8 @@ steps:
               cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
               cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-mini-scale-runs
@@ -1233,6 +1277,8 @@ steps:
         value: "9001"
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
@@ -1288,6 +1334,8 @@ steps:
         value: "9001"
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
@@ -1358,6 +1406,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: usage-reporting-with-bpf
@@ -1419,5 +1469,7 @@ steps:
         value: "2"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh

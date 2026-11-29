@@ -55,6 +55,8 @@ steps:
         value: stable
       - name: PROVISIONER
         value: azr-aso
+      - name: USE_API_SERVER
+        value: "false"
       - name: WINDOWS_OS
         value: "2022"
     commands: |
@@ -96,6 +98,8 @@ steps:
         value: stable
       - name: PROVISIONER
         value: azr-aso
+      - name: USE_API_SERVER
+        value: "false"
       - name: WINDOWS_OS
         value: "2025"
     commands: |

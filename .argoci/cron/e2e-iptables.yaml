@@ -106,6 +106,8 @@ steps:
             value: azure
           - name: CLUSTER_MODE
             value: ""
+          - name: USE_API_SERVER
+            value: "false"
       - name: stable-1-none-
         env:
           - name: E2E_TEST_CONFIG
@@ -135,6 +137,8 @@ steps:
             value: none
           - name: CLUSTER_MODE
             value: ""
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: arm64-smoke-tests-eks-arm64-calico-cni
@@ -177,6 +181,8 @@ steps:
         value: aws-eks
       - name: STERN_CHECK
         value: DISABLED
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: stable-1
         env:
@@ -222,6 +228,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: calico
         env:
@@ -264,6 +272,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: aks-aks-private-w-aks-cni-overlay
@@ -303,6 +313,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: aks-aks-migrate-from-vendored-calico-cni-to-calico-cni
@@ -341,6 +353,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
       - name: USE_VENDORED_CNI
         value: "true"
     commands: |
@@ -468,6 +482,8 @@ steps:
           - role: worker
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: calico-yaml
         env:
@@ -563,6 +579,8 @@ steps:
         value: "true"
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: ipvs
@@ -652,6 +670,8 @@ steps:
         value: "true"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_HASH_RELEASE
         value: "true"
     matrix:
@@ -694,6 +714,8 @@ steps:
         value: stable-1.32
       - name: RKE_VERSION
         value: v1.8.14
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: gcp-rancher
         env:
@@ -738,6 +760,8 @@ steps:
         value: 10.0.0.0/29
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_HASH_RELEASE
         value: "true"
       - name: USE_VXLAN
@@ -789,6 +813,8 @@ steps:
         value: 10.0.0.0/29
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_HASH_RELEASE
         value: "true"
       - name: VPC_SUBNETS
@@ -943,6 +969,8 @@ steps:
           cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_HASH_RELEASE
         value: "true"
       - name: VPC_SUBNETS
@@ -1040,6 +1068,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_HASH_RELEASE
         value: "true"
     commands: |
@@ -1174,6 +1204,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
       - name: USE_HASH_RELEASE
         value: "true"
     commands: |
@@ -1218,6 +1250,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
       - name: USE_HASH_RELEASE
         value: "true"
     commands: |
@@ -1248,6 +1282,8 @@ steps:
           cluster/capability/connection-limits.yaml
       - name: CLUSTER_ROUTING_MODE
         value: Felix
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ubuntu-2404-lts-gcp-kubeadm
         env:
@@ -1316,6 +1352,8 @@ steps:
         value: "true"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: stable-1-calico-yaml
         env:
@@ -1353,6 +1391,8 @@ steps:
             value: stable-1
           - name: MANIFEST_FILE
             value: canal.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: datastore-k8s-e2e-kdd-new
@@ -1384,6 +1424,8 @@ steps:
         value: "true"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: beta-or-stable-calico-yaml
         env:
@@ -1421,6 +1463,8 @@ steps:
             value: beta-or-stable
           - name: MANIFEST_FILE
             value: canal.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: datastore-k8s-e2e-etcd
@@ -1454,6 +1498,8 @@ steps:
         value: calico-etcd.yaml
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: stable-3
         env:
@@ -1542,5 +1588,7 @@ steps:
         value: "2"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh

@@ -69,6 +69,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: manifests-flannel-migration
@@ -356,6 +358,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: operator-helmerator-eks-w-calico-cni
@@ -411,6 +415,8 @@ steps:
         value: stable-3
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: operator-helmerator-eks-w-aws-cni
@@ -457,6 +463,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: operator-helmerator-windows-aws-kubeadm-containerd
@@ -500,6 +508,8 @@ steps:
         value: stable
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "false"
       - name: WINDOWS_CONTAINER_RUNTIME
         value: containerd:2.1.1
       - name: WINDOWS_OS_VERSION
@@ -553,6 +563,8 @@ steps:
         value: nftables
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
       - name: WINDOWS_OS_VERSION
@@ -601,6 +613,8 @@ steps:
         value: stable-1
       - name: PROVISIONER
         value: gcp-rke2
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: kubevirt-e2e-tests
@@ -638,6 +652,8 @@ steps:
         value: "2"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: openshift
