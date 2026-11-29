@@ -38,7 +38,11 @@ import (
 type finding struct {
 	present   bool
 	unchecked bool
-	detail    string
+
+	// notYet means the cluster hasn't settled enough to answer, such as an
+	// Installation the operator hasn't computed, so the check asks again.
+	notYet bool
+	detail string
 }
 
 func present(format string, args ...any) finding {
@@ -51,6 +55,10 @@ func absent(format string, args ...any) finding {
 
 func unchecked(format string, args ...any) finding {
 	return finding{unchecked: true, detail: fmt.Sprintf(format, args...)}
+}
+
+func notYet(format string, args ...any) finding {
+	return finding{notYet: true, detail: fmt.Sprintf(format, args...)}
 }
 
 // probe decides whether the cluster has one capability. It returns an error
@@ -131,7 +139,7 @@ func fromInstallation(check installationCheck) probe {
 			return unchecked("no Installation to read"), nil
 		}
 		if inst.Status.Computed == nil {
-			return absent("the operator hasn't computed the Installation yet"), nil
+			return notYet("the operator hasn't computed the Installation yet"), nil
 		}
 		return check(inst), nil
 	}

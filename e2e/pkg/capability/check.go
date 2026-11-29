@@ -22,8 +22,17 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/projectcalico/calico/e2e/pkg/testconfig"
+)
+
+// retryWindow bounds how long, from its start, Check re-probes declared
+// capabilities that errored or weren't settled yet. retryInterval is the pause
+// between attempts.
+var (
+	retryWindow   = 30 * time.Second
+	retryInterval = 2 * time.Second
 )
 
 // Declarations maps each capability a lane declares to the config files that
@@ -88,11 +97,14 @@ func (r *Result) Failed() bool {
 	return r.SetupErr != nil || len(r.Missing) > 0
 }
 
-// Check runs every probe once, declared or not, and compares what it sees with
-// what the lane declared. It fails only on a declared capability that is
-// absent, since proving absence can't tell "not installed" from "broken".
+// Check runs every probe, declared or not, and compares what it sees with what
+// the lane declared. It fails only on a declared capability that is absent. A
+// declared capability whose probe errors or isn't settled yet is asked again
+// until retryWindow has passed, since a cluster that just installed can answer
+// a read with a 503 or an uncomputed Installation.
 func Check(ctx context.Context, cluster *Cluster, decls Declarations) *Result {
 	result := &Result{}
+	deadline := time.Now().Add(retryWindow)
 
 	// A declaration no spec can require is a typo, so fail it.
 	for c, files := range decls {
@@ -100,7 +112,7 @@ func Check(ctx context.Context, cluster *Cluster, decls Declarations) *Result {
 			result.Missing = append(result.Missing, Miss{
 				Capability: c,
 				DeclaredBy: files,
-				Saw:        "not a capability any spec can require; see e2e/pkg/describe/capabilities.go",
+				Saw:        "not a capability any spec can require; see e2e/pkg/capability/names.go",
 			})
 		}
 	}
@@ -110,12 +122,25 @@ func Check(ctx context.Context, cluster *Cluster, decls Declarations) *Result {
 		files, declared := decls[c]
 		found, err := probes[c](ctx, cluster)
 
+		// Only a declared capability can fail the lane, so only those wait out a
+		// transient error or an unsettled cluster.
+		for declared && (err != nil || found.notYet) && time.Now().Before(deadline) && waitToRetry(ctx) {
+			found, err = probes[c](ctx, cluster)
+		}
+
 		switch {
 		case err != nil && declared:
 			result.Missing = append(result.Missing, Miss{Capability: c, DeclaredBy: files, Saw: "probe failed: " + err.Error()})
 		case err != nil:
 			result.Unchecked = append(result.Unchecked, Skip{Capability: c, Why: "probe failed: " + err.Error()})
 		case found.unchecked:
+			result.Unchecked = append(result.Unchecked, Skip{Capability: c, Why: found.detail})
+
+		// Still unsettled after the window: a declaration can't be confirmed, and
+		// an undeclared capability stays undecided.
+		case found.notYet && declared:
+			result.Missing = append(result.Missing, Miss{Capability: c, DeclaredBy: files, Saw: found.detail})
+		case found.notYet:
 			result.Unchecked = append(result.Unchecked, Skip{Capability: c, Why: found.detail})
 		case declared && !found.present:
 			result.Missing = append(result.Missing, Miss{Capability: c, DeclaredBy: files, Saw: found.detail})
@@ -128,6 +153,19 @@ func Check(ctx context.Context, cluster *Cluster, decls Declarations) *Result {
 		return strings.Compare(string(a.Capability), string(b.Capability))
 	})
 	return result
+}
+
+// waitToRetry pauses for retryInterval before the next probe attempt. It
+// reports false when ctx ends first, so a canceled check stops retrying.
+func waitToRetry(ctx context.Context) bool {
+	timer := time.NewTimer(retryInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // Summary describes the result for a human reading the lane's log.
