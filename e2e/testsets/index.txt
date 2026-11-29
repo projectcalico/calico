@@ -20,8 +20,8 @@
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-bpf [vxlan] | cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-vxlan | 212
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [ipip] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-ipip | 218
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [vxlan] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-vxlan | 218
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [false] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 560
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [true] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 561
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [false] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 561
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [true] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 562
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-talos-no-encap-dsr | cron/e2e-bpf/bpf-run-matrix-aws-talos-no-encap-dsr | 220
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-bpf-aks-w-aks-cni-overlay | cron/e2e-bpf/bpf-run-matrix-bpf-aks-w-aks-cni-overlay | 208
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-eks-w-aws-cni [aws] | cron/e2e-bpf/bpf-run-matrix-eks-w-aws-cni-aws | 208
