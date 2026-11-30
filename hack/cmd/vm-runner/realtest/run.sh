@@ -152,11 +152,16 @@ echo "Waiting for GCE to finish deleting the VMs..."
 left=""
 api=https://compute.googleapis.com/compute/v1/projects/$PROJECT/aggregated
 filter="filter=name%20eq%20%22$prefix-.*%22&returnPartialSuccess=true"
+# names <kind> is a jq program listing a kind's names, failing if a zone went
+# unlisted: a partial listing could hide a leak.
+names() {
+  echo "if ((.unreachables // []) | length) > 0 then error(\"unreachable: \(.unreachables)\") else .items[]?.$1[]?.name end"
+}
 poll_left() {
   local tok inst disks
   if ! tok=$(gcloud auth application-default print-access-token) ||
-    ! inst=$(curl -sf -H "Authorization: Bearer $tok" "$api/instances?$filter" | jq -r '.items[]?.instances[]?.name') ||
-    ! disks=$(curl -sf -H "Authorization: Bearer $tok" "$api/disks?$filter" | jq -r '.items[]?.disks[]?.name'); then
+    ! inst=$(curl -sf -H "Authorization: Bearer $tok" "$api/instances?$filter" | jq -r "$(names instances)") ||
+    ! disks=$(curl -sf -H "Authorization: Bearer $tok" "$api/disks?$filter" | jq -r "$(names disks)"); then
     echo "(poll failed)"
     return
   fi

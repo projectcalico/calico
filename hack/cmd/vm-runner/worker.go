@@ -91,7 +91,8 @@ type attemptRun struct {
 	offset  int64
 	// partial is the unterminated last line of the log pulled so far.
 	partial []byte
-	// fetchBy, when set, is when every fetch must be done by.
+	// fetchBy bounds fetches only once the runner is stopping, as CI kills
+	// the step soon after; a finished job otherwise gets the full timeout.
 	fetchBy time.Time
 	prefix  string
 }
@@ -272,8 +273,8 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 	return outcome, reason, false
 }
 
-// fetch outlives the runner's cancellation: a finished job's reports are
-// worth the wait.
+// fetch outlives the runner's cancellation, within the stop budget: a
+// finished job's reports are worth the wait.
 func (r *Runner) fetch(ctx context.Context, ar *attemptRun) error {
 	timeout := r.cfg.FetchTimeout
 	if !ar.fetchBy.IsZero() {
@@ -382,7 +383,7 @@ func (r *Runner) preempted(ctx context.Context, ar *attemptRun) (time.Time, bool
 		if err == nil {
 			return at, ok, nil
 		}
-		if !sleepCtx(ctx, r.cfg.PreemptCheckInterval) {
+		if i == r.cfg.PreemptCheckRetries-1 || !sleepCtx(ctx, r.cfg.PreemptCheckInterval) {
 			break
 		}
 	}

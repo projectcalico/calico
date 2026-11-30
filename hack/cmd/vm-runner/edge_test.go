@@ -439,3 +439,20 @@ func TestUnreachableZoneSkipsNames(t *testing.T) {
 		}
 	}
 }
+
+func TestPreemptionCheckRetriesAPIErrors(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		if run.Attempt == 1 {
+			h.cloud.mu.Lock()
+			h.cloud.preemptErrs = 3
+			h.cloud.mu.Unlock()
+			return fakeJob{shutdown: true, hang: true}
+		}
+		return passJob()
+	}
+	r := byID(h.run(fvJobs(1)))["1"]
+	if r.Outcome != OutcomePass || len(r.Attempts) != 2 || r.Attempts[0].Outcome != OutcomePreempted {
+		t.Errorf("job 1: %s after %d attempts, want preempted then pass", r.Outcome, len(r.Attempts))
+	}
+}

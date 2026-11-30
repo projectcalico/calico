@@ -388,15 +388,26 @@ func TestUnreachableZones(t *testing.T) {
 func TestInsertCancelledInFlightIsDeleted(t *testing.T) {
 	f, g := newFakeGCE(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	f.waitOp = func(int) *compute.Operation {
-		cancel()
-		return &compute.Operation{Name: "op-1", Status: "RUNNING"}
+	f.bulk = func(string, *compute.BulkInsertInstanceResource) (*compute.Operation, int, string) {
+		return &compute.Operation{Name: "op-1", Status: "RUNNING"}, 0, ""
 	}
+	f.waitOp = func(n int) *compute.Operation {
+		if n == 1 {
+			cancel()
+			return &compute.Operation{Name: "op-1", Status: "RUNNING"}
+		}
+		f.addInstance("us-central1-a", "fv-1-1", 1, "RUNNING", "10.0.0.1")
+		return &compute.Operation{Name: "op-1", Status: "DONE"}
+	}
+	start := time.Now()
 	if _, err := g.BulkCreate(ctx, spotReq("fv-1-1")); err == nil {
 		t.Fatal("a cancelled create returned no error")
 	}
-	if len(f.insts) != 0 {
-		t.Errorf("left %v", f.insts)
+	if len(f.insts) != 0 || !slices.Contains(f.deleted, "fv-1-1") {
+		t.Errorf("left %v, deleted %v", f.insts, f.deleted)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("took %v; the insert finished at once", time.Since(start))
 	}
 }
 
@@ -497,5 +508,23 @@ func TestRetryGCEStopsOnClientErrors(t *testing.T) {
 	})
 	if calls != 1 {
 		t.Errorf("a 400 was tried %d times", calls)
+	}
+}
+
+func TestCancelDuringIPWaitDeletesVM(t *testing.T) {
+	f, g := newFakeGCE(t)
+	defer func(d time.Duration) { gcePollInterval = d }(gcePollInterval)
+	gcePollInterval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	f.bulk = func(region string, body *compute.BulkInsertInstanceResource) (*compute.Operation, int, string) {
+		f.addInstance(region+"-a", "fv-1-1", 1, "RUNNING", "")
+		time.AfterFunc(30*time.Millisecond, cancel)
+		return &compute.Operation{Name: "op-1", Status: "RUNNING"}, 0, ""
+	}
+	if vms, err := g.BulkCreate(ctx, spotReq("fv-1-1")); err == nil {
+		t.Fatalf("got %v; a VM with no IP was used", vms)
+	}
+	if len(f.insts) != 0 {
+		t.Errorf("left %v", f.insts)
 	}
 }

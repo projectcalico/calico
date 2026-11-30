@@ -278,8 +278,9 @@ func (r *Runner) Run(ctx context.Context, jobs []Job) ([]JobRecord, error) {
 		}
 	}
 	if unreachable {
-		// Unseen stale VMs may hold any number; skip well past them.
-		r.nameSeq.Add(1000)
+		// Unseen stale VMs may hold any number a long run reached, failed
+		// creates included; skip well past them.
+		r.nameSeq.Add(1_000_000)
 	}
 	if len(stale) > 0 {
 		r.logf("Deleting %d VMs left by an earlier attempt of this step.", len(stale))

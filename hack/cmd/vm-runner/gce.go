@@ -96,13 +96,14 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	opErr := g.waitRegionOp(ctx, req.Region, op)
 	if ctx.Err() != nil {
 		// Nobody will use them. A name GCE hasn't made yet deletes as a 404,
-		// so let the insert finish first; the final sweep catches any later.
+		// so let the insert finish first; one made later still deletes itself
+		// at its max run duration.
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget/2)
 		defer cancel()
 		opErr = g.waitRegionOp(wctx, req.Region, op)
 		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget/2)
 		defer dcancel()
-		return nil, errors.Join(opErr, g.deleteByName(dctx, req.Region, req.Names))
+		return nil, errors.Join(ctx.Err(), opErr, g.deleteByName(dctx, req.Region, req.Names))
 	}
 
 	// Even a failed or partial insert can leave VMs behind; every one found
@@ -116,12 +117,16 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 			vms = append(vms, vm)
 		}
 	}
+	// The wait for IPs ends early on cancellation, which is exactly when these
+	// deletes must still go out.
+	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+	defer ccancel()
 	if len(noIP) > 0 {
-		_ = g.Delete(ctx, noIP...)
+		_ = g.Delete(cctx, noIP...)
 	}
 	if listErr != nil && len(vms) == 0 {
 		// Unseen VMs would run outside the caps until the final sweep.
-		if err := g.deleteByName(ctx, req.Region, req.Names); err != nil {
+		if err := g.deleteByName(cctx, req.Region, req.Names); err != nil {
 			listErr = errors.Join(listErr, err)
 		}
 		return nil, &CreateError{Codes: []string{"LIST_FAILED"}, Capacity: true, Err: listErr}
