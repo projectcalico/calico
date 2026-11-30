@@ -1142,6 +1142,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			}
 			conntrackScannerV6, workloadRemoveChanV6 = startBPFDataplaneComponents(proto.IPVersion_IPV6, bpfMaps.V6, ipSetIDAllocatorV6, &config, ipsetsManagerV6, dp, kernelLockdownConfidentiality)
 		}
+		if dp.tunnelCTRepointer != nil {
+			dp.tunnelCTRepointer.Start()
+		}
 
 		workloadIfaceRegex := regexp.MustCompile(strings.Join(interfaceRegexes, "|"))
 
@@ -3253,7 +3256,7 @@ func startBPFDataplaneComponents(
 	}
 	// The cleaner's loaded object also holds the repoint program; the scanner below keeps using it for expiry.
 	if rp, ok := bpfCleaner.(bpfconntrack.IfindexRepointer); ok && dp.tunnelCTRepointer != nil {
-		dp.tunnelCTRepointer.RegisterFamily(int(ipFamily), rp)
+		dp.tunnelCTRepointer.AddFamily(int(ipFamily), rp)
 	}
 
 	workloadRemoveChan := make(chan string, 1000)

@@ -33,8 +33,9 @@ type IfindexReplacement struct {
 type TunnelIfaceRepointer struct {
 	lock     sync.Mutex
 	families map[int]IfindexRepointer
-	// replaced is replayed to families registered later.
-	replaced []IfindexReplacement
+	started  bool
+	// pending holds replacements reported before Start; the tunnel goroutines run before the families exist.
+	pending []IfindexReplacement
 }
 
 func NewTunnelIfaceRepointer() *TunnelIfaceRepointer {
@@ -43,25 +44,41 @@ func NewTunnelIfaceRepointer() *TunnelIfaceRepointer {
 	}
 }
 
-// OnTunnelReplaced is called from the tunnel device goroutine.
+// AddFamily adds the per-family program runner. It takes effect at Start.
+func (r *TunnelIfaceRepointer) AddFamily(ipVersion int, c IfindexRepointer) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
+	r.families[ipVersion] = c
+}
+
+// Start repoints the pending replacements for every family; later ones are repointed as they come.
+func (r *TunnelIfaceRepointer) Start() {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
+	for _, rp := range r.pending {
+		r.repointAll(rp)
+	}
+	r.pending = nil
+	r.started = true
+}
+
+// OnTunnelReplaced is called from the tunnel device goroutines.
 func (r *TunnelIfaceRepointer) OnTunnelReplaced(oldIfindex, newIfindex int) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 
 	rp := IfindexReplacement{OldIfindex: oldIfindex, NewIfindex: newIfindex}
-	r.replaced = append(r.replaced, rp)
-	for ipVersion, c := range r.families {
-		repoint(ipVersion, c, rp)
+	if !r.started {
+		r.pending = append(r.pending, rp)
+		return
 	}
+	r.repointAll(rp)
 }
 
-// RegisterFamily adds the per-family program runner; Felix creates them only after the tunnel goroutine starts.
-func (r *TunnelIfaceRepointer) RegisterFamily(ipVersion int, c IfindexRepointer) {
-	r.lock.Lock()
-	defer r.lock.Unlock()
-
-	r.families[ipVersion] = c
-	for _, rp := range r.replaced {
+func (r *TunnelIfaceRepointer) repointAll(rp IfindexReplacement) {
+	for ipVersion, c := range r.families {
 		repoint(ipVersion, c, rp)
 	}
 }

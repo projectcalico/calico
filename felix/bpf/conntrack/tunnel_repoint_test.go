@@ -33,31 +33,38 @@ func (f *fakeRepointer) RepointIfindex(oldIfindex, newIfindex int) (int, error) 
 	return 1, f.err
 }
 
-func TestTunnelIfaceRepointerReplaysToLateFamilies(t *testing.T) {
+func TestTunnelIfaceRepointerQueuesUntilStart(t *testing.T) {
 	RegisterTestingT(t)
 	r := conntrack.NewTunnelIfaceRepointer()
 
 	r.OnTunnelReplaced(10, 20)
-	r.OnTunnelReplaced(20, 30)
-
 	v4 := &fakeRepointer{}
-	r.RegisterFamily(4, v4)
-	Expect(v4.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}, {OldIfindex: 20, NewIfindex: 30}}))
-
+	r.AddFamily(4, v4)
+	r.OnTunnelReplaced(20, 30)
 	v6 := &fakeRepointer{}
-	r.RegisterFamily(6, v6)
-	Expect(v6.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}, {OldIfindex: 20, NewIfindex: 30}}))
+	r.AddFamily(6, v6)
+	Expect(v4.calls).To(BeEmpty())
+	Expect(v6.calls).To(BeEmpty())
+
+	r.Start()
+	want := []conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}, {OldIfindex: 20, NewIfindex: 30}}
+	Expect(v4.calls).To(Equal(want))
+	Expect(v6.calls).To(Equal(want))
 }
 
-func TestTunnelIfaceRepointerRepointsAllFamilies(t *testing.T) {
+func TestTunnelIfaceRepointerRepointsAllFamiliesAfterStart(t *testing.T) {
 	RegisterTestingT(t)
 	r := conntrack.NewTunnelIfaceRepointer()
 	v4 := &fakeRepointer{}
 	v6 := &fakeRepointer{err: errors.New("boom")}
-	r.RegisterFamily(4, v4)
-	r.RegisterFamily(6, v6)
+	r.AddFamily(4, v4)
+	r.AddFamily(6, v6)
+	r.Start()
 
 	r.OnTunnelReplaced(10, 20)
 	Expect(v4.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}}))
 	Expect(v6.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}}))
+
+	r.OnTunnelReplaced(20, 30)
+	Expect(v4.calls).To(HaveLen(2), "each replacement after Start is repointed once, not replayed")
 }
