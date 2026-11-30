@@ -325,10 +325,7 @@ steps:
         vmImageProject: unique-caldron-775
         # A preempted run reruns once on demand.
         spot: true
-        # The first scratch-utils that creates spot and reports a preemption.
-        image: calico/scratch-utils:v0.10
       project: tigera-cc-dev
-      image: calico/scratch-utils:v0.10
       env: [AZ_SUBSCRIPTION_ID, AZ_TENANT_ID, AZ_SP_ID, AZ_SP_PASSWORD, ARGOCI_RESOURCE_PREFIX]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
