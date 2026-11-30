@@ -16,6 +16,7 @@ package conntrack
 
 import (
 	"sync"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -89,7 +90,9 @@ func repoint(ipVersion int, c IfindexRepointer, rp IfindexReplacement) {
 		"oldIfindex": rp.OldIfindex,
 		"newIfindex": rp.NewIfindex,
 	})
+	start := time.Now()
 	n, err := c.RepointIfindex(rp.OldIfindex, rp.NewIfindex)
+	logCtx = logCtx.WithField("timeTaken", time.Since(start))
 	if err != nil {
 		logCtx.WithError(err).Error("Failed to repoint conntrack entries to the replaced tunnel device; established flows through it may stay stuck.")
 		return
