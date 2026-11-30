@@ -859,6 +859,8 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 	uploads = append(
 		uploads,
 		outputs.MetadataUpload(r.uploadDir(), r.buildMetadata, r.metadataRequires()...),
+		// After metadata, so the sums cover it. Both destinations ship the
+		// same directory, so neither can own this.
 		outputs.ChecksumUpload(r.runner, r.uploadDir(), github.AssetsFilter...),
 	)
 	if r.isHashRelease {
