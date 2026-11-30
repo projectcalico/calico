@@ -37,7 +37,7 @@ steps:
         # The user comes from the secret too, so rotating to another account keeps
         # publishing.
         export ELASTICSEARCH_URL=https://banzai-lens-es.dev-tools.tigera.net:9200
-        export ELASTICSEARCH_USER=${LENS_ELASTICSEARCH_USER}
-        export ELASTICSEARCH_TOKEN=${LENS_ELASTICSEARCH_TOKEN}
+        export ELASTICSEARCH_USER=${LENS_ELASTICSEARCH_USER:-}
+        export ELASTICSEARCH_TOKEN=${LENS_ELASTICSEARCH_TOKEN:-}
         # No-ops if the credentials are unset.
         ./bin/send-perf-results --dir artifacts/perf

@@ -362,7 +362,6 @@ steps:
         curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash
         go_env=$(.argoci/scripts/vm-go-cache felix-windows-fv) || exit 1
         eval "$go_env"
-        repo=$PWD
         export AZURE_SUBSCRIPTION_ID="$AZ_SUBSCRIPTION_ID"
         export AZURE_TENANT_ID="$AZ_TENANT_ID"
         export AZURE_CLIENT_ID="$AZ_SP_ID"
