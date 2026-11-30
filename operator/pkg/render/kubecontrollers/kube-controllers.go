@@ -50,13 +50,6 @@ const (
 	KubeControllerMetrics           = "calico-kube-controllers-metrics"
 	KubeControllerNetworkPolicyName = networkpolicy.CalicoComponentPolicyPrefix + "kube-controller-access"
 
-	// ManagedClustersWatchRoleBindingName binds kube-controllers to the managed-cluster
-	// watch ClusterRole. Used by both calico-kube-controllers (in a management cluster)
-	// and the enterprise es-calico-kube-controllers, so the binding stays generic here.
-	ManagedClustersWatchRoleBindingName = "es-calico-kube-controllers-managed-cluster-watch"
-
-	ocpFederationRoleBindingName = "calico-kube-controllers-endpoint-controller"
-
 	KubeControllerPrometheusTLSSecret = "calico-kube-controllers-metrics-tls"
 
 	// KubeControllersHealthPort is the port the kube-controllers HealthAggregator listens on when run from the
@@ -69,10 +62,6 @@ type KubeControllersConfiguration struct {
 	K8sServiceEpPodNetwork k8sapi.ServiceEndpoint
 
 	Installation *operatorv1.InstallationSpec
-
-	// ManagedClusterWatchBinding binds kube-controllers to the managed-cluster watch
-	// ClusterRole. The assemblers set it; multi-cluster management is not a core feature.
-	ManagedClusterWatchBinding bool
 
 	ClusterDomain string
 	MetricsPort   int
@@ -109,6 +98,10 @@ type KubeControllersConfiguration struct {
 	// Name is the deployment / pod / container name (and the value the metrics
 	// Service selects on).
 	Name string
+
+	// ServiceAccountName is the ServiceAccount the deployment runs as. Each deployment
+	// gets its own, so tearing one down never pulls credentials from another.
+	ServiceAccountName string
 	// ConfigName is the KUBE_CONTROLLERS_CONFIG_NAME the binary reconciles.
 	ConfigName string
 	// RoleName / RoleBindingName / MetricsName name the ClusterRole, its binding,
@@ -203,6 +196,7 @@ func NewKubeControllers(cfg *KubeControllersConfiguration) render.Component {
 // pure OSS; a variant layers its additions on through the installation extension.
 func NewCalicoKubeControllers(cfg *KubeControllersConfiguration) render.Component {
 	cfg.Name = KubeController
+	cfg.ServiceAccountName = KubeControllerServiceAccount
 	cfg.ConfigName = "default"
 	cfg.RoleName = KubeControllerRole
 	cfg.RoleBindingName = KubeControllerRoleBinding
@@ -266,7 +260,6 @@ func (c *kubeControllersComponent) ObjectsBeforeOverrides() ([]client.Object, []
 		c.controllersClusterRole(),
 		c.controllersClusterRoleBinding(),
 	)
-	objectsToCreate = append(objectsToCreate, c.managedClusterRoleBindings()...)
 
 	if len(c.cfg.EnabledControllers) > 0 {
 		// There's something to run, so create the deployment.
@@ -285,29 +278,14 @@ func (c *kubeControllersComponent) ObjectsBeforeOverrides() ([]client.Object, []
 		objectsToDelete = append(objectsToDelete, c.prometheusService())
 	}
 
+	// Everything rendered here belongs to this deployment alone, so a terminating
+	// render deletes all of it.
 	if c.cfg.Terminating {
-		for _, obj := range objectsToCreate {
-			if !isSharedBetweenDeployments(obj) {
-				objectsToDelete = append(objectsToDelete, obj)
-			}
-		}
+		objectsToDelete = append(objectsToDelete, objectsToCreate...)
 		objectsToCreate = nil
 	}
 
 	return objectsToCreate, objectsToDelete
-}
-
-// isSharedBetweenDeployments reports whether calico-kube-controllers and
-// es-calico-kube-controllers both render obj under the same name. The other deployment
-// keeps running while this one terminates, so these are left to garbage collection.
-func isSharedBetweenDeployments(obj client.Object) bool {
-	switch obj.(type) {
-	case *corev1.ServiceAccount:
-		return obj.GetName() == KubeControllerServiceAccount
-	case *rbacv1.ClusterRoleBinding:
-		return obj.GetName() == ManagedClustersWatchRoleBindingName || obj.GetName() == ocpFederationRoleBindingName
-	}
-	return false
 }
 
 func (c *kubeControllersComponent) Ready() bool {
@@ -446,7 +424,7 @@ func (c *kubeControllersComponent) controllersServiceAccount() *corev1.ServiceAc
 	return &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{Kind: "ServiceAccount", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      KubeControllerServiceAccount,
+			Name:      c.cfg.ServiceAccountName,
 			Namespace: c.cfg.Namespace,
 			Labels:    map[string]string{},
 		},
@@ -471,7 +449,9 @@ func (c *kubeControllersComponent) controllersOCPFederationRoleBinding() *rbacv1
 	return &rbacv1.ClusterRoleBinding{
 		TypeMeta: metav1.TypeMeta{Kind: "ClusterRoleBinding", APIVersion: "rbac.authorization.k8s.io/v1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   ocpFederationRoleBindingName,
+			// Named after the deployment, which keeps calico-kube-controllers-endpoint-controller
+			// for the core deployment and gives any other deployment a binding of its own.
+			Name:   c.cfg.Name + "-endpoint-controller",
 			Labels: map[string]string{},
 		},
 		RoleRef: rbacv1.RoleRef{
@@ -482,7 +462,7 @@ func (c *kubeControllersComponent) controllersOCPFederationRoleBinding() *rbacv1
 		Subjects: []rbacv1.Subject{
 			{
 				Kind:      "ServiceAccount",
-				Name:      KubeControllerServiceAccount,
+				Name:      c.cfg.ServiceAccountName,
 				Namespace: c.cfg.Namespace,
 			},
 		},
@@ -557,7 +537,7 @@ func (c *kubeControllersComponent) controllersDeployment() *appsv1.Deployment {
 		NodeSelector:       c.cfg.Installation.ControlPlaneNodeSelector,
 		Tolerations:        tolerations,
 		ImagePullSecrets:   c.cfg.Installation.ImagePullSecrets,
-		ServiceAccountName: KubeControllerServiceAccount,
+		ServiceAccountName: c.cfg.ServiceAccountName,
 		InitContainers:     initContainers,
 		Containers:         []corev1.Container{container},
 		Volumes:            c.kubeControllersVolumes(),
@@ -611,7 +591,7 @@ func (c *kubeControllersComponent) controllersClusterRoleBinding() *rbacv1.Clust
 	for _, ns := range c.cfg.BindingNamespaces {
 		subjects = append(subjects, rbacv1.Subject{
 			Kind:      "ServiceAccount",
-			Name:      KubeControllerServiceAccount,
+			Name:      c.cfg.ServiceAccountName,
 			Namespace: ns,
 		})
 	}
@@ -628,15 +608,6 @@ func (c *kubeControllersComponent) controllersClusterRoleBinding() *rbacv1.Clust
 		},
 		Subjects: subjects,
 	}
-}
-
-func (c *kubeControllersComponent) managedClusterRoleBindings() []client.Object {
-	if c.cfg.ManagedClusterWatchBinding {
-		return []client.Object{
-			rcomp.ClusterRoleBinding(ManagedClustersWatchRoleBindingName, render.ManagedClustersWatchClusterRoleName, KubeControllerServiceAccount, []string{c.cfg.Namespace}),
-		}
-	}
-	return []client.Object{}
 }
 
 // prometheusService creates a Service which exposes an endpoint on kube-controllers for
