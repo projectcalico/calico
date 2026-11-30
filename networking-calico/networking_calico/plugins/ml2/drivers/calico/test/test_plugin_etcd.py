@@ -2251,6 +2251,12 @@ class TestLiveMigration(TestPluginEtcdBase):
         context._plugin_context.session.query.side_effect = self.db_query
         return context
 
+    def _lm_uid(self, host):
+        return json.loads(self.etcd_data[self._lm_key(host)])["metadata"]["uid"]
+
+    def _assert_lm_logged(self, log_info, fmt, *args):
+        self.assertIn(mock.call(fmt, *args), log_info.call_args_list)
+
     def _pre_migrate(self, dest_host=None):
         """Simulate a pre-live-migration update.
 
@@ -2272,7 +2278,16 @@ class TestLiveMigration(TestPluginEtcdBase):
         """Pre-live-migration creates destination WEP and LiveMigration."""
         self._do_initial_resync()
 
-        self._pre_migrate()
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self._pre_migrate()
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: pre-migrate port %s from %s to %s",
+            self._lm_uid(self.DEST_HOST),
+            self.port["id"],
+            self.SOURCE_HOST,
+            self.DEST_HOST,
+        )
 
         # Destination WEP and LiveMigration should be written.  Security group policy is
         # also rewritten alongside the WEP write.  The source WEP is also rewritten --
@@ -2635,7 +2650,17 @@ class TestLiveMigration(TestPluginEtcdBase):
         self.osdb_ports[0]["binding:host_id"] = self.DEST_HOST
         self.osdb_ports[0].pop("binding:profile", None)
 
-        self.driver.update_port_postcommit(context)
+        uid = self._lm_uid(self.DEST_HOST)
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: succeeded, port %s migrated from %s to %s",
+            uid,
+            self.port["id"],
+            self.SOURCE_HOST,
+            self.DEST_HOST,
+        )
 
         # Source WEP deleted; LiveMigration deleted.
         self.assertEtcdDeletes(
@@ -2666,7 +2691,16 @@ class TestLiveMigration(TestPluginEtcdBase):
         # host stays as source, no binding:profile.
         self.osdb_ports[0].pop("binding:profile", None)
 
-        self.driver.update_port_postcommit(context)
+        uid = self._lm_uid(self.DEST_HOST)
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: failed, port %s remains on %s",
+            uid,
+            self.port["id"],
+            self.SOURCE_HOST,
+        )
 
         # Destination WEP deleted; LiveMigration deleted.
         self.assertEtcdDeletes(
@@ -2679,6 +2713,131 @@ class TestLiveMigration(TestPluginEtcdBase):
         )
         # The source WEP may be rewritten (harmlessly) as the
         # update falls through to normal port-bound processing.
+
+    def test_live_migration_target_switch_logs_end_and_start(self):
+        self._do_initial_resync()
+        self._pre_migrate()
+        old_uid = self._lm_uid(self.DEST_HOST)
+
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self._pre_migrate(dest_host="other-host")
+
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: failed, port %s remains on %s",
+            old_uid,
+            self.port["id"],
+            self.SOURCE_HOST,
+        )
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: pre-migrate port %s from %s to %s",
+            self._lm_uid("other-host"),
+            self.port["id"],
+            self.SOURCE_HOST,
+            "other-host",
+        )
+
+    def test_live_migration_unbound_mid_migration_is_not_success(self):
+        self._do_initial_resync()
+        self._pre_migrate()
+        uid = self._lm_uid(self.DEST_HOST)
+
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        unbound = {"binding:host_id": "", "binding:vif_type": "unbound"}
+        context._port = {**copy.deepcopy(self.port), **unbound}
+        context._port.pop("binding:profile", None)
+        self.osdb_ports[0].update(unbound)
+        self.osdb_ports[0].pop("binding:profile", None)
+
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: failed, port %s unbound",
+            uid,
+            self.port["id"],
+        )
+        self.assertNotIn(
+            "succeeded", " ".join(str(c.args[0]) for c in log_info.call_args_list)
+        )
+
+    def test_live_migration_two_step_cutover_logs_success_once(self):
+        """The binding host can move to the target before ``migrating_to`` is cleared.
+
+        Success is logged at the host move, with the real source host, and the later
+        update that only clears ``migrating_to`` logs nothing.
+        """
+        self._do_initial_resync()
+        self._pre_migrate()
+        uid = self._lm_uid(self.DEST_HOST)
+
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        context._port = {**copy.deepcopy(self.port), "binding:host_id": self.DEST_HOST}
+        self.osdb_ports[0]["binding:host_id"] = self.DEST_HOST
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: succeeded, port %s migrated from %s to %s",
+            uid,
+            self.port["id"],
+            self.SOURCE_HOST,
+            self.DEST_HOST,
+        )
+
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        context._port = copy.deepcopy(self.port)
+        context._port.pop("binding:profile")
+        self.osdb_ports[0].pop("binding:profile")
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self.assertNotIn(
+            "Live migration",
+            " ".join(str(c.args[0]) for c in log_info.call_args_list),
+        )
+
+    def test_live_migration_without_device_id_logs_nothing(self):
+        """A port with ``migrating_to`` but no ``device_id`` has no LiveMigration.
+
+        So clearing ``migrating_to`` is not the end of a migration, and must neither be
+        logged as one nor raise from the UID lookup.
+        """
+        self._do_initial_resync()
+        self.port["binding:profile"] = {"migrating_to": self.DEST_HOST}
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        context._port = {**copy.deepcopy(self.port), "device_id": ""}
+        context._port.pop("binding:profile")
+        self.osdb_ports[0]["device_id"] = ""
+        self.osdb_ports[0].pop("binding:profile")
+        context.original["device_id"] = ""
+
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+
+        self.assertNotIn(
+            "Live migration",
+            " ".join(str(c.args[0]) for c in log_info.call_args_list),
+        )
+
+    def test_live_migration_uid_lookup_error_is_unknown(self):
+        self._do_initial_resync()
+        self._pre_migrate()
+
+        with mock.patch(
+            "networking_calico.datamodel_v3.get_uid",
+            side_effect=etcdv3.Etcd3Exception("etcd down"),
+        ):
+            uid = self.driver.endpoint_syncer.live_migration_uid(
+                self.port, self.DEST_HOST
+            )
+
+        self.assertEqual(uid, "unknown")
 
     def test_port_delete_during_migration(self):
         """Deleting port during migration cleans up both WEPs and LM."""
