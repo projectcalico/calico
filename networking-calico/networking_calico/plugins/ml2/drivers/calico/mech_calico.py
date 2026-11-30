@@ -62,7 +62,6 @@ from sqlalchemy import exc as sa_exc
 
 from networking_calico import datamodel_v1
 from networking_calico import datamodel_v2
-from networking_calico import datamodel_v3
 from networking_calico import etcdv3
 from networking_calico.common import config as calico_config
 from networking_calico.common import intern_string
