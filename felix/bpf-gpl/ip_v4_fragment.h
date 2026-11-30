@@ -332,7 +332,9 @@ static CALI_BPF_INLINE void frags4_record_ct_flags(struct cali_tc_ctx *ctx, __u3
 		return;
 	}
 
-	/* Later fragments carry the header's destination, so a CTLB-reverted one cannot key the entry. */
+	/* For flows that were CTLB'd we key on the post-NAT IP because
+	 * that's what the packets actually carry. For those packets the
+	 * pre-NAT IP is reconstructed from the CTLB map for policy use. */
 	bool ctlb = ctx->state->flags & CALI_ST_CTLB_REVERTED;
 
 	struct frags4_fwd_key k = {
