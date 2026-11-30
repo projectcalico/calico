@@ -126,6 +126,7 @@ type Runner struct {
 	// setupFailsInARow counts failed setups since the last that worked.
 	setupFailsInARow int
 	setupEverOK      bool
+	firstSetupFailAt time.Time
 	pendingForJobs   int
 	pendingOnDemand  int
 	creating         int
@@ -261,7 +262,8 @@ func (r *Runner) Run(ctx context.Context, jobs []Job) ([]JobRecord, error) {
 
 	// A retried CI step finds the previous attempt's VMs under the same names.
 	stale, err := r.cloud.ListPool(ctx, r.cfg.Prefix)
-	if errors.Is(err, errUnreachable) {
+	unreachable := errors.Is(err, errUnreachable)
+	if unreachable {
 		r.logf("WARNING: %v; stale VMs there are left to the final sweep.", err)
 		err = nil
 	}
@@ -274,6 +276,10 @@ func (r *Runner) Run(ctx context.Context, jobs []Job) ([]JobRecord, error) {
 			// GCE holds a name until its delete finishes, which isn't awaited.
 			r.nameSeq.Store(n)
 		}
+	}
+	if unreachable {
+		// Unseen stale VMs may hold any number; skip well past them.
+		r.nameSeq.Add(1000)
 	}
 	if len(stale) > 0 {
 		r.logf("Deleting %d VMs left by an earlier attempt of this step.", len(stale))
@@ -425,12 +431,16 @@ func (r *Runner) onSetup(ev evSetup) {
 		v.forJob.retryCreateAfter = r.now().Add(r.cfg.CreateRetryInterval)
 	}
 	r.setupFailStreak++
+	if r.setupFailsInARow == 0 {
+		r.firstSetupFailAt = r.now()
+	}
 	r.setupFailsInARow++
 	// Without a pause an always-failing setup would churn VMs until the deadline.
 	if r.setupFailsInARow >= setupFailuresToShrink {
 		r.createBlockedTil = r.now().Add(r.cfg.CreateRetryInterval)
 	}
-	if !r.setupEverOK && r.setupFailsInARow >= setupFailuresToGiveUp && r.createRejected == nil {
+	if !r.setupEverOK && r.setupFailsInARow >= setupFailuresToGiveUp && r.createRejected == nil &&
+		r.now().Sub(r.firstSetupFailAt) >= 2*r.cfg.CreateRetryInterval {
 		r.createRejected = fmt.Errorf("the first %d VM setups all failed; see the setup logs", r.setupFailsInARow)
 		r.logf("%v.", r.createRejected)
 	}

@@ -233,7 +233,7 @@ func skipCached(jobs []Job, dir string, cache cacheCLI) (remaining []Job, cached
 			if !cache.HasKey(j.MemoKey) {
 				return
 			}
-			if err := cache.Restore(j.MemoKey, dir); err == nil && hasReports(filepath.Join(dir, j.ID, "report")) {
+			if err := restoreJob(cache, j.MemoKey, dir, j.ID); err == nil && hasReports(filepath.Join(dir, j.ID, "report")) {
 				hit[i] = true
 				return
 			}
@@ -250,6 +250,24 @@ func skipCached(jobs []Job, dir string, cache cacheCLI) (remaining []Job, cached
 		}
 	}
 	return remaining, cached
+}
+
+// restoreJob restores one job's memo alone: the cache CLI isn't known to be
+// safe with several restores sharing a working directory.
+func restoreJob(cache cacheCLI, key, dir, id string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(dir, ".restore-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := cache.Restore(key, tmp); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(filepath.Join(dir, id))
+	return os.Rename(filepath.Join(tmp, id), filepath.Join(dir, id))
 }
 
 type artifactCache struct{}
@@ -303,6 +321,13 @@ func runCmd(args []string) (int, error) {
 		return 0, err
 	}
 
+	for _, p := range []*string{setup, clean} {
+		if *p != "" {
+			if abs, err := filepath.Abs(*p); err == nil {
+				*p = abs
+			}
+		}
+	}
 	cfg, spec, err := buildConfig(runFlags{
 		prefix: *prefix, vms: *vms, profile: *profileName, arch: *arch, imageProject: *imageProject,
 		imageFamily: *imageFamily, spotTypes: *spotTypes, odTypes: *odTypes, startupScript: *startupScript,

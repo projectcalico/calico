@@ -405,14 +405,18 @@ func TestDelete(t *testing.T) {
 	f.addInstance("us-central1-a", "gone-soon", 1, "RUNNING", "")
 	f.addInstance("us-central1-a", "stopping", 2, "STOPPING", "")
 	f.addInstance("us-central1-a", "refused", 3, "RUNNING", "")
+	f.addInstance("us-central1-a", "terminated", 4, "TERMINATED", "")
 	f.deleteErrs["gone-soon"] = []int{503}
+	f.deleteErrs["terminated"] = []int{400}
 	f.deleteErrs["stopping"] = []int{400}
 	f.deleteErrs["refused"] = []int{400}
 	err := g.Delete(context.Background(),
 		VM{Name: "gone-soon", Zone: "us-central1-a"}, VM{Name: "stopping", Zone: "us-central1-a"},
-		VM{Name: "refused", Zone: "us-central1-a"}, VM{Name: "never-was", Zone: "us-central1-a"})
-	if err == nil || !strings.Contains(err.Error(), "refused") || strings.Contains(err.Error(), "stopping") {
-		t.Errorf("got %v; want only the refused VM's error", err)
+		VM{Name: "refused", Zone: "us-central1-a"}, VM{Name: "never-was", Zone: "us-central1-a"},
+		VM{Name: "terminated", Zone: "us-central1-a"})
+	if err == nil || !strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), "terminated") ||
+		strings.Contains(err.Error(), "stopping") {
+		t.Errorf("got %v; want the refused and terminated VMs' errors only", err)
 	}
 	if !slices.Contains(f.deleted, "gone-soon") {
 		t.Errorf("deleted %v; a 503 must be retried", f.deleted)

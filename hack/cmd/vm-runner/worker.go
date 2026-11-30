@@ -91,6 +91,8 @@ type attemptRun struct {
 	offset  int64
 	// partial is the unterminated last line of the log pulled so far.
 	partial []byte
+	// fetchBy, when set, is when every fetch must be done by.
+	fetchBy time.Time
 	prefix  string
 }
 
@@ -200,6 +202,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 func (r *Runner) stopped(ctx context.Context, ar *attemptRun) (Outcome, string, bool) {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
 	defer cancel()
+	ar.fetchBy = time.Now().Add(stopBudget)
 	if st, err := r.results.Status(sctx, ar.vm, ar.run); err == nil && st.State == Done {
 		r.pullLog(sctx, ar)
 		return r.collect(sctx, ar, st.RC)
@@ -273,8 +276,8 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 // worth the wait.
 func (r *Runner) fetch(ctx context.Context, ar *attemptRun) error {
 	timeout := r.cfg.FetchTimeout
-	if d, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(d))
+	if !ar.fetchBy.IsZero() {
+		timeout = min(timeout, time.Until(ar.fetchBy))
 	}
 	fctx, cancel := graceCtx(ctx, timeout)
 	defer cancel()
@@ -358,7 +361,7 @@ func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (
 		if i > 0 && !sleepCtx(ctx, r.cfg.PreemptCheckInterval) {
 			break
 		}
-		if at, ok, err := r.cloud.Preempted(ctx, ar.vm, ar.vm.Created); err == nil && ok {
+		if at, ok, err := r.preempted(ctx, ar); err == nil && ok {
 			ar.att.PreemptedAt = &at
 			return OutcomePreempted, "preempted at " + at.UTC().Format(time.RFC3339), true
 		}

@@ -17,11 +17,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -384,5 +386,56 @@ func TestUTOnlyLaneHasJobs(t *testing.T) {
 	}
 	if err := felixJobsCmd([]string{"--batches", "0", "--out", out}); err == nil {
 		t.Error("a lane with no jobs was accepted")
+	}
+}
+
+func TestFirstWaveSetupOutageDoesNotGiveUp(t *testing.T) {
+	h := newHarness(t, 8)
+	var log lockedBuffer
+	h.cfg.Out = &log
+	var mu sync.Mutex
+	failed := 0
+	h.hooks.setupFail = func(VM) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		failed++
+		return failed <= 8
+	}
+	for _, r := range h.run(fvJobs(8)) {
+		if r.Outcome != OutcomePass {
+			t.Errorf("job %s: %s (%s)", r.ID, r.Outcome, r.Reason)
+		}
+	}
+	if strings.Contains(log.String(), "setups all failed") {
+		t.Error("one outage across a booting pool stopped all VM creation")
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestUnreachableZoneSkipsNames(t *testing.T) {
+	h := newHarness(t, 1)
+	h.cloud.listErr = fmt.Errorf("%w: zones/us-central1-b", errUnreachable)
+	h.run(fvJobs(1))
+	for _, vm := range h.cloud.created {
+		var n int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(vm.Name, "fv-1-"), "%d", &n); err != nil || n <= 1000 {
+			t.Errorf("created %s; may reuse an unseen VM's name", vm.Name)
+		}
 	}
 }

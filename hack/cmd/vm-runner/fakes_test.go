@@ -42,6 +42,7 @@ type fakeCloud struct {
 	create    func(req CreateReq) (n int, err error)
 	// preemptLag is how many lookups miss a preemption before GCE lists it.
 	preemptLag int
+	listErr    error
 }
 
 func newFakeCloud() *fakeCloud {
@@ -101,7 +102,7 @@ func (c *fakeCloud) ListPool(_ context.Context, prefix string) ([]VM, error) {
 			out = append(out, vm)
 		}
 	}
-	return out, nil
+	return out, c.listErr
 }
 
 func (c *fakeCloud) SerialOutput(context.Context, VM) ([]byte, error) {

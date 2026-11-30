@@ -152,10 +152,19 @@ echo "Waiting for GCE to finish deleting the VMs..."
 left=""
 api=https://compute.googleapis.com/compute/v1/projects/$PROJECT/aggregated
 filter="filter=name%20eq%20%22$prefix-.*%22&returnPartialSuccess=true"
+poll_left() {
+  local tok inst disks
+  if ! tok=$(gcloud auth application-default print-access-token) ||
+    ! inst=$(curl -sf -H "Authorization: Bearer $tok" "$api/instances?$filter" | jq -r '.items[]?.instances[]?.name') ||
+    ! disks=$(curl -sf -H "Authorization: Bearer $tok" "$api/disks?$filter" | jq -r '.items[]?.disks[]?.name'); then
+    echo "(poll failed)"
+    return
+  fi
+  printf '%s\n%s\n' "$inst" "$disks" | sort -u | xargs
+}
 for _ in $(seq 40); do
-  tok=$(gcloud auth application-default print-access-token)
-  left=$( (curl -sf -H "Authorization: Bearer $tok" "$api/instances?$filter" | jq -r '.items[]?.instances[]?.name'
-           curl -sf -H "Authorization: Bearer $tok" "$api/disks?$filter" | jq -r '.items[]?.disks[]?.name') | sort -u | xargs)
+  # A failed poll must never read as "nothing left".
+  left=$(poll_left)
   [ -z "$left" ] && break
   sleep 15
 done

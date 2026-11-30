@@ -95,9 +95,13 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	}
 	opErr := g.waitRegionOp(ctx, req.Region, op)
 	if ctx.Err() != nil {
-		// Nobody will use them; GCE accepts deleting VMs still provisioning.
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+		// Nobody will use them. A name GCE hasn't made yet deletes as a 404,
+		// so let the insert finish first; the final sweep catches any later.
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget/2)
 		defer cancel()
+		opErr = g.waitRegionOp(wctx, req.Region, op)
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget/2)
+		defer dcancel()
 		return nil, errors.Join(opErr, g.deleteByName(dctx, req.Region, req.Names))
 	}
 
@@ -373,9 +377,10 @@ func (g *gceCloud) Delete(ctx context.Context, vms ...VM) error {
 				return err
 			})
 			if err != nil {
-				// GCE refuses to delete a VM it is already deleting.
+				// GCE refuses to delete a VM it is already deleting. A TERMINATED
+				// VM is only stopped, and still holds its disk.
 				if inst, gerr := g.svc.Instances.Get(g.project, vm.Zone, vm.Name).Context(ctx).Do(); isNotFound(gerr) ||
-					(gerr == nil && (inst.Status == "STOPPING" || inst.Status == "TERMINATED")) {
+					(gerr == nil && inst.Status == "STOPPING") {
 					err = nil
 				}
 			}

@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -419,5 +420,33 @@ func TestVMFromInstance(t *testing.T) {
 	vm.Created = time.Time{}
 	if vm != want || created.IsZero() {
 		t.Errorf("got %+v (created %v), want %+v", vm, created, want)
+	}
+}
+
+// isolatedCache fails a restore whose directory already holds another job.
+type isolatedCache struct{ fakeCache }
+
+func (c isolatedCache) Restore(key, dir string) error {
+	if ents, _ := os.ReadDir(dir); len(ents) > 0 {
+		return fmt.Errorf("restore into shared %s", dir)
+	}
+	return c.fakeCache.Restore(key, dir)
+}
+
+func TestSkipCachedRestoresAlone(t *testing.T) {
+	jobs := felixJobs(felixSettings{CalicoDir: "calico"}, 4, false, nil, "p")
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "1", "stale"), 0o755)
+	have := map[string]bool{"p/batch-1": true, "p/batch-2": true, "p/batch-3": true, "p/batch-4": true}
+	left, cached := skipCached(jobs, dir, isolatedCache{fakeCache{have: have}})
+	if len(left) != 0 || len(cached) != 4 {
+		t.Errorf("left %d jobs, cached %v", len(left), cached)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 4 {
+		t.Errorf("dir holds %d entries; want the 4 jobs and no temp dirs", len(ents))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "1", "stale")); err == nil {
+		t.Error("an earlier copy of a job survived its restore")
 	}
 }
