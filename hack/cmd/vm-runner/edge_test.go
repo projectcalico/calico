@@ -434,7 +434,7 @@ func TestUnreachableZoneSkipsNames(t *testing.T) {
 	h.run(fvJobs(1))
 	for _, vm := range h.cloud.created {
 		var n int
-		if _, err := fmt.Sscanf(strings.TrimPrefix(vm.Name, "fv-1-"), "%d", &n); err != nil || n <= 1000 {
+		if _, err := fmt.Sscanf(strings.TrimPrefix(vm.Name, "fv-1-"), "%d", &n); err != nil || n <= 1_000_000 {
 			t.Errorf("created %s; may reuse an unseen VM's name", vm.Name)
 		}
 	}
@@ -445,7 +445,7 @@ func TestPreemptionCheckRetriesAPIErrors(t *testing.T) {
 	h.results.plan = func(vm VM, run JobRun) fakeJob {
 		if run.Attempt == 1 {
 			h.cloud.mu.Lock()
-			h.cloud.preemptErrs = 3
+			h.cloud.preemptErrs = 2
 			h.cloud.mu.Unlock()
 			return fakeJob{shutdown: true, hang: true}
 		}
@@ -454,5 +454,26 @@ func TestPreemptionCheckRetriesAPIErrors(t *testing.T) {
 	r := byID(h.run(fvJobs(1)))["1"]
 	if r.Outcome != OutcomePass || len(r.Attempts) != 2 || r.Attempts[0].Outcome != OutcomePreempted {
 		t.Errorf("job 1: %s after %d attempts, want preempted then pass", r.Outcome, len(r.Attempts))
+	}
+}
+
+func TestPreemptionCheckOutageIsBounded(t *testing.T) {
+	h := newHarness(t, 1)
+	var before int
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		h.cloud.mu.Lock()
+		defer h.cloud.mu.Unlock()
+		if run.Attempt == 1 {
+			h.cloud.preemptErrs = 1 << 20
+			before = h.cloud.preemptCalls
+			return fakeJob{shutdown: true, hang: true}
+		}
+		h.cloud.preemptErrs = 0
+		return passJob()
+	}
+	h.run(fvJobs(1))
+	// Each lookup waits a check interval, so nested retries stall the job for minutes.
+	if n := h.cloud.preemptCalls - before; n > 3 {
+		t.Errorf("%d lookups for one lost VM during an outage; want at most 3", n)
 	}
 }

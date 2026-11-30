@@ -44,7 +44,9 @@ type fakeCloud struct {
 	preemptLag int
 	// preemptErrs is how many lookups fail before one succeeds.
 	preemptErrs int
-	listErr     error
+	// preemptCalls counts lookups.
+	preemptCalls int
+	listErr      error
 }
 
 func newFakeCloud() *fakeCloud {
@@ -114,6 +116,7 @@ func (c *fakeCloud) SerialOutput(context.Context, VM) ([]byte, error) {
 func (c *fakeCloud) Preempted(_ context.Context, vm VM, since time.Time) (time.Time, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.preemptCalls++
 	if c.preemptErrs > 0 {
 		c.preemptErrs--
 		return time.Time{}, false, errors.New("compute API unavailable")

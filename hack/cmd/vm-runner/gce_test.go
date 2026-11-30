@@ -528,3 +528,20 @@ func TestCancelDuringIPWaitDeletesVM(t *testing.T) {
 		t.Errorf("left %v", f.insts)
 	}
 }
+
+func TestCancelDuringInsertCallDeletesVM(t *testing.T) {
+	f, g := newFakeGCE(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.bulk = func(region string, body *compute.BulkInsertInstanceResource) (*compute.Operation, int, string) {
+		f.addInstance(region+"-a", "fv-1-1", 1, "RUNNING", "10.0.0.1")
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+		return &compute.Operation{Name: "op-1", Status: "RUNNING"}, 0, ""
+	}
+	if vms, err := g.BulkCreate(ctx, spotReq("fv-1-1")); err == nil {
+		t.Fatalf("got %v from a cancelled create", vms)
+	}
+	if len(f.insts) != 0 {
+		t.Errorf("left %v", f.insts)
+	}
+}

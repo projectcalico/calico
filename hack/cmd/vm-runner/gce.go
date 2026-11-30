@@ -91,6 +91,12 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	}
 	op, err := g.svc.RegionInstances.BulkInsert(g.project, req.Region, res).Context(ctx).Do()
 	if err != nil {
+		if ctx.Err() != nil {
+			// GCE may have accepted the insert before the call was abandoned.
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+			defer cancel()
+			return nil, errors.Join(ctx.Err(), err, g.deleteByName(dctx, req.Region, req.Names))
+		}
 		return nil, classifyRejection(err)
 	}
 	opErr := g.waitRegionOp(ctx, req.Region, op)
@@ -119,7 +125,7 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	}
 	// The wait for IPs ends early on cancellation, which is exactly when these
 	// deletes must still go out.
-	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+	cctx, ccancel := graceCtx(ctx, 5*time.Minute)
 	defer ccancel()
 	if len(noIP) > 0 {
 		_ = g.Delete(cctx, noIP...)

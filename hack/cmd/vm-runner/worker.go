@@ -348,8 +348,9 @@ func (r *Runner) verdictFromLog(ctx context.Context, ar *attemptRun, verdict Out
 
 // spotLost says whether a spot VM's job ended because the VM is going away.
 // A job killed by a signal may be the first sign, before GCE lists the
-// preemption, so that case is checked a few times; an API error counts as
-// not lost.
+// preemption, so that case is checked a few times. A failed lookup says
+// nothing, so it earns the same few tries; the VM's state decides only
+// once the lookups are used up, as a preempted VM is gone too.
 func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (Outcome, string, bool) {
 	if ar.vm.Model != Spot {
 		return "", "", false
@@ -362,9 +363,17 @@ func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (
 		if i > 0 && !sleepCtx(ctx, r.cfg.PreemptCheckInterval) {
 			break
 		}
-		if at, ok, err := r.preempted(ctx, ar); err == nil && ok {
+		at, ok, err := r.cloud.Preempted(ctx, ar.vm, ar.vm.Created)
+		if err == nil && ok {
 			ar.att.PreemptedAt = &at
 			return OutcomePreempted, "preempted at " + at.UTC().Format(time.RFC3339), true
+		}
+		if err != nil {
+			r.logf("%s preemption check for %s failed: %v", ar.prefix, ar.vm.Name, err)
+			tries = r.cfg.PreemptCheckRetries
+			if i < tries-1 {
+				continue
+			}
 		}
 		if state, err := r.cloud.Get(ctx, ar.vm); err == nil && state != StateRunning {
 			return OutcomeVMLost, "VM " + strings.ToLower(string(state)), true
