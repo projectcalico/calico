@@ -440,14 +440,17 @@ func TestUnreachableZoneSkipsNames(t *testing.T) {
 	}
 }
 
+// A failing exit isn't a signal, so only the lookup error earns the retry
+// that finds the preemption.
 func TestPreemptionCheckRetriesAPIErrors(t *testing.T) {
 	h := newHarness(t, 1)
 	h.results.plan = func(vm VM, run JobRun) fakeJob {
 		if run.Attempt == 1 {
 			h.cloud.mu.Lock()
-			h.cloud.preemptErrs = 2
+			h.cloud.preempted[vm.ID] = time.Now()
+			h.cloud.preemptErrs = 1
 			h.cloud.mu.Unlock()
-			return fakeJob{shutdown: true, hang: true}
+			return fakeJob{polls: 2, rc: 1, report: true}
 		}
 		return passJob()
 	}

@@ -43,8 +43,7 @@ type fakeCloud struct {
 	// preemptLag is how many lookups miss a preemption before GCE lists it.
 	preemptLag int
 	// preemptErrs is how many lookups fail before one succeeds.
-	preemptErrs int
-	// preemptCalls counts lookups.
+	preemptErrs  int
 	preemptCalls int
 	listErr      error
 }
