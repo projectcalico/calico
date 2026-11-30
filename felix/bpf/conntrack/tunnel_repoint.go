@@ -74,7 +74,7 @@ func repoint(ipVersion int, c IfindexRepointer, rp IfindexReplacement) {
 	})
 	n, err := c.RepointIfindex(rp.OldIfindex, rp.NewIfindex)
 	if err != nil {
-		logCtx.WithError(err).Error("Failed to repoint conntrack entries to the replaced tunnel device.")
+		logCtx.WithError(err).Error("Failed to repoint conntrack entries to the replaced tunnel device; established flows through it may stay stuck.")
 		return
 	}
 	logCtx.WithField("legs", n).Info("Repointed conntrack entries to the replaced tunnel device.")
