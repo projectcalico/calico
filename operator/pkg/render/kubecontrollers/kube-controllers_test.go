@@ -330,9 +330,8 @@ var _ = Describe("kube-controllers rendering tests", func() {
 		Expect(d.Spec.Template.Spec.DNSPolicy).To(BeEmpty())
 	})
 
-	It("should leave the objects it shares with es-calico-kube-controllers while terminating", func() {
+	It("should delete everything it renders, ServiceAccount included, while terminating", func() {
 		cfg.Terminating = true
-		cfg.ManagedClusterWatchBinding = true
 		cfg.Installation.KubernetesProvider = operatorv1.ProviderOpenShift
 		component := kubecontrollers.NewCalicoKubeControllers(&cfg)
 		Expect(component.ResolveImages(nil)).To(BeNil())
@@ -342,10 +341,33 @@ var _ = Describe("kube-controllers rendering tests", func() {
 		Expect(rtest.GetResource(toDelete, kubecontrollers.KubeController, common.CalicoNamespace, "apps", "v1", "Deployment")).NotTo(BeNil())
 		Expect(rtest.GetResource(toDelete, kubecontrollers.KubeControllerRole, "", "rbac.authorization.k8s.io", "v1", "ClusterRole")).NotTo(BeNil())
 		Expect(rtest.GetResource(toDelete, kubecontrollers.KubeControllerRoleBinding, "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding")).NotTo(BeNil())
+		Expect(rtest.GetResource(toDelete, kubecontrollers.KubeControllerServiceAccount, common.CalicoNamespace, "", "v1", "ServiceAccount")).NotTo(BeNil())
+		Expect(rtest.GetResource(toDelete, "calico-kube-controllers-endpoint-controller", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding")).NotTo(BeNil())
+	})
 
-		Expect(rtest.GetResource(toDelete, kubecontrollers.KubeControllerServiceAccount, common.CalicoNamespace, "", "v1", "ServiceAccount")).To(BeNil())
-		Expect(rtest.GetResource(toDelete, kubecontrollers.ManagedClustersWatchRoleBindingName, "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding")).To(BeNil())
-		Expect(rtest.GetResource(toDelete, "calico-kube-controllers-endpoint-controller", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding")).To(BeNil())
+	It("should run a second deployment under its own ServiceAccount and OpenShift binding", func() {
+		cfg.Installation.KubernetesProvider = operatorv1.ProviderOpenShift
+		cfg.Name = "other-kube-controllers"
+		cfg.ServiceAccountName = "other-kube-controllers"
+		cfg.RoleName = "other-kube-controllers"
+		cfg.RoleBindingName = "other-kube-controllers"
+		cfg.EnabledControllers = []string{"node"}
+		component := kubecontrollers.NewKubeControllers(&cfg)
+		Expect(component.ResolveImages(nil)).To(BeNil())
+		resources, _ := component.Objects()
+
+		// The ServiceAccount, the pod spec and both bindings use the second deployment's names.
+		Expect(rtest.GetResource(resources, "other-kube-controllers", common.CalicoNamespace, "", "v1", "ServiceAccount")).NotTo(BeNil())
+		d := rtest.GetResource(resources, "other-kube-controllers", common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
+		Expect(d.Spec.Template.Spec.ServiceAccountName).To(Equal("other-kube-controllers"))
+		roleBinding := rtest.GetResource(resources, "other-kube-controllers", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding").(*rbacv1.ClusterRoleBinding)
+		Expect(roleBinding.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: "other-kube-controllers", Namespace: common.CalicoNamespace}))
+		ocpBinding := rtest.GetResource(resources, "other-kube-controllers-endpoint-controller", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding").(*rbacv1.ClusterRoleBinding)
+		Expect(ocpBinding.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: "other-kube-controllers", Namespace: common.CalicoNamespace}))
+
+		// Nothing it renders carries the core deployment's ServiceAccount or binding names.
+		Expect(rtest.GetResource(resources, kubecontrollers.KubeControllerServiceAccount, common.CalicoNamespace, "", "v1", "ServiceAccount")).To(BeNil())
+		Expect(rtest.GetResource(resources, "calico-kube-controllers-endpoint-controller", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding")).To(BeNil())
 	})
 
 	It("should render resourcerequirements", func() {
