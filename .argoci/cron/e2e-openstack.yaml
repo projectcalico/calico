@@ -4,24 +4,21 @@
 # Deployment is pure Banzai: the gcp-openstack provisioner stands up an
 # OpenStack (Caracal) cluster on GCE VMs and the packaged installer layers
 # Calico onto it.  banzai-core's defaults for this provisioner/installer pair
-# cover everything OpenStack-specific: GCP placement (europe-west3-c in the
-# openstack-calico-test VPC), Calico packages from ppa:project-calico/master,
-# calico/{ctl,node}:master images, and the test image
-# (gcr.io/unique-caldron-775/openstack-e2e:stable, built from
+# cover GCP placement (europe-west3-c in the openstack-calico-test VPC) and the
+# test image (gcr.io/unique-caldron-775/openstack-e2e:stable, built from
 # networking-calico/e2e and published by
-# .argoci/publish/e2e-openstack-image.yaml).
-# Release branches will need INSTALL_SOURCE / CALICOCTL_IMAGE /
-# CALICO_NODE_IMAGE overrides here once we publish packages and images from
-# release branches.
+# .argoci/publish/e2e-openstack-image.yaml).  The Calico debs and images
+# default to master, so this branch overrides them in globalPrologue below.
 #
 # Four jobs: {full-fv, multi-region} x {Ubuntu 24.04 Noble, 22.04 Jammy}.
 # There is no separate smoke job: smoke (a single mainline connectivity test)
 # is a strict subset of full-fv, so adds nothing on a weekly cadence.
 version: condensed
 generateName: e2e-openstack-
-# Sundays 17:00 UTC (the handler emits no CronWorkflow timezone, so cron
-# fields are UTC).
-schedule: 0 17 * * 0
+# Sundays 14:00 UTC (the handler emits no CronWorkflow timezone, so cron
+# fields are UTC): before master's 17:00, release-v3.33's 20:00 and
+# release-v3.32's 23:00 runs.
+schedule: 0 14 * * 0
 globalPrologue: |
   cd "${CI_HOME}/${CI_GIT_DIR}"
   export ARGO_WORKFLOW_NAME="{{workflow.name}}"
@@ -34,6 +31,14 @@ globalPrologue: |
   # subset).  The multi-region tests within it self-activate on the jobs
   # whose cluster has a second region — see MULTI_REGION below.
   export OPENSTACK_TEST_SPEC="${OPENSTACK_TEST_SPEC:-full-fv}"
+
+  # This branch's tip, not master's.  Set unconditionally: a fallback here
+  # would silently test master under this branch's name, so until the
+  # release-3.34 PPA exists this run fails at package install.  calicoctl is
+  # in calico/calico, but confd still needs calico/node.
+  export INSTALL_SOURCE=ppa:project-calico/release-3.34
+  export CALICO_NODE_IMAGE=quay.io/calico/node:release-v3.34
+  export CALICOCTL_IMAGE=quay.io/calico/calico:release-v3.34
   source .argoci/scripts/global_prologue.sh
 globalEpilogue: |
   source "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/global_epilogue.sh"
