@@ -54,7 +54,7 @@ steps:
               suite/calico.yaml
               cluster/install/operator.yaml
               cluster/capability/goldmane.yaml
-              cluster/api/v3-crds.yaml
+              cluster/api/aggregated.yaml
               cluster/dataplane/vpp.yaml
               cluster/cni/calico.yaml
               cluster/routing/bgp.yaml
@@ -72,7 +72,7 @@ steps:
           - name: PROVISIONER
             value: gcp-kubeadm
           - name: USE_API_SERVER
-            value: "false"
+            value: "true"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
           - name: RELEASE_STREAM

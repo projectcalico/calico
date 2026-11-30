@@ -127,13 +127,13 @@
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-windows-aws-kubeadm-docker | cron/e2e-patch-verification/operator-helmerator-windows-aws-kubeadm-docker | 91
 .argoci/cron/e2e-test.yaml | calico-tests [gcp-kubeadm-stable-operator-calicobpf] | cron/e2e-test/calico-tests-gcp-kubeadm-stable-operator-calicobpf | 27
 .argoci/cron/e2e-upgrade.yaml | calico-tests-aks-byo-cni-w-azurelinux [stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-aks-byo-cni-w-azurelinux-stable-2-operator-calicoiptables | 91
-.argoci/cron/e2e-upgrade.yaml | calico-tests-eks [stable-1-calico-operator-calicobpf] | cron/e2e-upgrade/calico-tests-eks-stable-1-calico-operator-calicobpf | 78
-.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-bpf [gcp-kubeadm-stable-operator-calicobpf] | cron/e2e-upgrade/calico-tests-kubeadm-bpf-gcp-kubeadm-stable-operator-calicobpf | 87
+.argoci/cron/e2e-upgrade.yaml | calico-tests-eks [stable-1-calico-operator-calicobpf] | cron/e2e-upgrade/calico-tests-eks-stable-1-calico-operator-calicobpf | 82
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-bpf [gcp-kubeadm-stable-operator-calicobpf] | cron/e2e-upgrade/calico-tests-kubeadm-bpf-gcp-kubeadm-stable-operator-calicobpf | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-iptables [aws-kubeadm-stable-3-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-kubeadm-iptables-aws-kubeadm-stable-3-operator-calicoiptables | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-openshift [4-22-11-calicoiptables-operator] | cron/e2e-upgrade/calico-tests-openshift-4-22-11-calicoiptables-operator | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-rke2 [-stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-rke2-stable-2-operator-calicoiptables | 91
 .argoci/cron/e2e-vpp.yaml | iptables-openshift [aws-openshift] | cron/e2e-vpp/iptables-openshift-aws-openshift | 132
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-v3-28-regression-test [gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0] | cron/e2e-vpp/k8s-e2e-st-v3-28-regression-test-gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0 | 123
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-v3-28-regression-test [gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0] | cron/e2e-vpp/k8s-e2e-st-v3-28-regression-test-gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0 | 124
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks [calico-calico-vpp-eks-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-calico-calico-vpp-eks-yaml | 122
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks-dpdk [calico-calico-vpp-eks-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-dpdk-calico-calico-vpp-eks-dpdk-yaml | 122
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm [aws-kubeadm-calico-vpp-nohuge-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-aws-kubeadm-calico-vpp-nohuge-yaml | 123

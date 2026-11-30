@@ -87,7 +87,7 @@ steps:
           suite/tiered-rbac.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
-          cluster/api/v3-crds.yaml
+          cluster/api/aggregated.yaml
           cluster/dataplane/bpf.yaml
           cluster/cni/calico.yaml
           cluster/cloud/aws.yaml
@@ -103,7 +103,7 @@ steps:
       - name: PROVISIONER
         value: aws-eks
       - name: USE_API_SERVER
-        value: "false"
+        value: "true"
     matrix:
       - name: stable-1-calico-operator-calicobpf
         env:
@@ -175,7 +175,7 @@ steps:
           suite/tiered-rbac.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
-          cluster/api/v3-crds.yaml
+          cluster/api/aggregated.yaml
           cluster/dataplane/bpf.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
@@ -190,7 +190,7 @@ steps:
           cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: USE_API_SERVER
-        value: "false"
+        value: "true"
     matrix:
       - name: gcp-kubeadm-stable-operator-calicobpf
         env:
