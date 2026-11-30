@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	. "github.com/projectcalico/calico/felix/calc"
 	"github.com/projectcalico/calico/felix/rules"
@@ -43,9 +44,11 @@ var (
 
 var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 	var ec *EndpointLookupsCache
+	var fakeClock *clocktesting.FakeClock
 
 	BeforeEach(func() {
-		ec = NewEndpointLookupsCache(WithDeletionDelay(testDeletionDelay))
+		fakeClock = clocktesting.NewFakeClock(time.Now())
+		ec = NewEndpointLookupsCache(WithDeletionDelay(testDeletionDelay), WithClock(fakeClock))
 	})
 
 	DescribeTable(
@@ -98,13 +101,11 @@ var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 			Expect(ed.IngressMatchData()).To(BeNil())
 			Expect(ed.EgressMatchData()).To(BeNil())
 
-			epExists := func() bool {
-				_, ok = ec.GetEndpoint(addrB)
-				return ok
-			}
-			Consistently(epExists, testDeletionDelay*80/100, time.Millisecond).Should(BeTrue())
-			Eventually(epExists, testDeletionDelay*40/100, time.Millisecond).Should(BeFalse())
+			fakeClock.Step(testDeletionDelay - time.Millisecond)
+			_, ok = ec.GetEndpoint(addrB)
+			Expect(ok).To(BeTrue(), c)
 
+			fakeClock.Step(time.Millisecond)
 			_, ok = ec.GetEndpoint(addrB)
 			Expect(ok).To(BeFalse(), c)
 
@@ -175,11 +176,9 @@ var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 			Expect(ed.Key()).To(Equal(key))
 
 			// Verify that the deletion is cancelled.
-			epExists := func() bool {
-				_, ok = ec.GetEndpoint(addrB)
-				return ok
-			}
-			Consistently(epExists, testDeletionDelay*120/100, time.Millisecond).Should(BeTrue())
+			fakeClock.Step(testDeletionDelay * 2)
+			_, ok = ec.GetEndpoint(addrB)
+			Expect(ok).To(BeTrue(), c)
 			Expect(ec.DumpEndpoints()).To(ContainSubstring(ipAddr.String() + ": " + c))
 			Expect(ec.DumpEndpoints()).To(dumpIPsRegexp)
 		},
@@ -621,7 +620,8 @@ var _ = Describe("EndpointLookupCache tests: Node lookup", func() {
 
 func TestIsEndpointDeleted(t *testing.T) {
 	// Create a cache with a short deletion delay for testing
-	cache := NewEndpointLookupsCache(WithDeletionDelay(50 * time.Millisecond))
+	fakeClock := clocktesting.NewFakeClock(time.Now())
+	cache := NewEndpointLookupsCache(WithDeletionDelay(50*time.Millisecond), WithClock(fakeClock))
 
 	// Create a test endpoint key
 	key := model.WorkloadEndpointKey{
@@ -675,7 +675,7 @@ func TestIsEndpointDeleted(t *testing.T) {
 	}
 
 	// Wait for the deletion delay to pass
-	time.Sleep(100 * time.Millisecond)
+	fakeClock.Step(100 * time.Millisecond)
 
 	// Check if the endpoint is still marked as deleted (should be false as it's been cleaned up)
 	if cache.IsEndpointDeleted(ed) {

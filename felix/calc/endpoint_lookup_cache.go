@@ -25,6 +25,7 @@ import (
 	apispec "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	log "github.com/sirupsen/logrus"
+	"k8s.io/utils/clock"
 
 	"github.com/projectcalico/calico/felix/config"
 	"github.com/projectcalico/calico/felix/dispatcher"
@@ -147,7 +148,7 @@ type EndpointLookupsCache struct {
 
 	ipToEndpoints map[[16]byte][]endpointData
 
-	endpointDeletionTimers map[model.Key]*time.Timer
+	endpointDeletionTimers map[model.Key]clock.Timer
 
 	// Map to track which endpoints are marked for deletion
 	markedForDeletion map[model.EndpointKey]bool
@@ -157,6 +158,7 @@ type EndpointLookupsCache struct {
 	nodes         map[string]internalapi.NodeSpec
 	nodeIPToNames map[[16]byte][]string
 	deletionDelay time.Duration
+	clock         clock.WithDelayedExecution
 }
 
 type EndpointLookupsCacheOption func(*EndpointLookupsCache)
@@ -164,6 +166,12 @@ type EndpointLookupsCacheOption func(*EndpointLookupsCache)
 func WithDeletionDelay(d time.Duration) EndpointLookupsCacheOption {
 	return func(ec *EndpointLookupsCache) {
 		ec.deletionDelay = d
+	}
+}
+
+func WithClock(c clock.WithDelayedExecution) EndpointLookupsCacheOption {
+	return func(ec *EndpointLookupsCache) {
+		ec.clock = c
 	}
 }
 
@@ -175,11 +183,12 @@ func NewEndpointLookupsCache(opts ...EndpointLookupsCacheOption) *EndpointLookup
 		localEndpointData:  map[model.EndpointKey]*LocalEndpointData{},
 		remoteEndpointData: map[model.EndpointKey]*RemoteEndpointData{},
 
-		endpointDeletionTimers: map[model.Key]*time.Timer{},
+		endpointDeletionTimers: map[model.Key]clock.Timer{},
 		markedForDeletion:      map[model.EndpointKey]bool{},
 		nodeIPToNames:          make(map[[16]byte][]string),
 		nodes:                  make(map[string]internalapi.NodeSpec),
 		deletionDelay:          endpointDataDeletionDelay,
+		clock:                  clock.RealClock{},
 	}
 
 	for _, opt := range opts {
@@ -543,7 +552,7 @@ func (ec *EndpointLookupsCache) removeEndpointWithDelay(key model.EndpointKey) {
 	// mark the endpoint to be deleted and attach a timer to delegate the actual deletion
 	ec.markedForDeletion[key] = true
 
-	endpointDeletionTimer := time.AfterFunc(ec.deletionDelay, func() { ec.removeEndpoint(key) })
+	endpointDeletionTimer := ec.clock.AfterFunc(ec.deletionDelay, func() { ec.removeEndpoint(key) })
 	ec.endpointDeletionTimers[key] = endpointDeletionTimer
 }
 
