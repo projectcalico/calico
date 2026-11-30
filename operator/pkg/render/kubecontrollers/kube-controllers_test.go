@@ -358,12 +358,23 @@ var _ = Describe("kube-controllers rendering tests", func() {
 
 		// The ServiceAccount, the pod spec and both bindings use the second deployment's names.
 		Expect(rtest.GetResource(resources, "other-kube-controllers", common.CalicoNamespace, "", "v1", "ServiceAccount")).NotTo(BeNil())
-		d := rtest.GetResource(resources, "other-kube-controllers", common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
+		d, ok := rtest.GetResource(resources, "other-kube-controllers", common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
+		Expect(ok).To(BeTrue())
 		Expect(d.Spec.Template.Spec.ServiceAccountName).To(Equal("other-kube-controllers"))
-		roleBinding := rtest.GetResource(resources, "other-kube-controllers", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding").(*rbacv1.ClusterRoleBinding)
-		Expect(roleBinding.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: "other-kube-controllers", Namespace: common.CalicoNamespace}))
-		ocpBinding := rtest.GetResource(resources, "other-kube-controllers-endpoint-controller", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding").(*rbacv1.ClusterRoleBinding)
-		Expect(ocpBinding.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: "other-kube-controllers", Namespace: common.CalicoNamespace}))
+		ownSubject := rbacv1.Subject{Kind: "ServiceAccount", Name: "other-kube-controllers", Namespace: common.CalicoNamespace}
+		roleBinding, ok := rtest.GetResource(resources, "other-kube-controllers", "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding").(*rbacv1.ClusterRoleBinding)
+		Expect(ok).To(BeTrue())
+		Expect(roleBinding.Subjects).To(ConsistOf(ownSubject))
+		ocpBinding, ok := rtest.GetResource(
+			resources,
+			"other-kube-controllers-endpoint-controller",
+			"",
+			"rbac.authorization.k8s.io",
+			"v1",
+			"ClusterRoleBinding",
+		).(*rbacv1.ClusterRoleBinding)
+		Expect(ok).To(BeTrue())
+		Expect(ocpBinding.Subjects).To(ConsistOf(ownSubject))
 
 		// Nothing it renders carries the core deployment's ServiceAccount or binding names.
 		Expect(rtest.GetResource(resources, kubecontrollers.KubeControllerServiceAccount, common.CalicoNamespace, "", "v1", "ServiceAccount")).To(BeNil())
