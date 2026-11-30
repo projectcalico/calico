@@ -2756,19 +2756,56 @@ class TestLiveMigration(TestPluginEtcdBase):
 
         self._assert_lm_logged(
             log_info,
-            "Live migration %s: failed, port %s now on %s",
+            "Live migration %s: failed, port %s unbound",
             uid,
             self.port["id"],
-            "",
         )
         self.assertNotIn(
             "succeeded", " ".join(str(c.args[0]) for c in log_info.call_args_list)
         )
 
-    def test_live_migration_without_device_id_still_syncs(self):
-        """A port with ``migrating_to`` but no ``device_id`` has no UID to log.
+    def test_live_migration_two_step_cutover_logs_success_once(self):
+        """The binding host can move to the target before ``migrating_to`` is cleared.
 
-        The UID lookup must not raise, or it would abort the syncs that follow.
+        Success is logged at the host move, with the real source host, and the later
+        update that only clears ``migrating_to`` logs nothing.
+        """
+        self._do_initial_resync()
+        self._pre_migrate()
+        uid = self._lm_uid(self.DEST_HOST)
+
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        context._port = {**copy.deepcopy(self.port), "binding:host_id": self.DEST_HOST}
+        self.osdb_ports[0]["binding:host_id"] = self.DEST_HOST
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: succeeded, port %s migrated from %s to %s",
+            uid,
+            self.port["id"],
+            self.SOURCE_HOST,
+            self.DEST_HOST,
+        )
+
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        context._port = copy.deepcopy(self.port)
+        context._port.pop("binding:profile")
+        self.osdb_ports[0].pop("binding:profile")
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self.assertNotIn(
+            "Live migration",
+            " ".join(str(c.args[0]) for c in log_info.call_args_list),
+        )
+
+    def test_live_migration_without_device_id_logs_nothing(self):
+        """A port with ``migrating_to`` but no ``device_id`` has no LiveMigration.
+
+        So clearing ``migrating_to`` is not the end of a migration, and must neither be
+        logged as one nor raise from the UID lookup.
         """
         self._do_initial_resync()
         self.port["binding:profile"] = {"migrating_to": self.DEST_HOST}
@@ -2783,12 +2820,9 @@ class TestLiveMigration(TestPluginEtcdBase):
         with mock.patch.object(mech_calico.LOG, "info") as log_info:
             self.driver.update_port_postcommit(context)
 
-        self._assert_lm_logged(
-            log_info,
-            "Live migration %s: failed, port %s remains on %s",
-            "unknown",
-            self.port["id"],
-            self.SOURCE_HOST,
+        self.assertNotIn(
+            "Live migration",
+            " ".join(str(c.args[0]) for c in log_info.call_args_list),
         )
 
     def test_live_migration_uid_lookup_error_is_unknown(self):

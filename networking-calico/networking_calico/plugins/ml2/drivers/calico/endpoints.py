@@ -786,8 +786,9 @@ class WorkloadEndpointSyncer(ResourceSyncer):
     def live_migration_uid(self, port, dest_host):
         """Return the UID of the LiveMigration for ``port`` at ``dest_host``.
 
-        Returns "unknown" instead of raising, because the UID is only for logging and
-        its lookup must not abort the sync that the log accompanies.
+        Returns "unknown", instead of raising, for a port with no LiveMigration slot or
+        an etcd error, because the UID is only for logging and its lookup must not abort
+        the sync that the log accompanies.
         """
         if not dest_host or not port.get("device_id"):
             return "unknown"
@@ -795,7 +796,7 @@ class WorkloadEndpointSyncer(ResourceSyncer):
             return datamodel_v3.get_uid(
                 "LiveMigration", self.namespace, live_migration_name(port, dest_host)
             )
-        except Exception:
+        except etcdv3.Etcd3Exception:
             LOG.warning(
                 "Failed to read LiveMigration UID for port %s at %s",
                 port.get("id"),

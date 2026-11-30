@@ -1347,9 +1347,28 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
 
         # The LiveMigration's UID correlates these logs with Felix's on the source and
         # target nodes.  An ending migration's UID has to be read before ``sync_lm``
-        # deletes its LiveMigration.
-        ended_uid = None
-        if old_migrating_to and old_migrating_to != new_migrating_to:
+        # deletes its LiveMigration.  A port without a device_id has no LiveMigration.
+        #
+        # A migration succeeds when the binding host moves to the migration target.
+        # That can happen with ``migrating_to`` still set, and then the later update
+        # that clears it is not the end of the migration.
+        ended = None
+        if old_migrating_to and original.get("device_id"):
+            if new_host == old_migrating_to:
+                if new_host != old_host:
+                    ended = (
+                        "succeeded, port %s migrated from %s to %s",
+                        old_host,
+                        new_host,
+                    )
+            elif new_migrating_to != old_migrating_to:
+                if not new_host:
+                    ended = ("failed, port %s unbound",)
+                elif new_host == old_host:
+                    ended = ("failed, port %s remains on %s", new_host)
+                else:
+                    ended = ("failed, port %s now on %s", new_host)
+        if ended is not None:
             ended_uid = self.endpoint_syncer.live_migration_uid(
                 original, old_migrating_to
             )
@@ -1366,30 +1385,14 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         ):
             self.endpoint_syncer.sync_wep(slot_port, host, plugin_context)
 
-        if ended_uid is not None:
-            if new_host == old_migrating_to:
-                LOG.info(
-                    "Live migration %s: succeeded, port %s migrated from %s to %s",
-                    ended_uid,
-                    port["id"],
-                    old_host,
-                    new_host,
-                )
-            elif new_host == old_host:
-                LOG.info(
-                    "Live migration %s: failed, port %s remains on %s",
-                    ended_uid,
-                    port["id"],
-                    new_host,
-                )
-            else:
-                LOG.info(
-                    "Live migration %s: failed, port %s now on %s",
-                    ended_uid,
-                    port["id"],
-                    new_host,
-                )
-        if new_migrating_to and new_migrating_to != old_migrating_to:
+        if ended is not None:
+            fmt, *args = ended
+            LOG.info("Live migration %s: " + fmt, ended_uid, port["id"], *args)
+        if (
+            new_migrating_to
+            and new_migrating_to != old_migrating_to
+            and port.get("device_id")
+        ):
             LOG.info(
                 "Live migration %s: pre-migrate port %s from %s to %s",
                 self.endpoint_syncer.live_migration_uid(port, new_migrating_to),
