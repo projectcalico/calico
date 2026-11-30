@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -126,6 +127,16 @@ var _ = Describe("CRD schema validation", Ordered, func() {
 			Entry("rejects an underscore", "mesh_a.local", false),
 			Entry("rejects a 64 character label", strings.Repeat("a", 64)+".local", false),
 			Entry("rejects a value over 253 characters", strings.Repeat("a.", 127)+"a", false),
+		)
+
+		DescribeTable("workloadCertificateTTL is between 10m and 24h",
+			func(ttl time.Duration, valid bool) {
+				expectValid(create(opv1.IstioSpec{WorkloadCertificateTTL: &metav1.Duration{Duration: ttl}}), valid)
+			},
+			Entry("accepts the minimum", 10*time.Minute, true),
+			Entry("accepts the maximum", 24*time.Hour, true),
+			Entry("rejects less than the minimum", 10*time.Minute-time.Second, false),
+			Entry("rejects more than the maximum", 24*time.Hour+time.Second, false),
 		)
 	})
 })

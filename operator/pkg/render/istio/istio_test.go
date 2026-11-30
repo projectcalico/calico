@@ -528,6 +528,21 @@ var _ = Describe("Istio Component Rendering", func() {
 			rtest.ExpectEnv(ztunnel.Spec.Template.Spec.Containers[0].Env, "TRUST_DOMAIN", "cluster.local")
 		})
 
+		It("renders the workload certificate TTL on ztunnel in whole seconds", func() {
+			cfg.Istio.Spec.WorkloadCertificateTTL = &metav1.Duration{Duration: 90 * time.Minute}
+			ztunnel, err := rtest.GetResourceOfType[*appsv1.DaemonSet](renderObjects(), istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			rtest.ExpectEnv(ztunnel.Spec.Template.Spec.Containers[0].Env, "SECRET_TTL", "5400s")
+		})
+
+		It("leaves ztunnel on its default workload certificate TTL", func() {
+			ztunnel, err := rtest.GetResourceOfType[*appsv1.DaemonSet](renderObjects(), istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			for _, env := range ztunnel.Spec.Template.Spec.Containers[0].Env {
+				Expect(env.Name).NotTo(Equal("SECRET_TTL"))
+			}
+		})
+
 		It("runs istiod as a multi-root mesh", func() {
 			d, err := rtest.GetResourceOfType[*appsv1.Deployment](renderObjects(), istio.IstioIstiodDeploymentName, istio.IstioNamespace)
 			Expect(err).NotTo(HaveOccurred())

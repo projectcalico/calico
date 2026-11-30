@@ -160,7 +160,7 @@ func (r *ReconcileIstio) resolveSigner(ctx context.Context, instance *operatorv1
 		Recorded:      recorded,
 		Rolled:        rolled,
 		Now:           r.clock(),
-		Wait:          istio.SignerTransitionWait(),
+		Wait:          istio.SignerTransitionWait(instance),
 	})
 	in.localCA, in.source, in.transition = step.Signer, step.Source, step.Transition
 	// Extra roots are configuration, not part of a signer, so they stay trusted

@@ -407,12 +407,17 @@ func (c *IstioComponent) cacertsHash() string {
 
 // ztunnelEnv is the environment the operator sets on ztunnel beyond the chart's.
 func ztunnelEnv(istio *operatorv1.Istio) []corev1.EnvVar {
-	return []corev1.EnvVar{
+	env := []corev1.EnvVar{
 		{Name: "TRANSPARENT_NETWORK_POLICIES", Value: "true"},
 		// The chart leaves ztunnel on its built-in default, which would diverge
 		// from istiod's meshConfig.trustDomain.
 		{Name: "TRUST_DOMAIN", Value: TrustDomain(istio)},
 	}
+	if istio != nil && istio.Spec.WorkloadCertificateTTL != nil {
+		secs := int64(istio.Spec.WorkloadCertificateTTL.Seconds())
+		env = append(env, corev1.EnvVar{Name: ztunnelSecretTTLEnv, Value: strconv.FormatInt(secs, 10) + "s"})
+	}
+	return env
 }
 
 // cacertsSecret renders the plug-in CA bundle istiod signs with. root-cert.pem

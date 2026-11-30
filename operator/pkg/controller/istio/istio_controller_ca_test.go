@@ -540,7 +540,7 @@ var _ = Describe("Istio controller certificate authority", func() {
 
 	Context("signer transitions", func() {
 		var selfSigned *testCert
-		wait := istio.SignerTransitionWait()
+		wait := istio.SignerTransitionWait(nil)
 		istioCAKey := types.NamespacedName{Name: istio.IstioSelfSignedCASecretName, Namespace: istio.IstioNamespace}
 
 		BeforeEach(func() {
@@ -664,6 +664,25 @@ var _ = Describe("Istio controller certificate authority", func() {
 			}
 			expectPhase(phase, transitionOf().Deadline)
 		}
+
+		It("waits the configured workload certificate TTL, which ztunnel requests", func() {
+			ttl := 10 * time.Minute
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).NotTo(HaveOccurred())
+			current.Spec.WorkloadCertificateTTL = &metav1.Duration{Duration: ttl}
+			Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+			createIstioCASecret()
+			reconcileIstio()
+
+			ztunnel := &appsv1.DaemonSet{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: istio.IstioZTunnelDaemonSetName, Namespace: istio.IstioNamespace}, ztunnel)).NotTo(HaveOccurred())
+			Expect(ztunnel.Spec.Template.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: "SECRET_TTL", Value: "600s"}))
+
+			markIstiodRolled()
+			result := reconcileResult()
+			expectPhase(istio.TransitionAwaitDistribution, now.Add(ttl))
+			Expect(result.RequeueAfter).To(Equal(ttl))
+		})
 
 		It("migrates a self-signed install through the four phases, never dropping a root a ztunnel may still need", func() {
 			createIstioCASecret()

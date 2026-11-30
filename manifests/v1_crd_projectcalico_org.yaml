@@ -22514,6 +22514,17 @@ spec:
                     - Enabled
                     - Disabled
                   type: string
+                workloadCertificateTTL:
+                  description: |-
+                    WorkloadCertificateTTL is the lifetime of the workload certificates
+                    ztunnel requests from istiod. A change of CA waits one lifetime twice so
+                    that every ztunnel renews and learns the new root, so a shorter lifetime
+                    also makes a CA change finish sooner. Must be between 10m and 24h.
+                    Defaults to 24h.
+                  type: string
+                  x-kubernetes-validations:
+                    - message: workloadCertificateTTL must be between 10m and 24h
+                      rule: duration(self) >= duration("10m") && duration(self) <= duration("24h")
                 ztunnel:
                   description:
                     ZTunnelDaemonset defines the resource requirements for

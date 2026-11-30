@@ -24,6 +24,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
 // A signer transition moves istiod from the CA it signs with to the one the
@@ -241,11 +243,9 @@ func selectByFingerprint(certs []*x509.Certificate, fingerprints string) []*x509
 
 // SignerTransitionWait is how long a transition waits after istiod rolls before
 // it moves to the next phase: the ztunnel certificate TTL, since a ztunnel
-// learns roots only when it refreshes its certificate. It follows the
-// SECRET_TTL the operator renders on ztunnel, so lowering that is the whole
-// change; without one it is ztunnel's default.
-func SignerTransitionWait() time.Duration {
-	for _, env := range ztunnelEnv(nil) {
+// learns roots only when it refreshes its certificate.
+func SignerTransitionWait(istio *operatorv1.Istio) time.Duration {
+	for _, env := range ztunnelEnv(istio) {
 		if env.Name == ztunnelSecretTTLEnv {
 			if d, err := time.ParseDuration(env.Value); err == nil && d > 0 {
 				return d
