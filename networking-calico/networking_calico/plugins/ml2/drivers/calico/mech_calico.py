@@ -73,7 +73,6 @@ from networking_calico.plugins.ml2.drivers.calico.election import Elector, elect
 from networking_calico.plugins.ml2.drivers.calico.endpoints import (
     WorkloadEndpointSyncer,
     _port_is_endpoint_port,
-    endpoint_name,
 )
 from networking_calico.plugins.ml2.drivers.calico.policy import PolicySyncer
 from networking_calico.plugins.ml2.drivers.calico.status import (
@@ -1060,17 +1059,10 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             if calico_status == datamodel_v1.ENDPOINT_STATUS_UP:
                 migrating_to = port.get("binding:profile", {}).get("migrating_to")
                 if migrating_to == hostname:
-                    dest_port = port.copy()
-                    dest_port["binding:host_id"] = migrating_to
-                    dest_wep_name = endpoint_name(dest_port)
-                    namespace = self.endpoint_syncer.namespace
-                    migration_uid = datamodel_v3.get_uid(
-                        "LiveMigration", namespace, dest_wep_name
-                    )
                     LOG.info(
                         "Live migration %s: destination port %s "
                         "active on %s, notifying Nova",
-                        migration_uid,
+                        self.endpoint_syncer.live_migration_uid(port, migrating_to),
                         port_id,
                         hostname,
                     )
@@ -1354,6 +1346,15 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                 unique.setdefault((slot_port.get("device_id"), host), (slot_port, host))
             return list(unique.values())
 
+        # The LiveMigration's UID correlates these logs with Felix's on the source and
+        # target nodes.  An ending migration's UID has to be read before ``sync_lm``
+        # deletes its LiveMigration.
+        ended_uid = None
+        if old_migrating_to and old_migrating_to != new_migrating_to:
+            ended_uid = self.endpoint_syncer.live_migration_uid(
+                original, old_migrating_to
+            )
+
         # LMs first, so that on a fresh migration Felix sees the LiveMigration before
         # the destination WEP.
         for slot_port, dest_host in _ordered_slots(
@@ -1365,6 +1366,38 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             [old_host, old_migrating_to], [new_migrating_to, new_host]
         ):
             self.endpoint_syncer.sync_wep(slot_port, host, plugin_context)
+
+        if ended_uid is not None:
+            if new_host == old_migrating_to:
+                LOG.info(
+                    "Live migration %s: succeeded, port %s migrated from %s to %s",
+                    ended_uid,
+                    port["id"],
+                    old_host,
+                    new_host,
+                )
+            elif new_host == old_host:
+                LOG.info(
+                    "Live migration %s: failed, port %s remains on %s",
+                    ended_uid,
+                    port["id"],
+                    new_host,
+                )
+            else:
+                LOG.info(
+                    "Live migration %s: failed, port %s now on %s",
+                    ended_uid,
+                    port["id"],
+                    new_host,
+                )
+        if new_migrating_to and new_migrating_to != old_migrating_to:
+            LOG.info(
+                "Live migration %s: pre-migrate port %s from %s to %s",
+                self.endpoint_syncer.live_migration_uid(port, new_migrating_to),
+                port["id"],
+                new_host,
+                new_migrating_to,
+            )
 
     def update_floatingip(self, plugin_context):
         """update_floatingip
