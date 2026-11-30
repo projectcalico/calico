@@ -467,12 +467,13 @@ func testArchived(repoRoot string) []archives.DirSource {
 }
 
 func TestBuilt(t *testing.T) {
-	prev, prevArch := archived, archBinaries
+	prev, prevBuilt, prevArch := archived, builtSources, archBinaries
 	archived = testArchived
+	builtSources = testArchived
 	archBinaries = func(repoRoot, arch string) []string {
 		return []string{filepath.Join(sourceDir(repoRoot, "alpha"), "alpha-linux-"+arch)}
 	}
-	t.Cleanup(func() { archived, archBinaries = prev, prevArch })
+	t.Cleanup(func() { archived, builtSources, archBinaries = prev, prevBuilt, prevArch })
 
 	t.Run("every archived binary on disk passes", func(t *testing.T) {
 		repoRoot := t.TempDir()

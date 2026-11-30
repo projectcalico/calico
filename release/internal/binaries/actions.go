@@ -105,6 +105,18 @@ func (s settings) collect(b Builder) error {
 	return nil
 }
 
+// BuildE2E ships the config archive beside the binaries; scheduled lanes fetch
+// the pair.
+func BuildE2E(repoRoot, version string, arches []string, outputDir string, opts ...BuildOption) error {
+	if err := Build(repoRoot, version, []Builder{E2E(arches, E2EDir(outputDir))}, opts...); err != nil {
+		return err
+	}
+	if err := PackageE2EConfig(repoRoot, outputDir); err != nil {
+		return fmt.Errorf("package e2e config: %w", err)
+	}
+	return nil
+}
+
 func (s settings) linkFrom(src, dest string, filters []fsutil.FileFilter) (int, error) {
 	found, err := fsutil.ListFiles(src, filters...)
 	if err != nil {
@@ -143,6 +155,18 @@ func E2EBuilt(arches []string, outputDir string) error {
 		return nil
 	}
 	return archives.DirSource{Label: E2EComponent, From: E2EDir(outputDir), Filter: e2eShipped}.Present()
+}
+
+// E2EShipped pairs the binaries with the config archive, which BuildE2E writes
+// and the scheduled lanes fetch alongside them.
+func E2EShipped(arches []string, outputDir string) error {
+	if err := E2EBuilt(arches, outputDir); err != nil {
+		return err
+	}
+	if len(e2eArchitectures(arches)) == 0 {
+		return nil
+	}
+	return fsutil.FilePresent(E2EConfigPath(outputDir))
 }
 
 func Archive(repoRoot string) []archives.Contributor {

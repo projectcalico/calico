@@ -737,6 +737,21 @@ func TestBuildNodes(t *testing.T) {
 		})
 	}
 
+	t.Run("e2e binaries ship only with a hashrelease", func(t *testing.T) {
+		for _, tc := range []struct {
+			hashrelease bool
+			want        bool
+		}{
+			{hashrelease: true, want: true},
+			{hashrelease: false},
+		} {
+			r := &CalicoManager{isHashRelease: tc.hashrelease, e2eBinaries: true}
+			if got := on(r, binaries.E2EStep); got != tc.want {
+				t.Errorf("hashrelease=%v: e2e binaries on = %v, want %v", tc.hashrelease, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("each mode's skip list names every step but the checks", func(t *testing.T) {
 		for _, tc := range []struct {
 			r    *CalicoManager
@@ -825,7 +840,7 @@ func unitCalls(f *fakeRunner, target string) []string {
 
 // felix builds no image, so the binary step is the only thing that produces
 // felix/bin/calico-bpf for the release tarball.
-func TestBuildBinariesBuildsFelixWhateverTheImagesFlagIs(t *testing.T) {
+func TestBuildBinaries(t *testing.T) {
 	for _, images := range []bool{true, false} {
 		t.Run(fmt.Sprintf("images=%t", images), func(t *testing.T) {
 			f := newFakeRunner()
@@ -862,7 +877,7 @@ type e2eConfigCase struct {
 
 // Scheduled lanes read configs from the same upload as the e2e binary, so a
 // hashrelease that builds the binary must also publish the config archive.
-func TestBuildBinariesPublishesE2EConfigWithTheBinary(t *testing.T) {
+func TestBuildE2EBinaries(t *testing.T) {
 	for _, tc := range []e2eConfigCase{
 		{"hashrelease with e2e binaries", true, true, true},
 		{"hashrelease without e2e binaries", true, false, false},
@@ -888,8 +903,8 @@ func TestBuildBinariesPublishesE2EConfigWithTheBinary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := mgr.buildBinaries(); err != nil {
-				t.Fatalf("buildBinaries: %v", err)
+			if err := mgr.buildE2EBinaries(); err != nil {
+				t.Fatalf("buildE2EBinaries: %v", err)
 			}
 			_, err := os.Stat(binaries.E2EConfigPath(mgr.uploadDir()))
 			if tc.wantArchive && err != nil {
@@ -914,8 +929,8 @@ func TestBuildBinariesPublishesE2EConfigWithTheBinary(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bin, "e2e-linux-amd64.test"), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.buildBinaries(); err == nil {
-			t.Fatal("buildBinaries succeeded without e2e/config, want an error")
+		if err := m.buildE2EBinaries(); err == nil {
+			t.Fatal("buildE2EBinaries succeeded without e2e/config, want an error")
 		}
 	})
 }
@@ -2170,6 +2185,12 @@ func TestPublishNodes(t *testing.T) {
 				r:    &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
 				node: distribution.HashreleasePublishStep,
 				want: []string{outputs.ChecksumStep, outputs.MetadataStep},
+			},
+			{
+				name: "the github release ships the metadata and checksums",
+				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
+				node: github.ReleaseStep,
+				want: []string{outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

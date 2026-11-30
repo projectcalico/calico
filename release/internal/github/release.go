@@ -170,7 +170,7 @@ func (r *Releases) reconcile(ctx context.Context, attached []*github.ReleaseAsse
 	return false, nil
 }
 
-func findAsset(attached []*github.ReleaseAsset, a Asset) (got *github.ReleaseAsset, complete bool) {
+func findAsset(attached []*github.ReleaseAsset, a Asset) (*github.ReleaseAsset, bool) {
 	for _, got := range attached {
 		if got.GetName() != a.Name() {
 			continue

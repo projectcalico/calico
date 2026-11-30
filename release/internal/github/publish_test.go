@@ -106,7 +106,7 @@ func TestReleaseUpload(t *testing.T) {
 
 	t.Run("waits for the required steps", func(t *testing.T) {
 		u := ReleaseUpload(opts)
-		if diff := cmp.Diff([]string{outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep}, u.Requires); diff != "" {
+		if diff := cmp.Diff([]string{outputs.MetadataStep, branch.PushTagStep}, u.Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
 		if u.Name != ReleaseStep || u.Source != opts.Source {
@@ -123,7 +123,7 @@ func TestReleaseUpload(t *testing.T) {
 	})
 
 	t.Run("also waits for the steps the caller names", func(t *testing.T) {
-		want := []string{"extra", outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep}
+		want := []string{"extra", outputs.MetadataStep, branch.PushTagStep}
 		if diff := cmp.Diff(want, ReleaseUpload(opts, "extra").Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}

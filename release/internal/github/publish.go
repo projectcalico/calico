@@ -98,7 +98,7 @@ func (l Link) String() string {
 func ReleaseUpload(o ReleaseOptions, requires ...string) distribution.Upload {
 	ver := o.Version.String()
 	if o.Source != "" {
-		requires = append(requires, outputs.ChecksumStep, outputs.MetadataStep)
+		requires = append(requires, outputs.MetadataStep)
 	}
 	requires = append(requires, branch.PushTagStep)
 	rel := Release{

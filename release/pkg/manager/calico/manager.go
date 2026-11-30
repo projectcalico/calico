@@ -65,7 +65,7 @@ var (
 	releaseBuildSteps     = []string{branch.CreateTagStep}
 	hashreleaseBuildSteps = []string{outputs.ReleaseNotesStep}
 	sharedBuildSteps      = []string{
-		operator.Step, images.Step, binaries.Step, charts.Step, manifests.Step,
+		operator.Step, images.Step, binaries.Step, binaries.E2EStep, charts.Step, manifests.Step,
 		archives.WindowsStep, archives.Step,
 	}
 	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep}
@@ -414,9 +414,15 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 		plan.Node{Name: images.Step, When: func() bool { return r.images }, Do: r.buildContainerImages},
 		plan.Node{
 			Name: binaries.Step,
-			When: func() bool { return r.binaries || (r.e2eBinaries && r.isHashRelease) },
+			When: func() bool { return r.binaries },
 			Do:   r.buildBinaries,
 			Done: r.binariesBuilt,
+		},
+		plan.Node{
+			Name: binaries.E2EStep,
+			When: r.shipE2EBinaries,
+			Do:   r.buildE2EBinaries,
+			Done: r.e2eBinariesBuilt,
 		},
 		plan.Node{
 			Name: charts.Step,
@@ -806,7 +812,7 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 			Draft:  r.draftRelease,
 			DryRun: r.planOptions.Local,
 			Runner: r.runner,
-		}),
+		}, outputs.ChecksumStep),
 	}
 }
 
@@ -1158,42 +1164,45 @@ func (r *CalicoManager) manifestsRoot() string {
 }
 
 func (r *CalicoManager) binariesBuilt() error {
-	var errs []error
-	if r.binaries {
-		errs = append(errs, binaries.Built(r.repoRoot, r.architectures))
-	}
-	if r.e2eBinaries && r.isHashRelease {
-		errs = append(errs, binaries.E2EBuilt(r.architectures, r.uploadDir()))
-	}
-	return errors.Join(errs...)
+	return binaries.Built(r.repoRoot, r.architectures)
 }
 
 func (r *CalicoManager) buildBinaries() error {
-	var builders []binaries.Builder
-	if r.binaries {
-		builders = append(builders, binaries.Release(r.uploadDir(), r.architectures...)...)
-	}
-	if r.e2eBinaries && r.isHashRelease {
-		builders = append(builders, binaries.E2E(r.architectures, binaries.E2EDir(r.uploadDir())))
-	}
-	if len(builders) == 0 {
+	if !r.binaries {
 		logrus.Info("Skip building binaries")
 		return nil
 	}
 	if err := binaries.Build(
 		r.repoRoot, r.calicoVersion.String(),
-		builders,
+		binaries.Release(r.uploadDir(), r.architectures...),
 		binaries.WithRunner(r.runner),
 		binaries.WithLogsDir(r.logsDir),
 	); err != nil {
 		return fmt.Errorf("build binaries: %w", err)
 	}
-	if r.e2eBinaries && r.isHashRelease {
-		if err := binaries.PackageE2EConfig(r.repoRoot, r.uploadDir()); err != nil {
-			return fmt.Errorf("package e2e config: %w", err)
-		}
+	return nil
+}
+
+// The scheduled lanes that fetch the e2e binaries run against a hashrelease.
+func (r *CalicoManager) shipE2EBinaries() bool { return r.e2eBinaries && r.isHashRelease }
+
+func (r *CalicoManager) buildE2EBinaries() error {
+	if !r.shipE2EBinaries() {
+		logrus.Info("Skip building e2e binaries")
+		return nil
+	}
+	if err := binaries.BuildE2E(
+		r.repoRoot, r.calicoVersion.String(), r.architectures, r.uploadDir(),
+		binaries.WithRunner(r.runner),
+		binaries.WithLogsDir(r.logsDir),
+	); err != nil {
+		return fmt.Errorf("build e2e binaries: %w", err)
 	}
 	return nil
+}
+
+func (r *CalicoManager) e2eBinariesBuilt() error {
+	return binaries.E2EShipped(r.architectures, r.uploadDir())
 }
 
 func (r *CalicoManager) buildContainerImages() error {

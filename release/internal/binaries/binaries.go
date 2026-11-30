@@ -34,6 +34,7 @@ import (
 
 const (
 	Step        = "binaries"
+	E2EStep     = E2EComponent + "-" + Step
 	buildStep   = Step + "-build"
 	archiveStep = Step + "-archive"
 )
