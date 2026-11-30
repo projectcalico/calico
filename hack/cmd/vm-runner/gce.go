@@ -41,6 +41,12 @@ var retryableCreateCodes = []string{
 	"VM_MIN_COUNT_NOT_REACHED",
 }
 
+// GCE polling intervals; variables so tests needn't wait them out.
+var (
+	gceRetryDelay   = 2 * time.Second
+	gcePollInterval = 5 * time.Second
+)
+
 // gceSpec is what every VM of a lane is created with.
 type gceSpec struct {
 	Profile        Profile
@@ -213,7 +219,7 @@ func (g *gceCloud) waitRegionOp(ctx context.Context, region string, op *compute.
 			if ctx.Err() != nil {
 				return &CreateError{Codes: []string{"CANCELLED"}, Err: err}
 			}
-			sleepCtx(ctx, 5*time.Second)
+			sleepCtx(ctx, gcePollInterval)
 			continue
 		}
 		op = next
@@ -264,7 +270,7 @@ func (g *gceCloud) findByNames(ctx context.Context, region string, names []strin
 	// A VM can report RUNNING a moment before its external IP shows.
 	for i := range out {
 		for try := 0; out[i].IP == "" && try < 36; try++ {
-			if !sleepCtx(ctx, 5*time.Second) {
+			if !sleepCtx(ctx, gcePollInterval) {
 				break
 			}
 			inst, err := g.svc.Instances.Get(g.project, out[i].Zone, out[i].Name).Context(ctx).Do()
@@ -459,7 +465,7 @@ func isNotFound(err error) bool {
 // retryGCE retries rate limits and server errors, which GCE expects callers
 // to retry.
 func retryGCE(ctx context.Context, f func() error) error {
-	delay := 2 * time.Second
+	delay := gceRetryDelay
 	var err error
 	for try := 0; try < 5; try++ {
 		if err = f(); err == nil {
