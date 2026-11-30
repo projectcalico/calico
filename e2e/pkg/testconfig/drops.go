@@ -121,7 +121,7 @@ func NewDropper(cfg *Config) (*Dropper, error) {
 		dropper.rules = append(dropper.rules, rule)
 	}
 	for _, e := range quarantines {
-		rule, err := patternRule(QuarantineReasonPrefix+ticketKey(e.Ticket), e)
+		rule, err := patternRule(QuarantineReasonPrefix+ticketRef(e.Ticket), e)
 		if err != nil {
 			return nil, fmt.Errorf("exclude.namePatterns: %w", err)
 		}
@@ -204,12 +204,18 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// ticketKey returns the issue key a quarantine ticket names: the last path
-// segment of a URL such as https://tigera.atlassian.net/browse/CORE-13670, or
-// the value itself when it is not a URL.
-func ticketKey(ticket string) string {
-	if u, err := url.Parse(ticket); err == nil && u.Path != "" {
-		ticket = u.Path
+// ticketRef returns how a drop reason names a quarantine ticket. A JIRA browse
+// URL such as https://tigera.atlassian.net/browse/CORE-13670 shortens to its
+// issue key. Any other value, a GitHub issue URL included, is kept whole, since
+// its last path segment alone would not say which tracker or repo it is in.
+func ticketRef(ticket string) string {
+	// Only a JIRA browse URL ends in a path segment that names the issue alone.
+	u, err := url.Parse(ticket)
+	if err == nil && u.Host != "" {
+		dir, key := path.Split(strings.TrimRight(u.Path, "/"))
+		if dir == "/browse/" && key != "" {
+			return key
+		}
 	}
-	return path.Base(strings.TrimRight(ticket, "/"))
+	return ticket
 }

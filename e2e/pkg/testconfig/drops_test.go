@@ -135,14 +135,18 @@ func TestDropperWithoutProvidesIgnoresRequires(t *testing.T) {
 	}
 }
 
-func TestTicketKey(t *testing.T) {
+// A JIRA browse URL shortens to its issue key, and any other ticket, such as a
+// GitHub issue URL whose last segment is a bare number, is kept whole.
+func TestTicketRef(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://tigera.atlassian.net/browse/CORE-13670":  "CORE-13670",
 		"https://tigera.atlassian.net/browse/CORE-13670/": "CORE-13670",
 		"CORE-13670": "CORE-13670",
+		"https://github.com/projectcalico/calico/issues/123": "https://github.com/projectcalico/calico/issues/123",
+		"https://tigera.atlassian.net/jira/CORE-13670":       "https://tigera.atlassian.net/jira/CORE-13670",
 	} {
-		if got := ticketKey(in); got != want {
-			t.Errorf("ticketKey(%q) = %q, want %q", in, got, want)
+		if got := ticketRef(in); got != want {
+			t.Errorf("ticketRef(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
