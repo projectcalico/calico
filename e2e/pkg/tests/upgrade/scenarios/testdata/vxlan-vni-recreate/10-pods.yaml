@@ -14,7 +14,7 @@ spec:
     ports: [{containerPort: 8080}]
   - name: echo
     image: docker.io/alpine/socat:1.8.0.1
-    args: [TCP-LISTEN:7,fork,reuseaddr, EXEC:cat]
+    args: ["TCP-LISTEN:7,fork,reuseaddr", "EXEC:cat"]
     ports: [{containerPort: 7}]
 ---
 apiVersion: v1
