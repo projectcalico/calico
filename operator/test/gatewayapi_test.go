@@ -240,19 +240,19 @@ var _ = Describe("GatewayAPI tests", func() {
 		Eventually(getGatewayClassNames, "10s").Should(ConsistOf("tigera-gateway-class:tigera-gateway-class"))
 
 		By("Switching to two custom classes")
-		Expect(c.Get(shutdownContext, utils.DefaultEnterpriseInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
+		Expect(c.Get(shutdownContext, utils.TigeraSecureInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
 		gatewayAPI.Spec.GatewayClasses = []operator.GatewayClassSpec{{Name: "custom-class-1"}, {Name: "custom-class-2"}}
 		Expect(c.Update(shutdownContext, gatewayAPI)).NotTo(HaveOccurred())
 		Eventually(getGatewayClassNames, "10s").Should(ConsistOf("custom-class-1:custom-class-1", "custom-class-2:custom-class-2"))
 
 		By("Removing one custom class")
-		Expect(c.Get(shutdownContext, utils.DefaultEnterpriseInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
+		Expect(c.Get(shutdownContext, utils.TigeraSecureInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
 		gatewayAPI.Spec.GatewayClasses = []operator.GatewayClassSpec{{Name: "custom-class-1"}}
 		Expect(c.Update(shutdownContext, gatewayAPI)).NotTo(HaveOccurred())
 		Eventually(getGatewayClassNames, "10s").Should(ConsistOf("custom-class-1:custom-class-1"))
 
 		By("Reverting to the default GatewayAPI")
-		Expect(c.Get(shutdownContext, utils.DefaultEnterpriseInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
+		Expect(c.Get(shutdownContext, utils.TigeraSecureInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
 		gatewayAPI.Spec.GatewayClasses = nil
 		Expect(c.Update(shutdownContext, gatewayAPI)).NotTo(HaveOccurred())
 		Eventually(getGatewayClassNames, "10s").Should(ConsistOf("tigera-gateway-class:tigera-gateway-class"))
@@ -291,7 +291,7 @@ var _ = Describe("GatewayAPI tests", func() {
 		Eventually(func() error { return c.Create(shutdownContext, envoyProxy) }, "10s").ShouldNot(HaveOccurred())
 
 		By("Pointing the default GatewayClass at the custom EnvoyProxy")
-		Expect(c.Get(shutdownContext, utils.DefaultEnterpriseInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
+		Expect(c.Get(shutdownContext, utils.TigeraSecureInstanceKey, gatewayAPI)).NotTo(HaveOccurred())
 		gatewayAPI.Spec.GatewayClasses = []operator.GatewayClassSpec{{
 			Name:          "custom-gc",
 			EnvoyProxyRef: &operator.NamespacedName{Namespace: "default", Name: "custom-ep"},

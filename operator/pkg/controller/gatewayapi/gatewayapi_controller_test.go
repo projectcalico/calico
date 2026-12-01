@@ -178,7 +178,7 @@ var _ = Describe("Gateway API controller tests", func() {
 
 				if gwapi.Spec.CRDManagement == nil {
 					By("checking that CRDManagement field has been updated to PreferExisting")
-					Expect(c.Get(ctx, utils.DefaultEnterpriseInstanceKey, gwapi)).NotTo(HaveOccurred())
+					Expect(c.Get(ctx, utils.TigeraSecureInstanceKey, gwapi)).NotTo(HaveOccurred())
 					Expect(gwapi.Spec.CRDManagement).NotTo(BeNil())
 					Expect(*gwapi.Spec.CRDManagement).To(Equal(operatorv1.CRDManagementPreferExisting))
 				}
@@ -647,7 +647,7 @@ var _ = Describe("Gateway API controller tests", func() {
 
 		By("checking that GatewayClasses is never written back")
 		Expect(gatewayAPIPatches).NotTo(ContainElement(ContainSubstring("gatewayClasses")))
-		Expect(c.Get(ctx, utils.DefaultEnterpriseInstanceKey, gwapi)).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, utils.TigeraSecureInstanceKey, gwapi)).NotTo(HaveOccurred())
 		Expect(gwapi.Spec.GatewayClasses).To(BeNil())
 
 		By("checking that readers get the default GatewayClass")

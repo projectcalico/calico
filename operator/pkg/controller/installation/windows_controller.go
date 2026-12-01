@@ -316,8 +316,7 @@ func (r *ReconcileWindows) Reconcile(ctx context.Context, request reconcile.Requ
 		return reconcile.Result{}, err
 	}
 
-	// Run the variant's windows controller extension to build the render inputs
-	// (creating no enterprise artifacts in core).
+	// Run the variant's windows controller extension to build the render inputs.
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{
 			Installation:       &defaulted.Spec,

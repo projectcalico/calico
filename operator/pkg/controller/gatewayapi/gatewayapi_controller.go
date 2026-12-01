@@ -564,8 +564,7 @@ func (r *ReconcileGatewayAPI) Reconcile(ctx context.Context, request reconcile.R
 	// Render non-CRD resources for Gateway API support, i.e. for our specific bundled
 	// implementation of the Gateway API.  For these we specify the GatewayAPI CR as the owner,
 	// so that they all get automatically cleaned up if the GatewayAPI CR is removed again.
-	// Run the variant's gateway API extension to build the render inputs (creating no
-	// enterprise artifacts in core).
+	// Run the variant's gateway API extension to build the render inputs.
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{
 			Installation:  installationSpec,
@@ -631,14 +630,14 @@ func GetGatewayAPI(ctx context.Context, client client.Client) (*operatorv1.Gatew
 			return nil, "failed to get GatewayAPI 'default'", err
 		}
 
-		// Default resource doesn't exist. Check for the legacy (enterprise only) CR.
-		err = client.Get(ctx, utils.DefaultEnterpriseInstanceKey, resource)
+		// Default resource doesn't exist. Check for the legacy tigera-secure CR.
+		err = client.Get(ctx, utils.TigeraSecureInstanceKey, resource)
 		if err != nil {
 			return nil, "failed to get GatewayAPI 'tigera-secure'", err
 		}
 	} else {
 		// Assert there is no legacy "tigera-secure" resource present.
-		err = client.Get(ctx, utils.DefaultEnterpriseInstanceKey, resource)
+		err = client.Get(ctx, utils.TigeraSecureInstanceKey, resource)
 		if err == nil {
 			return nil,
 				"Duplicate configuration detected",
@@ -734,10 +733,9 @@ func gatewayNamespaceObjects(namespace string, bundle certificatemanagement.Trus
 	if bundle != nil {
 		objs = append(objs, bundle.ConfigMap(namespace))
 	}
-	// The operator needs secret CRUD in every gateway namespace on both
-	// variants: it places the UI gateway TLS secret there when
-	// spec.ingressGateway names a custom namespace (Manager on Enterprise,
-	// Whisker on Calico).
+
+	// The operator needs secret CRUD in every gateway namespace: it places the
+	// UI gateway TLS secret there when spec.ingressGateway names a custom namespace.
 	objs = append(objs, render.CreateOperatorSecretsRoleBinding(namespace))
 	objs = append(objs, extra...)
 	for _, obj := range objs {

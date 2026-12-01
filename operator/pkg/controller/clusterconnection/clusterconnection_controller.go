@@ -61,7 +61,7 @@ const (
 var log = logf.Log.WithName(controllerName)
 
 // Add creates a new ManagementClusterConnection Controller and adds it to the Manager. The Manager will set fields on the Controller
-// and start it when the Manager is started. This controller is meant only for enterprise users.
+// and start it when the Manager is started.
 func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 	statusManager := status.New(mgr.GetClient(), "management-cluster-connection", opts.KubernetesVersion)
 
@@ -266,12 +266,9 @@ func (r *ReconcileConnection) Reconcile(ctx context.Context, request reconcile.R
 		r.status.SetDegraded(operatorv1.ResourceCreateError, "Unable to create the trusted bundle", err, reqLogger)
 	}
 
-	// Run the variant extension: it validates the configuration (a cluster cannot be
-	// both a management and a managed cluster), adds the certificates the variant needs
-	// Guardian to trust, and produces the Enterprise-specific Guardian inputs the
-	// controller reads back below (the managed cluster version and the license-gated
-	// egress policy flag). For the core operator this is a no-op and the render inputs
-	// carries no extension data, so the OSS defaults apply.
+	// The variant extension validates the configuration and may add certificates for
+	// Guardian to trust, plus its own Guardian inputs read back below. The core
+	// extension does neither, so the defaults apply.
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{
 			Installation:  installationSpec,
@@ -295,9 +292,8 @@ func (r *ReconcileConnection) Reconcile(ctx context.Context, request reconcile.R
 	}
 	guardianData, haveGuardianData := render.GuardianRenderDataFromInputs(ci.RenderInputs)
 
-	// In the OSS (Whisker) path Guardian connects with its own client keypair. The
-	// Enterprise path uses the tunnel secret instead, so when the extension supplied
-	// its Guardian inputs we skip creating this keypair.
+	// By default Guardian connects with its own client keypair. Guardian inputs from an
+	// extension bring their own credentials, so the keypair is skipped then.
 	var guardianKeyPair certificatemanagement.KeyPairInterface
 	if !haveGuardianData {
 		guardianCertificateNames := dns.GetServiceDNSNames("guardian", render.GuardianNamespace, r.opts.ClusterDomain)
@@ -414,8 +410,7 @@ func (r *ReconcileConnection) Reconcile(ctx context.Context, request reconcile.R
 		return reconcile.Result{RequeueAfter: utils.StandardRetry}, nil
 	}
 
-	// The Enterprise extension gates the domain-based egress rules on the license; the
-	// OSS default is to leave them disabled.
+	// The domain-based egress rules stay off unless the extension's Guardian inputs turn them on.
 	includeEgressNetworkPolicy := guardianData.IncludeEgressNetworkPolicy
 
 	// Ensure the calico-system tier exists, before rendering any network policies within it.

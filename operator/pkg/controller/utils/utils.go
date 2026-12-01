@@ -71,10 +71,10 @@ const (
 var log = logf.Log.WithName("utils")
 
 var (
-	DefaultInstanceKey           = client.ObjectKey{Name: "default"}
-	DefaultEnterpriseInstanceKey = client.ObjectKey{Name: "tigera-secure"}
-	OverlayInstanceKey           = client.ObjectKey{Name: "overlay"}
-	KubeProxyInstanceKey         = client.ObjectKey{Name: "kube-proxy", Namespace: "kube-system"}
+	DefaultInstanceKey      = client.ObjectKey{Name: "default"}
+	TigeraSecureInstanceKey = client.ObjectKey{Name: "tigera-secure"}
+	OverlayInstanceKey      = client.ObjectKey{Name: "overlay"}
+	KubeProxyInstanceKey    = client.ObjectKey{Name: "kube-proxy", Namespace: "kube-system"}
 
 	PeriodicReconcileTime = 5 * time.Minute
 
@@ -446,7 +446,7 @@ func GetIstio(ctx context.Context, c client.Client) (*operatorv1.Istio, error) {
 func GetManagementClusterConnection(ctx context.Context, c client.Client) (*operatorv1.ManagementClusterConnection, error) {
 	managementClusterConnection := &operatorv1.ManagementClusterConnection{}
 
-	err := c.Get(ctx, DefaultEnterpriseInstanceKey, managementClusterConnection)
+	err := c.Get(ctx, TigeraSecureInstanceKey, managementClusterConnection)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return nil, nil
@@ -543,14 +543,14 @@ func GetAPIServer(ctx context.Context, client client.Client) (*operatorv1.APISer
 			return nil, "failed to get apiserver 'default'", err
 		}
 
-		// Default instance doesn't exist. Check for the legacy (enterprise only) CR.
-		err = client.Get(ctx, DefaultEnterpriseInstanceKey, instance)
+		// Default instance doesn't exist. Check for the legacy tigera-secure CR.
+		err = client.Get(ctx, TigeraSecureInstanceKey, instance)
 		if err != nil {
 			return nil, "failed to get apiserver 'tigera-secure'", err
 		}
 	} else {
 		// Assert there is no legacy "tigera-secure" instance present.
-		err = client.Get(ctx, DefaultEnterpriseInstanceKey, instance)
+		err = client.Get(ctx, TigeraSecureInstanceKey, instance)
 		if err == nil {
 			return nil,
 				"Duplicate configuration detected",

@@ -63,7 +63,6 @@ const (
 	QueryserverNamespace   = "calico-system"
 	QueryserverServiceName = "calico-api"
 
-	// Use the same API server container name for both OSS and Enterprise.
 	APIServerName                           = "calico-apiserver"
 	APIServerContainerName                  = "calico-apiserver"
 	TigeraAPIServerQueryServerContainerName = "tigera-queryserver"
@@ -258,10 +257,8 @@ func (c *apiServerComponent) ObjectsBeforeOverrides() ([]client.Object, []client
 		}
 	}
 
-	// The L7 sidecar mutating webhook is an enterprise (ApplicationLayer) concern added
-	// by the variant modifier. The base always queues it for deletion so a cluster
-	// without sidecar injection (including any OSS install) never retains a stale one;
-	// the modifier pulls it back out of the delete list when sidecar injection is on.
+	// Only an extension adds the sidecar mutating webhook, and it pulls this entry back
+	// out of the delete list when it does. Queueing it here means no cluster keeps a stale one.
 	objsToDelete = append(objsToDelete, &admregv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: common.SidecarMutatingWebhookConfigName}})
 
 	// Clean up deprecated k8s NetworkPolicy, regardless of variant,
@@ -352,12 +349,8 @@ func (c *apiServerComponent) apiServerPodDisruptionBudget() *policyv1.PodDisrupt
 	}
 }
 
-// apiServiceRegistration creates an API service that registers Tigera Secure APIs (and API server).
-//
-// Both Calico and Calico Enterprise, with the same name.
+// apiServiceRegistration creates the APIService that registers the Calico API server with Kubernetes.
 func (c *apiServerComponent) apiServiceRegistration(cert []byte) *apiregv1.APIService {
-	// The APIService is the same for OSS and Enterprise, with the exception that
-	// it points to a different Service and Namespace for each.
 	s := &apiregv1.APIService{
 		TypeMeta: metav1.TypeMeta{Kind: "APIService", APIVersion: "apiregistration.k8s.io/v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -380,10 +373,7 @@ func (c *apiServerComponent) apiServiceRegistration(cert []byte) *apiregv1.APISe
 
 // delegateAuthClusterRoleBinding creates a clusterrolebinding that allows the API server to delegate
 // authn/authz requests to main API server.
-//
-// Both Calico and Calico Enterprise, but different names.
 func (c *apiServerComponent) delegateAuthClusterRoleBinding() client.Object {
-	// Determine names based on the configured variant.
 	return &rbacv1.ClusterRoleBinding{
 		TypeMeta: metav1.TypeMeta{Kind: "ClusterRoleBinding", APIVersion: "rbac.authorization.k8s.io/v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -407,8 +397,6 @@ func (c *apiServerComponent) delegateAuthClusterRoleBinding() client.Object {
 // authReaderRoleBinding creates a rolebinding that allows the API server to access the
 // extension-apiserver-authentication configmap. That configmap contains the client CA file that
 // the main API server was configured with.
-//
-// Both Calico and Calico Enterprise, but different names.
 func (c *apiServerComponent) authReaderRoleBinding() client.Object {
 	return &rbacv1.RoleBinding{
 		TypeMeta: metav1.TypeMeta{Kind: "RoleBinding", APIVersion: "rbac.authorization.k8s.io/v1"},
@@ -432,8 +420,6 @@ func (c *apiServerComponent) authReaderRoleBinding() client.Object {
 }
 
 // apiServerServiceAccount creates the service account used by the API server.
-//
-// Both Calico and Calico Enterprise, but in different namespaces.
 func (c *apiServerComponent) apiServerServiceAccount() *corev1.ServiceAccount {
 	return &corev1.ServiceAccount{
 		TypeMeta: metav1.TypeMeta{Kind: "ServiceAccount", APIVersion: "v1"},
@@ -496,7 +482,7 @@ func calicoSystemAPIServerPolicy(cfg *APIServerConfiguration) *v3.NetworkPolicy 
 				{
 					Action:   v3.Allow,
 					Protocol: &networkpolicy.TCPProtocol,
-					// This policy allows Calico Enterprise API Server access from anywhere.
+					// This policy allows API server access from anywhere.
 					Source: v3.EntityRule{
 						Nets: []string{"0.0.0.0/0"},
 					},
@@ -521,8 +507,6 @@ func calicoSystemAPIServerPolicy(cfg *APIServerConfiguration) *v3.NetworkPolicy 
 }
 
 // calicoCustomResourcesClusterRole creates a clusterrole that gives permissions to access backing CRDs and k8s networkpolicies.
-//
-// Both Calico and Calico Enterprise, with the same name.
 func (c *apiServerComponent) calicoCustomResourcesClusterRole() *rbacv1.ClusterRole {
 	rules := []rbacv1.PolicyRule{
 		{
@@ -636,8 +620,6 @@ func (c *apiServerComponent) calicoCustomResourcesClusterRole() *rbacv1.ClusterR
 
 // calicoCustomResourcesClusterRoleBinding creates a clusterrolebinding that applies calicoCustomResourcesClusterRole to
 // the calico-apiserver service account.
-//
-// Both Calico and Calico Enterprise, with the same name.
 func (c *apiServerComponent) calicoCustomResourcesClusterRoleBinding() *rbacv1.ClusterRoleBinding {
 	subjects := []rbacv1.Subject{
 		{Kind: "ServiceAccount", Name: APIServerServiceAccountName, Namespace: APIServerNamespace},
@@ -665,9 +647,7 @@ func (c *apiServerComponent) calicoCustomResourcesClusterRoleBinding() *rbacv1.C
 	}
 }
 
-// authClusterRole returns the cluster role to create, and one to delete, based on the variant.
-//
-// Both Calico and Calico Enterprise, with different names.
+// authClusterRole returns the cluster role that lets the API server read the authentication configmap and check access.
 func (c *apiServerComponent) authClusterRole() client.Object {
 	rules := []rbacv1.PolicyRule{
 		{
@@ -728,9 +708,7 @@ func (c *apiServerComponent) authClusterRole() client.Object {
 	}
 }
 
-// authClusterRoleBinding returns a clusterrolebinding to create, and a clusterrolebinding to delete.
-//
-// Both Calico and Calico Enterprise, with different names.
+// authClusterRoleBinding binds the API server service account to the authClusterRole.
 func (c *apiServerComponent) authClusterRoleBinding() client.Object {
 	return &rbacv1.ClusterRoleBinding{
 		TypeMeta: metav1.TypeMeta{Kind: "ClusterRoleBinding", APIVersion: "rbac.authorization.k8s.io/v1"},
@@ -752,10 +730,7 @@ func (c *apiServerComponent) authClusterRoleBinding() client.Object {
 	}
 }
 
-// webhookReaderClusterRole returns a ClusterRole to read MutatingWebhookConfigurations and ValidatingWebhookConfigurations and an
-// equivalent one to delete based on variant.
-//
-// Both Calico and Calico Enterprise, with different names.
+// webhookReaderClusterRole returns a ClusterRole to read MutatingWebhookConfigurations and ValidatingWebhookConfigurations.
 func (c *apiServerComponent) webhookReaderClusterRole() client.Object {
 	return &rbacv1.ClusterRole{
 		TypeMeta: metav1.TypeMeta{Kind: "ClusterRole", APIVersion: "rbac.authorization.k8s.io/v1"},
@@ -780,10 +755,7 @@ func (c *apiServerComponent) webhookReaderClusterRole() client.Object {
 	}
 }
 
-// webhookReaderClusterRoleBinding binds the apiserver ServiceAccount to the webhook-reader. It also returns a version to
-// delete, based on variant.
-//
-// Both Calico and Calico Enterprise, with different names.
+// webhookReaderClusterRoleBinding binds the apiserver ServiceAccount to the webhook-reader.
 func (c *apiServerComponent) webhookReaderClusterRoleBinding() client.Object {
 	return &rbacv1.ClusterRoleBinding{
 		TypeMeta:   metav1.TypeMeta{Kind: "ClusterRoleBinding", APIVersion: "rbac.authorization.k8s.io/v1"},
@@ -1037,9 +1009,6 @@ func (c *apiServerComponent) startUpArgs() []string {
 		fmt.Sprintf("--tls-cert-file=%s", c.cfg.TLSKeyPair.VolumeMountCertificateFilePath()),
 	}
 
-	// The management-cluster tunnel args (--enable-managed-clusters-create-api,
-	// --managementClusterAddr, --tunnelSecretName, --managementClusterCAType) are an
-	// enterprise concern, appended to this container by the variant modifier.
 	if c.cfg.KubernetesVersion != nil && c.cfg.KubernetesVersion.Major < 2 && c.cfg.KubernetesVersion.Minor < 30 {
 		// Disable this API as it is not available by default. If we don't, the server fails to start, due to trying to
 		// establish watches for unavailable APIs.

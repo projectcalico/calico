@@ -125,8 +125,7 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		return fmt.Errorf("apiserver-controller failed to watch ConfigMap %s: %w", render.K8sSvcEndpointConfigMapName, err)
 	}
 
-	// The variant extension registers the enterprise watches it needs (the management
-	// cluster CRs, ApplicationLayer, Authentication, and the tunnel secrets).
+	// The variant extension registers any further watches its own render data needs.
 	if err = opts.Extensions.APIServer().Watches(c); err != nil {
 		return fmt.Errorf("apiserver-controller failed to set up extension watches: %w", err)
 	}
@@ -323,10 +322,8 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		return reconcile.Result{}, err
 	}
 
-	// Run the variant extension: it validates the configuration and produces the
-	// enterprise render data (the trusted bundle, the query server certificate, the
-	// management cluster CRs, the OIDC config, and the resolved L7 sidecar images). For
-	// the core operator this is a no-op and the render inputs carries no extension data.
+	// Run the variant extension, which validates the configuration and adds its own
+	// render data. The core extension is a no-op, so the render inputs carry no extension data.
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{
 			Installation:  installationSpec,
