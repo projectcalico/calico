@@ -419,9 +419,11 @@ func intersection(a unique.Handle[string], b unique.Handle[string]) unique.Handl
 	av, bv := a.Value(), b.Value()
 	aWithinB, bWithinA := sortedCSVSubsets(av, bv)
 	if aWithinB {
+		// Every label in a is also in b, so a is the intersection.
 		return a
 	}
 	if bWithinA {
+		// Every label in b is also in a, so b is the intersection.
 		return b
 	}
 
@@ -432,44 +434,44 @@ func intersection(a unique.Handle[string], b unique.Handle[string]) unique.Handl
 // sortedCSVSubsets reports whether every element of a is in b, and whether every element of b is
 // in a, for two sorted, comma-separated strings. It walks them together like sortedCSVIntersection,
 // but stops as soon as each has an element the other lacks, and builds nothing.
-func sortedCSVSubsets(a, b string) (aWithinB, bWithinA bool) {
+func sortedCSVSubsets(a, b string) (bool, bool) {
 	aHasExtra, bHasExtra := false, false
-	ai, bi := 0, 0
-	for ai < len(a) && bi < len(b) {
+	aPos, bPos := 0, 0
+	for aPos < len(a) && bPos < len(b) {
 		// Find where each side's next element ends: at the next comma, or the end of the string.
-		ae := strings.IndexByte(a[ai:], ',')
-		if ae == -1 {
-			ae = len(a) - ai
+		aLen := strings.IndexByte(a[aPos:], ',')
+		if aLen == -1 {
+			aLen = len(a) - aPos
 		}
-		be := strings.IndexByte(b[bi:], ',')
-		if be == -1 {
-			be = len(b) - bi
+		bLen := strings.IndexByte(b[bPos:], ',')
+		if bLen == -1 {
+			bLen = len(b) - bPos
 		}
 
 		// Both lists are sorted, so whichever element is smaller is missing from the other list.
-		switch strings.Compare(a[ai:ai+ae], b[bi:bi+be]) {
+		switch strings.Compare(a[aPos:aPos+aLen], b[bPos:bPos+bLen]) {
 		case 0:
 			// Both sides have this element.
-			ai += ae + 1
-			bi += be + 1
+			aPos += aLen + 1
+			bPos += bLen + 1
 		case -1:
 			// Only a has this element.
 			aHasExtra = true
-			ai += ae + 1
+			aPos += aLen + 1
 		case 1:
 			// Only b has this element.
 			bHasExtra = true
-			bi += be + 1
+			bPos += bLen + 1
 		}
 
-		// Once each side has an element the other lacks, neither can be a subset.
+		// Once each side has an element the other lacks, neither can bLen a subset.
 		if aHasExtra && bHasExtra {
 			return false, false
 		}
 	}
 
 	// Whatever is left of either string after the walk has no match in the other.
-	return !aHasExtra && ai >= len(a), !bHasExtra && bi >= len(b)
+	return !aHasExtra && aPos >= len(a), !bHasExtra && bPos >= len(b)
 }
 
 // sortedCSVIntersection computes the intersection of two sorted, comma-separated strings
