@@ -680,6 +680,8 @@ func (r *BucketRing) maybeBuildFlowCollection(startIndex, endIndex int) *FlowCol
 	return flows
 }
 
+// Statistics returns the policy statistics for the request's time range, one result per policy
+// or policy rule, sorted by policy and then direction.
 func (r *BucketRing) Statistics(req *proto.StatisticsRequest) ([]*proto.StatisticsResult, error) {
 	results := map[StatisticsKey]*proto.StatisticsResult{}
 
@@ -690,79 +692,110 @@ func (r *BucketRing) Statistics(req *proto.StatisticsRequest) ([]*proto.Statisti
 		}
 
 		for k, v := range stats {
-			if _, ok := results[k]; !ok {
-				// Initialize a new result object for this hit.
-				results[k] = &proto.StatisticsResult{
+			// Look the result up once per key, initializing it the first time a bucket has the key.
+			res, ok := results[k]
+			if !ok {
+				res = &proto.StatisticsResult{
 					Policy:    types.PolicyHitToProto(k.ToHit()),
 					Direction: k.RuleDirection(),
 					GroupBy:   req.GroupBy,
 					Type:      req.Type,
 				}
+				results[k] = res
 			}
 
+			// A time series request gets one point per bucket; otherwise each series is one total.
 			if req.TimeSeries {
 				// Add the statistics to the result object as a new entry.
-				results[k].AllowedIn = append(results[k].AllowedIn, v.AllowedIn)
-				results[k].DeniedIn = append(results[k].DeniedIn, v.DeniedIn)
-				results[k].AllowedOut = append(results[k].AllowedOut, v.AllowedOut)
-				results[k].DeniedOut = append(results[k].DeniedOut, v.DeniedOut)
-				results[k].PassedIn = append(results[k].PassedIn, v.PassedIn)
-				results[k].PassedOut = append(results[k].PassedOut, v.PassedOut)
+				res.AllowedIn = append(res.AllowedIn, v.AllowedIn)
+				res.DeniedIn = append(res.DeniedIn, v.DeniedIn)
+				res.AllowedOut = append(res.AllowedOut, v.AllowedOut)
+				res.DeniedOut = append(res.DeniedOut, v.DeniedOut)
+				res.PassedIn = append(res.PassedIn, v.PassedIn)
+				res.PassedOut = append(res.PassedOut, v.PassedOut)
 
 				// X axis is the start time of the bucket that the statistics are for.
-				results[k].X = append(results[k].X, b.StartTime)
-			} else {
-				if len(results[k].AllowedIn) == 0 {
-					// Initialize the result object for this hit.
-					results[k].AllowedIn = append(results[k].AllowedIn, 0)
-					results[k].DeniedIn = append(results[k].DeniedIn, 0)
-					results[k].AllowedOut = append(results[k].AllowedOut, 0)
-					results[k].DeniedOut = append(results[k].DeniedOut, 0)
-					results[k].PassedIn = append(results[k].PassedIn, 0)
-					results[k].PassedOut = append(results[k].PassedOut, 0)
-				}
-
-				// Aggregate across the time range.
-				results[k].AllowedIn[0] += v.AllowedIn
-				results[k].DeniedIn[0] += v.DeniedIn
-				results[k].AllowedOut[0] += v.AllowedOut
-				results[k].DeniedOut[0] += v.DeniedOut
-				results[k].PassedIn[0] += v.PassedIn
-				results[k].PassedOut[0] += v.PassedOut
+				res.X = append(res.X, b.StartTime)
+				continue
 			}
+
+			// Check whether this is the first bucket with this key. If so, start each total at zero.
+			if len(res.AllowedIn) == 0 {
+				res.AllowedIn = []int64{0}
+				res.DeniedIn = []int64{0}
+				res.AllowedOut = []int64{0}
+				res.DeniedOut = []int64{0}
+				res.PassedIn = []int64{0}
+				res.PassedOut = []int64{0}
+			}
+
+			// Add this bucket's counts to the totals across the time range.
+			res.AllowedIn[0] += v.AllowedIn
+			res.DeniedIn[0] += v.DeniedIn
+			res.AllowedOut[0] += v.AllowedOut
+			res.DeniedOut[0] += v.DeniedOut
+			res.PassedIn[0] += v.PassedIn
+			res.PassedOut[0] += v.PassedOut
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	return sortStatisticsResults(results), nil
+}
 
-	// Convert the map to a list, and sort it for determinism.
-	var resultsList []*proto.StatisticsResult
-	for _, v := range results {
-		resultsList = append(resultsList, v)
+// statisticsSortKey is a statistics result with the strings it sorts by, rendered once per result
+// instead of on every comparison.
+type statisticsSortKey struct {
+	result *proto.StatisticsResult
+
+	// text is the policy hit in protobuf text form, which is equal only for the same hit.
+	text string
+
+	// name is the policy hit's key string, the order results sort in. It is empty, and nameErr
+	// set, for a hit that cannot be rendered as one.
+	name    string
+	nameErr error
+}
+
+// sortStatisticsResults returns the results sorted for determinism: by policy hit (via its key
+// string), then by direction, which is a key field only on the Statistics API for rule grouping.
+func sortStatisticsResults(results map[StatisticsKey]*proto.StatisticsResult) []*proto.StatisticsResult {
+	// With no policy statistics in the range, return a nil list rather than an empty one.
+	if len(results) == 0 {
+		return nil
 	}
-	sort.Slice(resultsList, func(i, j int) bool {
-		// Sort policy hits by its key fields (via the string representation), and then by direction (which is
-		// a key field only on the Statistics API for rule grouping).
-		p1Str := resultsList[i].Policy.String()
-		p2Str := resultsList[j].Policy.String()
-		if p1Str == p2Str {
-			return resultsList[i].Direction < resultsList[j].Direction
-		}
-		s1, err := resultsList[i].Policy.ToString()
+
+	// Render each result's sort strings once, logging a policy hit that has no key string.
+	keys := make([]statisticsSortKey, 0, len(results))
+	for _, res := range results {
+		name, err := res.Policy.ToString()
 		if err != nil {
 			logrus.WithError(err).Error("Invalid policy hit, statistics sorting may be off")
+		}
+		keys = append(keys, statisticsSortKey{result: res, text: res.Policy.String(), name: name, nameErr: err})
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := &keys[i], &keys[j]
+
+		// Rule grouping gives the same policy hit one result per direction, ordered by direction.
+		if a.text == b.text {
+			return a.result.Direction < b.result.Direction
+		}
+
+		// A hit with no key string has no place in the order, so it compares as unordered.
+		if a.nameErr != nil || b.nameErr != nil {
 			return false
 		}
-		s2, err := resultsList[j].Policy.ToString()
-		if err != nil {
-			logrus.WithError(err).Error("Invalid policy hit, statistics sorting may be off")
-			return false
-		}
-		return s1 < s2
+		return a.name < b.name
 	})
-	return resultsList, nil
+
+	sorted := make([]*proto.StatisticsResult, len(keys))
+	for i := range keys {
+		sorted[i] = keys[i].result
+	}
+	return sorted
 }
 
 // flushToStreams sends the flows in the current streaming bucket to the stream receiver.
