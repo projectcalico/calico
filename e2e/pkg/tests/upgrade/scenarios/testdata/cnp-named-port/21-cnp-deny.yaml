@@ -1,0 +1,52 @@
+# A Deny or Pass rule that fails to convert becomes a deny-all instead of
+# being dropped. After the upgrade srv2 must refuse every source the Accept
+# above it doesn't cover, and eg must lose all egress, DNS included.
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata:
+  name: e2e-upgrade-cnp-named-port-deny
+spec:
+  tier: Admin
+  priority: 918
+  subject:
+    pods:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+      podSelector: {matchLabels: {app: srv2}}
+  ingress:
+  - name: accept-oth-8080
+    action: Accept
+    from:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: oth}}
+    protocols:
+    - tcp: {destinationPort: {number: 8080}}
+  - name: deny-oth-http
+    action: Deny
+    from:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: oth}}
+    protocols:
+    - destinationNamedPort: http
+---
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata:
+  name: e2e-upgrade-cnp-named-port-egress
+spec:
+  tier: Admin
+  priority: 919
+  subject:
+    pods:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+      podSelector: {matchLabels: {app: eg}}
+  egress:
+  - name: deny-srv-http
+    action: Deny
+    to:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: srv}}
+    protocols:
+    - destinationNamedPort: http

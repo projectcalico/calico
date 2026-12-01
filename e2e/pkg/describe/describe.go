@@ -80,6 +80,7 @@ var features = map[string]bool{
 	"Wireguard":            true,
 	"Flow-Logs":            true,
 	"ClusterNetworkPolicy": true,
+	"Operator":             true,
 }
 
 // RequiresRealKubeVirt marks tests that need a real KubeVirt installation with

@@ -45,7 +45,7 @@ func parseTarget(t string) (target, error) {
 	}
 	switch kind {
 	case "dns":
-		if rest == "" || strings.ContainsAny(rest, " :/@") {
+		if rest == "" || strings.ContainsAny(rest, " :/@"+shellUnsafe) {
 			return target{}, fmt.Errorf("target %q: bad DNS name", t)
 		}
 		return target{kind: kind, name: rest}, nil

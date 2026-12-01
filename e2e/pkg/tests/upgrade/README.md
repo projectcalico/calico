@@ -36,7 +36,7 @@ func init() {
 ```
 
 `Register` panics at init on anything it can check statically, so
-`go test ./pkg/tests/upgrade/...` catches most mistakes. The three scenarios
+`go test ./pkg/tests/upgrade/...` catches most mistakes. Three scenarios
 under `scenarios/` are worked examples: declarative only (`cnp-named-port`),
 imperative seed against CRDs (`ipam-leak-and-live`), and objects created one
 by one (`crd-invalid-stored`).
@@ -72,11 +72,27 @@ running against a v3.32 or v3.33 cluster.
 
 Each probe runs as a netshoot Deployment, `probe-<name>`, that copies the labels
 and service account of the fixture Pod named in `Client`. Policy therefore
-treats it as that client. Each attempt is a fresh connection
-(`nc -z`/`curl -sf`) once a second, and is logged with a timestamp.
+treats it as that client. One attempt a second is logged with a timestamp.
 
 - Clients must be bare Pods, and no fixture Service may select them.
-- `Target` is `svc:<name>:<port>` (in-namespace) or `ip:<addr>:<port>`.
+- `Protocol` is `tcp` or `http` (a fresh connection per attempt), `dns`
+  (`dig` gets NOERROR with an answer) or `stream` (one connection to a line
+  echo server held for the prober's life; once it dies, every later attempt
+  fails, so it catches broken established flows).
+- `Target` is one of:
+  - `svc:<svc>:<port>`, in-namespace, looked up on every attempt;
+  - `ip:<addr>:<port>`;
+  - `pod:<pod>:<port>` / `pod6:<pod>:<port>`, a bare fixture Pod's IPv4 / IPv6
+    address;
+  - `nodeport:<svc>:<port>@<pod>`, the node port for service port `<port>` on
+    the node running `<pod>`;
+  - `dns:<name>`, with protocol `dns`.
+
+  Pod and node addresses are resolved once in seed. Verify finds the run
+  inconclusive if a pod a target names was replaced (`GuardPods` extends this
+  to any bare fixture pod).
+- `NotOnNodesOf` keeps the prober off the nodes of the named bare Pods;
+  `HostNetwork` makes its traffic node-originated (no `Client`).
 - Verify slices the log against the upgrade window and checks each slice
   against `Expect{Before, During, After}`:
 
@@ -87,16 +103,27 @@ treats it as that client. Each attempt is a fresh connection
 | After | the next 2 minutes |
 
 - `Allowed` passes with at most `MaxConsecutiveFails` (default 2) consecutive
-  failed attempts. `Denied` fails on a single success. `Any` isn't checked.
-- A `svc:` target that is expected `Denied` in a slice needs another probe
-  expecting `Allowed` in the same slice. Without that positive control, a dead
-  target would pass.
+  failed attempts and, if set, `MaxTotalFails` over During and After.
+  `Denied` fails on a single success. `Any` isn't checked.
+- A probe expected `Denied` in a slice needs another probe expecting `Allowed`
+  to the same destination (pod, Service, address or DNS; any port) in that
+  slice. Without that positive control, a dead target would pass.
 - The spec fails as **inconclusive**, not as a Calico failure, when a prober
   pod restarted or was rescheduled, a slice is empty, the log was rotated, or
   lines are more than 10s apart.
 
-Probes only see pod-to-pod traffic. Check control-plane state such as BGP,
-routes or IPAM in `Verify`, via `Get`, `ExpectField` or `ExecCalicoNode`.
+Probes only see traffic. Check control-plane state in `Verify`, via `Get`,
+`ExpectField`, `LogMatches`, `ScrapeMetrics`, `ProxyGet`, `ExecOnNode`,
+`WatchChanges` or `APIMode`, and policy created after seed with `ConnectOnce`.
+
+### Samplers
+
+A `Sampler` polls an HTTP path through the API server proxy every `Interval`
+from the end of seed until verify, on every Running pod matching `Pods` or on a
+`Service`, keeping the body lines that match `Match`. It sees components the
+upgrade replaces, such as metrics from old and new Typhas side by side. Verify
+reads them with `Samples` and judges them itself; a restarted sampler or a gap
+of more than three intervals is inconclusive.
 
 ### Lane selection and `Serial`
 

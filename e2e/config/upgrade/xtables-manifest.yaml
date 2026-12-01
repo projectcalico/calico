@@ -21,3 +21,7 @@ exclude:
       reason: "manifest install; goldmane/whisker ship enabled in the operator chart but the MANIFEST_FILE installers do not include them"
     - label: RequiresOperator
       reason: "manifest install (no tigera-operator), so a CR this test creates would never be reconciled"
+    - label: Encap:VXLAN
+      reason: "not a VXLAN lane; these specs check the vxlan.calico device"
+    - label: IPFamily:Dual
+      reason: "single-stack lane; these specs need pods with IPv6 addresses"
