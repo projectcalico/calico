@@ -116,8 +116,8 @@ func (r *ReconcileIstio) resolveSigner(ctx context.Context, instance *operatorv1
 		in.ownRoots = current.roots
 		if s := instance.Spec; s.CertificateAuthority != nil || (s.TrustAnchors != nil && len(s.TrustAnchors.Additional) > 0) {
 			in.notice = fmt.Sprintf("Secret %s/%s was not created by the operator, so it is left as it is and "+
-				"spec.certificateAuthority and spec.trustAnchors do not apply. Delete it to let the operator manage the Istio CA",
-				istio.IstioNamespace, istio.CACertsSecretName)
+				"spec.certificateAuthority and spec.trustAnchors do not apply. %s",
+				istio.IstioNamespace, istio.CACertsSecretName, handOverCACerts())
 		}
 		return nil
 	}
@@ -419,6 +419,15 @@ func describeCASource(source istio.CASource, secretName string) string {
 		return fmt.Sprintf("the CA in %s/%s", common.OperatorNamespace(), secretName)
 	}
 	return "the operator-managed CA"
+}
+
+// handOverCACerts tells a user how to let the operator manage a cacerts it did
+// not create. Deleting cacerts alone would lose a root the mesh trusts, so the
+// CA is first named in the CR.
+func handOverCACerts() string {
+	return fmt.Sprintf("To let the operator manage the Istio CA without changing the mesh root, copy the CA into a Secret in namespace %s "+
+		"with the label %s: \"true\", name that Secret in spec.certificateAuthority.secret, then delete %s/%s",
+		common.OperatorNamespace(), istio.CASecretLabel, istio.IstioNamespace, istio.CACertsSecretName)
 }
 
 // invalidCAError marks Secret content that failed validation, as opposed to an

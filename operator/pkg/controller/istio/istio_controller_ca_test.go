@@ -1316,6 +1316,35 @@ var _ = Describe("Istio controller certificate authority", func() {
 			expectNotDegraded()
 		})
 
+		It("takes over a cacerts it did not create, keeping the mesh root, as its warning advises", func() {
+			root := newTestCert("root", nil, true)
+			intermediate := newTestCert("intermediate", root, true)
+			handMade := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: istio.CACertsSecretName, Namespace: istio.IstioNamespace},
+				Data: map[string][]byte{
+					istio.CACertKey:    intermediate.certPEM,
+					istio.CAKeyKey:     intermediate.keyPEM,
+					istio.CertChainKey: concatPEM(intermediate.certPEM, root.certPEM),
+					istio.RootCertKey:  root.certPEM,
+				},
+			}
+			Expect(cli.Create(ctx, handMade)).NotTo(HaveOccurred())
+			createCustomerCA("istio-mesh-ca", root, intermediate)
+			useCustomerCA("istio-mesh-ca")
+			reconcileIstio()
+			expectPublished(root.cert)
+			expectWarningMentioning("copy the CA into a Secret in namespace "+operatorNS, istio.CASecretLabel, "spec.certificateAuthority.secret")
+
+			Expect(cli.Delete(ctx, handMade)).NotTo(HaveOccurred())
+			reconcileIstio()
+			reconcileIstio()
+
+			expectSigner(intermediate)
+			Expect(getSecret(cacertsKey).Labels).To(HaveKeyWithValue(istio.CACertsLabel, string(istio.CASourceSecret)))
+			expectPublished(root.cert)
+			expectNotDegraded()
+		})
+
 		It("goes Degraded and keeps a cacerts the operator did not create when it is not a usable CA", func() {
 			root := newTestCert("hand-made-root", nil, true)
 			handMade := &corev1.Secret{
