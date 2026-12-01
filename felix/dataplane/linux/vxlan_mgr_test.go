@@ -16,6 +16,8 @@ package intdataplane
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -1105,6 +1107,40 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 		})
 	})
 
+	Describe("journalling a recreate", func() {
+		It("records the old ifindex before deleting the device", func() {
+			addExistingDevice(false)
+			_, old := vxlanDevice()
+			j := &fakeReplaceJournal{dp: dataplane}
+			mgr := newMgr(withVNIFilter(), vxlanMgrWithTunnelReplaceJournal(j))
+			mgr.routeMgr.allowVNIFilterRecreate()
+			Expect(configure(mgr)).To(Succeed())
+
+			Expect(j.recorded).To(Equal([]string{fmt.Sprintf("%d deletes=0", old.LinkAttrs.Index)}))
+			Expect(dataplane.NumLinkDeleteCalls).To(Equal(1))
+		})
+
+		It("resumes a recorded replacement once, on first sight of the device", func() {
+			addExistingDevice(true, 4096, bpfnat.NodePortVXLANTunnelVNI)
+			j := &fakeReplaceJournal{dp: dataplane}
+			mgr := newMgr(withVNIFilter(), vxlanMgrWithTunnelReplaceJournal(j))
+			Expect(configure(mgr)).To(Succeed())
+			Expect(configure(mgr)).To(Succeed())
+
+			Expect(j.resumed).To(Equal([]int{7}))
+			Expect(j.recorded).To(BeEmpty())
+		})
+
+		It("does not recreate the device if the record cannot be written", func() {
+			addExistingDevice(false)
+			j := &fakeReplaceJournal{dp: dataplane, err: errors.New("read-only")}
+			mgr := newMgr(withVNIFilter(), vxlanMgrWithTunnelReplaceJournal(j))
+			mgr.routeMgr.allowVNIFilterRecreate()
+			Expect(configure(mgr)).To(HaveOccurred())
+			Expect(dataplane.NumLinkDeleteCalls).To(BeZero())
+		})
+	})
+
 	It("removes stale VNIs from an existing VNI-filtering device", func() {
 		addExistingDevice(true, 4096, 7777)
 		Expect(configureDevice(withVNIFilter())).To(Succeed())
@@ -1178,3 +1214,19 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 		Expect(configureDevice(withVNIFilter())).To(MatchError(ContainSubstring("VNI filter")))
 	})
 })
+
+type fakeReplaceJournal struct {
+	dp       *mocknetlink.MockNetlinkDataplane
+	err      error
+	recorded []string
+	resumed  []int
+}
+
+func (j *fakeReplaceJournal) RecordReplacing(oldIfindex int) error {
+	j.recorded = append(j.recorded, fmt.Sprintf("%d deletes=%d", oldIfindex, j.dp.NumLinkDeleteCalls))
+	return j.err
+}
+
+func (j *fakeReplaceJournal) ResumeReplacing(currentIfindex int) {
+	j.resumed = append(j.resumed, currentIfindex)
+}

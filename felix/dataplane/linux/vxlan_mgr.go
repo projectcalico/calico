@@ -88,6 +88,13 @@ func vxlanMgrWithTunnelReplacedCallback(cb func(oldIfindex, newIfindex int)) vxl
 	}
 }
 
+// vxlanMgrWithTunnelReplaceJournal makes a device recreate survive a Felix restart until its repoint finishes.
+func vxlanMgrWithTunnelReplaceJournal(j tunnelReplaceJournal) vxlanMgrOption {
+	return func(m *vxlanManager) {
+		m.routeMgr.replaceJournal = j
+	}
+}
+
 // vxlanMgrWithVNIFilter makes the flow-based BPF device accept only Calico's VNIs, so
 // other VXLAN devices can share its port. overlayVNI is the VNI that BPF encapsulates with.
 // BPF decaps the NodePort VNI on host endpoints, so the filter only reserves it.

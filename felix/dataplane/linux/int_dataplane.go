@@ -902,8 +902,11 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithVNIFilter(bpfOverlayTunnelID(&config.RulesConfig)))
 	}
 	if config.BPFEnabled {
-		dp.tunnelCTRepointer = bpfconntrack.NewTunnelIfaceRepointer()
-		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithTunnelReplacedCallback(dp.tunnelCTRepointer.OnTunnelReplaced))
+		dp.tunnelCTRepointer = bpfconntrack.NewTunnelIfaceRepointer(bpfconntrack.VXLANReplaceRecordFile)
+		bpfVXLANOpts = append(bpfVXLANOpts,
+			vxlanMgrWithTunnelReplacedCallback(dp.tunnelCTRepointer.OnTunnelReplaced),
+			vxlanMgrWithTunnelReplaceJournal(dp.tunnelCTRepointer),
+		)
 	}
 
 	if config.RulesConfig.VXLANEnabled {

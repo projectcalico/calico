@@ -94,9 +94,16 @@ type routeManager struct {
 	tunnelIfindex int
 	// onTunnelReplaced, if set, is called with the old and new ifindex when the tunnel device is replaced.
 	onTunnelReplaced func(oldIfindex, newIfindex int)
+	// replaceJournal, if set, persists a recreate until its repoint finishes, surviving a Felix restart.
+	replaceJournal tunnelReplaceJournal
 	// deferVNIFilterRecreate keeps a working unfiltered device; a new device has no programs until the first apply.
 	deferVNIFilterRecreate  atomic.Bool
 	loggedVNIFilterDeferred bool
+}
+
+type tunnelReplaceJournal interface {
+	RecordReplacing(oldIfindex int) error
+	ResumeReplacing(currentIfindex int)
 }
 
 func newRouteManager(
@@ -661,6 +668,9 @@ func (m *routeManager) configureTunnelDevice(
 	if m.tunnelIfindex == ifindexUnknown {
 		// First sight; a recreate below still reports this ifindex as replaced.
 		m.tunnelIfindex = link.Attrs().Index
+		if m.replaceJournal != nil && !m.maintainIPOnly {
+			m.replaceJournal.ResumeReplacing(m.tunnelIfindex)
+		}
 	}
 
 	if m.maintainIPOnly {
@@ -689,6 +699,11 @@ func (m *routeManager) configureTunnelDevice(
 		if incompat != "" {
 			// Existing device doesn't match desired configuration - delete it and recreate.
 			logrus.Warningf("%q exists with incompatible configuration: %v; recreating device", m.tunnelDevice, incompat)
+			if m.replaceJournal != nil {
+				if err := m.replaceJournal.RecordReplacing(link.Attrs().Index); err != nil {
+					return err
+				}
+			}
 			if err = m.nlHandle.LinkDel(link); err != nil {
 				return fmt.Errorf("failed to delete interface: %v", err)
 			}
