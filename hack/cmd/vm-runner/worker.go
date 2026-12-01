@@ -158,7 +158,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		st, err := r.results.Status(ctx, vm, run)
 		if err == nil {
 			lastOK = r.now()
-			r.pullLog(ctx, ar)
+			_ = r.pullLog(ctx, ar)
 			// A spot VM shutting down for preemption kills the job first.
 			if (st.State == Done && st.RC != 0) || st.State == Gone {
 				signalled := st.State == Gone || st.RC == 143 || st.RC == 137
@@ -205,7 +205,7 @@ func (r *Runner) stopped(ctx context.Context, ar *attemptRun) (Outcome, string, 
 	defer cancel()
 	ar.fetchBy = time.Now().Add(stopBudget)
 	if st, err := r.results.Status(sctx, ar.vm, ar.run); err == nil && st.State == Done {
-		r.pullLog(sctx, ar)
+		_ = r.pullLog(sctx, ar)
 		return r.collect(sctx, ar, st.RC)
 	}
 	_ = r.results.Kill(sctx, ar.vm, ar.run)
@@ -237,7 +237,7 @@ func (r *Runner) awaitStopped(ctx context.Context, ar *attemptRun) {
 	for r.now().Before(deadline) {
 		st, err := r.results.Status(ctx, ar.vm, ar.run)
 		if err == nil && st.State != Running {
-			r.pullLog(ctx, ar)
+			_ = r.pullLog(ctx, ar)
 			return
 		}
 		if !sleepCtx(ctx, r.cfg.PollInterval) {

@@ -305,18 +305,6 @@ func (f *fakeResults) Kill(_ context.Context, vm VM, run JobRun) error {
 
 func (f *fakeResults) Forget(context.Context, VM, JobRun) error { return nil }
 
-func (f *fakeResults) startsOf(job string) []startRec {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []startRec
-	for _, s := range f.starts {
-		if s.job == job {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 type fakeHooks struct {
 	mu        sync.Mutex
 	setupFail func(vm VM) bool

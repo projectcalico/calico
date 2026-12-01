@@ -242,7 +242,7 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm VM,
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	c := exec.CommandContext(ctx, script, vm.Name)
 	c.Env = append(os.Environ(), "VM_NAME="+vm.Name, "ZONE="+vm.Zone, "REGION="+vm.Region)
 	c.Stdout, c.Stderr = f, f

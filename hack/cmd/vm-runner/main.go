@@ -262,7 +262,7 @@ func restoreJob(cache cacheCLI, key, dir, id string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	if err := cache.Restore(key, tmp); err != nil {
 		return err
 	}
@@ -516,7 +516,7 @@ func writeOutputs(cfg Config, recs []JobRecord, start, end time.Time, stdout *os
 		return err
 	}
 	for _, l := range preemptLines(cfg.RunID, cfg.LaneID, recs) {
-		fmt.Fprintln(stdout, l)
+		_, _ = fmt.Fprintln(stdout, l)
 	}
 	return writeCapacityJSON(filepath.Join(cfg.Artifacts, "fv-capacity.json"), cfg.CapacityScores, cfg.RunID, cfg.LaneID, recs)
 }

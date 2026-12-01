@@ -691,7 +691,7 @@ func (r *Runner) blockedByCap() []*jobState {
 	var out []*jobState
 	taken := map[string]bool{}
 	for _, js := range r.queue {
-		if r.wantsOwnCreate(js, taken) && !(js.needsOnDemand && liveOD+r.pendingOnDemand >= r.onDemandCap()) {
+		if r.wantsOwnCreate(js, taken) && (!js.needsOnDemand || liveOD+r.pendingOnDemand < r.onDemandCap()) {
 			out = append(out, js)
 		}
 	}
@@ -707,7 +707,7 @@ func (r *Runner) wantsOwnCreate(js *jobState, taken map[string]bool) bool {
 
 func (r *Runner) provision(ctx context.Context) {
 	now := r.now()
-	live, liveOD, idleOrBooting := r.counts()
+	live, liveOD, _ := r.counts()
 	taken := map[string]bool{}
 
 	for _, js := range r.queue {
@@ -736,7 +736,7 @@ func (r *Runner) provision(ctx context.Context) {
 		r.startCreate(ctx, req)
 	}
 
-	live, liveOD, idleOrBooting = r.counts()
+	live, liveOD, idleOrBooting := r.counts()
 
 	// General top-up toward the target.
 	if now.Before(r.createBlockedTil) {
@@ -747,7 +747,7 @@ func (r *Runner) provision(ctx context.Context) {
 	}
 	want := 0
 	for _, js := range r.queue {
-		if !js.needsOnDemand && !(len(js.job.MachineTypes) > 0 && !js.typesFailed) {
+		if !js.needsOnDemand && (len(js.job.MachineTypes) == 0 || js.typesFailed) {
 			want++
 		}
 	}
