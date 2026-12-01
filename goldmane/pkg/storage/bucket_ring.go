@@ -50,6 +50,10 @@ type BucketRing struct {
 	// for storing per-Flow statistics over time.
 	diachronics map[types.FlowKey]*DiachronicFlow
 
+	// spareFlows is an empty flow set kept from the last rollover. Each rollover gives it to the
+	// bucket it resets and keeps that bucket's old set, so neither set has to be allocated or grown.
+	spareFlows set.Set[*DiachronicFlow]
+
 	// streams receives flows from the bucket ring on rollover in order to
 	// satisfy stream requests.
 	streams Receiver
@@ -334,17 +338,14 @@ func (r *BucketRing) rollover(sink Sink, stream bool) int64 {
 	// Move the head index to the next bucket.
 	r.headIndex = r.nextBucketIndex(r.headIndex)
 
-	// Capture the flows from the bucket before we clear it.
-	flows := set.New[*DiachronicFlow]()
-	if r.buckets[r.headIndex].Flows != nil {
-		for d := range r.buckets[r.headIndex].Flows.All() {
-			flows.Add(d)
-		}
+	// Clear the head bucket for the interval after the previous bucket. Taking its flow set, rather
+	// than copying it, leaves the flows to roll over below.
+	spare := r.spareFlows
+	if spare == nil {
+		// The first rollover has no spare set yet, so it makes one.
+		spare = set.New[*DiachronicFlow]()
 	}
-
-	// Clear data from the bucket that is now the head. The start time of the new bucket
-	// is the end time of the previous bucket.
-	r.buckets[r.headIndex].Reset(startTime, endTime)
+	flows := r.buckets[r.headIndex].resetTakingFlows(startTime, endTime, spare)
 
 	// No client will replay this far back, so the bucket that just aged out of the window
 	// can drop its dedup state.
@@ -366,6 +367,10 @@ func (r *BucketRing) rollover(sink Sink, stream bool) int64 {
 			delete(r.diachronics, d.Key)
 		}
 	}
+
+	// Keep the expired set, emptied, as the spare for the next rollover.
+	flows.Clear()
+	r.spareFlows = flows
 
 	// Emit flows to the sink.
 	if sink != nil {

@@ -154,21 +154,45 @@ func (b *AggregationBucket) Fields() logrus.Fields {
 	}
 }
 
+// Reset empties the bucket and reuses it for the interval [start, end).
 func (b *AggregationBucket) Reset(start, end int64) {
 	b.Lock()
 	defer b.Unlock()
 
-	b.StartTime = start
-	b.EndTime = end
-	b.pushed = false
-	b.stats = newStatisticsIndex()
-	b.emissions = map[emissionKey]struct{}{}
-
+	b.resetInterval(start, end)
 	if b.Flows == nil {
 		b.Flows = set.New[*DiachronicFlow]()
 	} else {
 		b.Flows.Clear()
 	}
+}
+
+// resetTakingFlows is Reset for the ring's rollover, which needs the flows the bucket held. It
+// returns the bucket's flow set instead of clearing it, and gives the bucket spare, which must be
+// empty, in its place.
+func (b *AggregationBucket) resetTakingFlows(start, end int64, spare set.Set[*DiachronicFlow]) set.Set[*DiachronicFlow] {
+	b.Lock()
+	defer b.Unlock()
+
+	b.resetInterval(start, end)
+	flows := b.Flows
+	if flows == nil {
+		// A bucket built without a set held no flows; return an empty one so the ring always has a
+		// set to keep as its next spare.
+		flows = set.New[*DiachronicFlow]()
+	}
+	b.Flows = spare
+	return flows
+}
+
+// resetInterval clears everything but the flow set and moves the bucket to [start, end). Callers
+// must hold the bucket lock.
+func (b *AggregationBucket) resetInterval(start, end int64) {
+	b.StartTime = start
+	b.EndTime = end
+	b.pushed = false
+	b.stats = newStatisticsIndex()
+	b.emissions = map[emissionKey]struct{}{}
 }
 
 // bucketInterval is the FlowProvider the ring queues for streams. A slow stream can still hold
