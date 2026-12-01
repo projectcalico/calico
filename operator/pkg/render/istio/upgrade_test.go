@@ -150,6 +150,17 @@ var _ = Describe("Istio data plane upgrade order", func() {
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 1}),
 	)
 
+	It("holds the data plane while istiod is scaled to zero", func() {
+		istiod := rolledOut(desiredDeployment())
+		istiod.Spec.Replicas = ptr.To[int32](0)
+		istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: 3}
+		cfg.Live = &istio.LiveWorkloads{
+			Istiod:  istiod,
+			ZTunnel: oldDaemonSet(istio.IstioZTunnelDaemonSetName),
+		}
+		Expect(hasDaemonSet(render(), istio.IstioZTunnelDaemonSetName)).To(BeFalse())
+	})
+
 	It("rolls the data plane once istiod has rolled out the new image", func() {
 		cfg.Live = &istio.LiveWorkloads{
 			Istiod:  rolledOut(desiredDeployment()),
