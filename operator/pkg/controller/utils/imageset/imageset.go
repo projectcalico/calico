@@ -66,11 +66,11 @@ func GetImageSet(ctx context.Context, cli client.Client) (*operator.ImageSet, er
 	}
 
 	setName := components.ImageSetName()
-	vp := components.ImageSetPrefix()
+	prefix := components.ImageSetPrefix()
 	variantISExists := false
 
 	for _, is := range isl.Items {
-		if strings.HasPrefix(is.Name, vp) {
+		if strings.HasPrefix(is.Name, prefix) {
 			variantISExists = true
 		}
 		if is.Name == setName {
@@ -105,10 +105,10 @@ func DoesNonVariantImageSetExist(ctx context.Context, cli client.Client) (bool, 
 		return false, nil
 	}
 
-	vp := components.ImageSetPrefix()
+	prefix := components.ImageSetPrefix()
 
 	for _, is := range isl.Items {
-		if !strings.HasPrefix(is.Name, vp) {
+		if !strings.HasPrefix(is.Name, prefix) {
 			return true, nil
 		}
 	}
