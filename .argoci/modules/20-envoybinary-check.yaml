@@ -1,0 +1,13 @@
+# Proves the Envoy patches still apply, without fuzz, to the pinned Envoy tag.
+# It stands in for the full build until a PR leaves basic-ci, so a stale patch
+# shows up in a minute rather than hours into the VM build.
+version: condensed-module
+
+defaults:
+  timeout: 15m
+
+steps:
+  - name: envoybinary-check-patches
+    requests: {cpu: 500m, memory: 1Gi}
+    commands: |
+      make -C third_party/envoybinary check-patches
