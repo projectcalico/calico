@@ -32,7 +32,7 @@ func addFlows(b *AggregationBucket, cache *diachronicCache, n int) {
 	for range n {
 		f := testutils.NewRandomFlow(now.Unix())
 		tf := types.ProtoToFlow(f)
-		b.AddFlow(cache.add(tf), tf, emissionKey{})
+		b.AddFlow(cache.add(tf), tf, 0)
 	}
 }
 
@@ -177,7 +177,7 @@ func addNamespacedFlows(b *AggregationBucket, cache *diachronicCache, ns string,
 		f.Key.SourceNamespace = ns
 		f.Key.SourceName = fmt.Sprintf("%s-client-%d", ns, i)
 		tf := types.ProtoToFlow(f)
-		b.AddFlow(cache.add(tf), tf, emissionKey{})
+		b.AddFlow(cache.add(tf), tf, 0)
 	}
 }
 

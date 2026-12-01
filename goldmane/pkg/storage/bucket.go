@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"math"
 	"sync"
 
 	"github.com/sirupsen/logrus"
@@ -52,20 +53,25 @@ type AggregationBucket struct {
 	emissions map[emissionKey]struct{}
 }
 
-// AddFlow records flow, the latest report for d, in this bucket and in d's window for it. It
-// reports whether the flow was skipped because its node had already reported this emission here.
-// The dedup claim and both updates share one bucket lock, so ingest takes the lock once per flow.
-func (b *AggregationBucket) AddFlow(d *DiachronicFlow, flow *types.Flow, emission emissionKey) bool {
+// AddFlow records flow, the latest report for d from the given node, in this bucket and in d's
+// window for it. It reports whether the flow was skipped because the node had already reported
+// this emission here; node 0 means none was named, so the flow is never skipped. The dedup claim
+// and both updates share one bucket lock, so ingest takes the lock once per flow.
+func (b *AggregationBucket) AddFlow(d *DiachronicFlow, flow *types.Flow, node uint32) bool {
 	b.Lock()
 	defer b.Unlock()
 
 	if b.pushed {
 		logrus.WithField("flow", flow).Warn("Adding flow to already published bucket")
 	}
-	if !b.claimEmission(emission) {
+
+	// Skip a flow the node already reported into this bucket, as happens when Felix replays its
+	// flow cache after reconnecting.
+	if !b.claimEmission(d.ID, flow, node) {
 		return true
 	}
 
+	// Add the flow's statistics to d's window for this bucket.
 	d.AddFlow(flow, b.StartTime, b.EndTime)
 
 	// Mark this Flow as part of this bucket.
@@ -87,22 +93,44 @@ func NewAggregationBucket(start, end time.Time) *AggregationBucket {
 }
 
 // emissionKey identifies one Felix flow log within a bucket. Felix emits on its own window,
-// which does not align with the bucket, so a bucket can hold several emissions of one flow. A zero
-// node means the flow named no reporting node, so there is nothing to scope a claim to and it is
-// never deduplicated.
+// which does not align with the bucket, so a bucket can hold several emissions of one flow. A
+// bucket keeps one per flow per node for as long as a client could replay into it (about 22
+// buckets by default), so times are stored relative to the bucket to fit the key in 16 bytes.
 type emissionKey struct {
 	flowID int64
-	start  int64
-	end    int64
 	node   uint32
+
+	// startOffset is the emission's start, in seconds after the bucket's start.
+	startOffset uint16
+
+	// duration is the emission's length in seconds.
+	duration uint16
 }
 
-// claimEmission records an emission and reports whether it had not been seen before. Callers must
-// hold the bucket lock.
-func (b *AggregationBucket) claimEmission(k emissionKey) bool {
-	if k.node == 0 || b.emissions == nil {
+// claimEmission records that the node reported flow, an update to the DiachronicFlow with the
+// given ID, and reports whether it had not been seen before. Node 0 means none was named, and an
+// emission whose times do not fit in an emissionKey cannot be told apart from others, so neither
+// is ever treated as seen. Callers must hold the bucket lock.
+func (b *AggregationBucket) claimEmission(flowID int64, flow *types.Flow, node uint32) bool {
+	// With no node there is nothing to scope a claim to, and a bucket with no dedup state is too
+	// old for any client to replay into, so either way the flow counts.
+	if node == 0 || b.emissions == nil {
 		return true
 	}
+
+	// The ring sorts a flow into the bucket its start falls in, so the offset only overflows for
+	// an aggregation window over 18 hours. The duration overflows only for a Felix flush interval
+	// that long.
+	offset, duration := flow.StartTime-b.StartTime, flow.EndTime-flow.StartTime
+	if offset < 0 || offset > math.MaxUint16 || duration < 0 || duration > math.MaxUint16 {
+		if logrus.IsLevelEnabled(logrus.DebugLevel) {
+			logrus.WithFields(flow.Key.Fields()).WithFields(b.Fields()).Debug("Emission times do not fit a dedup key, not deduplicating")
+		}
+		return true
+	}
+
+	// Check whether this node already reported this emission. If it did, this is a replay.
+	k := emissionKey{flowID: flowID, node: node, startOffset: uint16(offset), duration: uint16(duration)}
 	if _, seen := b.emissions[k]; seen {
 		return false
 	}

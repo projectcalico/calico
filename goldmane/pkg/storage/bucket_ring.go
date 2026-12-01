@@ -418,17 +418,17 @@ func (r *BucketRing) AddFlow(f FlowFromNode) bool {
 		}
 	}
 
-	// A flow with no reporting node keeps the zero node ID, which the bucket never deduplicates,
-	// so callers that do not name one accumulate the way they always have.
-	emission := emissionKey{flowID: d.ID, start: flow.StartTime, end: flow.EndTime}
+	// A flow with no reporting node keeps node ID 0, which the bucket never deduplicates, so
+	// callers that do not name one accumulate the way they always have.
+	var node uint32
 	if f.Node != "" {
-		emission.node = r.nodeID(f.Node)
+		node = r.nodeID(f.Node)
 	}
 
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		logrus.WithFields(bucket.Fields()).WithField("flowStart", flow.StartTime).WithField("head", r.headIndex).Debug("Adding flow to bucket")
 	}
-	return bucket.AddFlow(d, flow, emission)
+	return bucket.AddFlow(d, flow, node)
 }
 
 // nodeID returns this node's identifier, assigning one if it is the first flow from it.
