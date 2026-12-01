@@ -60,6 +60,9 @@ type Configuration struct {
 	// join root-cert.pem and the published roots, and its phase is recorded on
 	// cacerts so the controller resumes it after a restart.
 	Transition *SignerTransition
+	// AdditionalRoots are trust anchors beyond the signers' own, from the Istio
+	// CR and the variant, appended to root-cert.pem and never published.
+	AdditionalRoots []*x509.Certificate
 	// OwnRoots are the roots published for peers when LocalCA is nil; with a
 	// LocalCA its own roots are published.
 	OwnRoots []*x509.Certificate
@@ -162,9 +165,10 @@ func Istio(cfg *Configuration) (*IstioComponentCRDs, *IstioComponent, error) {
 					Type: corev1.SeccompProfileTypeRuntimeDefault,
 				},
 			},
-			// root-cert.pem carries two roots during a signer transition; istiod
-			// only accepts such a bundle as a multi-root mesh.
+			// root-cert.pem carries more than one root once peers or additional
+			// anchors are trusted; istiod only accepts such a bundle as a multi-root mesh.
 			Pilot:                   &PilotConfig{Env: map[string]string{"ISTIO_MULTIROOT_MESH": "true"}},
+			MeshConfig:              &MeshConfig{TrustDomain: TrustDomain(cfg.Istio)},
 			Profile:                 "ambient",
 			TrustedZtunnelNamespace: IstioNamespace,
 			// Pods injected under the chart default cluster ID keep it until they
@@ -224,6 +228,18 @@ func Istio(cfg *Configuration) (*IstioComponentCRDs, *IstioComponent, error) {
 
 	crds := &IstioComponentCRDs{resources: resources}
 	istio := &IstioComponent{cfg: cfg, resources: resources}
+	// A cacerts over the Secret size limit would fail every write, so it is
+	// refused before anything is applied and istiod keeps the bundle it has.
+	if cfg.LocalCA != nil {
+		size := 0
+		for _, v := range istio.cacertsSecret().Data {
+			size += len(v)
+		}
+		if size > corev1.MaxSecretSize {
+			return nil, nil, fmt.Errorf("Secret %s/%s would hold %d bytes, more than the %d a Secret can hold; trust fewer roots",
+				IstioNamespace, CACertsSecretName, size, corev1.MaxSecretSize)
+		}
+	}
 	return crds, istio, nil
 }
 
@@ -327,7 +343,7 @@ func (c *IstioComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obj
 	for i := range res.ZTunnelDaemonSet.Spec.Template.Spec.Containers {
 		cont := &res.ZTunnelDaemonSet.Spec.Template.Spec.Containers[i]
 		if cont.Name == ztunnelContainerName {
-			cont.Env = append(cont.Env, ztunnelEnv()...)
+			cont.Env = append(cont.Env, ztunnelEnv(c.cfg.Istio)...)
 			break
 		}
 	}
@@ -368,6 +384,13 @@ func (c *IstioComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obj
 		}
 		template.Annotations[CACertsHashAnnotation] = hash
 	}
+	if hash := c.ztunnelTrustHash(); hash != "" {
+		template := &res.ZTunnelDaemonSet.Spec.Template
+		if template.Annotations == nil {
+			template.Annotations = map[string]string{}
+		}
+		template.Annotations[ZTunnelTrustHashAnnotation] = hash
+	}
 	if c.cfg.LocalCA != nil {
 		objs = append(objs, c.cacertsSecret())
 	}
@@ -402,11 +425,57 @@ func (c *IstioComponent) cacertsHash() string {
 	return ""
 }
 
-// ztunnelEnv is the environment the operator sets on ztunnel beyond the chart's.
-func ztunnelEnv() []corev1.EnvVar {
-	return []corev1.EnvVar{
-		{Name: "TRANSPARENT_NETWORK_POLICIES", Value: "true"},
+// ztunnelTrustPending is a trust hash no bundle has.
+const ztunnelTrustPending = "pending"
+
+// ztunnelTrustHash is the hash of the roots ztunnel trusts beside the signers'.
+// A ztunnel learns roots only with a fresh workload certificate, so without a
+// roll a root added or withdrawn waits up to a certificate TTL to take effect.
+// A signer transition waits out that refresh by design and must not roll
+// ztunnel, so the signers' roots stay out of the hash. The hash moves only
+// once istiod serves the bundle: a ztunnel that restarts earlier gets the old
+// one and keeps it until its next refresh.
+func (c *IstioComponent) ztunnelTrustHash() string {
+	live := c.cfg.Live
+	running := live != nil && live.ZTunnel != nil
+	var current string
+	if running {
+		current = live.ZTunnel.Spec.Template.Annotations[ZTunnelTrustHashAnnotation]
 	}
+	if c.cfg.LocalCA == nil {
+		return current
+	}
+	desired := ""
+	if len(c.cfg.LocalCA.ExtraRoots) > 0 || len(c.cfg.AdditionalRoots) > 0 {
+		desired = rmeta.AnnotationHash(ComposeRootBundle(c.cfg.LocalCA.ExtraRoots, c.cfg.AdditionalRoots))
+	}
+	switch {
+	case live == nil || IstiodRolledOut(live.Istiod, c.cacertsSecret()):
+		return desired
+	case running:
+		return current
+	case live.Istiod == nil:
+		// A new istiod starts on the new bundle.
+		return desired
+	}
+	// A ztunnel created now gets the old bundle, so it must roll again once
+	// istiod serves the new one, even when no root is left beside the signer's.
+	return ztunnelTrustPending
+}
+
+// ztunnelEnv is the environment the operator sets on ztunnel beyond the chart's.
+func ztunnelEnv(istio *operatorv1.Istio) []corev1.EnvVar {
+	env := []corev1.EnvVar{
+		{Name: "TRANSPARENT_NETWORK_POLICIES", Value: "true"},
+		// The chart leaves ztunnel on its built-in default, which would diverge
+		// from istiod's meshConfig.trustDomain.
+		{Name: "TRUST_DOMAIN", Value: TrustDomain(istio)},
+	}
+	if istio != nil && istio.Spec.WorkloadCertificateTTL != nil {
+		secs := int64(istio.Spec.WorkloadCertificateTTL.Seconds())
+		env = append(env, corev1.EnvVar{Name: ztunnelSecretTTLEnv, Value: strconv.FormatInt(secs, 10) + "s"})
+	}
+	return env
 }
 
 // cacertsSecret renders the plug-in CA bundle istiod signs with. root-cert.pem
@@ -422,9 +491,13 @@ func (c *IstioComponent) cacertsSecret() *corev1.Secret {
 	}
 	labels, annotations := certificatemanagement.TLSSecretMetadata(ca.CertPEM)
 	labels[CACertsLabel] = string(source)
+	if notAfter := ca.NotAfter(); !notAfter.IsZero() {
+		annotations[certificatemanagement.ExpiryAnnotation] = notAfter.UTC().Format(certificatemanagement.ExpiryFormat)
+	}
 	for k, v := range c.cfg.Transition.annotations() {
 		annotations[k] = v
 	}
+	annotations[SignerRootsAnnotation] = Fingerprints(ca.Roots)
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -438,7 +511,7 @@ func (c *IstioComponent) cacertsSecret() *corev1.Secret {
 			CACertKey:    ca.CertPEM,
 			CAKeyKey:     ca.KeyPEM,
 			CertChainKey: EncodeCertificates(ca.Chain...),
-			RootCertKey:  ComposeRootBundle(ca.Roots, c.cfg.Transition.bundleRoots()),
+			RootCertKey:  ComposeRootBundle(ca.Roots, ca.ExtraRoots, c.cfg.Transition.bundleRoots(), c.cfg.AdditionalRoots),
 		},
 	}
 }
@@ -471,7 +544,8 @@ func IstiodRolledOut(d *appsv1.Deployment, cacerts *corev1.Secret) bool {
 
 // ownRoots are the roots this cluster publishes: those its signing CA chains
 // to and, during a transition, the other signer's, so other clusters accept
-// certificates from both.
+// certificates from both. Never additional anchors, which would make trust
+// transitive.
 func (c *IstioComponent) ownRoots() []*x509.Certificate {
 	if c.cfg.LocalCA != nil {
 		return append(append([]*x509.Certificate{}, c.cfg.LocalCA.Roots...), c.cfg.Transition.roots()...)
@@ -488,7 +562,7 @@ func (c *IstioComponent) trustExportConfigMap(roots []*x509.Certificate) *corev1
 		},
 		Data: map[string]string{
 			RootCertKey:    string(ComposeRootBundle(roots)),
-			TrustDomainKey: DefaultTrustDomain,
+			TrustDomainKey: TrustDomain(c.cfg.Istio),
 		},
 	}
 }
