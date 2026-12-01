@@ -38,9 +38,11 @@ func WithDerive(derive Modifier) DecorateOption {
 }
 
 // Decorate wraps base so modify runs over its rendered objects. An Installation
-// asking for a different variant gets base untouched.
+// asking for a different variant gets base untouched. Pass the variant the process
+// booted as, which is spelled the way the Installation spells it, since the
+// process restarts whenever that changes.
 func Decorate(base render.Component, ri render.Inputs, variant operatorv1.ProductVariant, modify Modifier, opts ...DecorateOption) render.Component {
-	if ri.Installation == nil || !sameProduct(ri.Installation.Variant, variant) {
+	if ri.Installation == nil || ri.Installation.Variant != variant {
 		return base
 	}
 	d := &decoratedComponent{Component: base, modify: modify}
@@ -48,13 +50,6 @@ func Decorate(base render.Component, ri render.Inputs, variant operatorv1.Produc
 		o(d)
 	}
 	return d
-}
-
-// sameProduct reports whether two variant values name the same product. Enterprise has
-// two spellings: TigeraSecureEnterprise is a deprecated alias for CalicoEnterprise, and
-// an Installation using either has to reach the same extension.
-func sameProduct(a, b operatorv1.ProductVariant) bool {
-	return a == b || (a.IsEnterprise() && b.IsEnterprise())
 }
 
 // decoratedComponent renders its base component and runs the modifier over the

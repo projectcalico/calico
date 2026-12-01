@@ -299,7 +299,7 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	}
 
 	// Apply the image set
-	if err = imageset.ApplyImageSet(ctx, r.Client, installationSpec.Variant, istioComponent); err != nil {
+	if err = imageset.ApplyImageSet(ctx, r.Client, istioComponent); err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error with ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
 	}
@@ -524,31 +524,21 @@ func (r *ReconcileIstio) configureIstioDSCPMark(instance *operatorv1.Istio, fc *
 	return true, nil
 }
 
-// configurePolicySyncPathPrefix reconciles FelixConfiguration.policySyncPathPrefix,
-// which the variant extension shares with this controller.
+// configurePolicySyncPathPrefix reconciles FelixConfiguration.policySyncPathPrefix.
+// Only features an extension adds use the socket, so the extension decides whether it's needed.
 func (r *ReconcileIstio) configurePolicySyncPathPrefix(ctx context.Context, instance *operatorv1.Istio, fc *v3.FelixConfiguration, remove bool) (bool, error) {
-	var istioNeeds bool
-	if !remove {
-		// Mirror the renderer gate at pkg/render/istio/istio.go, which reads the same
-		// computed variant, so the policy-sync field tracks the renderer's decision to
-		// ship the L7 waypoint sidecar.
-		installationSpec, err := utils.GetComputedInstallationSpec(ctx, r.Client)
-		if err != nil && !errors.IsNotFound(err) {
-			return false, err
-		}
-		var variant operatorv1.ProductVariant
-		if installationSpec != nil {
-			variant = installationSpec.Variant
-		}
-		istioNeeds = utils.IstioRequiresPolicySync(instance, variant)
+	// An Istio CR being removed configures nothing, so it can't be why the socket is needed.
+	active := instance
+	if remove {
+		active = nil
 	}
 
-	alNeeds, err := r.ext.Istio().PolicySyncRequired(ctx, r.Client)
+	needed, err := r.ext.Istio().PolicySyncRequired(ctx, r.Client, active)
 	if err != nil {
 		return false, err
 	}
 
-	desired := utils.DesiredPolicySyncPathPrefix(fc.Spec.PolicySyncPathPrefix, alNeeds, istioNeeds)
+	desired := utils.DesiredPolicySyncPathPrefix(fc.Spec.PolicySyncPathPrefix, needed)
 	if fc.Spec.PolicySyncPathPrefix == desired {
 		return false, nil
 	}

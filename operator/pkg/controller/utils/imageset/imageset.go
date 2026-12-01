@@ -28,15 +28,10 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
-const (
-	enterprisePrefix = "enterprise"
-	calicoPrefix     = "calico"
-)
-
 // ApplyImageSet gets the appropriate ImageSet, validates the ImageSet, and calls ResolveImages
 // passing in the ImageSet on each of the comps.
-func ApplyImageSet(ctx context.Context, c client.Client, v operator.ProductVariant, comps ...render.Component) error {
-	imageSet, err := GetImageSet(ctx, c, v)
+func ApplyImageSet(ctx context.Context, c client.Client, comps ...render.Component) error {
+	imageSet, err := GetImageSet(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -53,23 +48,8 @@ func AddImageSetWatch(c ctrlruntime.Controller) error {
 	return c.WatchObject(&operator.ImageSet{}, &handler.EnqueueRequestForObject{})
 }
 
-func variantPrefix(v operator.ProductVariant) string {
-	if v.IsEnterprise() {
-		return enterprisePrefix
-	}
-	return calicoPrefix
-}
-
-func getSetName(v operator.ProductVariant) string {
-	variantVersion := components.CalicoRelease
-	if v.IsEnterprise() {
-		variantVersion = components.BuildRelease()
-	}
-	return fmt.Sprintf("%s-%s", variantPrefix(v), variantVersion)
-}
-
-// GetImageSet finds the ImageSet for specified variant.
-func GetImageSet(ctx context.Context, cli client.Client, v operator.ProductVariant) (*operator.ImageSet, error) {
+// GetImageSet finds the ImageSet for the images this process runs.
+func GetImageSet(ctx context.Context, cli client.Client) (*operator.ImageSet, error) {
 	isl := &operator.ImageSetList{}
 
 	// List the ImageSets because if any exist then we will require the
@@ -85,8 +65,8 @@ func GetImageSet(ctx context.Context, cli client.Client, v operator.ProductVaria
 		return nil, nil
 	}
 
-	setName := getSetName(v)
-	vp := variantPrefix(v)
+	setName := components.ImageSetName()
+	vp := components.ImageSetPrefix()
 	variantISExists := false
 
 	for _, is := range isl.Items {
@@ -105,13 +85,11 @@ func GetImageSet(ctx context.Context, cli client.Client, v operator.ProductVaria
 	}
 }
 
-// ImageSets are optional by default. Once an ImageSet is specified for the ProductVariant,
-// it is required to have an ImageSet for the specific ProductVariant and version of the
-// product. ImageSets for other ProductVariants are ignored since they are not for the
-// configured variant. Users may have used the incorrect variant or had a typo when creating
-// the ImageSet, so we can use this function to check if there are any ImageSets for different
-// variants.
-func DoesNonVariantImageSetExist(ctx context.Context, cli client.Client, v operator.ProductVariant) (bool, error) {
+// DoesNonVariantImageSetExist reports whether any ImageSet is named for another variant's images.
+// ImageSets are optional, but once one exists for the running variant's images, the operator
+// requires the one for this release. ImageSets for another variant are ignored, so this lets a
+// controller flag one a user may have created by mistake.
+func DoesNonVariantImageSetExist(ctx context.Context, cli client.Client) (bool, error) {
 	isl := &operator.ImageSetList{}
 
 	// List the ImageSets because if any exist then we will require the
@@ -127,7 +105,7 @@ func DoesNonVariantImageSetExist(ctx context.Context, cli client.Client, v opera
 		return false, nil
 	}
 
-	vp := variantPrefix(v)
+	vp := components.ImageSetPrefix()
 
 	for _, is := range isl.Items {
 		if !strings.HasPrefix(is.Name, vp) {

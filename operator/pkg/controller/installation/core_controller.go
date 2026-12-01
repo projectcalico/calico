@@ -1474,7 +1474,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		)
 	}
 
-	imageSet, err := imageset.GetImageSet(ctx, r.client, defaulted.Spec.Variant)
+	imageSet, err := imageset.GetImageSet(ctx, r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error getting ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
@@ -1484,7 +1484,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		// There is no imageSet for the configured variant, but check to see if there are any
 		// ImageSets with a different variant so we can give the user some kind of indication
 		// to why an existing ImageSet is being ignored.
-		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client, defaulted.Spec.Variant)
+		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client)
 		if err != nil {
 			r.status.SetDegraded(operatorv1.ResourceReadError, "Error checking for non-variant ImageSet", err, reqLogger)
 			return reconcile.Result{}, err

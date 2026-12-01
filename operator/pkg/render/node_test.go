@@ -3306,11 +3306,6 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 				},
 			},
 		}
-		if instance.Variant.IsEnterprise() {
-			if instance.CalicoNetwork != nil && instance.CalicoNetwork.MultiInterfaceMode != nil {
-				expectedCNIEnv = append(expectedCNIEnv, corev1.EnvVar{Name: "MULTI_INTERFACE_MODE", Value: instance.CalicoNetwork.MultiInterfaceMode.Value()})
-			}
-		}
 		Expect(cniContainer.Env).To(ConsistOf(expectedCNIEnv))
 		expectedCNIVolumeMounts := []corev1.VolumeMount{
 			{MountPath: "/host/opt/cni/bin", Name: "cni-bin-dir"},

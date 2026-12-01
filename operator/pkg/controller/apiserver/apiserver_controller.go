@@ -500,7 +500,7 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		}
 	}
 
-	if err = imageset.ApplyImageSet(ctx, r.client, installationSpec.Variant, components...); err != nil {
+	if err = imageset.ApplyImageSet(ctx, r.client, components...); err != nil {
 		r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error with images from ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
 	}

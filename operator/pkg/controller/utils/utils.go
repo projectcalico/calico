@@ -55,7 +55,6 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/controller/options"
 	"github.com/projectcalico/calico/operator/pkg/ctrlruntime"
 	"github.com/projectcalico/calico/operator/pkg/render"
-	"github.com/projectcalico/calico/operator/pkg/render/common/rbacmanagement"
 )
 
 const (
@@ -475,22 +474,6 @@ func GetIfExists[E any, ClientObj ClientObjType[E]](ctx context.Context, key cli
 	}
 
 	return obj, nil
-}
-
-// RBACManagementEnabled reports whether the RBAC management UI should be rendered.
-// The feature is Enterprise-only, and multi-tenant force-disables it on the ui-apis
-// side. Otherwise the admin's switch decides; an absent ConfigMap reads as disabled.
-func RBACManagementEnabled(ctx context.Context, c client.Client, variant operatorv1.ProductVariant, multiTenant bool) (bool, error) {
-	if !variant.IsEnterprise() || multiTenant {
-		return false, nil
-	}
-	gate, err := GetIfExists[corev1.ConfigMap](ctx, client.ObjectKey{
-		Name: rbacmanagement.ConfigMapName, Namespace: common.CalicoNamespace,
-	}, c)
-	if err != nil {
-		return false, err
-	}
-	return rbacmanagement.Enabled(gate), nil
 }
 
 // GetInstallationStatus returns the current installation status, for use by other controllers.

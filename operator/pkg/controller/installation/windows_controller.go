@@ -351,7 +351,7 @@ func (r *ReconcileWindows) Reconcile(ctx context.Context, request reconcile.Requ
 	}
 	component = render.Windows(&windowsCfg)
 
-	imageSet, err := imageset.GetImageSet(ctx, r.client, defaulted.Spec.Variant)
+	imageSet, err := imageset.GetImageSet(ctx, r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error getting ImageSet", err, reqLogger)
 		return reconcile.Result{}, err

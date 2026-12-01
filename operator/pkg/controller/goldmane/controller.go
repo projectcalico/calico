@@ -277,7 +277,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	}
 
 	components := []render.Component{certComponent, goldmane.Goldmane(cfg)}
-	if err = imageset.ApplyImageSet(ctx, r.cli, r.variant, components...); err != nil {
+	if err = imageset.ApplyImageSet(ctx, r.cli, components...); err != nil {
 		r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error with images from ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
 	}

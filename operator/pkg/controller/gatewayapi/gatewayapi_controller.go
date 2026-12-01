@@ -589,7 +589,7 @@ func (r *ReconcileGatewayAPI) Reconcile(ctx context.Context, request reconcile.R
 		r.status.SetDegraded(operatorv1.ResourceCreateError, "Error rendering Gateway API resources", err, log)
 		return reconcile.Result{}, err
 	}
-	err = imageset.ApplyImageSet(ctx, r.client, r.variant, nonCRDComponent)
+	err = imageset.ApplyImageSet(ctx, r.client, nonCRDComponent)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceCreateError, "Error with images from ImageSet", err, log)
 		return reconcile.Result{}, err
