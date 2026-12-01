@@ -21,9 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"sort"
-	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -190,28 +188,4 @@ func deleteClusterScoped(ctx context.Context, e *Env, refs []ObjRef) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// parseTarget splits "svc:<name>:<port>" or "ip:<addr>:<port>".
-func parseTarget(t string) (kind, host string, port int, err error) {
-	kind, rest, ok := strings.Cut(t, ":")
-	if !ok || (kind != "svc" && kind != "ip") {
-		return "", "", 0, fmt.Errorf("target %q: want svc:<name>:<port> or ip:<addr>:<port>", t)
-	}
-	i := strings.LastIndex(rest, ":")
-	if i <= 0 {
-		return "", "", 0, fmt.Errorf("target %q has no port", t)
-	}
-	host = rest[:i]
-	port, err = strconv.Atoi(rest[i+1:])
-	if err != nil || port < 1 || port > 65535 {
-		return "", "", 0, fmt.Errorf("target %q: bad port", t)
-	}
-	if kind == "ip" && net.ParseIP(strings.Trim(host, "[]")) == nil {
-		return "", "", 0, fmt.Errorf("target %q: bad IP", t)
-	}
-	if kind == "svc" && !dns1123.MatchString(host) {
-		return "", "", 0, fmt.Errorf("target %q: bad service name", t)
-	}
-	return kind, host, port, nil
 }

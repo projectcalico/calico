@@ -45,6 +45,10 @@ type Record struct {
 	// from one that was replaced, and where each Before slice starts.
 	ProberUIDs  map[string]string    `json:"proberUIDs"`
 	ProbeWarmAt map[string]time.Time `json:"probeWarmAt"`
+	SamplerUIDs map[string]string    `json:"samplerUIDs,omitempty"`
+	// PodUIDs are bare fixture pods whose identity verify depends on, such as
+	// probe targets; see GuardPods.
+	PodUIDs map[string]string `json:"podUIDs,omitempty"`
 	// Values belong to the scenario.
 	Values map[string]string `json:"values"`
 }

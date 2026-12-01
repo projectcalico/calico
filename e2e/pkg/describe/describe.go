@@ -125,6 +125,19 @@ func RequiresNoEncap() any {
 	return framework.WithLabel("NoEncap")
 }
 
+// RequiresVXLAN marks tests that need the cluster's pod traffic to cross nodes
+// over VXLAN, such as checks on the vxlan.calico device. Exclude it on lanes
+// that route unencapsulated or over IPIP.
+func RequiresVXLAN() any {
+	return framework.WithLabel("Encap:VXLAN")
+}
+
+// RequiresDualStack marks tests that need pods to have both an IPv4 and an IPv6
+// address. Exclude it on single-stack lanes.
+func RequiresDualStack() any {
+	return framework.WithLabel("IPFamily:Dual")
+}
+
 // RequiresGoldmane marks tests that depend on Goldmane (and Whisker) being installed
 // in the cluster. These tests read flow logs via the Whisker API, which requires
 // the Goldmane flow aggregation backend. Skip on clusters without Goldmane
