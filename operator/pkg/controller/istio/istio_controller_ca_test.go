@@ -715,7 +715,7 @@ var _ = Describe("Istio controller certificate authority", func() {
 			markIstiodRolled()
 			result := reconcileResult()
 			expectPhase(istio.TransitionAwaitDistribution, now.Add(24*time.Hour))
-			Expect(result.RequeueAfter).To(Equal(24*time.Hour))
+			Expect(result.RequeueAfter).To(Equal(24 * time.Hour))
 		})
 
 		It("migrates a self-signed install through the four phases, never dropping a root a ztunnel may still need", func() {
