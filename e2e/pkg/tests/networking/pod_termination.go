@@ -33,6 +33,7 @@ import (
 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
 	"k8s.io/utils/ptr"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
@@ -40,8 +41,8 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Networking),
-	describe.WithFeature("Pods"),
+	describe.Covers(area.Pods),
+	describe.RunsAnywhere(),
 	"Pod Termination Grace Period",
 	func() {
 		f := utils.NewDefaultFramework("pod-termination")
