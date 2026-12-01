@@ -18,6 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,6 +141,13 @@ func runSeed(ctx context.Context, s *Scenario, e *Env) error {
 		}
 	}
 
+	if len(s.Samplers) > 0 {
+		ginkgo.By("Starting samplers")
+		if err := startSamplers(ctx, s, e); err != nil {
+			return restoreAfter(ctx, s, e, err)
+		}
+	}
+
 	ginkgo.By("Writing the seed record")
 	// No record means verify never runs Restore, so seed must.
 	if err := writeRecord(ctx, e.Kube, e.Namespace, rec); err != nil {
@@ -217,9 +228,35 @@ func startProbers(ctx context.Context, s *Scenario, e *Env) error {
 			return err
 		}
 	}
+	bare := probePods(s.Probes)
+	if err := waitPodsReady(ctx, e, bare); err != nil {
+		return err
+	}
+	if err := GuardPods(ctx, e, bare...); err != nil {
+		return err
+	}
 
+	avoided := map[string]int{}
 	for _, p := range s.Probes {
-		d, err := proberDeployment(e.Namespace, p, pods[p.Client])
+		tg, err := parseTarget(p.Target)
+		if err != nil {
+			return err
+		}
+		host, port, err := resolveTarget(ctx, e, tg)
+		if err != nil {
+			return fmt.Errorf("probe %s: resolving %s: %w", p.Name, p.Target, err)
+		}
+		resolved := host
+		if port != 0 {
+			resolved = net.JoinHostPort(host, strconv.Itoa(port))
+		}
+		e.Record.Values["probe."+p.Name+".target"] = resolved
+		avoid, err := nodesOf(ctx, e, p.NotOnNodesOf)
+		if err != nil {
+			return fmt.Errorf("probe %s: %w", p.Name, err)
+		}
+		avoided[p.Name] = len(avoid)
+		d, err := proberDeployment(e.Namespace, p, pods[p.Client], host, port, avoid)
 		if err != nil {
 			return err
 		}
@@ -235,6 +272,9 @@ func startProbers(ctx context.Context, s *Scenario, e *Env) error {
 			if err != nil {
 				lastErr = err
 				return false, nil
+			}
+			if unschedulable(pod) {
+				return false, fmt.Errorf("prober %s can't be scheduled: it needs %d schedulable nodes", p.Name, avoided[p.Name]+1)
 			}
 			lines, err := proberLines(ctx, e, pod)
 			if err != nil {
@@ -261,13 +301,119 @@ func probeServices(probes []Probe) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range probes {
-		kind, host, _, err := parseTarget(p.Target)
-		if err == nil && kind == "svc" && !seen[host] {
-			seen[host] = true
-			out = append(out, host)
+		tg, err := parseTarget(p.Target)
+		if err == nil && (tg.kind == "svc" || tg.kind == "nodeport") && !seen[tg.name] {
+			seen[tg.name] = true
+			out = append(out, tg.name)
 		}
 	}
 	return out
+}
+
+// probePods lists the bare fixture pods the probes target or avoid.
+func probePods(probes []Probe) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range probes {
+		tg, err := parseTarget(p.Target)
+		if err != nil {
+			continue
+		}
+		for _, pod := range append(tg.pods(), p.NotOnNodesOf...) {
+			if !seen[pod] {
+				seen[pod] = true
+				out = append(out, pod)
+			}
+		}
+	}
+	return out
+}
+
+func waitPodsReady(ctx context.Context, e *Env, names []string) error {
+	for _, name := range names {
+		var lastErr error
+		err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
+			pod, err := e.Kube.CoreV1().Pods(e.Namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				lastErr = err
+				return false, nil
+			}
+			if !podReady(pod) {
+				lastErr = fmt.Errorf("phase %s", pod.Status.Phase)
+				return false, nil
+			}
+			return true, nil
+		})
+		if err != nil {
+			return fmt.Errorf("fixture pod %s never became Ready: %w", name, errors.Join(err, lastErr))
+		}
+	}
+	return nil
+}
+
+func nodesOf(ctx context.Context, e *Env, pods []string) ([]string, error) {
+	var out []string
+	for _, name := range pods {
+		pod, err := e.Kube.CoreV1().Pods(e.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if pod.Spec.NodeName == "" {
+			return nil, fmt.Errorf("fixture pod %s isn't scheduled", name)
+		}
+		if !slices.Contains(out, pod.Spec.NodeName) {
+			out = append(out, pod.Spec.NodeName)
+		}
+	}
+	return out, nil
+}
+
+func unschedulable(pod *corev1.Pod) bool {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+			return true
+		}
+	}
+	return false
+}
+
+// GuardPods records the UIDs of bare fixture pods in seed. Verify finds the
+// run inconclusive if any was replaced, since whatever seed resolved from it
+// (an address, a node) no longer holds. Node churn is the usual cause.
+func GuardPods(ctx context.Context, e *Env, names ...string) error {
+	if e.Record.PodUIDs == nil {
+		e.Record.PodUIDs = map[string]string{}
+	}
+	for _, name := range names {
+		pod, err := e.Kube.CoreV1().Pods(e.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("guarding pod %s: %w", name, err)
+		}
+		e.Record.PodUIDs[name] = string(pod.UID)
+	}
+	return nil
+}
+
+func checkGuardedPods(ctx context.Context, e *Env) error {
+	var replaced []string
+	for name, uid := range e.Record.PodUIDs {
+		pod, err := e.Kube.CoreV1().Pods(e.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			replaced = append(replaced, name+" (gone)")
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if string(pod.UID) != uid {
+			replaced = append(replaced, name)
+		}
+	}
+	if len(replaced) > 0 {
+		sort.Strings(replaced)
+		return &Inconclusive{fmt.Sprintf("fixture pods replaced since seed, so what seed resolved from them no longer holds: %s", strings.Join(replaced, ", "))}
+	}
+	return nil
 }
 
 func waitForEndpoints(ctx context.Context, e *Env, svc string) error {
@@ -351,6 +497,10 @@ func runVerify(ctx context.Context, s *Scenario, e *Env) error {
 			framework.Logf("WARNING: deleting namespace %s: %v", e.Namespace, err)
 		}
 	})
+
+	if err := checkGuardedPods(ctx, e); err != nil {
+		return err
+	}
 
 	if len(s.Probes) > 0 {
 		if err := waitForAfterSlices(ctx, s, w); err != nil {

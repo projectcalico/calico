@@ -45,29 +45,14 @@ const (
 	maxGap = 10 * time.Second
 )
 
-// proberDeployment builds the Deployment for p. client is the fixture Pod
-// it impersonates.
-func proberDeployment(namespace string, p Probe, client map[string]any) (*appsv1.Deployment, error) {
-	_, host, port, err := parseTarget(p.Target)
+// proberDeployment builds the Deployment for p, dialling host:port. client
+// is the fixture Pod it impersonates, nil for a host-network prober; avoid
+// lists the nodes it must not run on.
+func proberDeployment(namespace string, p Probe, client map[string]any, host string, port int, avoid []string) (*appsv1.Deployment, error) {
+	script, err := probeScript(p.Protocol, host, port)
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(p.Target, "svc:") {
-		host = host + "." + namespace + ".svc"
-	} else if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.To4() == nil {
-		host = "[" + ip.String() + "]"
-	}
-
-	check := fmt.Sprintf("nc -z -w1 %s %d", strings.Trim(host, "[]"), port)
-	if p.Protocol == "http" {
-		check = fmt.Sprintf("curl -sf -o /dev/null -m1 http://%s:%d/", host, port)
-	}
-	// One line per attempt, each a fresh connection, so a broken established
-	// flow can't hide behind conntrack.
-	script := `while :; do ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  if timeout 2 ` + check + ` >/dev/null 2>&1; then echo "$ts ok"; else echo "$ts fail"; fi
-  sleep 1
-done`
 
 	podLabels := map[string]string{}
 	if meta, ok := client["metadata"].(map[string]any); ok {
@@ -94,7 +79,9 @@ done`
 				ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(podLabels)},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:            sa,
+					HostNetwork:                   p.HostNetwork,
 					TerminationGracePeriodSeconds: ptr.To[int64](1),
+					Affinity:                      avoidNodes(avoid),
 					Containers: []corev1.Container{{
 						Name:            "probe",
 						Image:           images.Netshoot,
@@ -112,6 +99,86 @@ done`
 			},
 		},
 	}, nil
+}
+
+// avoidNodes matches on the node's name, which unlike its hostname label is
+// always what a pod's spec.nodeName holds.
+func avoidNodes(nodes []string) *corev1.Affinity {
+	if len(nodes) == 0 {
+		return nil
+	}
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+				MatchFields: []corev1.NodeSelectorRequirement{{
+					Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: nodes,
+				}},
+			}},
+		},
+	}}
+}
+
+// probeScript prints one "<RFC3339> ok|fail" line per attempt, about once a
+// second.
+func probeScript(protocol, host string, port int) (string, error) {
+	if protocol == "stream" {
+		return streamScript(host, port), nil
+	}
+	check, err := attempt(protocol, host, port)
+	if err != nil {
+		return "", err
+	}
+	// One line per attempt, each a fresh connection, so a broken established
+	// flow can't hide behind conntrack.
+	return `while :; do ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if timeout 2 ` + check + ` >/dev/null 2>&1; then echo "$ts ok"; else echo "$ts fail"; fi
+  sleep 1
+done`, nil
+}
+
+// attempt is a command that exits 0 if one fresh attempt gets through.
+func attempt(protocol, host string, port int) (string, error) {
+	urlHost := host
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		urlHost = "[" + host + "]"
+	}
+	switch protocol {
+	case "tcp":
+		return fmt.Sprintf("nc -z -w1 %s %d", host, port), nil
+	case "http":
+		return fmt.Sprintf("curl -sf -o /dev/null -m1 http://%s:%d/", urlHost, port), nil
+	case "dns":
+		// A timeout prints no header, so it fails along with NXDOMAIN,
+		// SERVFAIL and an empty answer.
+		return fmt.Sprintf(`bash -c 'out=$(dig +search +time=1 +tries=1 %s) && grep -q "status: NOERROR" <<<"$out" && grep -qE "ANSWER: [1-9]" <<<"$out"'`, host), nil
+	}
+	return "", fmt.Errorf("protocol %q: want tcp, http or dns", protocol)
+}
+
+// streamScript holds one connection for the prober's whole life, the only way
+// to see an upgrade break established flows. With one number in flight at a
+// time, a stall that recovers costs only the seconds it lasted; EOF, a reset
+// or a wrong echo kill the connection for good. Nothing is logged before the
+// first connect, so a slow server only lengthens the warm-up.
+func streamScript(host string, port int) string {
+	return fmt.Sprintf(`trap '' PIPE
+until exec 3<>/dev/tcp/%s/%d; do sleep 1; done 2>/dev/null
+n=0 pending=0 dead=0
+while :; do ts=$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)
+  if [ $dead = 0 ] && [ $pending = 0 ]; then
+    n=$((n+1))
+    if printf '%%s\n' $n >&3 2>/dev/null; then pending=$n; else dead=1; fi
+  fi
+  if [ $dead = 1 ]; then echo "$ts fail"; sleep 1; continue; fi
+  if read -t 2 -r line <&3; then
+    if [ "$line" = "$pending" ]; then echo "$ts ok"; pending=0; else dead=1; echo "$ts fail"; fi
+  elif [ $? -gt 128 ]; then
+    echo "$ts fail"
+  else
+    dead=1; echo "$ts fail"
+  fi
+  sleep 1
+done`, host, port)
 }
 
 type probeLine struct {
@@ -160,7 +227,7 @@ func warmedUp(lines []probeLine, st State) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// Inconclusive means the probe can't support a verdict either way.
+// Inconclusive means the evidence can't support a verdict either way.
 type Inconclusive struct{ Reason string }
 
 func (i *Inconclusive) Error() string { return "inconclusive: " + i.Reason }
@@ -205,6 +272,9 @@ func evaluate(lines []probeLine, p Probe, warmAt time.Time, w Window) ([]string,
 	}
 
 	var problems []string
+	// Before is the old version's baseline, so its noise isn't charged to
+	// the upgrade.
+	totalFails := 0
 	for _, s := range slices {
 		if s.want == Any {
 			continue
@@ -232,6 +302,9 @@ func evaluate(lines []probeLine, p Probe, warmAt time.Time, w Window) ([]string,
 					run = 0
 					continue
 				}
+				if s != slices[0] {
+					totalFails++
+				}
 				if run++; run > worst {
 					worst, worstAt = run, l.at
 				}
@@ -241,6 +314,10 @@ func evaluate(lines []probeLine, p Probe, warmAt time.Time, w Window) ([]string,
 					p.Name, worst, worstAt.Format(time.RFC3339), s.name, p.MaxConsecutiveFails))
 			}
 		}
+	}
+	if p.MaxTotalFails > 0 && totalFails > p.MaxTotalFails {
+		problems = append(problems, fmt.Sprintf("probe %s: %d failed attempts during and after the upgrade, more than the %d allowed in total",
+			p.Name, totalFails, p.MaxTotalFails))
 	}
 	return problems, nil
 }

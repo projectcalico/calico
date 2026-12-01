@@ -68,18 +68,39 @@ type Probe struct {
 	// Name is DNS-1123; the prober Deployment is probe-<Name>.
 	Name string
 	// Client is the fixture Pod whose labels and service account the prober
-	// copies, so policy treats it as that client.
+	// copies, so policy treats it as that client. Empty for HostNetwork.
 	Client string
-	// Target is "svc:<name>:<port>", a Service in the scenario namespace
-	// resolved by DNS on every attempt, or "ip:<addr>:<port>".
-	Target   string
-	Protocol string // "tcp" or "http"
+	// Target is one of:
+	//   - "svc:<svc>:<port>", a Service in the scenario namespace, looked up
+	//     by DNS on every attempt;
+	//   - "ip:<addr>:<port>";
+	//   - "pod:<pod>:<port>" or "pod6:<pod>:<port>", a bare fixture Pod's IPv4
+	//     or IPv6 address;
+	//   - "nodeport:<svc>:<port>@<pod>", the node port for service port <port>
+	//     on the IPv4 InternalIP of the node running bare fixture Pod <pod>;
+	//   - "dns:<name>", for the dns protocol.
+	// Pod and node addresses are resolved once, in seed.
+	Target string
+	// Protocol is "tcp" or "http" (a fresh connection per attempt), "dns"
+	// (NOERROR with an answer), or "stream" (one long-lived connection to a
+	// line echo server; once it dies every later attempt fails).
+	Protocol string
 	Expect   Expect
 	// MaxConsecutiveFails bounds an outage in an Allowed slice. It counts
 	// attempts, not seconds: one failed attempt alone can take 3s.
 	MaxConsecutiveFails int
+	// MaxTotalFails, if set, also caps the failed attempts summed over the
+	// Allowed slices during and after the upgrade, catching repeated short
+	// blips that each stay under MaxConsecutiveFails.
+	MaxTotalFails int
 	// Settle is how long after the upgrade the After slice starts.
 	Settle time.Duration
+	// NotOnNodesOf keeps the prober off the nodes running these bare fixture
+	// Pods, so its traffic has to leave the node.
+	NotOnNodesOf []string
+	// HostNetwork runs the prober in the host network namespace, so its
+	// traffic is node-originated.
+	HostNetwork bool
 }
 
 // Window is the upgrade as CI recorded it.
@@ -117,6 +138,7 @@ type Scenario struct {
 	Serial   bool
 	Fixtures fs.FS
 	Probes   []Probe
+	Samplers []Sampler
 	Seed     func(ctx context.Context, e *Env) error
 	Verify   func(ctx context.Context, e *Env) error
 	// Restore undoes cluster-wide changes Seed made. It runs when seeding
@@ -204,6 +226,7 @@ func (s *Scenario) validate() error {
 // validateFixtures enforces the rules that keep a scenario's state from
 // leaking into the rest of the suite and its probes from passing vacuously.
 func (s *Scenario) validateFixtures(objs []*unstructured.Unstructured) error {
+	// Only bare Pods: a Deployment's pods don't have the fixture's name.
 	pods := map[string]map[string]string{}
 	for _, o := range objs {
 		if ns := o.GetNamespace(); ns != "" && ns != s.Namespace() {
@@ -217,6 +240,13 @@ func (s *Scenario) validateFixtures(objs []*unstructured.Unstructured) error {
 		}
 	}
 
+	services := map[string]bool{}
+	for _, o := range objs {
+		if o.GetKind() == "Service" {
+			services[o.GetName()] = true
+		}
+	}
+
 	names := map[string]bool{}
 	clients := map[string]map[string]string{}
 	allowedIn := map[string][3]bool{}
@@ -227,42 +257,68 @@ func (s *Scenario) validateFixtures(objs []*unstructured.Unstructured) error {
 			return fmt.Errorf("probe name %q must be unique, DNS-1123 and at most 63 characters", p.Name)
 		}
 		names[p.Name] = true
-		if _, ok := pods[p.Client]; !ok {
-			return fmt.Errorf("probe %s: client %q is not a fixture Pod", p.Name, p.Client)
-		}
-		clients[p.Client] = pods[p.Client]
-		if p.Protocol != "tcp" && p.Protocol != "http" {
-			return fmt.Errorf("probe %s: protocol %q: want tcp or http", p.Name, p.Protocol)
+		if p.HostNetwork {
+			if p.Client != "" {
+				return fmt.Errorf("probe %s: a host-network prober has no client to impersonate", p.Name)
+			}
+		} else {
+			if _, ok := pods[p.Client]; !ok {
+				return fmt.Errorf("probe %s: client %q is not a fixture Pod", p.Name, p.Client)
+			}
+			clients[p.Client] = pods[p.Client]
 		}
 		if p.Expect == (Expect{}) {
 			return fmt.Errorf("probe %s: expect checks nothing", p.Name)
 		}
-		kind, host, port, err := parseTarget(p.Target)
+		tg, err := parseTarget(p.Target)
 		if err != nil {
 			return fmt.Errorf("probe %s: %w", p.Name, err)
 		}
-		if kind != "svc" {
-			continue
+		switch p.Protocol {
+		case "tcp", "http", "stream":
+			if tg.kind == "dns" {
+				return fmt.Errorf("probe %s: a dns: target needs protocol dns", p.Name)
+			}
+		case "dns":
+			if tg.kind != "dns" {
+				return fmt.Errorf("probe %s: protocol dns needs a dns: target", p.Name)
+			}
+		default:
+			return fmt.Errorf("probe %s: protocol %q: want tcp, http, dns or stream", p.Name, p.Protocol)
 		}
-		// Per port: a server can be up on one port and dead on another.
-		target := fmt.Sprintf("%s:%d", host, port)
-		a, d := allowedIn[target], deniedIn[target]
+		// Only bare pods keep the name, and so the address, seed resolved.
+		for _, pod := range append(tg.pods(), p.NotOnNodesOf...) {
+			if _, ok := pods[pod]; !ok {
+				return fmt.Errorf("probe %s: %q is not a bare fixture Pod", p.Name, pod)
+			}
+		}
+		if tg.kind == "nodeport" && !services[tg.name] {
+			return fmt.Errorf("probe %s: %q is not a fixture Service", p.Name, tg.name)
+		}
+
+		dst := tg.destination()
+		a, d := allowedIn[dst], deniedIn[dst]
 		for i, st := range []State{p.Expect.Before, p.Expect.During, p.Expect.After} {
 			a[i] = a[i] || st == Allowed
 			d[i] = d[i] || st == Denied
 		}
-		allowedIn[target], deniedIn[target] = a, d
+		allowedIn[dst], deniedIn[dst] = a, d
 	}
 
 	// A Denied probe against a target that is down passes; an Allowed probe to
-	// the same Service port in the same slice proves the target was up.
+	// the same destination in the same slice proves it was up. Any port will
+	// do, so a scenario can deny every source on a pod.
 	slices := [3]string{"before", "during", "after"}
-	for target, d := range deniedIn {
+	for dst, d := range deniedIn {
 		for i := range d {
-			if d[i] && !allowedIn[target][i] {
-				return fmt.Errorf("svc:%s is expected Denied %s the upgrade with no Allowed probe to it in that slice as a positive control", target, slices[i])
+			if d[i] && !allowedIn[dst][i] {
+				return fmt.Errorf("%s is expected Denied %s the upgrade with no Allowed probe to it in that slice as a positive control", dst, slices[i])
 			}
 		}
+	}
+
+	if err := validateSamplers(s.Samplers); err != nil {
+		return err
 	}
 
 	// A fixture Service selecting a client would put probers in its endpoints.

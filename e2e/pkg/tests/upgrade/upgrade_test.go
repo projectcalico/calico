@@ -124,27 +124,39 @@ func TestParseProbeLog(t *testing.T) {
 
 func TestParseTarget(t *testing.T) {
 	for _, tc := range []struct {
-		in, kind, host string
-		port           int
-		bad            bool
+		in   string
+		want target
+		dst  string
+		bad  bool
 	}{
-		{in: "svc:srv:80", kind: "svc", host: "srv", port: 80},
-		{in: "ip:10.0.0.1:443", kind: "ip", host: "10.0.0.1", port: 443},
-		{in: "ip:[fd00::1]:443", kind: "ip", host: "[fd00::1]", port: 443},
-		{in: "pod:x:80", bad: true},
+		{in: "svc:srv:80", want: target{kind: "svc", name: "srv", port: 80}, dst: "service srv"},
+		{in: "ip:10.0.0.1:443", want: target{kind: "ip", name: "10.0.0.1", port: 443}, dst: "address 10.0.0.1"},
+		{in: "ip:[fd00::1]:443", want: target{kind: "ip", name: "[fd00::1]", port: 443}, dst: "address fd00::1"},
+		{in: "pod:srv:80", want: target{kind: "pod", name: "srv", port: 80}, dst: "pod srv"},
+		{in: "pod6:srv:80", want: target{kind: "pod6", name: "srv", port: 80}, dst: "pod srv"},
+		{in: "nodeport:np:8080@cli", want: target{kind: "nodeport", name: "np", port: 8080, via: "cli"}, dst: "service np"},
+		{in: "dns:kubernetes.default", want: target{kind: "dns", name: "kubernetes.default"}, dst: "DNS"},
+		{in: "nodeport:np:8080", bad: true},
+		{in: "dns:", bad: true},
+		{in: "pod:Srv:80", bad: true},
+		{in: "host:x:80", bad: true},
 		{in: "svc:Srv:80", bad: true},
 		{in: "svc:srv", bad: true},
 		{in: "ip:nope:80", bad: true},
 	} {
-		kind, host, port, err := parseTarget(tc.in)
+		got, err := parseTarget(tc.in)
 		if tc.bad {
 			if err == nil {
 				t.Errorf("parseTarget(%q) accepted", tc.in)
 			}
 			continue
 		}
-		if err != nil || kind != tc.kind || host != tc.host || port != tc.port {
-			t.Errorf("parseTarget(%q) = %q %q %d %v", tc.in, kind, host, port, err)
+		if err != nil || got != tc.want {
+			t.Errorf("parseTarget(%q) = %+v, %v; want %+v", tc.in, got, err, tc.want)
+			continue
+		}
+		if d := got.destination(); d != tc.dst {
+			t.Errorf("parseTarget(%q).destination() = %q, want %q", tc.in, d, tc.dst)
 		}
 	}
 }
@@ -193,7 +205,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{"valid", validScenario(base, allowed, denied, control81), ""},
 		{"denied without a positive control", validScenario(base, denied), "positive control"},
-		{"control on another port", validScenario(base, allowed, denied), "svc:srv:81"},
+		{"control on another port of the same destination", validScenario(base, allowed, denied), ""},
 		{"unknown client", validScenario(base, Probe{Name: "a", Client: "nope", Target: "svc:srv:80", Protocol: "tcp", Expect: AlwaysAllowed}), "not a fixture Pod"},
 		{"empty expect", validScenario(base, Probe{Name: "a", Client: "cli", Target: "svc:srv:80", Protocol: "tcp"}), "checks nothing"},
 		{"duplicate probe", validScenario(base, allowed, allowed), "unique"},
@@ -229,7 +241,7 @@ func TestProberDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := proberDeployment("e2e-upgrade-demo", Probe{Name: "a", Target: "svc:srv:80", Protocol: "http"}, objs[0].Object)
+	d, err := proberDeployment("e2e-upgrade-demo", Probe{Name: "a", Target: "svc:srv:80", Protocol: "http"}, objs[0].Object, "srv.e2e-upgrade-demo.svc", 80, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
