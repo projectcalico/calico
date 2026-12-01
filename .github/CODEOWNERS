@@ -4,9 +4,6 @@
 # By default, changes require review from the core maintainers.
 *             @projectcalico/core-maintainers
 
-# Application Layer Policy (Dikastes, L7 policy enforcement with Envoy/Istio)
-app-policy/                   @projectcalico/ingress-maintainers
-
 # E2E runs
 .argoci/                     @projectcalico/e2e-maintainers
 e2e/                          @projectcalico/e2e-maintainers
