@@ -1,0 +1,209 @@
+# Each object holds one value a v3.34 CRD validation rule rejects (the
+# comment names the PR). Seed applies them one by one; whichever the
+# from-stream accepts become the seeds. None reaches the dataplane: policies
+# select nothing, and per-node objects name nodes that don't exist.
+#
+# e2e.projectcalico.org/invalid-field is part of the error v3.34's CRD gives
+# when it rejects the object: the field's path, or the rule's message where
+# the rule reports only "spec" or no path. List-level rules report the list,
+# not the item.
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-desc-port  # 14465
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, protocol: TCP, destination: {ports: ['9000:8000']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: np-desc-port  # 14465
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, protocol: TCP, destination: {ports: ['9000:8000']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-notnets-all  # 14287
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.egress[0].destination.notNets'}
+spec:
+  selector: app == 'crdv-none'
+  egress: [{action: Deny, destination: {notNets: ['0.0.0.0/0']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-bare-ip  # 14286
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].source.nets'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, source: {nets: ['10.0.0.1']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-icmp-ports  # 14285
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0]'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, protocol: ICMP, destination: {ports: [80]}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-http-egress  # 14290
+  annotations: {e2e.projectcalico.org/invalid-field: 'HTTP match is not allowed in egress rules'}
+spec:
+  selector: app == 'crdv-none'
+  egress: [{action: Allow, http: {methods: ['GET']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: StagedGlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-staged-delete  # 14292
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec fields other than tier must be empty when stagedAction is Delete'}
+spec: {stagedAction: Delete, selector: all()}
+---
+apiVersion: projectcalico.org/v3
+kind: FelixConfiguration
+metadata:
+  name: node.e2e-upgrade-crd-invalid-stored-fake-1  # 14283
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.bpfDataIfacePattern'}
+spec: {bpfDataIfacePattern: '['}
+---
+apiVersion: projectcalico.org/v3
+kind: FelixConfiguration
+metadata:
+  name: node.e2e-upgrade-crd-invalid-stored-fake-2  # 14465
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.kubeNodePortRanges'}
+spec: {kubeNodePortRanges: ['32000:31000']}
+---
+apiVersion: projectcalico.org/v3
+kind: HostEndpoint
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-hep  # 14277
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.profiles'}
+spec: {node: e2e-upgrade-no-such-node, interfaceName: eth9, profiles: ['Not Valid!']}
+---
+apiVersion: projectcalico.org/v3
+kind: BGPPeer
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-peer-ip  # 13913
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.peerIP'}
+spec: {node: e2e-upgrade-no-such-node, peerIP: 'not-an-ip', asNumber: 64512}
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkSet
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-netset-dup  # 14058
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.nets'}
+spec: {nets: ['192.0.2.0/24', '192.0.2.0/24']}
+---
+apiVersion: projectcalico.org/v3
+kind: IPPool
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-pool-unmasked  # 13493
+  annotations: {e2e.projectcalico.org/invalid-field: 'IPPool CIDR must be strictly masked'}
+spec: {cidr: 10.250.0.1/24, disabled: true}
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-long-portname
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, protocol: TCP, destination: {ports: ['abcdefghijklmnop']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-notnets-v6all
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.egress[0].destination.notNets'}
+spec:
+  selector: app == 'crdv-none'
+  egress: [{action: Deny, destination: {notNets: ['::/0']}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-global-and
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].source'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, source: {namespaceSelector: 'global() && has(team)'}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-noproto-port
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0]'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, destination: {ports: [80]}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-svc-side
+  annotations: {e2e.projectcalico.org/invalid-field: 'services are not allowed in an egress rule source'}
+spec:
+  selector: app == 'crdv-none'
+  egress: [{action: Allow, source: {services: {name: kubernetes, namespace: default}}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-svc-no-ns
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.egress'}
+spec:
+  selector: app == 'crdv-none'
+  egress: [{action: Allow, destination: {services: {name: kubernetes}}}]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-sa-name
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].source.serviceAccounts.names'}
+spec:
+  selector: app == 'crdv-none'
+  ingress: [{action: Allow, source: {serviceAccounts: {names: ['Bad Name']}}}]
+---
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata:
+  name: e2e-upgrade-crd-invalid-stored.dotted
+  annotations: {e2e.projectcalico.org/invalid-field: 'tier name must be a DNS label'}
+spec: {order: 500}
+---
+apiVersion: projectcalico.org/v3
+kind: FelixConfiguration
+metadata:
+  name: node.e2e-upgrade-crd-invalid-stored-fake-3
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.routeTableRanges'}
+spec: {routeTableRanges: [{min: 1000, max: 70000}]}
+---
+apiVersion: projectcalico.org/v3
+kind: FelixConfiguration
+metadata:
+  name: node.e2e-upgrade-crd-invalid-stored-fake-4
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.externalNodesList'}
+spec: {externalNodesList: ['fd00::1']}
+---
+apiVersion: projectcalico.org/v3
+kind: BGPConfiguration
+metadata:
+  name: node.e2e-upgrade-crd-invalid-stored-fake-1
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.communities'}
+spec: {communities: [{name: big, value: '999999999999:1'}]}
+---
+apiVersion: projectcalico.org/v3
+kind: BGPPeer
+metadata:
+  name: e2e-upgrade-crd-invalid-stored-peer-asn
+  annotations: {e2e.projectcalico.org/invalid-field: 'spec.asNumber'}
+spec: {node: e2e-upgrade-crd-invalid-stored-no-such-node, peerIP: 192.0.2.1, asNumber: -1}
