@@ -688,22 +688,29 @@ func (m *routeManager) configureTunnelDevice(
 		// At this point, we have successfully queried the existing device, or made sure it exists if it didn't
 		// already. Check for mismatched configuration. If they don't match, recreate the device.
 		incompat := vxlanLinksIncompat(newLink, link)
-		if incompat != "" && !created && m.deferVNIFilterRecreate.Load() && onlyVNIFilterMissing(newLink, link) {
-			if !m.loggedVNIFilterDeferred {
-				m.logCtx.Info("Tunnel device lacks the VNI filter; recreating it after the first dataplane update.")
-				m.loggedVNIFilterDeferred = true
+		if incompat != "" && !created && onlyVNIFilterMissing(newLink, link) {
+			// The unfiltered device still works, so it is replaced only when that is safe.
+			if m.deferVNIFilterRecreate.Load() {
+				if !m.loggedVNIFilterDeferred {
+					m.logCtx.Info("Tunnel device lacks the VNI filter; recreating it after the first dataplane update.")
+					m.loggedVNIFilterDeferred = true
+				}
+				vniFilterDeferred = true
+			} else if err := m.recordReplacing(link); err != nil {
+				m.logCtx.WithError(err).Warn("Keeping the tunnel device without the VNI filter until its replacement can be recorded.")
+				vniFilterDeferred = true
 			}
-			vniFilterDeferred = true
+		} else if incompat != "" {
+			if err := m.recordReplacing(link); err != nil {
+				m.logCtx.WithError(err).Warn("Recreating the broken tunnel device without a record; a Felix restart before the repoint loses it.")
+			}
+		}
+		if vniFilterDeferred {
 			incompat = ""
 		}
 		if incompat != "" {
 			// Existing device doesn't match desired configuration - delete it and recreate.
 			logrus.Warningf("%q exists with incompatible configuration: %v; recreating device", m.tunnelDevice, incompat)
-			if m.replaceJournal != nil {
-				if err := m.replaceJournal.RecordReplacing(link.Attrs().Index); err != nil {
-					return err
-				}
-			}
 			if err = m.nlHandle.LinkDel(link); err != nil {
 				return fmt.Errorf("failed to delete interface: %v", err)
 			}
@@ -772,6 +779,13 @@ func (m *routeManager) configureTunnelDevice(
 	}
 
 	return nil
+}
+
+func (m *routeManager) recordReplacing(link netlink.Link) error {
+	if m.replaceJournal == nil {
+		return nil
+	}
+	return m.replaceJournal.RecordReplacing(link.Attrs().Index)
 }
 
 // detectTunnelReplaced records the ifindex and, if it changed, reports the replaced device for repointing.

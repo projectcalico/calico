@@ -135,6 +135,11 @@ func (r *TunnelIfaceRepointer) ResumeReplacing(currentIfindex int) {
 }
 
 func (r *TunnelIfaceRepointer) repointAll(rp IfindexReplacement) {
+	if len(r.families) == 0 {
+		log.WithFields(log.Fields{"oldIfindex": rp.OldIfindex, "newIfindex": rp.NewIfindex}).Error(
+			"No conntrack cleaner to repoint the replaced tunnel device with; established flows through it may stay stuck.")
+		return
+	}
 	ok := true
 	for ipVersion, c := range r.families {
 		ok = repoint(ipVersion, c, rp) && ok

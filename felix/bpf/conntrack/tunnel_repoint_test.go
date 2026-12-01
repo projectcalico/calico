@@ -131,3 +131,14 @@ func TestTunnelIfaceRepointerDropsRecordOfUndeletedDevice(t *testing.T) {
 	Expect(v4.calls).To(BeEmpty())
 	Expect(record).NotTo(BeAnExistingFile())
 }
+
+func TestTunnelIfaceRepointerKeepsRecordWithoutFamilies(t *testing.T) {
+	RegisterTestingT(t)
+	record := filepath.Join(t.TempDir(), "vxlan-replace")
+	r := conntrack.NewTunnelIfaceRepointer(record)
+	r.Start()
+
+	Expect(r.RecordReplacing(10)).To(Succeed())
+	r.OnTunnelReplaced(10, 20)
+	Expect(record).To(BeAnExistingFile(), "nothing was repointed")
+}

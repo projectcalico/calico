@@ -486,7 +486,8 @@ func describeEnableTests(enableV4, enableV6 bool) {
 
 				Expect(wgDataplane.LinkDel(wgDataplane.NameToLink[ifaceName])).To(Succeed())
 				wg.QueueResync()
-				_ = wg.Apply()
+				// The recreated device is not oper up yet.
+				Expect(wg.Apply()).To(Equal(ErrWaitingForLink))
 
 				newIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
 				Expect(newIfindex).NotTo(Equal(oldIfindex))
