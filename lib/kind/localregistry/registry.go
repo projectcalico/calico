@@ -49,6 +49,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,12 @@ const (
 type Config struct {
 	// Port is the host port the facade listens on. Default DefaultPort.
 	Port int
+	// ListenAddrs are the host addresses the node-facing listener binds, all
+	// on Port. Empty binds every interface. The facade is unauthenticated,
+	// pulls with the host's credentials and accepts pushes, so one that
+	// outlives a test should bind only loopback, for pushes from the host,
+	// and the kind network's gateway (see GatewayIP), which nodes dial.
+	ListenAddrs []string
 	// CacheDir is where pulled layer blobs are cached on disk. Blobs are
 	// content-addressed, so the cache is reused across runs and shared
 	// across upstreams. Default: a "kind-mirror" dir under os.TempDir().
@@ -205,23 +212,48 @@ func Start(ctx context.Context, cfg Config) (*Registry, error) {
 	f.internal = &http.Server{Handler: internalHandler, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = f.internal.Serve(iln) }()
 
-	// Public listener: bind all interfaces so kind nodes can reach it via
-	// the docker network gateway.
-	pln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", cfg.Port))
+	listeners, err := listenPublic(cfg.ListenAddrs, cfg.Port)
 	if err != nil {
 		_ = f.internal.Close()
-		return nil, fmt.Errorf("listen (public :%d): %w", cfg.Port, err)
+		return nil, err
 	}
-	f.publicAddr = pln.Addr().String()
+	f.publicAddr = listeners[0].Addr().String()
 	f.public = &http.Server{Handler: f, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = f.public.Serve(pln) }()
+	for _, ln := range listeners {
+		go func() { _ = f.public.Serve(ln) }()
+	}
 
 	f.log.Info("registry facade started",
 		"port", cfg.Port,
+		"listenAddrs", cfg.ListenAddrs,
 		"cacheDir", cfg.CacheDir,
 		"internal", f.internalHost,
 	)
 	return f, nil
+}
+
+// listenPublic binds port on each of hosts, or on every interface when hosts
+// is empty. With port 0 the first bind picks the port and the rest reuse it,
+// since nodes are configured with a single port.
+func listenPublic(hosts []string, port int) ([]net.Listener, error) {
+	if len(hosts) == 0 {
+		hosts = []string{"0.0.0.0"}
+	}
+	var listeners []net.Listener
+	for _, host := range hosts {
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err != nil {
+			for _, open := range listeners {
+				_ = open.Close()
+			}
+			return nil, fmt.Errorf("listen (public %s:%d): %w", host, port, err)
+		}
+		if port == 0 {
+			port = ln.Addr().(*net.TCPAddr).Port
+		}
+		listeners = append(listeners, ln)
+	}
+	return listeners, nil
 }
 
 // Addr is the address the public (node-facing) listener bound to. With

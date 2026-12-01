@@ -197,9 +197,11 @@ sigs.k8s.io/randfill v1.0.0
 sigs.k8s.io/structured-merge-diff/v7 v7.0.1
 sigs.k8s.io/yaml v1.6.0
 
+local:e2e/cmd/cilanes
 local:e2e/cmd/cron-readback
 local:e2e/cmd/gen-test-set
 local:e2e/cmd/k8s
 local:e2e/images/rapidclient
 local:e2e/pkg/cilanes
 local:e2e/pkg/cronreadback
+local:e2e/pkg/testconfig
