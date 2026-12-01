@@ -1895,7 +1895,7 @@ var _ = Describe("Node rendering tests", func() {
 					return []corev1.ServicePort{{
 						Name:       "felix-metrics-port",
 						Port:       int32(port),
-						TargetPort: intstr.FromInt(port),
+						TargetPort: intstr.FromInt32(int32(port)),
 						Protocol:   corev1.ProtocolTCP,
 					}}
 				}

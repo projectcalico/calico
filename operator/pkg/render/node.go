@@ -243,7 +243,7 @@ func (c *nodeComponent) nodeMetricsService(felixPort int) *corev1.Service {
 			Ports: []corev1.ServicePort{{
 				Name:       "felix-metrics-port",
 				Port:       int32(felixPort),
-				TargetPort: intstr.FromInt(felixPort),
+				TargetPort: intstr.FromInt32(int32(felixPort)),
 				Protocol:   corev1.ProtocolTCP,
 			}},
 		},
