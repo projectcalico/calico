@@ -22,9 +22,13 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -32,33 +36,51 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/kubernetes/test/e2e/framework"
+	"k8s.io/utils/ptr"
 
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
+	"github.com/projectcalico/calico/e2e/pkg/utils/images"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
 	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
+	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
 )
 
 //go:embed testdata/ipam-leak-and-live
 var ipamLeakFS embed.FS
 
 var (
-	kccGVR        = schema.GroupVersionResource{Group: "projectcalico.org", Version: "v3", Resource: "kubecontrollersconfigurations"}
-	ipamBlockGVR  = schema.GroupVersionResource{Group: "crd.projectcalico.org", Version: "v1", Resource: "ipamblocks"}
-	ipamHandleGVR = schema.GroupVersionResource{Group: "crd.projectcalico.org", Version: "v1", Resource: "ipamhandles"}
+	kccGVR = schema.GroupVersionResource{Group: "projectcalico.org", Version: "v3", Resource: "kubecontrollersconfigurations"}
+	ipamV1 = schema.GroupVersion{Group: "crd.projectcalico.org", Version: "v1"}
+	ipamV3 = schema.GroupVersion{Group: "projectcalico.org", Version: "v3"}
 )
+
+// ipamGroup is where the cluster stores IPAM: crd.projectcalico.org/v1 if
+// served, else projectcalico.org/v3 (v3 CRD mode), the choice libcalico-go
+// makes. Both carry the same fields.
+func ipamGroup(e *upgrade.Env) schema.GroupVersion {
+	if _, err := e.Mapper.RESTMapping(schema.GroupKind{Group: ipamV1.Group, Kind: "IPAMBlock"}, ipamV1.Version); err == nil {
+		return ipamV1
+	}
+	return ipamV3
+}
 
 const (
 	leakHandlePrefix = "e2e-upgrade-ipam-leak-and-live-leak-"
-	leakReleaseBy    = 6 * time.Minute
+	livePods         = 30
+	leakReleaseBy    = 8 * time.Minute
+	reclaimedMetric  = "ipam_allocations_gc_reclamations"
 )
 
-// An IP leaked on the old version must be released by the new version's GC,
-// and live pods' allocations must survive the upgrade untouched.
+// A leak inherited from the old version must be released by the new version's
+// GC, whichever way it leaked, and no live pod's allocation may be touched.
+// The three leak kinds are the ones the GC has to tell apart from live state:
+// an allocation naming a finished pod, one naming a pod that never existed,
+// and a second allocation naming a running pod that doesn't hold it.
 //
 // Seed turns GC off (leakGracePeriod 0s) so the old kube-controllers can't
-// release the leak mid-upgrade; verify turns it back on.
+// release the leaks mid-upgrade; verify turns it back on.
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "ipam-leak-and-live",
@@ -81,6 +103,15 @@ func restoreLeakGracePeriod(ctx context.Context, e *upgrade.Env) error {
 	return setLeakGracePeriod(ctx, e, old)
 }
 
+// leak is one planted allocation.
+type leak struct {
+	Handle string `json:"handle"`
+	IP     string `json:"ip"`
+	Node   string `json:"node"`
+	// Pod is the pod the allocation names.
+	Pod string `json:"pod"`
+}
+
 func seedIPAMLeak(ctx context.Context, e *upgrade.Env) error {
 	live, err := livePodIPs(ctx, e)
 	if err != nil {
@@ -91,6 +122,14 @@ func seedIPAMLeak(ctx context.Context, e *upgrade.Env) error {
 		return err
 	}
 	e.Record.Values["livePodIPs"] = string(ips)
+	names := make([]string, 0, len(live))
+	for name := range live {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if err := upgrade.GuardPods(ctx, e, names...); err != nil {
+		return err
+	}
 
 	old, err := leakGracePeriod(ctx, e)
 	if err != nil {
@@ -106,66 +145,200 @@ func seedIPAMLeak(ctx context.Context, e *upgrade.Env) error {
 		return err
 	}
 
-	// Unique per seed, so re-seeding a dev cluster after a failed verify
-	// doesn't collide with the earlier, still-unreleased leak.
-	handle := fmt.Sprintf("%s%d", leakHandlePrefix, time.Now().Unix())
-	ip, node, err := plantLeak(ctx, e, handle)
+	// The seed's start time keeps handles unique, so re-seeding a dev cluster
+	// after a failed verify doesn't collide with an earlier, unreleased leak.
+	suffix := fmt.Sprint(time.Now().Unix())
+	handle := func(kind string, n int) string { return fmt.Sprintf("%s%s-%d-%s", leakHandlePrefix, kind, n, suffix) }
+	var leaks []leak
+
+	ginkgo.By("Planting a leak naming a finished pod")
+	finished, node, err := runFinishedPod(ctx, e)
 	if err != nil {
 		return err
 	}
-	e.Record.Values["leakHandle"], e.Record.Values["leakIP"], e.Record.Values["leakNode"] = handle, ip, node
-	framework.Logf("planted leaked IP %s on node %s under handle %s", ip, node, handle)
+	// Kubelet's CNI DEL already released the pod's real address, so the leak
+	// has to be planted for it.
+	l, err := plantLeak(ctx, e, handle("finished", 1), finished, node, false)
+	if err != nil {
+		return err
+	}
+	leaks = append(leaks, l)
+
+	ginkgo.By("Planting leaks naming pods that don't exist")
+	for n := 1; n <= 3; n++ {
+		l, err := plantLeak(ctx, e, handle("ghost", n), fmt.Sprintf("ghost-%d", n), "", false)
+		if err != nil {
+			return err
+		}
+		leaks = append(leaks, l)
+	}
+
+	ginkgo.By("Planting second addresses for running pods")
+	for n, name := range names[:3] {
+		pod, err := e.Kube.CoreV1().Pods(e.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		// On the pod's own node, where a real second allocation would be.
+		l, err := plantLeak(ctx, e, handle("second", n+1), name, pod.Spec.NodeName, true)
+		if err != nil {
+			return err
+		}
+		leaks = append(leaks, l)
+	}
+
+	if err := checkLeaksHeld(ctx, e, leaks); err != nil {
+		return err
+	}
+	data, err := json.Marshal(leaks)
+	if err != nil {
+		return err
+	}
+	e.Record.Values["leaks"] = string(data)
+	for _, l := range leaks {
+		framework.Logf("planted leaked IP %s on node %s naming pod %s under handle %s", l.IP, l.Node, l.Pod, l.Handle)
+	}
+	return nil
+}
+
+// runFinishedPod runs a Job to completion and returns its Succeeded pod and
+// that pod's node. The Job, unlike a bare pod, keeps its pod after it ends.
+func runFinishedPod(ctx context.Context, e *upgrade.Env) (pod, node string, err error) {
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "finished", Namespace: e.Namespace},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: ptr.To[int32](0),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "finished"}},
+				Spec: corev1.PodSpec{
+					RestartPolicy: corev1.RestartPolicyNever,
+					Containers: []corev1.Container{{
+						Name: "finished", Image: images.Alpine, ImagePullPolicy: corev1.PullIfNotPresent,
+						Command: []string{"sleep", "5"},
+					}},
+				},
+			},
+		},
+	}
+	if _, err := e.Kube.BatchV1().Jobs(e.Namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+		return "", "", fmt.Errorf("creating Job finished: %w", err)
+	}
+	var lastErr error
+	err = waitPoll(ctx, func(ctx context.Context) (bool, error) {
+		pods, err := e.Kube.CoreV1().Pods(e.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "app=finished"})
+		if err != nil || len(pods.Items) != 1 {
+			lastErr = fmt.Errorf("%d pods (%v)", len(pods.Items), err)
+			return false, nil
+		}
+		p := pods.Items[0]
+		if p.Status.Phase == corev1.PodFailed {
+			return false, fmt.Errorf("job pod %s failed", p.Name)
+		}
+		pod, node = p.Name, p.Spec.NodeName
+		lastErr = fmt.Errorf("pod %s is %s", p.Name, p.Status.Phase)
+		return p.Status.Phase == corev1.PodSucceeded, nil
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("waiting for the finished Job's pod to succeed: %w", errors.Join(err, lastErr))
+	}
+	return pod, node, nil
+}
+
+// checkLeaksHeld reads back every planted handle, so a leak that never took
+// can't later pass as one the GC released.
+func checkLeaksHeld(ctx context.Context, e *upgrade.Env, leaks []leak) error {
+	for _, l := range leaks {
+		if _, err := e.Dynamic.Resource(ipamGroup(e).WithResource("ipamhandles")).Get(ctx, l.Handle, metav1.GetOptions{}); err != nil {
+			return fmt.Errorf("planted handle %s isn't there: %w", l.Handle, err)
+		}
+	}
 	return nil
 }
 
 func verifyIPAMLeak(ctx context.Context, e *upgrade.Env) error {
-	handle := e.Record.Values["leakHandle"]
-	ginkgo.By("Checking live pods kept their IPs")
+	var leaks []leak
+	if err := json.Unmarshal([]byte(e.Record.Values["leaks"]), &leaks); err != nil {
+		return fmt.Errorf("seed record leaks: %w", err)
+	}
 	var want map[string]string
 	if err := json.Unmarshal([]byte(e.Record.Values["livePodIPs"]), &want); err != nil {
 		return fmt.Errorf("seed record livePodIPs: %w", err)
 	}
-	// Waiting keeps a readiness blip from reading as a lost IP.
+
+	ginkgo.By("Reading the GC reclamation count before re-enabling GC")
+	kcPod, baseline, err := reclamations(ctx, e)
+	if err != nil {
+		return err
+	}
+
+	ginkgo.By("Re-enabling GC and waiting for every leak to be released")
+	if err := setLeakGracePeriod(ctx, e, "2m"); err != nil {
+		return err
+	}
+	lcgc, err := calicoClient()
+	if err != nil {
+		return err
+	}
+	var held []string
+	err = wait.PollUntilContextTimeout(ctx, 10*time.Second, leakReleaseBy, true, func(ctx context.Context) (bool, error) {
+		held = held[:0]
+		for _, l := range leaks {
+			ips, err := lcgc.IPAM().IPsByHandle(ctx, l.Handle)
+			var dne cerrors.ErrorResourceDoesNotExist
+			if errors.As(err, &dne) || (err == nil && len(ips) == 0) {
+				continue
+			}
+			held = append(held, fmt.Sprintf("%s (%s naming %s, err %v)", l.Handle, l.IP, l.Pod, err))
+		}
+		return len(held) == 0, nil
+	})
+	if err != nil {
+		return fmt.Errorf("leaks not released within %s of re-enabling GC: %s", leakReleaseBy, strings.Join(held, "; "))
+	}
+
+	ginkgo.By("Checking live pods kept their IPs")
 	got, err := livePodIPs(ctx, e)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for pod, ip := range want {
 		if got[pod] != ip {
-			return fmt.Errorf("live pod %s had IP %s before the upgrade and has %q after", pod, ip, got[pod])
+			errs = append(errs, fmt.Errorf("live pod %s had IP %s before the upgrade and has %q after", pod, ip, got[pod]))
 		}
 	}
 
-	// The normal suite's own IPAM GC spec may already have released the leak
-	// with its 5s grace; either way master's GC must get there.
-	ginkgo.By("Re-enabling GC and waiting for the leaked IP to be released")
-	if err := setLeakGracePeriod(ctx, e, "2m"); err != nil {
-		return err
-	}
-	cfg := apiconfig.NewCalicoAPIConfig()
-	cfg.Spec.DatastoreType = apiconfig.Kubernetes
-	cfg.Spec.Kubeconfig = framework.TestContext.KubeConfig
-	lcgc, err := clientv3.New(*cfg)
-	if err != nil {
-		return fmt.Errorf("libcalico-go client: %w", err)
-	}
-	var lastErr error
-	err = wait.PollUntilContextTimeout(ctx, 10*time.Second, leakReleaseBy, true, func(ctx context.Context) (bool, error) {
-		ips, err := lcgc.IPAM().IPsByHandle(ctx, handle)
-		var dne cerrors.ErrorResourceDoesNotExist
-		if errors.As(err, &dne) || (err == nil && len(ips) == 0) {
-			return true, nil
+	ginkgo.By("Checking no two running pods share an address")
+	errs = append(errs, checkNoSharedIPs(ctx, e)...)
+
+	ginkgo.By("Checking each live pod's allocation still names it")
+	for pod, ip := range want {
+		attrs, err := lcgc.IPAM().GetAssignmentAttributes(ctx, cnet.MustParseIP(ip))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("live pod %s's IP %s has no allocation: %w", pod, ip, err))
+			continue
 		}
-		lastErr = fmt.Errorf("handle %s still holds %v (err %v)", handle, ips, err)
-		return false, nil
-	})
-	if err != nil {
-		return fmt.Errorf("leaked IP %s not released within %s of re-enabling GC: %w", e.Record.Values["leakIP"], leakReleaseBy, errors.Join(err, lastErr))
+		if o := attrs.ActiveOwnerAttrs; o["pod"] != pod || o["namespace"] != e.Namespace {
+			errs = append(errs, fmt.Errorf("live pod %s's IP %s is allocated to %v", pod, ip, o))
+		}
 	}
-	return nil
+
+	ginkgo.By("Checking the GC counted every reclamation")
+	kcPodNow, now, err := reclamations(ctx, e)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	switch {
+	case kcPodNow != kcPod:
+		// A new process starts its counter from zero.
+		errs = append(errs, &upgrade.Inconclusive{Reason: fmt.Sprintf("kube-controllers pod changed from %s to %s, resetting %s", kcPod, kcPodNow, reclaimedMetric)})
+	case now < baseline+float64(len(leaks)):
+		errs = append(errs, fmt.Errorf("%s rose from %v to %v, want at least %d more", reclaimedMetric, baseline, now, len(leaks)))
+	}
+	return errors.Join(errs...)
 }
 
-// livePodIPs maps each live pod to its IP once all three are Ready.
+// livePodIPs maps each live pod to its IP once all of them are Ready.
 func livePodIPs(ctx context.Context, e *upgrade.Env) (map[string]string, error) {
 	out := map[string]string{}
 	poll := func(ctx context.Context) (bool, error) {
@@ -180,12 +353,100 @@ func livePodIPs(ctx context.Context, e *upgrade.Env) (map[string]string, error) 
 		for _, p := range pods.Items {
 			out[p.Name] = p.Status.PodIP
 		}
-		return len(out) == 3, nil
+		return len(out) == livePods, nil
 	}
 	if err := waitPoll(ctx, poll); err != nil {
-		return nil, fmt.Errorf("waiting for 3 Ready live pods: %w", err)
+		return nil, fmt.Errorf("waiting for %d Ready live pods: %w", livePods, err)
 	}
 	return out, nil
+}
+
+// checkNoSharedIPs looks cluster-wide, because a leak released while still
+// in use would hand its address to some other pod. Finished pods keep a stale
+// podIP, so only running ones count.
+func checkNoSharedIPs(ctx context.Context, e *upgrade.Env) []error {
+	pods, err := e.Kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "status.phase=Running"})
+	if err != nil {
+		return []error{err}
+	}
+	owner := map[string]string{}
+	var errs []error
+	for _, p := range pods.Items {
+		if p.Spec.HostNetwork {
+			continue
+		}
+		for _, a := range p.Status.PodIPs {
+			if ip := net.ParseIP(a.IP); ip == nil || ip.To4() == nil {
+				continue
+			}
+			name := p.Namespace + "/" + p.Name
+			if other, dup := owner[a.IP]; dup {
+				errs = append(errs, fmt.Errorf("running pods %s and %s share IP %s", other, name, a.IP))
+				continue
+			}
+			owner[a.IP] = name
+		}
+	}
+	return errs
+}
+
+func calicoClient() (clientv3.Interface, error) {
+	cfg := apiconfig.NewCalicoAPIConfig()
+	cfg.Spec.DatastoreType = apiconfig.Kubernetes
+	cfg.Spec.Kubeconfig = framework.TestContext.KubeConfig
+	c, err := clientv3.New(*cfg)
+	if err != nil {
+		return nil, fmt.Errorf("libcalico-go client: %w", err)
+	}
+	return c, nil
+}
+
+// reclamations sums the GC reclamation counter across pools and nodes, and
+// names the kube-controllers pod it came from.
+func reclamations(ctx context.Context, e *upgrade.Env) (string, float64, error) {
+	port, err := kubeControllersMetricsPort(ctx, e)
+	if err != nil {
+		return "", 0, err
+	}
+	pods, err := e.Kube.CoreV1().Pods(e.CalicoNamespace).List(ctx, metav1.ListOptions{LabelSelector: "k8s-app=calico-kube-controllers"})
+	if err != nil {
+		return "", 0, err
+	}
+	var running []corev1.Pod
+	for _, p := range pods.Items {
+		if p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil {
+			running = append(running, p)
+		}
+	}
+	if len(running) != 1 {
+		return "", 0, fmt.Errorf("found %d running kube-controllers pods, want 1", len(running))
+	}
+	text, err := upgrade.ScrapeMetrics(ctx, e, e.CalicoNamespace, running[0].Name, port)
+	if err != nil {
+		return "", 0, fmt.Errorf("scraping kube-controllers metrics: %w", err)
+	}
+	sum := 0.0
+	for _, s := range parseMetrics(text, reclaimedMetric) {
+		sum += s.value
+	}
+	return running[0].Name, sum, nil
+}
+
+// kubeControllersMetricsPort is the configured port; the API defaults it to
+// 9094, and 0 turns metrics off.
+func kubeControllersMetricsPort(ctx context.Context, e *upgrade.Env) (int, error) {
+	kcc, err := e.Dynamic.Resource(kccGVR).Get(ctx, "default", metav1.GetOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("reading KubeControllersConfiguration: %w", err)
+	}
+	port, found, _ := unstructured.NestedInt64(kcc.Object, "spec", "prometheusMetricsPort")
+	if !found {
+		return 9094, nil
+	}
+	if port == 0 {
+		return 0, fmt.Errorf("kube-controllers metrics are off (prometheusMetricsPort 0)")
+	}
+	return int(port), nil
 }
 
 func waitPoll(ctx context.Context, f wait.ConditionWithContextFunc) error {
@@ -215,19 +476,28 @@ func setLeakGracePeriod(ctx context.Context, e *upgrade.Env, v string) error {
 	return err
 }
 
-// plantLeak records an allocation for a pod that doesn't exist, the way the
-// IPAM client would, without using master's client on the old datastore.
-// IPAM has no projectcalico.org/v3 API, hence the crd.projectcalico.org edit.
-func plantLeak(ctx context.Context, e *upgrade.Env, handleID string) (ip, node string, err error) {
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		blocks, err := e.Dynamic.Resource(ipamBlockGVR).List(ctx, metav1.ListOptions{})
+// plantLeak records an allocation naming pod, the way the IPAM client would,
+// without using master's client on the old datastore. With onNode it must
+// come from a block affine to node; otherwise node is only a preference.
+func plantLeak(ctx context.Context, e *upgrade.Env, handleID, pod, node string, onNode bool) (leak, error) {
+	l := leak{Handle: handleID, Pod: pod}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		blocks, err := e.Dynamic.Resource(ipamGroup(e).WithResource("ipamblocks")).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return err
 		}
-		for i := range blocks.Items {
-			b := &blocks.Items[i]
+		items := blocks.Items
+		// The preferred node's blocks first, keeping the list order otherwise.
+		sort.SliceStable(items, func(i, j int) bool {
+			return blockNode(&items[i]) == node && blockNode(&items[j]) != node
+		})
+		for i := range items {
+			b := &items[i]
+			if onNode && blockNode(b) != node {
+				continue
+			}
 			var ok bool
-			if ip, node, ok, err = allocateGhost(b, e.Namespace, handleID); err != nil {
+			if l.IP, l.Node, ok, err = allocateLeak(b, e.Namespace, handleID, pod); err != nil {
 				return err
 			}
 			if !ok {
@@ -237,41 +507,52 @@ func plantLeak(ctx context.Context, e *upgrade.Env, handleID string) (ip, node s
 			// is missing can never be released.
 			cidr, _, _ := unstructured.NestedString(b.Object, "spec", "cidr")
 			handle := &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "crd.projectcalico.org/v1",
+				"apiVersion": ipamGroup(e).String(),
 				"kind":       "IPAMHandle",
 				"metadata":   map[string]any{"name": handleID},
 				"spec":       map[string]any{"handleID": handleID, "block": map[string]any{cidr: int64(1)}, "deleted": false},
 			}}
-			if _, err := e.Dynamic.Resource(ipamHandleGVR).Create(ctx, handle, metav1.CreateOptions{}); err != nil {
+			if _, err := e.Dynamic.Resource(ipamGroup(e).WithResource("ipamhandles")).Create(ctx, handle, metav1.CreateOptions{}); err != nil {
 				return err
 			}
-			if _, err := e.Dynamic.Resource(ipamBlockGVR).Update(ctx, b, metav1.UpdateOptions{}); err != nil {
+			if _, err := e.Dynamic.Resource(ipamGroup(e).WithResource("ipamblocks")).Update(ctx, b, metav1.UpdateOptions{}); err != nil {
 				// A retry on conflict re-creates the handle, possibly for another block.
-				if derr := e.Dynamic.Resource(ipamHandleGVR).Delete(ctx, handleID, metav1.DeleteOptions{}); derr != nil {
+				if derr := e.Dynamic.Resource(ipamGroup(e).WithResource("ipamhandles")).Delete(ctx, handleID, metav1.DeleteOptions{}); derr != nil {
 					return errors.Join(err, derr)
 				}
 				return err
 			}
 			return nil
 		}
+		if onNode {
+			return fmt.Errorf("no IPv4 IPAM block affine to node %s has a free address", node)
+		}
 		return fmt.Errorf("no IPv4 IPAM block with a host affinity and a free address")
 	})
-	return ip, node, err
+	return l, err
 }
 
-// allocateGhost takes the first free ordinal of an IPv4 host-affine block.
-func allocateGhost(b *unstructured.Unstructured, ns, handleID string) (ip, node string, ok bool, err error) {
+func blockNode(b *unstructured.Unstructured) string {
+	affinity, _, _ := unstructured.NestedString(b.Object, "spec", "affinity")
+	node, ok := strings.CutPrefix(affinity, "host:")
+	if !ok {
+		return ""
+	}
+	return node
+}
+
+// allocateLeak takes the first free ordinal of an IPv4 host-affine block.
+func allocateLeak(b *unstructured.Unstructured, ns, handleID, pod string) (ip, node string, ok bool, err error) {
 	spec, _, _ := unstructured.NestedMap(b.Object, "spec")
-	affinity, _ := spec["affinity"].(string)
 	cidrStr, _ := spec["cidr"].(string)
 	unalloc, _ := spec["unallocated"].([]any)
 	allocs, _ := spec["allocations"].([]any)
 	attrs, _ := spec["attributes"].([]any)
 	_, cidr, perr := net.ParseCIDR(cidrStr)
-	if len(affinity) < 6 || affinity[:5] != "host:" || perr != nil || cidr.IP.To4() == nil || len(unalloc) == 0 {
+	node = blockNode(b)
+	if node == "" || perr != nil || cidr.IP.To4() == nil || len(unalloc) == 0 {
 		return "", "", false, nil
 	}
-	node = affinity[5:]
 	ord, isInt := unalloc[0].(int64)
 	if !isInt || ord < 0 || int(ord) >= len(allocs) {
 		return "", "", false, fmt.Errorf("block %s: unexpected unallocated entry %v", cidrStr, unalloc[0])
@@ -284,7 +565,7 @@ func allocateGhost(b *unstructured.Unstructured, ns, handleID string) (ip, node 
 		"handle_id": handleID,
 		"secondary": map[string]any{
 			"namespace": ns,
-			"pod":       "ghost",
+			"pod":       pod,
 			"node":      node,
 			"timestamp": time.Now().UTC().Format("2006-01-02 15:04:05.999999999 -0700 MST"),
 		},

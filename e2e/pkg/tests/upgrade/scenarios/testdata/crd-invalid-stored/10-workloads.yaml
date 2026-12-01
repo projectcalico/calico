@@ -50,3 +50,38 @@ spec:
   ingress:
   - {action: Deny, source: {selector: "role == 'blocked'"}}
   - {action: Allow}
+---
+# svcclient's Deny names a Service with no namespace. The from-streams match
+# that to nothing; v3.34 matches it in the policy's own namespace, so the Deny
+# starts to apply only after the upgrade.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: svcclient
+  labels: {app: crdv-svcclient}
+spec:
+  containers:
+  - {name: svcclient, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: crdv-svc-nons
+spec:
+  order: 500
+  selector: app == 'crdv-svcclient'
+  types: [Egress]
+  egress:
+  - {action: Deny, destination: {services: {name: target}}}
+  - {action: Allow}
+---
+# No policy selects plain: the positive control for checks made after the
+# upgrade.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: plain
+  labels: {app: crdv-plain}
+spec:
+  containers:
+  - {name: plain, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}

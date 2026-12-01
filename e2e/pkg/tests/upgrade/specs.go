@@ -48,7 +48,7 @@ const (
 	seedTimeout    = 10 * time.Minute
 	verifyTimeout  = 20 * time.Minute
 	warmupTimeout  = 2 * time.Minute
-	restoreTimeout = time.Minute
+	restoreTimeout = 6 * time.Minute
 )
 
 // declareSpecs adds the scenario's two specs to the ginkgo tree. They run in

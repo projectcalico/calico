@@ -138,6 +138,7 @@ func TestParseTarget(t *testing.T) {
 		{in: "dns:kubernetes.default", want: target{kind: "dns", name: "kubernetes.default"}, dst: "DNS"},
 		{in: "nodeport:np:8080", bad: true},
 		{in: "dns:", bad: true},
+		{in: "dns:a$(id)", bad: true},
 		{in: "pod:Srv:80", bad: true},
 		{in: "host:x:80", bad: true},
 		{in: "svc:Srv:80", bad: true},

@@ -264,6 +264,8 @@ func TestValidateSamplers(t *testing.T) {
 		{"bad scheme", []Sampler{{Name: "s", Service: "a/b", Scheme: "ftp", Port: 1, Path: "/"}}, "scheme"},
 		{"relative path", []Sampler{{Name: "s", Service: "a/b", Port: 1, Path: "metrics"}}, "path"},
 		{"bad regexp", []Sampler{{Name: "s", Service: "a/b", Port: 1, Path: "/", Match: []string{"("}}}, "match"},
+		{"quote in path", []Sampler{{Name: "s", Service: "a/b", Port: 1, Path: "/x'$(id)"}}, "can't contain"},
+		{"dollar in selector", []Sampler{{Name: "s", Pods: "a/$(id)", Port: 1, Path: "/"}}, "can't contain"},
 		{"quote in regexp", []Sampler{{Name: "s", Service: "a/b", Port: 1, Path: "/", Match: []string{"a'b"}}}, "single quote"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

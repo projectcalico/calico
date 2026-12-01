@@ -1,16 +1,364 @@
-# Pods that must keep their IPs across the upgrade. A Calico upgrade restarts
-# calico-node, not workloads, so a changed IP means IPAM state was lost.
-apiVersion: apps/v1
-kind: Deployment
+# Bare pods that must keep their IPs across the upgrade. A Calico upgrade
+# restarts calico-node, not workloads, so a changed IP means IPAM state was
+# lost. Bare, so verify can tell a replaced pod (inconclusive) from a lost IP.
+# Spread across nodes so every node's blocks hold live allocations.
+---
+apiVersion: v1
+kind: Pod
 metadata:
-  name: live
+  name: live-00
+  labels: {app: live}
 spec:
-  replicas: 3
-  selector:
-    matchLabels: {app: live}
-  template:
-    metadata:
-      labels: {app: live}
-    spec:
-      containers:
-      - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-01
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-02
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-03
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-04
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-05
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-06
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-07
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-08
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-09
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-10
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-11
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-12
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-13
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-14
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-15
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-16
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-17
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-18
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-19
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-20
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-21
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-22
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-23
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-24
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-25
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-26
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-27
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-28
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: live-29
+  labels: {app: live}
+spec:
+  terminationGracePeriodSeconds: 1
+  topologySpreadConstraints:
+  - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: live}}}
+  containers:
+  - {name: live, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}

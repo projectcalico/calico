@@ -79,6 +79,8 @@ type Sample struct {
 	Lines  []string `json:"lines"`
 }
 
+const shellUnsafe = "'\"$`\\"
+
 func validateSamplers(ss []Sampler) error {
 	names := map[string]bool{}
 	for _, sp := range ss {
@@ -99,6 +101,12 @@ func validateSamplers(ss []Sampler) error {
 		}
 		if sp.Port < 1 || sp.Port > 65535 || !strings.HasPrefix(sp.Path, "/") {
 			return fmt.Errorf("sampler %s: needs a port and a path starting with /", sp.Name)
+		}
+		// These land inside single-quoted shell words in the sampler script.
+		for _, f := range []string{sp.Pods, sp.Service, sp.Path} {
+			if strings.ContainsAny(strings.TrimPrefix(f, CalicoNamespaceVar), shellUnsafe) {
+				return fmt.Errorf("sampler %s: %q can't contain any of %s", sp.Name, f, shellUnsafe)
+			}
 		}
 		for _, m := range sp.Match {
 			if _, err := regexp.Compile(m); err != nil {

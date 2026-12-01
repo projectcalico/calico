@@ -18,8 +18,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -38,6 +41,7 @@ import (
 	e2ekubectl "k8s.io/kubernetes/test/e2e/framework/kubectl"
 	"k8s.io/utils/ptr"
 
+	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
 )
 
@@ -162,11 +166,43 @@ func LogMatches(ctx context.Context, e *Env, namespace, selector string, re *reg
 	return out, nil
 }
 
-// ScrapeMetrics reads one pod's /metrics through the API server proxy, so no
-// node or pod network path is involved.
+// ScrapeMetrics reads one pod's /metrics over a port-forward, which enters
+// the pod's network namespace. The API server's pod proxy would dial the pod
+// IP instead, which Calico components' own policies block and which EKS's
+// control plane can't route to.
 func ScrapeMetrics(ctx context.Context, e *Env, namespace, pod string, port int) (string, error) {
-	raw, err := e.Kube.CoreV1().Pods(calicoNS(e, namespace)).ProxyGet("http", pod, strconv.Itoa(port), "/metrics", nil).DoRaw(ctx)
-	return string(raw), err
+	stop := make(chan time.Time)
+	defer close(stop)
+	local, err := (&utils.Kubectl{}).PortForward(calicoNS(e, namespace), "pod/"+pod, strconv.Itoa(port), "", stop)
+	if err != nil {
+		return "", fmt.Errorf("port-forwarding to %s/%s:%d: %w", namespace, pod, port, err)
+	}
+	addr := fmt.Sprintf("http://127.0.0.1:%d/metrics", local)
+	var body string
+	var lastErr error
+	err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			lastErr = err
+			return false, nil
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("status %d: %v", resp.StatusCode, err)
+			return false, nil
+		}
+		body = string(raw)
+		return true, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("scraping %s/%s:%d/metrics: %w", namespace, pod, port, errors.Join(err, lastErr))
+	}
+	return body, nil
 }
 
 // ProxyGet makes one GET through the API server's service proxy and returns
