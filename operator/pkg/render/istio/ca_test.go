@@ -93,10 +93,9 @@ func reissue(tc *testCert, parent *testCert) *testCert {
 	return &testCert{cert: cert, key: tc.key, certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), keyPEM: tc.keyPEM}
 }
 
-// withMaxPathLen signs another certificate for tc's subject and key with a
-// path length constraint, under parent or self-signed when parent is nil.
-func withMaxPathLen(tc *testCert, parent *testCert, maxPathLen int) *testCert {
-	return reissueWith(tc, parent, func(c *x509.Certificate) {
+// withPathLen self-signs tc again with a path length constraint.
+func withPathLen(tc *testCert, maxPathLen int) *testCert {
+	return reissueWith(tc, nil, func(c *x509.Certificate) {
 		c.MaxPathLen = maxPathLen
 		c.MaxPathLenZero = maxPathLen == 0
 	})
@@ -342,38 +341,43 @@ var _ = Describe("Istio CA", func() {
 			Expect(err).To(MatchError(ContainSubstring("the extended key usage of the chain does not allow")))
 		})
 
-		It("rejects a CA whose issuer's path length constraint leaves no room for the certificates it issues", func() {
-			constrainedRoot := withMaxPathLen(root, nil, 0)
+		It("rejects a CA whose issuer's path length constraint leaves no room for workload certificates", func() {
+			flatRoot := withPathLen(newTestCert("flat-root", nil, true), 0)
+			ca := newTestCert("ca", flatRoot, true)
 			_, err := istio.LoadCA(map[string][]byte{
-				istio.CACertKey:   intermediate.certPEM,
-				istio.CAKeyKey:    intermediate.keyPEM,
-				istio.RootCertKey: constrainedRoot.certPEM,
+				istio.CACertKey:   ca.certPEM,
+				istio.CAKeyKey:    ca.keyPEM,
+				istio.RootCertKey: flatRoot.certPEM,
 			})
-			Expect(err).To(MatchError(ContainSubstring("ca-cert.pem: the path length constraint of an issuer does not allow the CA to issue certificates")))
+			Expect(err).To(MatchError(ContainSubstring("ca-cert.pem: a path length constraint on an issuer leaves no room for the workload certificates it signs")))
 
-			mid := withMaxPathLen(newTestCert("mid", nil, true), root, 1)
-			under := newTestCert("under-mid", mid, true)
-			signer := newTestCert("signer", under, true)
+			roomyRoot := withPathLen(newTestCert("roomy-root", nil, true), 1)
+			ca = newTestCert("ca", roomyRoot, true)
 			_, err = istio.LoadCA(map[string][]byte{
-				istio.CACertKey:    signer.certPEM,
-				istio.CAKeyKey:     signer.keyPEM,
-				istio.CertChainKey: concatPEM(under.certPEM, mid.certPEM),
-				istio.RootCertKey:  root.certPEM,
-			})
-			Expect(err).To(MatchError(ContainSubstring("the path length constraint of an issuer does not allow")))
-		})
-
-		It("accepts a CA whose issuers' path length constraints leave room for the certificates it issues", func() {
-			roomyRoot := withMaxPathLen(root, nil, 1)
-			signer := withMaxPathLen(intermediate, roomyRoot, 0)
-			ca, err := istio.LoadCA(map[string][]byte{
-				istio.CACertKey:   signer.certPEM,
-				istio.CAKeyKey:    signer.keyPEM,
+				istio.CACertKey:   ca.certPEM,
+				istio.CAKeyKey:    ca.keyPEM,
 				istio.RootCertKey: roomyRoot.certPEM,
 			})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(ca.Roots).To(HaveLen(1))
-			Expect(ca.Roots[0].Raw).To(Equal(roomyRoot.cert.Raw))
+
+			// One intermediate key under a root that allows only it, cross-signed
+			// under an unconstrained root.
+			tightRoot := withPathLen(newTestCert("tight-root", nil, true), 1)
+			viaTight := newTestCert("intermediate", tightRoot, true)
+			viaOpen := reissue(viaTight, root)
+			ca = newTestCert("ca", viaTight, true)
+			data := map[string][]byte{
+				istio.CACertKey:    ca.certPEM,
+				istio.CAKeyKey:     ca.keyPEM,
+				istio.CertChainKey: viaTight.certPEM,
+				istio.RootCertKey:  tightRoot.certPEM,
+			}
+			_, err = istio.LoadCA(data)
+			Expect(err).To(MatchError(ContainSubstring("leaves no room for the workload certificates")))
+			data[istio.CertChainKey] = concatPEM(viaTight.certPEM, viaOpen.certPEM)
+			data[istio.RootCertKey] = concatPEM(tightRoot.certPEM, root.certPEM)
+			_, err = istio.LoadCA(data)
+			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("rejects a certificate that does not chain to a root in root-cert.pem", func() {
@@ -479,6 +483,8 @@ var _ = Describe("Istio CA", func() {
 				concatPEM([]byte("junk\n"), a.certPEM),
 				concatPEM(a.certPEM, []byte("junk\n"), b.certPEM),
 				concatPEM(a.certPEM, []byte("-----BEGIN CERTIFICATE-----\nMIIB")),
+				concatPEM([]byte("-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n"), b.certPEM),
+				concatPEM([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n"), b.certPEM),
 			} {
 				_, err := istio.ParseCACertificates(data)
 				Expect(err).To(HaveOccurred(), "%q", data)

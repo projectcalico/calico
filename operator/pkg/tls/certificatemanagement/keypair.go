@@ -201,10 +201,10 @@ func TLSSecretMetadata(certPEM []byte) (labels map[string]string, annotations ma
 	annotations[ExpiryAnnotation] = cert.NotAfter.UTC().Format(ExpiryFormat)
 
 	if len(cert.DNSNames) > 0 {
-		annotations["certificates.operator.tigera.io/dns-names"] = strings.Join(cert.DNSNames, ",")
+		annotations[DNSNamesAnnotation] = strings.Join(cert.DNSNames, ",")
 	}
 	if len(cert.IPAddresses) > 0 {
-		annotations["certificates.operator.tigera.io/ip-sans"] = strings.Join(ipStrings(cert.IPAddresses), ",")
+		annotations[IPSANsAnnotation] = strings.Join(ipStrings(cert.IPAddresses), ",")
 	}
 
 	return labels, annotations

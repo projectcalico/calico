@@ -331,6 +331,36 @@ var _ = Describe("Istio controller certificate authority", func() {
 			expectDegradedMentioning(operatorNS+"/"+istio.OperatorCASecretName, "does not match")
 		})
 
+		It("brings the certificate metadata of a replaced CA up to date and keeps its data and other metadata", func() {
+			reconcileIstio()
+			stale := getSecret(operatorCAKey)
+
+			replacement := newTestCert("replacement-root", nil, true)
+			caSecret := stale.DeepCopy()
+			caSecret.Data = map[string][]byte{
+				istio.CACertKey:   replacement.certPEM,
+				istio.CAKeyKey:    replacement.keyPEM,
+				istio.RootCertKey: replacement.certPEM,
+			}
+			caSecret.Labels["team"] = "mesh"
+			caSecret.Annotations[certificatemanagement.DNSNamesAnnotation] = "stale.example.com"
+			Expect(cli.Update(ctx, caSecret)).NotTo(HaveOccurred())
+			reconcileIstio()
+
+			caSecret = getSecret(operatorCAKey)
+			Expect(caSecret.Data).To(Equal(map[string][]byte{
+				istio.CACertKey:   replacement.certPEM,
+				istio.CAKeyKey:    replacement.keyPEM,
+				istio.RootCertKey: replacement.certPEM,
+			}))
+			Expect(caSecret.Labels).To(HaveKeyWithValue("team", "mesh"))
+			Expect(caSecret.Annotations).To(HaveKeyWithValue(certificatemanagement.IssuerAnnotation, "replacement-root"))
+			Expect(caSecret.Annotations).To(HaveKeyWithValue(certificatemanagement.ExpiryAnnotation,
+				replacement.cert.NotAfter.UTC().Format(certificatemanagement.ExpiryFormat)))
+			Expect(caSecret.Annotations).NotTo(HaveKey(certificatemanagement.DNSNamesAnnotation))
+			Expect(caSecret.Labels[certificatemanagement.SignerLabel]).NotTo(Equal(stale.Labels[certificatemanagement.SignerLabel]))
+		})
+
 		It("reports a CA Secret with no data instead of generating a CA over it", func() {
 			Expect(cli.Create(ctx, &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: istio.OperatorCASecretName, Namespace: operatorNS},
@@ -1393,6 +1423,24 @@ var _ = Describe("Istio controller certificate authority", func() {
 			Expect(istiodHash()).To(Equal(hash))
 			Expect(getConfigMap(anchorsKey).Data[istio.RootCertKey]).To(ContainSubstring(string(istio.EncodeCertificates(oldRoot))))
 			expectDegradedMentioning(istio.IstioNamespace+"/"+istio.CACertsSecretName+" is missing", istio.TrustExportConfigMapName)
+		})
+
+		It("signs with the operator-managed CA at once when a new istiod creates a self-signed CA after cacerts is deleted at rest", func() {
+			reconcileIstio()
+			markIstiodRolled()
+			reconcileIstio()
+			Expect(transitionRecord(getSecret(cacertsKey))).To(BeEmpty())
+
+			Expect(cli.Delete(ctx, getSecret(cacertsKey))).NotTo(HaveOccurred())
+			createIstioCASecret()
+			reconcileIstio()
+
+			cacerts := getSecret(cacertsKey)
+			Expect(transitionRecord(cacerts)).To(BeEmpty())
+			Expect(cacerts.Labels).To(HaveKeyWithValue(istio.CACertsLabel, string(istio.CASourceOperatorManaged)))
+			Expect(cacerts.Data).To(Equal(inPluginLayout(getSecret(operatorCAKey).Data)))
+			expectPublished(operatorCA().Roots[0])
+			expectNotDegraded()
 		})
 
 		It("holds and goes Degraded, leaving the ConfigMap as it is, when the published roots do not parse", func() {

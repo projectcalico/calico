@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -248,7 +249,9 @@ func (r *ReconcileIstio) checkLostSigner(ctx context.Context, current *signer, d
 	for _, c := range append(append([]*x509.Certificate{}, desired.Roots...), current.roots...) {
 		held[string(c.Raw)] = true
 	}
+	isPublished := map[string]bool{}
 	for _, c := range published {
+		isPublished[string(c.Raw)] = true
 		if !held[string(c.Raw)] {
 			current.roots = published
 			current.problem = fmt.Sprintf("Secret %s/%s is missing, and ConfigMap %s/%s publishes roots the desired CA does not hold. "+
@@ -256,6 +259,12 @@ func (r *ReconcileIstio) checkLostSigner(ctx context.Context, current *signer, d
 				istio.IstioNamespace, istio.CACertsSecretName, istio.IstioNamespace, istio.TrustExportConfigMapName)
 			return nil
 		}
+	}
+	// A self-signed CA whose root was never published was created by a new
+	// istiod after cacerts went, so the mesh trusts only the desired CA's
+	// roots. Migrating from it would roll istiod onto a root no ztunnel trusts.
+	if current.source == istio.CASourceSelfSigned && !slices.ContainsFunc(current.roots, func(c *x509.Certificate) bool { return isPublished[string(c.Raw)] }) {
+		*current = signer{}
 	}
 	return nil
 }
@@ -451,6 +460,9 @@ func (r *ReconcileIstio) ensureOperatorCA(ctx context.Context, trustDomain strin
 		if err != nil {
 			return nil, invalidCAError{fmt.Errorf("%w (delete the Secret to generate a new CA; this changes the mesh root)", err)}
 		}
+		if err := r.refreshCAMetadata(ctx, secret, ca); err != nil {
+			return nil, err
+		}
 		return ca, nil
 	}
 
@@ -523,6 +535,28 @@ func (r *ReconcileIstio) resolveAdditionalAnchors(ctx context.Context, instance 
 		in.additional = append(in.additional, roots...)
 	}
 	return nil
+}
+
+// refreshCAMetadata keeps the certificate labels and annotations in step with
+// the CA a user put in the Secret, since the expiry metrics read only those.
+func (r *ReconcileIstio) refreshCAMetadata(ctx context.Context, secret *corev1.Secret, ca *istio.CA) error {
+	labels, annotations := certificatemanagement.TLSSecretMetadata(ca.CertPEM)
+	patched := secret.DeepCopy()
+	for _, k := range []string{certificatemanagement.DNSNamesAnnotation, certificatemanagement.IPSANsAnnotation} {
+		delete(patched.Annotations, k)
+	}
+	if patched.Labels == nil {
+		patched.Labels = map[string]string{}
+	}
+	if patched.Annotations == nil {
+		patched.Annotations = map[string]string{}
+	}
+	maps.Copy(patched.Labels, labels)
+	maps.Copy(patched.Annotations, annotations)
+	if maps.Equal(patched.Labels, secret.Labels) && maps.Equal(patched.Annotations, secret.Annotations) {
+		return nil
+	}
+	return r.Patch(ctx, patched, client.MergeFrom(secret))
 }
 
 func (r *ReconcileIstio) getSecret(ctx context.Context, name, namespace string) (*corev1.Secret, error) {

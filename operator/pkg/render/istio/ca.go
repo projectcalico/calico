@@ -257,9 +257,9 @@ func LoadCA(data map[string][]byte) (*CA, error) {
 	if len(chains) == 0 {
 		return nil, fmt.Errorf("%s: the extended key usage of the chain does not allow TLS client and server authentication", certKey)
 	}
-	chains = pathLengthChains(chains)
+	chains = pathLenAllowsWorkloads(chains)
 	if len(chains) == 0 {
-		return nil, fmt.Errorf("%s: the path length constraint of an issuer does not allow the CA to issue certificates", certKey)
+		return nil, fmt.Errorf("%s: a path length constraint on an issuer leaves no room for the workload certificates it signs", certKey)
 	}
 
 	ca := &CA{CertPEM: EncodeCertificates(cert), KeyPEM: keyPEM, Chain: chains[0]}
@@ -322,25 +322,6 @@ func (ca *CA) CheckTrustDomain(trustDomain string) error {
 	return nil
 }
 
-// pathLengthChains keeps the chains on which a certificate the CA issues
-// verifies. Verifying the CA as the leaf does not count the CA itself against
-// its issuers' path length constraints, but a workload's chain does.
-func pathLengthChains(chains [][]*x509.Certificate) [][]*x509.Certificate {
-	var out [][]*x509.Certificate
-	for _, chain := range chains {
-		ok := true
-		for below, c := range chain {
-			if c.BasicConstraintsValid && c.MaxPathLen >= 0 && below > c.MaxPathLen {
-				ok = false
-			}
-		}
-		if ok {
-			out = append(out, chain)
-		}
-	}
-	return out
-}
-
 // mutualTLSChains keeps the chains on which a workload certificate, a TLS
 // client and a TLS server at once, verifies. An extended key usage on the CA or
 // an issuer limits what it may sign, and each chain is checked whole because
@@ -351,6 +332,24 @@ func mutualTLSChains(chains [][]*x509.Certificate) [][]*x509.Certificate {
 		ok := true
 		for _, c := range chain {
 			ok = ok && allowsMutualTLS(c)
+		}
+		if ok {
+			out = append(out, chain)
+		}
+	}
+	return out
+}
+
+// pathLenAllowsWorkloads keeps the chains on which a workload certificate
+// signed by the CA would verify. Verifying the CA as a leaf counts one CA
+// fewer against each issuer's path length constraint.
+func pathLenAllowsWorkloads(chains [][]*x509.Certificate) [][]*x509.Certificate {
+	var out [][]*x509.Certificate
+	for _, chain := range chains {
+		ok := true
+		for below, c := range chain {
+			constrained := c.BasicConstraintsValid && (c.MaxPathLen > 0 || c.MaxPathLenZero)
+			ok = ok && (!constrained || c.MaxPathLen >= below)
 		}
 		if ok {
 			out = append(out, chain)
@@ -378,19 +377,27 @@ func allowsMutualTLS(c *x509.Certificate) bool {
 }
 
 // ParseCertificates decodes every PEM block, each of which must be a CERTIFICATE.
-// Anything but whitespace around the blocks is an error, since pem.Decode
-// would otherwise skip it and a truncated bundle would pass.
+// Anything but whitespace around the blocks is an error, and each block is
+// decoded on its own, since pem.Decode skips both junk and a malformed block
+// to return the next good one, and a damaged bundle would pass.
 func ParseCertificates(pemData []byte) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for rest := bytes.TrimSpace(pemData); len(rest) > 0; rest = bytes.TrimSpace(rest) {
 		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
 			return nil, errors.New("data outside a PEM block")
 		}
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
+		end := len(rest)
+		i := bytes.Index(rest, []byte("\n-----END "))
+		if i >= 0 {
+			if j := bytes.IndexByte(rest[i+1:], '\n'); j >= 0 {
+				end = i + 1 + j
+			}
+		}
+		block, tail := pem.Decode(rest[:end])
+		if i < 0 || bytes.Contains(rest[1:i], []byte("-----BEGIN ")) || block == nil || len(bytes.TrimSpace(tail)) > 0 {
 			return nil, fmt.Errorf("PEM block %d does not decode", len(certs)+1)
 		}
+		rest = rest[end:]
 		if block.Type != pemTypeCertificate {
 			return nil, fmt.Errorf("PEM block %d is a %s, not a CERTIFICATE", len(certs)+1, block.Type)
 		}
