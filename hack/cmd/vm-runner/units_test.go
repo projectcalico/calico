@@ -143,10 +143,15 @@ func TestPreemptLines(t *testing.T) {
 	recs := []JobRecord{
 		{ID: "1", Outcome: OutcomeFail, Attempts: []Attempt{{VM: "v1", Outcome: OutcomePreempted, PreemptedAt: &at}, {Outcome: OutcomeFail}}},
 		{ID: "2", Outcome: OutcomeLost, Attempts: []Attempt{{Outcome: OutcomeVMLost}, {Outcome: OutcomeVMLost}, {Outcome: OutcomeVMLost}}},
+		{ID: "3", Outcome: OutcomeNotRun, Reason: "lane deadline", Attempts: []Attempt{{Outcome: OutcomePreempted}}},
+		{ID: "4", Outcome: OutcomeNotRun, Reason: reasonNoCapacity, Attempts: []Attempt{{Outcome: OutcomeVMLost}}},
 	}
 	lines := preemptLines("r", "l", recs)
-	if len(lines) != 4 {
-		t.Fatalf("%d lines, want 4: %q", len(lines), lines)
+	if len(lines) != 6 {
+		t.Fatalf("%d lines, want 6: %q", len(lines), lines)
+	}
+	if !strings.HasSuffix(lines[4], "outcome=no-time") || !strings.HasSuffix(lines[5], "outcome=no-capacity") {
+		t.Errorf("not-run lines %q", lines[4:])
 	}
 	if !strings.Contains(lines[0], "at=2026-11-01T12:00:00Z") || !strings.HasSuffix(lines[0], "outcome=retried-fail") {
 		t.Errorf("line %q", lines[0])

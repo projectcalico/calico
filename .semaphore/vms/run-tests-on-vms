@@ -36,6 +36,7 @@ disk_size=${VM_DISK_SIZE:-20GB}
 source "$my_dir/ssh-options"
 source "$my_dir/bulk-create-vms"
 source "$my_dir/spot-vms"
+source "$my_dir/vm-labels"
 
 # FV_STEP_TIMEOUT_MINUTES counts from here.
 script_start=$(date +%s)
@@ -72,61 +73,7 @@ done
 
 # Labels for the GCP instances.  These can only contain alphanumerics,
 # dashes, underscores (so we can't just default to the semaphore job name).
-# Sanitize the branch name to be compatible with GCP label requirements.
-branch_label="${SEMAPHORE_GIT_BRANCH:-unknown}"
-branch_label="$(echo "$branch_label" | tr '[:upper:]' '[:lower:]')"
-branch_label="${branch_label//[^a-z0-9_-]/-}"
-labels="ci-runner=true"
-# Lets each CI system's sweeper find only its own VMs in the shared project.
-labels+=",ci-system=${CI_SYSTEM:-semaphore}"
-labels+=",ci-job-type=${CI_JOB_TYPE_LABEL:-${SEMAPHORE_GIT_REF_TYPE:-unknown}}"
-labels+=",ci-group=${CI_GROUP_LABEL:-unknown}"
-labels+=",ci-job=${CI_JOB_LABEL:-unknown}"
-labels+=",ci-is-rerun=${SEMAPHORE_PIPELINE_RERUN:-false}"
-labels+=",ci-branch=${branch_label}"
-labels+=",ci-project=${CALICO_DIR_NAME}"
-if [ -n "${SEMAPHORE_GIT_PR_NUMBER}" ]; then
-  labels+=",ci-pr-number=${SEMAPHORE_GIT_PR_NUMBER}"
-fi
-if [ -n "${SEMAPHORE_WORKFLOW_ID}" ]; then
-  labels+=",ci-workflow-id=${SEMAPHORE_WORKFLOW_ID}"
-fi
-if [ -n "${SEMAPHORE_JOB_ID}" ]; then
-  labels+=",ci-job-id=${SEMAPHORE_JOB_ID}"
-fi
-if [ "${SEMAPHORE_WORKFLOW_TRIGGERED_BY_SCHEDULE}" = "true" ]; then
-  labels+=",ci-scheduled=true"
-else
-  labels+=",ci-scheduled=false"
-fi
-
-# On ArgoCI, also add the labels ArgoCI puts on its own pods and VMs, so a
-# billing report can find every machine a run paid for. The labels above stay
-# as they are because the sweepers and existing dashboards rely on them.
-label_value() {
-  echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63 | sed 's/^[-_]*//; s/[-_]*$//'
-}
-add_label() {
-  local v
-  v=$(label_value "$2")
-  if [ -n "$v" ]; then
-    labels+=",$1=$v"
-  fi
-}
-if [ -n "${CI_WORKFLOW_NAME:-}" ]; then
-  labels+=",ci-provider=argoci"
-  if [ -n "${CI_JOB_NAME:-}" ]; then
-    add_label ci-ref-type job
-  else
-    add_label ci-ref-type "${CI_GIT_REF_TYPE:-}"
-  fi
-  add_label ci-step "${CI_STEP_NAME:-}"
-  add_label ci-pipeline "${CI_PIPELINE_NAME:-}"
-  add_label ci-cron "${CI_CRON_NAME:-}"
-  if [ "${CI_GIT_REF_TYPE:-}" = "PR" ] || [ "${CI_GIT_REF_TYPE:-}" = "MERGE" ]; then
-    add_label ci-author "${CI_GIT_AUTHOR:-}"
-  fi
-fi
+labels="$(vm_labels)"
 
 # Instance labels don't carry over to the boot disk, so without this the disks
 # are the one part of a VM's cost that can't be traced back to a run.

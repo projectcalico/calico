@@ -7,7 +7,7 @@ defaults:
 
 steps:
   - name: node-kind-cluster-tests
-    depends: [build-calico-image, build-node-image, build-whisker-image, check-go]
+    depends: [build-calico-image, build-node-image, build-whisker-image, check-go, build-vm-runner]
     requests: {cpu: 2000m, memory: 4Gi}
     services:
       - docker
@@ -37,6 +37,16 @@ steps:
       # timeout leaves it room, and 15 minutes for VM creation retries.
       - name: JOB_TIMEOUT_MINUTES
         value: "120"
+      # go runs the test on vm-runner; anything else on the bash fleet.
+      - name: VM_RUNNER
+        value: go
+      - name: VM_POOL_SIZE
+        value: "1"
+      # vm-runner starts the 110-minute job only while the deadline, 15
+      # minutes short of this, still leaves room for it and its collection;
+      # 145 gives VM creation and image loading 15 minutes.
+      - name: FV_STEP_TIMEOUT_MINUTES
+        value: "145"
     commands: |
       source .argoci/scripts/vm-fleet-setup.sh
       export REGION="${ARGOCI_GCP_REGION}"
@@ -45,7 +55,11 @@ steps:
       cd node
       ./.semaphore/cache-test-artifacts
       cd ..
-      .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
+      if [ "${VM_RUNNER:-}" = go ]; then
+        .semaphore/vms/run-vm-runner "${VM_PREFIX}"
+      else
+        .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
+      fi
     epilogue: |
       # The epilogue sees nothing the commands set, VM_PREFIX included.
       cd "${CI_HOME}/${CI_GIT_DIR}"

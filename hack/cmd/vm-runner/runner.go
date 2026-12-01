@@ -579,13 +579,13 @@ func (r *Runner) dispatch(ctx context.Context) {
 			continue
 		}
 		if r.createRejected != nil && len(r.vms) == 0 && r.creating == 0 {
-			r.finish(js, OutcomeNotRun, "VM creation rejected: "+r.createRejected.Error())
+			r.finish(js, OutcomeNotRun, reasonRejected+r.createRejected.Error())
 			continue
 		}
 		if !r.fits(js, now) {
 			reason := "lane deadline"
 			if len(r.vms) == 0 && r.capacityFailed {
-				reason = "no capacity"
+				reason = reasonNoCapacity
 			}
 			r.finish(js, OutcomeNotRun, reason)
 			continue

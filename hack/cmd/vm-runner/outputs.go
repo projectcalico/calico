@@ -162,21 +162,13 @@ func preemptLines(run, lane string, jobs []JobRecord) []string {
 				continue
 			}
 			outcome := "lost"
-			if j.Outcome == OutcomeNotRun {
-				outcome = "not-run"
-			}
-			if i+1 < len(j.Attempts) {
-				// A later attempt ran: name how the job ended.
-				switch j.Outcome {
-				case OutcomePass:
-					outcome = "retried-pass"
-				case OutcomeLost:
-					outcome = "lost"
-				case OutcomeNotRun:
-					outcome = "retried-not-run"
-				default:
-					outcome = "retried-fail"
-				}
+			switch {
+			case j.Outcome == OutcomeNotRun:
+				outcome = notRunOutcome(j.Reason)
+			case i+1 < len(j.Attempts) && j.Outcome == OutcomePass:
+				outcome = "retried-pass"
+			case i+1 < len(j.Attempts) && j.Outcome != OutcomeLost:
+				outcome = "retried-fail"
 			}
 			at := "unknown"
 			if a.PreemptedAt != nil {
@@ -187,6 +179,20 @@ func preemptLines(run, lane string, jobs []JobRecord) []string {
 		}
 	}
 	return lines
+}
+
+const (
+	reasonNoCapacity = "no capacity"
+	reasonRejected   = "VM creation rejected: "
+)
+
+// notRunOutcome uses the bash fleet's FV-PREEMPT vocabulary, which log
+// mining already reads.
+func notRunOutcome(reason string) string {
+	if reason == reasonNoCapacity || strings.HasPrefix(reason, reasonRejected) {
+		return "no-capacity"
+	}
+	return "no-time"
 }
 
 // writeCapacityJSON writes fv-capacity.json: the capacity scores the lane

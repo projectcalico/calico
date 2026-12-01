@@ -407,6 +407,7 @@ includes:
       in:
         - ^whisker/
         - ^\.semaphore/vms/
+        - ^hack/cmd/vm-runner/
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/modules/20-node-kind\.yaml$
 

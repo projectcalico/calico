@@ -170,7 +170,7 @@ steps:
   # VM's console.
   - name: felix-fv
     tiers: []
-    depends: [felix-build]
+    depends: [felix-build, build-vm-runner]
     timeout: 2h30m
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
@@ -198,6 +198,11 @@ steps:
       # batch reruns only if this leaves time for it.
       - name: FV_STEP_TIMEOUT_MINUTES
         value: "135"
+      # go runs the lane on a reused pool of VM_POOL_SIZE VMs, each taking
+      # several of VM_RUNNER_BATCHES in turn; anything else runs the one-VM-
+      # per-batch fleet with FV_BATCHES_OVERRIDE batches.
+      - name: VM_RUNNER
+        value: go
     matrix:
       - name: iptables-2204
         env:
@@ -205,18 +210,30 @@ steps:
             value: 22.04-ipt
           - name: FV_BATCHES_OVERRIDE
             value: "16"
+          - name: VM_POOL_SIZE
+            value: "12"
+          - name: VM_RUNNER_BATCHES
+            value: "36"
       - name: nftables-2204
         env:
           - name: FELIX_TEST_GROUP
             value: 22.04-nft
           - name: FV_BATCHES_OVERRIDE
             value: "16"
+          - name: VM_POOL_SIZE
+            value: "10"
+          - name: VM_RUNNER_BATCHES
+            value: "30"
       - name: bpf-2404-iptables
         env:
           - name: FELIX_TEST_GROUP
             value: bpf-24.04-ipt-with-ut
           - name: FV_BATCHES_OVERRIDE
             value: "60"
+          - name: VM_POOL_SIZE
+            value: "33"
+          - name: VM_RUNNER_BATCHES
+            value: "99"
       - name: bpf-2204-nftables
         env:
           - name: FELIX_TEST_GROUP
@@ -228,6 +245,10 @@ steps:
             value: _BPF_.*ct=true
           - name: FV_BATCHES_OVERRIDE
             value: "10"
+          - name: VM_POOL_SIZE
+            value: "8"
+          - name: VM_RUNNER_BATCHES
+            value: "24"
       - name: bpf-2604-netkit
         env:
           - name: FELIX_TEST_GROUP
@@ -237,6 +258,10 @@ steps:
             value: Enabled
           - name: FV_BATCHES_OVERRIDE
             value: "60"
+          - name: VM_POOL_SIZE
+            value: "33"
+          - name: VM_RUNNER_BATCHES
+            value: "99"
       - name: bpf-2604-jitharden
         env:
           - name: FELIX_TEST_GROUP
@@ -248,6 +273,14 @@ steps:
             value: _BPF_.*tcp.*ct=true
           - name: FV_BATCHES_OVERRIDE
             value: "16"
+          - name: VM_POOL_SIZE
+            value: "5"
+          - name: VM_RUNNER_BATCHES
+            value: "15"
+          # The UTs are this lane's long pole: 17 minutes on C4D against
+          # 34.5 on C3 (Nov 2026).
+          - name: UT_MACHINE_TYPES
+            value: c4d-standard-4
     commands: |
       source .argoci/scripts/vm-fleet-setup.sh
       source felix/.semaphore/fv-prologue
@@ -257,7 +290,9 @@ steps:
       # older families after the fourth only when every newer one is short.
       # Standard where highcpu would drop below 8GB, or has no such shape.
       export VM_MACHINE_TYPES="c4d-highcpu-4 n4d-highcpu-4 c3-highcpu-4 n4-highcpu-4 t2d-standard-4 c3d-highcpu-4 n1-standard-4 n2-standard-4 c4-highcpu-4"
-      if [ -n "${FV_BATCHES_OVERRIDE:-}" ]; then
+      if [ "${VM_RUNNER:-}" = go ]; then
+        export NUM_FV_BATCHES="${VM_RUNNER_BATCHES}"
+      elif [ -n "${FV_BATCHES_OVERRIDE:-}" ]; then
         export NUM_FV_BATCHES="${FV_BATCHES_OVERRIDE}"
       fi
       if [ -n "${FV_FOCUS_OVERRIDE:-}" ]; then
@@ -267,6 +302,8 @@ steps:
       batch_memo_init "${FELIX_TEST_GROUP}" || exit 1
       if [ "${BATCH_MEMO_LANE_HIT}" = true ]; then
         batch_memo_restore_lane artifacts || exit 1
+      elif [ "${VM_RUNNER:-}" = go ]; then
+        .semaphore/vms/run-vm-runner "${VM_PREFIX}"
       else
         .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
       fi
