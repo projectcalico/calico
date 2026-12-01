@@ -164,6 +164,10 @@ tolerations:
   - key: node.cloudprovider.kubernetes.io/uninitialized
     operator: Exists
     effect: NoSchedule
+  # GKE taints arm64 node pools automatically, so arm64-only clusters have no untainted node.
+  - key: kubernetes.io/arch
+    operator: Exists
+    effect: NoSchedule
 
 # NodeSelector for the tigera/operator pod.
 nodeSelector:
