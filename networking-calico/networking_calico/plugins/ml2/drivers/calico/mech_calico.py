@@ -62,7 +62,6 @@ from sqlalchemy import exc as sa_exc
 
 from networking_calico import datamodel_v1
 from networking_calico import datamodel_v2
-from networking_calico import datamodel_v3
 from networking_calico import etcdv3
 from networking_calico.common import config as calico_config
 from networking_calico.common import intern_string
@@ -73,7 +72,6 @@ from networking_calico.plugins.ml2.drivers.calico.election import Elector, elect
 from networking_calico.plugins.ml2.drivers.calico.endpoints import (
     WorkloadEndpointSyncer,
     _port_is_endpoint_port,
-    endpoint_name,
 )
 from networking_calico.plugins.ml2.drivers.calico.policy import PolicySyncer
 from networking_calico.plugins.ml2.drivers.calico.status import (
@@ -1060,17 +1058,10 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             if calico_status == datamodel_v1.ENDPOINT_STATUS_UP:
                 migrating_to = port.get("binding:profile", {}).get("migrating_to")
                 if migrating_to == hostname:
-                    dest_port = port.copy()
-                    dest_port["binding:host_id"] = migrating_to
-                    dest_wep_name = endpoint_name(dest_port)
-                    namespace = self.endpoint_syncer.namespace
-                    migration_uid = datamodel_v3.get_uid(
-                        "LiveMigration", namespace, dest_wep_name
-                    )
                     LOG.info(
                         "Live migration %s: destination port %s "
                         "active on %s, notifying Nova",
-                        migration_uid,
+                        self.endpoint_syncer.live_migration_uid(port, migrating_to),
                         port_id,
                         hostname,
                     )
@@ -1354,6 +1345,34 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                 unique.setdefault((slot_port.get("device_id"), host), (slot_port, host))
             return list(unique.values())
 
+        # The LiveMigration's UID correlates these logs with Felix's on the source and
+        # target nodes.  An ending migration's UID has to be read before ``sync_lm``
+        # deletes its LiveMigration.  A port without a device_id has no LiveMigration.
+        #
+        # A migration succeeds when the binding host moves to the migration target.
+        # That can happen with ``migrating_to`` still set, and then no later update
+        # (including the one that clears it) is a completion.
+        lm_completion_log = None
+        if old_migrating_to and original.get("device_id"):
+            if new_host == old_migrating_to:
+                if new_host != old_host:
+                    lm_completion_log = (
+                        "succeeded, port %s migrated from %s to %s",
+                        old_host,
+                        new_host,
+                    )
+            elif new_migrating_to != old_migrating_to:
+                if not new_host:
+                    lm_completion_log = ("failed, port %s unbound",)
+                elif new_host == old_host:
+                    lm_completion_log = ("failed, port %s remains on %s", new_host)
+                else:
+                    lm_completion_log = ("failed, port %s now on %s", new_host)
+        if lm_completion_log is not None:
+            lm_completion_log_uid = self.endpoint_syncer.live_migration_uid(
+                original, old_migrating_to
+            )
+
         # LMs first, so that on a fresh migration Felix sees the LiveMigration before
         # the destination WEP.
         for slot_port, dest_host in _ordered_slots(
@@ -1365,6 +1384,24 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             [old_host, old_migrating_to], [new_migrating_to, new_host]
         ):
             self.endpoint_syncer.sync_wep(slot_port, host, plugin_context)
+
+        if lm_completion_log is not None:
+            fmt, *args = lm_completion_log
+            LOG.info(
+                "Live migration %s: " + fmt, lm_completion_log_uid, port["id"], *args
+            )
+        if (
+            new_migrating_to
+            and new_migrating_to != old_migrating_to
+            and port.get("device_id")
+        ):
+            LOG.info(
+                "Live migration %s: pre-migrate port %s from %s to %s",
+                self.endpoint_syncer.live_migration_uid(port, new_migrating_to),
+                port["id"],
+                new_host,
+                new_migrating_to,
+            )
 
     def update_floatingip(self, plugin_context):
         """update_floatingip
