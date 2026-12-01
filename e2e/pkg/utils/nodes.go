@@ -200,7 +200,7 @@ func awaitReadySchedulableNodes(f *framework.Framework, minCount int, masterOK b
 }
 
 // FamilyNodes is the first n ready, schedulable nodes, each with an address in
-// every IP family the cluster's IP pools give pods. Slices are indexed by node.
+// every IP family pods get. Slices are indexed by node.
 type FamilyNodes struct {
 	PodNetwork
 	Names       []string
@@ -209,8 +209,8 @@ type FamilyNodes struct {
 	TunnelIPs   map[IPFamily][]string
 }
 
-// AwaitFamilyNodes fails the spec if the IP pools can't be read or one of the n
-// nodes has no address in a pool family.
+// AwaitFamilyNodes fails the spec if the pod IP families can't be read or one of
+// the n nodes has no address in one of them.
 func AwaitFamilyNodes(f *framework.Framework, cli ctrlclient.Client, n int) FamilyNodes {
 	info := awaitReadySchedulableNodes(f, n, false)
 	podNet, err := ReadPodNetwork(cli)

@@ -27,8 +27,8 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PodNetwork is what the cluster's IP pools say about pod traffic: the IP
-// families pods get, and the tunnel device each family's traffic uses.
+// PodNetwork is the IP families pods get, and the tunnel device each family's
+// traffic uses (none when another CNI owns the pod network).
 type PodNetwork struct {
 	Families     []IPFamily
 	EncapDevices map[IPFamily]string
@@ -36,6 +36,7 @@ type PodNetwork struct {
 
 // ReadPodNetwork reads the IP pools once, so every answer comes from the same
 // pools: disabled, tunnel-only and manual-assignment pools count for neither.
+// A cluster with no pools at all falls back to the addresses of running pods.
 // Families come from the pools rather than node addresses because an IPv4-only
 // Calico cluster can run on dual-stack hosts, whose nodes report an IPv6
 // InternalIP Calico never uses.
@@ -84,12 +85,7 @@ func poolFamilies(pools []v3.IPPool) ([]IPFamily, error) {
 			have[IPv6] = true
 		}
 	}
-	var families []IPFamily
-	for _, f := range allIPFamilies {
-		if have[f] {
-			families = append(families, f)
-		}
-	}
+	families := orderedFamilies(have)
 	if len(families) == 0 {
 		if len(skipped) == 0 {
 			return nil, fmt.Errorf("no IPPools found")
@@ -113,16 +109,21 @@ func podFamilies(pods []corev1.Pod) ([]IPFamily, error) {
 			}
 		}
 	}
+	families := orderedFamilies(have)
+	if len(families) == 0 {
+		return nil, fmt.Errorf("no IPPools found, and no running pod-network pod has an IP to read the pod IP families from")
+	}
+	return families, nil
+}
+
+func orderedFamilies(have map[IPFamily]bool) []IPFamily {
 	var families []IPFamily
 	for _, f := range allIPFamilies {
 		if have[f] {
 			families = append(families, f)
 		}
 	}
-	if len(families) == 0 {
-		return nil, fmt.Errorf("no IPPools found, and no running pod-network pod has an IP to read the pod IP families from")
-	}
-	return families, nil
+	return families
 }
 
 // poolSkipReason is "" for a pool that automatically gives pods addresses; the
