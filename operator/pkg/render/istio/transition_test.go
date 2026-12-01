@@ -25,7 +25,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	rmeta "github.com/projectcalico/calico/operator/pkg/render/common/meta"
 	"github.com/projectcalico/calico/operator/pkg/render/istio"
 )
@@ -57,19 +56,7 @@ var _ = Describe("Istio CA signer transition", func() {
 		oldRoot, newRoot = newTestCert("old", nil, true), newTestCert("new", nil, true)
 		current, desired = rootCA(oldRoot), rootCA(newRoot)
 		now = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
-		wait = istio.SignerTransitionWait(nil)
-	})
-
-	It("waits one ztunnel certificate TTL, ztunnel's default when no TTL is configured", func() {
-		Expect(istio.SignerTransitionWait(nil)).To(Equal(24 * time.Hour))
-		Expect(istio.SignerTransitionWait(&operatorv1.Istio{})).To(Equal(24 * time.Hour))
-	})
-
-	It("waits the configured workload certificate TTL", func() {
-		cr := &operatorv1.Istio{Spec: operatorv1.IstioSpec{
-			WorkloadCertificateTTL: &metav1.Duration{Duration: 10 * time.Minute},
-		}}
-		Expect(istio.SignerTransitionWait(cr)).To(Equal(10 * time.Minute))
+		wait = istio.SignerTransitionWait
 	})
 
 	Describe("StepSignerTransition", func() {

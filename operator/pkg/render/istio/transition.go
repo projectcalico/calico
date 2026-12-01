@@ -25,7 +25,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
 // A signer transition moves istiod from the CA it signs with to the one the
@@ -60,10 +59,8 @@ const (
 	// signer's own roots cannot be told apart from root-cert.pem alone.
 	SignerRootsAnnotation = "operator.tigera.io/istio-ca-signer-roots"
 
-	// ztunnelSecretTTLEnv is ztunnel's name for its workload certificate TTL and
-	// ztunnelDefaultSecretTTL its built-in default (ztunnel src/config.rs).
-	ztunnelSecretTTLEnv     = "SECRET_TTL"
-	ztunnelDefaultSecretTTL = 24 * time.Hour
+	// ztunnelSecretTTLEnv is ztunnel's name for its workload certificate TTL.
+	ztunnelSecretTTLEnv = "SECRET_TTL"
 
 	transitionPhaseCount = 4
 )
@@ -242,18 +239,11 @@ func selectByFingerprint(certs []*x509.Certificate, fingerprints string) []*x509
 }
 
 // SignerTransitionWait is how long a transition waits after istiod rolls before
-// it moves to the next phase: the ztunnel certificate TTL, since a ztunnel
-// learns roots only when it refreshes its certificate.
-func SignerTransitionWait(istio *operatorv1.Istio) time.Duration {
-	for _, env := range ztunnelEnv(istio) {
-		if env.Name == ztunnelSecretTTLEnv {
-			if d, err := time.ParseDuration(env.Value); err == nil && d > 0 {
-				return d
-			}
-		}
-	}
-	return ztunnelDefaultSecretTTL
-}
+// it moves to the next phase. A proxy learns roots only when it refreshes its
+// certificate, and the longest a mesh proxy holds one is 24h: waypoints and
+// gateways request pilot-agent's default, and a ztunnel keeps the lifetime it
+// started with until it restarts, whatever lifetime ztunnel is now set to.
+const SignerTransitionWait = 24 * time.Hour
 
 // TransitionInput is what one reconcile knows when it decides the phase.
 type TransitionInput struct {

@@ -233,10 +233,7 @@ type IstioSpec struct {
 	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?\.?$`
 	TrustDomain *string `json:"trustDomain,omitempty"`
 	// WorkloadCertificateTTL is the lifetime of the workload certificates
-	// ztunnel requests from istiod. A change of CA waits one lifetime twice so
-	// that every ztunnel renews and learns the new root, so a shorter lifetime
-	// also makes a CA change finish sooner. Must be between 10m and 24h.
-	// Defaults to 24h.
+	// ztunnel requests from istiod. Must be between 10m and 24h. Defaults to 24h.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule=`duration(self) >= duration("10m") && duration(self) <= duration("24h")`,message="workloadCertificateTTL must be between 10m and 24h"
 	WorkloadCertificateTTL *metav1.Duration `json:"workloadCertificateTTL,omitempty"`
