@@ -45,15 +45,13 @@ import (
 	"github.com/projectcalico/calico/operator/test"
 )
 
-// apiServerObjects renders the base (OSS) API server component. The enterprise
-// modifier and the Calico-variant cleanup are exercised in pkg/enterprise/apiserver;
-// these tests cover the OSS render path, which the base render handles on its own
-// (including the deletes it queues for itself).
+// apiServerObjects renders the base API server component, including the deletes it
+// queues for itself, without any extension modifier.
 func apiServerObjects(c render.Component) ([]client.Object, []client.Object) {
 	return c.Objects()
 }
 
-func verifyAPIService(service *apiregv1.APIService, enterprise bool, clusterDomain string) {
+func verifyAPIService(service *apiregv1.APIService, clusterDomain string) {
 	Expect(service.Name).To(Equal("v3.projectcalico.org"))
 	Expect(service.Spec.Group).To(Equal("projectcalico.org"))
 	Expect(service.Spec.Version).To(Equal("v3"))
@@ -143,7 +141,7 @@ var _ = Describe("API server rendering tests (Calico)", func() {
 
 		apiService, ok := rtest.GetResource(resources, "v3.projectcalico.org", "", "apiregistration.k8s.io", "v1", "APIService").(*apiregv1.APIService)
 		Expect(ok).To(BeTrue(), "Expected v1.APIService")
-		verifyAPIService(apiService, false, clusterDomain)
+		verifyAPIService(apiService, clusterDomain)
 
 		d := rtest.GetResource(resources, "calico-apiserver", "calico-system", "apps", "v1", "Deployment").(*appsv1.Deployment)
 		Expect(d.Name).To(Equal("calico-apiserver"))

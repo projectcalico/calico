@@ -504,7 +504,7 @@ var _ = Describe("Test CertificateManagement suite", func() {
 
 			By("verifying the init container")
 			initContainer := keyPair.InitContainer(appNs, nil)
-			imageSet, err := imageset.GetImageSet(context.Background(), cli, installation.Variant)
+			imageSet, err := imageset.GetImageSet(context.Background(), cli)
 			Expect(err).NotTo(HaveOccurred())
 			expectedImage, err := components.GetReference(
 				components.ComponentCalico,

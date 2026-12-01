@@ -429,7 +429,7 @@ admission policy installation; once an Installation exists it is the authority o
 	variant := waitForVariant(ctx, c, setupLog)
 	setupLog.WithValues("variant", variant).Info("Resolved product variant")
 
-	// The bootstrap pass above used the flag default, which doesn't cover the enterprise APIs.
+	// The bootstrap pass above used the flag default, which may not cover the resolved variant's APIs.
 	if manageCRDs && variant != operatortigeraiov1.ProductVariant(bootstrapVariant) {
 		setupLog.WithValues("variant", variant).Info("Ensuring CRDs are installed for the resolved variant")
 

@@ -51,8 +51,7 @@ const (
 	KubeControllerNetworkPolicyName = networkpolicy.CalicoComponentPolicyPrefix + "kube-controller-access"
 
 	// ManagedClustersWatchRoleBindingName binds kube-controllers to the managed-cluster
-	// watch ClusterRole. Used by both calico-kube-controllers (in a management cluster)
-	// and the enterprise es-calico-kube-controllers, so the binding stays generic here.
+	// watch ClusterRole in a management cluster.
 	ManagedClustersWatchRoleBindingName = "es-calico-kube-controllers-managed-cluster-watch"
 
 	ocpFederationRoleBindingName = "calico-kube-controllers-endpoint-controller"
@@ -102,9 +101,8 @@ type KubeControllersConfiguration struct {
 	BindingNamespaces []string
 
 	// The fields below parameterize the generic kube-controllers component. The
-	// variant assemblers (NewCalicoKubeControllers, the enterprise es builder)
-	// fill them; the component renders them without any variant or component-name
-	// branching.
+	// variant assemblers, such as NewCalicoKubeControllers, fill them, and the
+	// component renders them without any variant or component-name branching.
 
 	// Name is the deployment / pod / container name (and the value the metrics
 	// Service selects on).
@@ -192,9 +190,9 @@ func NewCalicoKubeControllersPolicy(cfg *KubeControllersConfiguration, defaultDe
 }
 
 // NewKubeControllers builds a kube-controllers component from a fully-populated
-// configuration. Callers (NewCalicoKubeControllers, the enterprise es-kube-controllers
-// builder) fill the generic Name/Rules/EnabledControllers/ExtraEnv/NetworkPolicy fields;
-// the component renders them with no variant branching.
+// configuration. Callers such as NewCalicoKubeControllers fill the generic
+// Name/Rules/EnabledControllers/ExtraEnv/NetworkPolicy fields, and the component
+// renders them with no variant branching.
 func NewKubeControllers(cfg *KubeControllersConfiguration) render.Component {
 	return &kubeControllersComponent{cfg: cfg}
 }

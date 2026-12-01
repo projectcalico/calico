@@ -14,10 +14,6 @@
 
 package utils
 
-import (
-	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
-)
-
 // DefaultPolicySyncPrefix is the operator-managed value for
 // FelixConfiguration.policySyncPathPrefix. The applicationlayer and istio
 // controllers both write this value when their respective features need a
@@ -25,20 +21,9 @@ import (
 // ambient waypoint l7-collector, EGW).
 const DefaultPolicySyncPrefix = "/var/run/nodeagent"
 
-// IstioRequiresPolicySync reports whether an Istio CR is active in a way
-// that requires policySyncPathPrefix to be set. The L7 ambient waypoint
-// resources (l7-collector sidecar + EnvoyFilter) are rendered when the
-// installation variant is Enterprise and waypoint logging is enabled; this
-// predicate mirrors that gate (via the shared WaypointLoggingEnabled helper)
-// so the FelixConfiguration field tracks the renderer — including when
-// waypoint logging is explicitly Disabled.
-func IstioRequiresPolicySync(istio *operatorv1.Istio, variant operatorv1.ProductVariant) bool {
-	return istio != nil && variant.IsEnterprise() && istio.WaypointLoggingEnabled()
-}
-
 // DesiredPolicySyncPathPrefix returns the value FelixConfiguration's
 // policySyncPathPrefix should hold given the currently set value and
-// whether either the applicationlayer or istio controllers need it.
+// whether a feature the calling controller manages needs it.
 //
 //   - Any non-empty existing value is preserved. This covers both a customer
 //     override and the operator-managed default claimed by another controller
@@ -46,17 +31,17 @@ func IstioRequiresPolicySync(istio *operatorv1.Istio, variant operatorv1.Product
 //     Those controllers only ever set the default or leave it; clearing it here
 //     would break them, so the applicationlayer and istio controllers likewise
 //     never clear a value they may not own.
-//   - When the field is empty and either controller needs it, the
-//     operator-managed default is returned.
+//   - When the field is empty and a feature needs it, the operator-managed
+//     default is returned.
 //   - Otherwise the field stays empty.
 //
 // Both the applicationlayer and istio controllers call this from their set and
 // cleanup paths to keep coordination explicit and symmetric.
-func DesiredPolicySyncPathPrefix(existing string, alNeeds, istioNeeds bool) string {
+func DesiredPolicySyncPathPrefix(existing string, needed bool) string {
 	if existing != "" {
 		return existing
 	}
-	if alNeeds || istioNeeds {
+	if needed {
 		return DefaultPolicySyncPrefix
 	}
 	return ""

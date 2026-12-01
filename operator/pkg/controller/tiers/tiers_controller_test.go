@@ -42,6 +42,9 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/render/tiers"
 )
 
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant operatorv1.ProductVariant = "Extended"
+
 var _ = Describe("tier controller tests", func() {
 	var r ReconcileTiers
 	var c client.Client
@@ -86,13 +89,13 @@ var _ = Describe("tier controller tests", func() {
 			&operatorv1.Installation{
 				ObjectMeta: metav1.ObjectMeta{Name: "default"},
 				Spec: operatorv1.InstallationSpec{
-					Variant:  operatorv1.CalicoEnterprise,
+					Variant:  extendedVariant,
 					Registry: "some.registry.org/",
 				},
 				Status: operatorv1.InstallationStatus{
-					Variant: operatorv1.CalicoEnterprise,
+					Variant: extendedVariant,
 					Computed: &operatorv1.InstallationSpec{
-						Variant:  operatorv1.CalicoEnterprise,
+						Variant:  extendedVariant,
 						Registry: "some.registry.org/",
 						// The test is provider agnostic.
 						KubernetesProvider: operatorv1.ProviderNone,
@@ -239,7 +242,7 @@ func (labellingTiers) DNSClientNamespaces(context.Context, client.Client) ([]str
 func (labellingTiers) Reconcile(context.Context, client.Client) error { return nil }
 
 func (labellingTiers) Modify(c render.Component, ri render.Inputs) render.Component {
-	return extensions.Decorate(c, ri, operatorv1.CalicoEnterprise, func(create, del []client.Object) ([]client.Object, []client.Object) {
+	return extensions.Decorate(c, ri, extendedVariant, func(create, del []client.Object) ([]client.Object, []client.Object) {
 		policy := extensions.MustFindObject[*v3.NetworkPolicy](create, tiers.ClusterDNSPolicyName)
 		if policy.Labels == nil {
 			policy.Labels = map[string]string{}

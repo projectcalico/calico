@@ -97,10 +97,10 @@ func containerResources(objs []client.Object, workload string) map[string]corev1
 }
 
 var _ = Describe("Decorate with an Overridable component", func() {
-	enterprise := inputsFor(operatorv1.CalicoEnterprise)
+	extended := inputsFor(extendedVariant)
 
 	It("applies the overrides to containers the modifier adds", func() {
-		c := extensions.Decorate(overridableComponent{}, enterprise, operatorv1.CalicoEnterprise, addContainer)
+		c := extensions.Decorate(overridableComponent{}, extended, extendedVariant, addContainer)
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, workloadName)).To(Equal(map[string]corev1.ResourceRequirements{
@@ -113,7 +113,7 @@ var _ = Describe("Decorate with an Overridable component", func() {
 		base := overridableComponent{}
 		objs, _ := base.Objects()
 		plain := stubOnly{extensionstest.StubComponent{Create: objs}}
-		c := extensions.Decorate(plain, enterprise, operatorv1.CalicoEnterprise, addContainer)
+		c := extensions.Decorate(plain, extended, extendedVariant, addContainer)
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, workloadName)).To(Equal(map[string]corev1.ResourceRequirements{
@@ -123,14 +123,14 @@ var _ = Describe("Decorate with an Overridable component", func() {
 	})
 
 	It("derives objects from the overridden ones", func() {
-		c := extensions.Decorate(overridableComponent{}, enterprise, operatorv1.CalicoEnterprise, addContainer, extensions.WithDerive(copyWorkload))
+		c := extensions.Decorate(overridableComponent{}, extended, extendedVariant, addContainer, extensions.WithDerive(copyWorkload))
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, "copy")).To(HaveKeyWithValue("added", overriddenResources))
 	})
 
 	It("applies the overrides when the Installation asks for another variant", func() {
-		c := extensions.Decorate(overridableComponent{}, inputsFor(operatorv1.Calico), operatorv1.CalicoEnterprise, addContainer)
+		c := extensions.Decorate(overridableComponent{}, inputsFor(operatorv1.Calico), extendedVariant, addContainer)
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, workloadName)).To(Equal(map[string]corev1.ResourceRequirements{
