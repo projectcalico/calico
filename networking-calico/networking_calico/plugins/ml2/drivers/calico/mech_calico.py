@@ -1450,6 +1450,17 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         plugin_context = context._plugin_context
         migrating_to = port.get("binding:profile", {}).get("migrating_to")
 
+        # Deleting the port completes any migration in progress, so log that before
+        # ``sync_lm`` deletes the LiveMigration whose UID the log needs.
+        if self.endpoint_syncer._lm_desired_present(
+            port, migrating_to, port.get("device_id")
+        ):
+            LOG.info(
+                "Live migration %s: port %s deleted during migration, cleaning up",
+                self.endpoint_syncer.live_migration_uid(port, migrating_to),
+                port["id"],
+            )
+
         # If a live migration was in progress, sync the LiveMigration and dest WEP at
         # the migration target (both will be CAS-deleted, since the port no longer
         # exists in the DB).

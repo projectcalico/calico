@@ -2986,7 +2986,15 @@ class TestLiveMigration(TestPluginEtcdBase):
         context._plugin_context.session.query.side_effect = self.db_query
         self.osdb_ports = [p for p in self.osdb_ports if p["id"] != self.port["id"]]
 
-        self.driver.delete_port_postcommit(context)
+        uid = self._lm_uid(self.DEST_HOST)
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.delete_port_postcommit(context)
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: port %s deleted during migration, cleaning up",
+            uid,
+            self.port["id"],
+        )
 
         # Both source and destination WEPs deleted, plus LiveMigration.
         self.assertEtcdDeletes(
