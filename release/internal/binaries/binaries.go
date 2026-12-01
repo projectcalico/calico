@@ -34,6 +34,7 @@ import (
 
 const (
 	Step        = "binaries"
+	E2EStep     = E2EComponent + "-" + Step
 	buildStep   = Step + "-build"
 	archiveStep = Step + "-archive"
 )
@@ -197,6 +198,17 @@ var archived = func(repoRoot string) []archives.DirSource {
 			Filter: []fsutil.FileFilter{fsutil.DirFiles, fsutil.Include(FelixBinary)},
 		},
 	}
+}
+
+// Separate from archived: a product can build binaries it does not ship.
+var builtSources = func(repoRoot string) []archives.DirSource {
+	return archived(repoRoot)
+}
+
+// A leftover from another build can fill a source dir, so presence alone
+// does not show this build's arches were built.
+var archBinaries = func(repoRoot, arch string) []string {
+	return []string{filepath.Join(sourceDir(repoRoot, CalicoctlComponent), CalicoctlComponent+"-linux-"+arch)}
 }
 
 func archiveLabel(name string, qualifier ...string) string {
