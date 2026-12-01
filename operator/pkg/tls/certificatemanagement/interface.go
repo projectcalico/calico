@@ -44,10 +44,12 @@ const (
 	TrustedCertConfigMapNamePublic = "tigera" + TrustedCertConfigMapSuffixPublic
 
 	// Certificate metadata labels and annotations set on TLS secrets.
-	SignerLabel      = "certificates.operator.tigera.io/signer"
-	IssuerAnnotation = "certificates.operator.tigera.io/issuer"
-	ExpiryAnnotation = "certificates.operator.tigera.io/expiry"
-	ExpiryFormat     = "2006-01-02T15:04:05Z"
+	SignerLabel        = "certificates.operator.tigera.io/signer"
+	IssuerAnnotation   = "certificates.operator.tigera.io/issuer"
+	ExpiryAnnotation   = "certificates.operator.tigera.io/expiry"
+	DNSNamesAnnotation = "certificates.operator.tigera.io/dns-names"
+	IPSANsAnnotation   = "certificates.operator.tigera.io/ip-sans"
+	ExpiryFormat       = "2006-01-02T15:04:05Z"
 )
 
 // KeyPairInterface wraps a Secret object that contains a private key and a certificate. Whether CertificateManagement is
