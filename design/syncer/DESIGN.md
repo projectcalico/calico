@@ -14,19 +14,17 @@ The Syncer API is Calico's "download and watch" abstraction over
 the backend datastore. A syncer connects to the datastore
 (Kubernetes API server or etcd), downloads the current state of a
 set of resources, and then watches for changes — delivering both
-phases to its consumer through one callback interface. It is
-deliberately lowest-common-denominator: the same consumer code
-works against either backend, so its guarantees are only those
-every backend can honour.
+phases to its consumer through one callback interface. The same
+consumer code works against either backend, so the API guarantees
+only what every backend can honour.
 
 The API is cross-component: it is defined in
 `libcalico-go/lib/backend/api`, implemented by the syncers in
 `libcalico-go/lib/backend/syncersv1/`, consumed by Felix's
 calculation graph, confd, the `node` helpers, kube-controllers and
 the apiserver, and proxied for scale by Typha. This doc is the
-authoritative
-statement of the API's contract; the consumers document their own
-side:
+authoritative statement of the API's contract; the consumers
+document their own side:
 
 - Felix's calc graph:
   [`felix/design/calc-graph.md`](../../felix/design/calc-graph.md)
@@ -52,8 +50,11 @@ type SyncerCallbacks interface {
 
 `OnUpdates` delivers typed key/value pairs (`Update` embeds
 `model.KVPair` plus an `UpdateType`). Keys are drawn from
-`libcalico-go/lib/backend/model`; a **`nil` value means the key
-does not exist** (deleted, or its value failed to parse).
+`libcalico-go/lib/backend/model`. A consumer must treat a
+**`nil` value as "the key does not exist"**. Upstream, the key
+may have been deleted, or it may still exist with a value that
+failed to parse or validate; the consumer can't tell which, and
+shouldn't need to.
 
 `OnStatusUpdated` reports the state of the stream as a whole —
 whether the consumer can trust its local picture of the
@@ -69,12 +70,19 @@ datastore. `SyncStatus` values:
 The status is not monotonic: after `InSync` it can drop back to
 `ResyncInProgress` (a full resync, e.g. an expired watch) or to
 `WaitForDatastore` (a prolonged disconnect, or a Typha reconnect).
-A resource type whose API isn't installed counts as empty and
-`InSync`.
+A resource type whose backend isn't available (e.g. its CRD isn't
+installed) is presented as empty and `InSync`.
 
-Optional extensions, detected by type assertion on the callbacks:
-`SyncerParseFailCallbacks` and `SyncFailCallbacks` (in
-`api.go`), and Typha's `syncclient.RestartAwareCallbacks`.
+A consumer can opt into extra callbacks by also implementing one
+of these interfaces; the syncer checks by type assertion:
+
+- `SyncerParseFailCallbacks` (`ParseFailed`) — reports the raw key
+  and value of an entry that failed to parse, for logging.
+- `SyncFailCallbacks` (`SyncFailed`) — reports a prolonged failure
+  to list a resource type.
+- `syncclient.RestartAwareCallbacks` (`OnTyphaConnectionRestarted`)
+  — lets the Typha client reconnect instead of exiting; see
+  [`typha/design/client.md`](../../typha/design/client.md).
 
 ## The consumer algorithm
 
