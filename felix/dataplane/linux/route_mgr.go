@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -93,6 +94,9 @@ type routeManager struct {
 	tunnelIfindex int
 	// onTunnelReplaced, if set, is called with the old and new ifindex when the tunnel device is replaced.
 	onTunnelReplaced func(oldIfindex, newIfindex int)
+	// deferVNIFilterRecreate keeps a working unfiltered device; a new device has no programs until the first apply.
+	deferVNIFilterRecreate  atomic.Bool
+	loggedVNIFilterDeferred bool
 }
 
 func newRouteManager(
@@ -247,6 +251,17 @@ func (m *routeManager) OnUpdate(protoBufMsg any) {
 
 func (m *routeManager) triggerRouteUpdate() {
 	m.routesDirty = true
+}
+
+// allowVNIFilterRecreate lets the device thread replace an unfiltered device and kicks it to do so now.
+func (m *routeManager) allowVNIFilterRecreate() {
+	if !m.deferVNIFilterRecreate.Swap(false) {
+		return
+	}
+	select {
+	case m.tunnelChangedC <- struct{}{}:
+	default:
+	}
 }
 
 func (m *routeManager) updateParentIfaceAddr(addr string) {
@@ -621,6 +636,7 @@ func (m *routeManager) configureTunnelDevice(
 	logCtx.Debug("Configuring tunnel device")
 	// Try to get the device.
 	link, err := m.nlHandle.LinkByName(m.tunnelDevice)
+	created := false
 	if err != nil {
 		m.logCtx.WithError(err).Info("Failed to get tunnel device, assuming it isn't present")
 		if m.maintainIPOnly {
@@ -632,6 +648,8 @@ func (m *routeManager) configureTunnelDevice(
 		} else if err != nil {
 			// Error other than "device exists" - return it.
 			return err
+		} else {
+			created = true
 		}
 
 		// The device now exists - requery it to check that the link exists and is our tunnel device.
@@ -652,13 +670,23 @@ func (m *routeManager) configureTunnelDevice(
 		return nil
 	}
 
+	vniFilterDeferred := false
 	if m.vxlanEnabled() {
 		if vx, ok := newLink.(*netlink.Vxlan); ok && !m.vniFilterSupported {
 			vx.VniFilter = false
 		}
 		// At this point, we have successfully queried the existing device, or made sure it exists if it didn't
 		// already. Check for mismatched configuration. If they don't match, recreate the device.
-		if incompat := vxlanLinksIncompat(newLink, link); incompat != "" {
+		incompat := vxlanLinksIncompat(newLink, link)
+		if incompat != "" && !created && m.deferVNIFilterRecreate.Load() && onlyVNIFilterMissing(newLink, link) {
+			if !m.loggedVNIFilterDeferred {
+				m.logCtx.Info("Tunnel device lacks the VNI filter; recreating it after the first dataplane update.")
+				m.loggedVNIFilterDeferred = true
+			}
+			vniFilterDeferred = true
+			incompat = ""
+		}
+		if incompat != "" {
 			// Existing device doesn't match desired configuration - delete it and recreate.
 			logrus.Warningf("%q exists with incompatible configuration: %v; recreating device", m.tunnelDevice, incompat)
 			if err = m.nlHandle.LinkDel(link); err != nil {
@@ -675,7 +703,7 @@ func (m *routeManager) configureTunnelDevice(
 				return err
 			}
 		}
-		if vniFilterDropped(newLink, link) {
+		if !vniFilterDeferred && vniFilterDropped(newLink, link) {
 			// Only a FeatureDetectOverride can request the filter from a kernel that lacks it.
 			m.logCtx.Error("Kernel created the VXLAN device without the VNI filter; using it unfiltered. " +
 				"Check FeatureDetectOverride for VXLANVNIFilter=true.")
@@ -686,7 +714,7 @@ func (m *routeManager) configureTunnelDevice(
 	m.detectTunnelReplaced(link.Attrs().Index)
 
 	// Checked every pass: other programs manage VNIs on the shared port and may remove ours.
-	if m.vniFilterSupported {
+	if m.vniFilterSupported && !vniFilterDeferred {
 		if err := m.ensureVNIFilter(link); err != nil {
 			return fmt.Errorf("failed to set VNI filter: %w", err)
 		}
@@ -750,6 +778,21 @@ func vniFilterDropped(want, got netlink.Link) bool {
 	}
 	g, ok := got.(*netlink.Vxlan)
 	return ok && !g.VniFilter
+}
+
+// onlyVNIFilterMissing reports whether got matches want except for lacking the VNI filter that want asks for.
+func onlyVNIFilterMissing(want, got netlink.Link) bool {
+	w, ok := want.(*netlink.Vxlan)
+	if !ok || !w.VniFilter {
+		return false
+	}
+	g, ok := got.(*netlink.Vxlan)
+	if !ok || g.VniFilter {
+		return false
+	}
+	unfiltered := *w
+	unfiltered.VniFilter = false
+	return vxlanLinksIncompat(&unfiltered, got) == ""
 }
 
 // ensureVNIFilter makes the device's VNI filter exactly tunnelVNIs, leaving other VNIs on its port free.

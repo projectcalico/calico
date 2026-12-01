@@ -2622,6 +2622,12 @@ func (d *InternalDataplane) loopUpdatingDataplane() {
 					).Info("Completed first update to dataplane.")
 					d.loopSummarizer.RecordOperation("first-update")
 					d.doneFirstApply = true
+					// Programs are loaded and attached now, so a replaced tunnel device is back within one apply.
+					for _, m := range []*vxlanManager{d.vxlanManager, d.vxlanManagerV6} {
+						if m != nil {
+							m.routeMgr.allowVNIFilterRecreate()
+						}
+					}
 					if d.config.PostInSyncCallback != nil {
 						d.config.PostInSyncCallback()
 					}

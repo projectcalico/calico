@@ -1016,15 +1016,6 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 		Entry("WireGuard v6", func(rc *rules.Config) { rc.WireguardEnabledV6 = true }),
 	)
 
-	It("recreates an existing plain flow-based device with the VNI filter", func() {
-		addExistingDevice(false)
-		Expect(configureDevice(withVNIFilter())).To(Succeed())
-		Expect(dataplane.NumLinkDeleteCalls).To(Equal(1))
-		vx, ml := vxlanDevice()
-		Expect(vx.VniFilter).To(BeTrue())
-		Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
-	})
-
 	Describe("reporting a replaced device", func() {
 		var replaced [][2]int
 		withCallback := func() vxlanMgrOption {
@@ -1039,7 +1030,9 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 		It("reports the old and new ifindex when it recreates the device to add the VNI filter", func() {
 			addExistingDevice(false)
 			_, old := vxlanDevice()
-			Expect(configureDevice(withVNIFilter(), withCallback())).To(Succeed())
+			mgr := newMgr(withVNIFilter(), withCallback())
+			mgr.routeMgr.allowVNIFilterRecreate()
+			Expect(configure(mgr)).To(Succeed())
 			_, ml := vxlanDevice()
 			Expect(ml.LinkAttrs.Index).NotTo(Equal(old.LinkAttrs.Index))
 			Expect(replaced).To(Equal([][2]int{{old.LinkAttrs.Index, ml.LinkAttrs.Index}}))
@@ -1062,6 +1055,53 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 			Expect(configure(mgr)).To(Succeed())
 			Expect(configure(mgr)).To(Succeed())
 			Expect(replaced).To(BeEmpty())
+		})
+	})
+
+	Describe("deferring the VNI filter recreate", func() {
+		var replaced [][2]int
+		newDeferringMgr := func() *vxlanManager {
+			return newMgr(withVNIFilter(),
+				vxlanMgrWithTunnelReplacedCallback(func(oldIfindex, newIfindex int) {
+					replaced = append(replaced, [2]int{oldIfindex, newIfindex})
+				}))
+		}
+		BeforeEach(func() {
+			replaced = nil
+		})
+
+		It("keeps an unfiltered device until allowed, then recreates it with the filter", func() {
+			addExistingDevice(false)
+			_, old := vxlanDevice()
+			mgr := newDeferringMgr()
+
+			Expect(configure(mgr)).To(Succeed())
+			Expect(dataplane.NumLinkDeleteCalls).To(BeZero())
+			Expect(dataplane.NumBridgeVniListCalls).To(BeZero())
+			vx, _ := vxlanDevice()
+			Expect(vx.VniFilter).To(BeFalse())
+
+			mgr.routeMgr.allowVNIFilterRecreate()
+			Expect(mgr.routeMgr.tunnelChangedC).To(HaveLen(1), "device thread should be kicked")
+			Expect(configure(mgr)).To(Succeed())
+			Expect(dataplane.NumLinkDeleteCalls).To(Equal(1))
+			vx, ml := vxlanDevice()
+			Expect(vx.VniFilter).To(BeTrue())
+			Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
+			Expect(replaced).To(Equal([][2]int{{old.LinkAttrs.Index, ml.LinkAttrs.Index}}))
+		})
+
+		It("recreates at once when something else mismatches too", func() {
+			la := netlink.NewLinkAttrs()
+			la.Name = dataplanedefs.VXLANIfaceNameV4
+			la.Index = 7
+			Expect(dataplane.LinkAdd(&netlink.Vxlan{LinkAttrs: la, FlowBased: true, Port: 4790})).To(Succeed())
+			dataplane.ResetDeltas()
+
+			Expect(configure(newDeferringMgr())).To(Succeed())
+			Expect(dataplane.NumLinkDeleteCalls).To(Equal(1))
+			vx, _ := vxlanDevice()
+			Expect(vx.VniFilter).To(BeTrue())
 		})
 	})
 
@@ -1117,6 +1157,7 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 		Expect(configure(mgr)).To(Succeed())
 		Expect(dataplane.NumLinkDeleteCalls).To(Equal(deletes), "device should not be recreated again")
 		Expect(dataplane.NumBridgeVniListCalls).To(BeZero())
+		Expect(mgr.routeMgr.vniFilterSupported).To(BeFalse(), "a device Felix just created is never deferred")
 		vx, _ := vxlanDevice()
 		Expect(vx.VniFilter).To(BeFalse())
 	})
