@@ -77,6 +77,7 @@ var probes = map[Capability]probe{
 	BGPRouting:    probeBGPRouting,
 	BGPMesh:       probeBGPMesh,
 	NoEncap:       probeNoEncap,
+	VXLAN:         probeVXLAN,
 	BPF:           fromInstallation(dataplaneIn(operatorv1.LinuxDataplaneBPF)),
 	BPFDSR:        probeBPFDSR,
 	Xtables:       fromInstallation(dataplaneIn(operatorv1.LinuxDataplaneIptables, operatorv1.LinuxDataplaneNftables)),
@@ -338,6 +339,21 @@ func probeNoEncap(ctx context.Context, c *Cluster) (finding, error) {
 		}
 	}
 	return present("no enabled IP pool encapsulates"), nil
+}
+
+// probeVXLAN passes when every enabled IP pool uses VXLAN. CrossSubnet counts:
+// the device exists and carries traffic between subnets.
+func probeVXLAN(ctx context.Context, c *Cluster) (finding, error) {
+	pools, f, err := enabledIPPools(ctx, c)
+	if pools == nil {
+		return f, err
+	}
+	for _, p := range pools {
+		if p.Spec.VXLANMode == "" || p.Spec.VXLANMode == v3.VXLANModeNever {
+			return absent("IP pool %s doesn't use VXLAN", p.Name), nil
+		}
+	}
+	return present("every enabled IP pool uses VXLAN"), nil
 }
 
 // enabledIPPools lists the pools in use. When it can't, it returns nil pools
