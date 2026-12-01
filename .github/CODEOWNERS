@@ -4,11 +4,6 @@
 # By default, changes require review from the core maintainers.
 *             @projectcalico/core-maintainers
 
-# Gateway and Proxy components
-third_party/envoy-gateway/    @projectcalico/ingress-maintainers
-third_party/envoy-proxy/      @projectcalico/ingress-maintainers
-third_party/envoy-ratelimit/  @projectcalico/ingress-maintainers
-
 # Application Layer Policy (Dikastes, L7 policy enforcement with Envoy/Istio)
 app-policy/                   @projectcalico/ingress-maintainers
 
@@ -19,3 +14,6 @@ e2e/                          @projectcalico/e2e-maintainers
 # Operator
 operator/                     @projectcalico/operator-maintainers
 charts/tigera-operator/       @projectcalico/core-maintainers @projectcalico/operator-maintainers
+
+# Whisker UI
+whisker/                      @projectcalico/ui-maintainers
