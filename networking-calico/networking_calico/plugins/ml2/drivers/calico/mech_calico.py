@@ -1359,13 +1359,13 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         old_lm = _lm(original, old_migrating_to)
         new_lm = _lm(port, new_migrating_to)
 
-        # A migration succeeds when the binding host moves to the migration target.
-        # That can happen with ``migrating_to`` still set, and then no later update
-        # (including the one that clears it) is a completion.  The completion is logged
-        # before the syncs, because ``sync_lm`` deletes the LiveMigration whose UID the
-        # log needs, and because a sync that raises would otherwise lose it for good.
-        lm_completion_log = None
-        if old_lm is not None:
+        # A migration completes when its LiveMigration goes away, and has succeeded if
+        # the port is then bound to the migration target.  The binding host can move
+        # there before ``migrating_to`` is cleared, so the source host is not always
+        # known here.  The completion is logged before the syncs, because ``sync_lm``
+        # deletes the LiveMigration whose UID the log needs, and because a sync that
+        # raises would otherwise lose it for good.
+        if old_lm is not None and new_lm != old_lm:
             if new_host == old_migrating_to:
                 if old_host and old_host != new_host:
                     lm_completion_log = (
@@ -1373,16 +1373,14 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                         old_host,
                         new_host,
                     )
-                elif not old_host:
-                    lm_completion_log = ("succeeded, port %s now on %s", new_host)
-            elif new_lm != old_lm:
-                if not new_host:
-                    lm_completion_log = ("failed, port %s unbound",)
-                elif new_host == old_host:
-                    lm_completion_log = ("failed, port %s remains on %s", new_host)
                 else:
-                    lm_completion_log = ("failed, port %s now on %s", new_host)
-        if lm_completion_log is not None:
+                    lm_completion_log = ("succeeded, port %s now on %s", new_host)
+            elif not new_host:
+                lm_completion_log = ("failed, port %s unbound",)
+            elif new_host == old_host:
+                lm_completion_log = ("failed, port %s remains on %s", new_host)
+            else:
+                lm_completion_log = ("failed, port %s now on %s", new_host)
             fmt, *args = lm_completion_log
             LOG.info(
                 "Live migration %s: " + fmt,

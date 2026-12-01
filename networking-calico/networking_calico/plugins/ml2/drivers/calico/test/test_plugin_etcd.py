@@ -2767,8 +2767,8 @@ class TestLiveMigration(TestPluginEtcdBase):
     def test_live_migration_two_step_cutover_logs_success_once(self):
         """The binding host can move to the target before ``migrating_to`` is cleared.
 
-        Success is logged at the host move, with the real source host, and the later
-        update that only clears ``migrating_to`` logs nothing.
+        The LiveMigration remains until ``migrating_to`` is cleared, so that is when
+        success is logged, and the source host is no longer known.
         """
         self._do_initial_resync()
         self._pre_migrate()
@@ -2780,13 +2780,9 @@ class TestLiveMigration(TestPluginEtcdBase):
         self.osdb_ports[0]["binding:host_id"] = self.DEST_HOST
         with mock.patch.object(mech_calico.LOG, "info") as log_info:
             self.driver.update_port_postcommit(context)
-        self._assert_lm_logged(
-            log_info,
-            "Live migration %s: succeeded, port %s migrated from %s to %s",
-            uid,
-            self.port["id"],
-            self.SOURCE_HOST,
-            self.DEST_HOST,
+        self.assertNotIn(
+            "Live migration",
+            " ".join(str(c.args[0]) for c in log_info.call_args_list),
         )
 
         context = self._make_port_context()
@@ -2796,9 +2792,12 @@ class TestLiveMigration(TestPluginEtcdBase):
         self.osdb_ports[0].pop("binding:profile")
         with mock.patch.object(mech_calico.LOG, "info") as log_info:
             self.driver.update_port_postcommit(context)
-        self.assertNotIn(
-            "Live migration",
-            " ".join(str(c.args[0]) for c in log_info.call_args_list),
+        self._assert_lm_logged(
+            log_info,
+            "Live migration %s: succeeded, port %s now on %s",
+            uid,
+            self.port["id"],
+            self.DEST_HOST,
         )
 
     def test_live_migration_without_device_id_logs_nothing(self):
@@ -2881,7 +2880,7 @@ class TestLiveMigration(TestPluginEtcdBase):
         )
 
     def test_live_migration_bind_after_unbind_logs_success_without_source(self):
-        """An unbind and then a bind to the target, with ``migrating_to`` set.
+        """An unbind with ``migrating_to`` still set, then a bind to the target.
 
         The unbind is not a completion, and the bind has no source host to log.
         """
@@ -2889,14 +2888,27 @@ class TestLiveMigration(TestPluginEtcdBase):
         self._pre_migrate()
         uid = self._lm_uid(self.DEST_HOST)
 
-        for host, vif_type in (("", "unbound"), (self.DEST_HOST, "tap")):
-            context = self._make_port_context()
-            context.original = copy.deepcopy(self.port)
-            update = {"binding:host_id": host, "binding:vif_type": vif_type}
-            context._port = {**copy.deepcopy(self.port), **update}
-            self.osdb_ports[0].update(update)
-            with mock.patch.object(mech_calico.LOG, "info") as log_info:
-                self.driver.update_port_postcommit(context)
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        unbind = {"binding:host_id": "", "binding:vif_type": "unbound"}
+        context._port = {**copy.deepcopy(self.port), **unbind}
+        self.osdb_ports[0].update(unbind)
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
+        self.assertNotIn(
+            "Live migration",
+            " ".join(str(c.args[0]) for c in log_info.call_args_list),
+        )
+
+        context = self._make_port_context()
+        context.original = copy.deepcopy(self.port)
+        bind = {"binding:host_id": self.DEST_HOST, "binding:vif_type": "tap"}
+        context._port = {**copy.deepcopy(self.port), **bind}
+        context._port.pop("binding:profile")
+        self.osdb_ports[0].update(bind)
+        self.osdb_ports[0].pop("binding:profile")
+        with mock.patch.object(mech_calico.LOG, "info") as log_info:
+            self.driver.update_port_postcommit(context)
 
         self._assert_lm_logged(
             log_info,
