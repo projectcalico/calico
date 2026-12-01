@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"errors"
 	"time"
 )
@@ -70,6 +71,8 @@ func isCapacityError(err error) bool {
 // Remote runs commands on a VM.
 type Remote interface {
 	Run(ctx context.Context, vm VM, cmd string) ([]byte, error)
+	// Stream copies cmd's output to w as it comes, until cmd exits or ctx ends.
+	Stream(ctx context.Context, vm VM, cmd string, w io.Writer) error
 	CopyFrom(ctx context.Context, vm VM, remote, local string) error
 }
 
@@ -103,6 +106,10 @@ type ResultSource interface {
 	Status(ctx context.Context, vm VM, run JobRun) (Status, error)
 	// Log returns the log from byte offset from onwards.
 	Log(ctx context.Context, vm VM, run JobRun, from int64) ([]byte, error)
+	// Follow writes the log from offset from to w as it grows, until ctx ends
+	// or the connection drops. An open connection still delivers what a VM
+	// wrote just before wedging, which no new connection can reach.
+	Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error
 	// Fetch copies the job's outputs into dir.
 	Fetch(ctx context.Context, vm VM, run JobRun, dir string) error
 	Kill(ctx context.Context, vm VM, run JobRun) error

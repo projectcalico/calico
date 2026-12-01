@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -215,6 +216,13 @@ func (l localRemote) Run(ctx context.Context, _ VM, cmd string) ([]byte, error) 
 	return c.Output()
 }
 
+func (l localRemote) Stream(ctx context.Context, _ VM, cmd string, w io.Writer) error {
+	c := exec.CommandContext(ctx, "bash", "-c", cmd)
+	c.Dir, c.Stdout = l.home, w
+	c.WaitDelay = time.Second
+	return c.Run()
+}
+
 func (l localRemote) CopyFrom(_ context.Context, _ VM, remote, local string) error {
 	return exec.Command("cp", "-r", filepath.Join(l.home, remote), local).Run()
 }
@@ -254,6 +262,28 @@ func TestSSHResultsProtocol(t *testing.T) {
 	}
 	if err := s.Forget(ctx, vm, run); err != nil || exists(filepath.Join(home, "vm-runner", "1-1")) {
 		t.Errorf("forget left the attempt dir: %v", err)
+	}
+}
+
+func TestSSHResultsFollow(t *testing.T) {
+	home := t.TempDir()
+	s := sshResults{remote: localRemote{home: home}}
+	vm := VM{Name: "v"}
+	run := JobRun{Job: Job{ID: "1", Command: []string{"bash", "-c", "echo one; sleep 0.3; echo two"}}, Attempt: 1}
+	if err := s.Start(context.Background(), vm, run); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var buf lockedBuffer
+	done := make(chan error, 1)
+	go func() { done <- s.Follow(ctx, vm, run, 2, &buf) }()
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(buf.String(), "two") && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if got := buf.String(); got != "e\ntwo\n" {
+		t.Errorf("followed %q from offset 2, want the rest of the log as it grew", got)
 	}
 }
 

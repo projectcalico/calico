@@ -338,6 +338,26 @@ func TestWedgedVMAfterPassTakesVerdictFromLog(t *testing.T) {
 	}
 }
 
+// The BPF UTs' VM often wedges in teardown seconds after the summary line,
+// before any later poll can read it.
+func TestSummaryWrittenAsVMWedgesIsRead(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		return fakeJob{log: "PASS felix/bpf/ut.TestSkipIngressRedirect (0.85s)\n",
+			lateTail: "PASS felix/bpf/ut\nDONE 2399 tests, 1 skipped in 364.8s\n"}
+	}
+	jobs := []Job{{ID: "ut", Command: []string{"make", "ut"}, TimeoutMinutes: 55}}
+	recs := byID(h.run(jobs))
+
+	if ut := recs["ut"]; ut.Outcome != OutcomePass {
+		t.Fatalf("ut: %s (%s), want pass from the log", ut.Outcome, ut.Reason)
+	}
+	log, _ := os.ReadFile(filepath.Join(h.cfg.Artifacts, "test-ut.log"))
+	if !strings.Contains(string(log), "DONE 2399 tests") {
+		t.Errorf("log lacks its tail:\n%s", log)
+	}
+}
+
 func TestLogPassWithoutMemoLogVerdictIsNotMemoised(t *testing.T) {
 	h := newHarness(t, 1)
 	h.results.plan = func(vm VM, run JobRun) fakeJob {

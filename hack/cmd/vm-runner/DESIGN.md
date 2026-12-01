@@ -25,6 +25,10 @@ a drop-in for the bash fleet `run-tests-on-vms`; a lane picks it with
   a fake clock, is deterministic. Every blocking call (SSH, polls, creates)
   lives in a worker or an operation goroutine, never in the scheduler.
 - **A job is queue data, not a thread**: it can move between VMs on requeue.
+- **A running job's log is streamed over one open SSH session**, as well as
+  polled: a VM that wedges seconds after its tests end (common for the BPF
+  UTs) still delivers its summary line that way, which no new connection
+  can reach.
 - **Seams**: `Cloud` (GCE), `Remote` (commands and copies on a VM) and
   `ResultSource` (starting a job, its status, log and outputs) in
   `interfaces.go`. Tests drive the scheduler through fakes of all three;

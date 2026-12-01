@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,7 +89,11 @@ type attemptRun struct {
 	run     JobRun
 	att     Attempt
 	logPath string
-	offset  int64
+	// logMu guards offset, partial and following: the log stream and the
+	// polls both advance them.
+	logMu     sync.Mutex
+	offset    int64
+	following bool
 	// partial is the unterminated last line of the log pulled so far.
 	partial []byte
 	// fetchBy bounds fetches only once the runner is stopping, as CI kills
@@ -137,6 +142,10 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		}
 		return OutcomeVMLost, "could not start the job: " + err.Error(), true
 	}
+	fctx, stopFollow := context.WithCancel(ctx)
+	var follows sync.WaitGroup
+	defer func() { stopFollow(); follows.Wait() }()
+	r.follow(fctx, ar, &follows)
 	if ar.a.simulate {
 		if vm.Model == Spot {
 			r.logf("%s asking GCE to preempt spot VM %s.", ar.prefix, vm.Name)
@@ -158,6 +167,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		st, err := r.results.Status(ctx, vm, run)
 		if err == nil {
 			lastOK = r.now()
+			r.follow(fctx, ar, &follows)
 			_ = r.pullLog(ctx, ar)
 			// A spot VM shutting down for preemption kills the job first.
 			if (st.State == Done && st.RC != 0) || st.State == Gone {
@@ -401,10 +411,62 @@ func (r *Runner) preempted(ctx context.Context, ar *attemptRun) (time.Time, bool
 }
 
 func (r *Runner) pullLog(ctx context.Context, ar *attemptRun) error {
-	data, err := r.results.Log(ctx, ar.vm, ar.run, ar.offset)
-	if err != nil || len(data) == 0 {
+	ar.logMu.Lock()
+	from := ar.offset
+	ar.logMu.Unlock()
+	data, err := r.results.Log(ctx, ar.vm, ar.run, from)
+	if err != nil {
 		return err
 	}
+	r.ingest(ar, from, data)
+	return nil
+}
+
+// follow streams the log while the job runs: the BPF UTs' VM often wedges
+// seconds after printing its summary, before the next poll could read it.
+// A poll restarts the stream if it has dropped.
+func (r *Runner) follow(ctx context.Context, ar *attemptRun, wg *sync.WaitGroup) {
+	ar.logMu.Lock()
+	if ar.following || ctx.Err() != nil {
+		ar.logMu.Unlock()
+		return
+	}
+	ar.following = true
+	from := ar.offset
+	ar.logMu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = r.results.Follow(ctx, ar.vm, ar.run, from, &logWriter{r: r, ar: ar, pos: from})
+		ar.logMu.Lock()
+		ar.following = false
+		ar.logMu.Unlock()
+	}()
+}
+
+type logWriter struct {
+	r   *Runner
+	ar  *attemptRun
+	pos int64
+}
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	w.r.ingest(w.ar, w.pos, p)
+	w.pos += int64(len(p))
+	return len(p), nil
+}
+
+// ingest appends the part of data, read from offset from, that lies past
+// the log's end: the stream's and the polls' reads overlap.
+func (r *Runner) ingest(ar *attemptRun, from int64, data []byte) {
+	ar.logMu.Lock()
+	defer ar.logMu.Unlock()
+	skip := ar.offset - from
+	// A read from beyond the end leaves a gap; the next read fills it.
+	if skip < 0 || skip >= int64(len(data)) {
+		return
+	}
+	data = data[skip:]
 	ar.offset += int64(len(data))
 	_ = appendFile(ar.logPath, data)
 	lines := bytes.Split(append(ar.partial, data...), []byte("\n"))
@@ -414,7 +476,6 @@ func (r *Runner) pullLog(ctx context.Context, ar *attemptRun) error {
 			r.logf("%s %s", ar.prefix, line)
 		}
 	}
-	return nil
 }
 
 func (r *Runner) captureSerial(ctx context.Context, ar *attemptRun) {

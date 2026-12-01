@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -66,6 +67,19 @@ func (s sshRemote) Run(ctx context.Context, vm VM, cmd string) ([]byte, error) {
 		return out, fmt.Errorf("ssh %s: %w: %s", vm.Name, err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+func (s sshRemote) Stream(ctx context.Context, vm VM, cmd string, w io.Writer) error {
+	args := append(s.options(), "-n", sshUser+"@"+vm.IP, cmd)
+	var stderr bytes.Buffer
+	c := exec.CommandContext(ctx, "ssh", args...)
+	c.Stdout, c.Stderr = w, &stderr
+	// Bounds the wait for ssh's output once it is killed.
+	c.WaitDelay = 5 * time.Second
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("ssh %s: %w: %s", vm.Name, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }
 
 func (s sshRemote) CopyFrom(ctx context.Context, vm VM, remote, local string) error {
@@ -156,6 +170,13 @@ func parseStatus(out string) (Status, error) {
 
 func (s sshResults) Log(ctx context.Context, vm VM, run JobRun, from int64) ([]byte, error) {
 	return s.remote.Run(ctx, vm, fmt.Sprintf("tail -c +%d %s/log 2>/dev/null || true", from+1, shq(attemptDir(run))))
+}
+
+func (s sshResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error {
+	// tail -F on a file that appears later prints it from the start, ignoring
+	// the offset, so wait for the log first.
+	return s.remote.Stream(ctx, vm, fmt.Sprintf("cd %s || exit 1; until [ -e log ]; do sleep 1; done; exec tail -c +%d -f log",
+		shq(attemptDir(run)), from+1), w)
 }
 
 func (s sshResults) Fetch(ctx context.Context, vm VM, run JobRun, dir string) error {

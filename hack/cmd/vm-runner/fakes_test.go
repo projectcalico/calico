@@ -176,6 +176,9 @@ type fakeJob struct {
 	startErr, fetchFail                bool
 	// shutdown is a preemption that kills the job before the VM goes.
 	shutdown bool
+	// lateTail ends the log as the VM wedges: two polls answer, then no new
+	// SSH connection does, so only an already-open stream sees it.
+	lateTail string
 }
 
 type fakeRun struct {
@@ -216,6 +219,9 @@ func runKey(run JobRun) string { return fmt.Sprintf("%s/%d", run.Job.ID, run.Att
 var errSSHRefused = errors.New("ssh: connect to host: Connection refused")
 
 func (f *fakeResults) reachable(vm VM, fr *fakeRun) bool {
+	if fr != nil && fr.plan.lateTail != "" {
+		return f.cloud.alive(vm.Name) && fr.polls < 2
+	}
 	return f.cloud.alive(vm.Name) && (fr == nil || !fr.plan.wedge || fr.polls == 0)
 }
 
@@ -261,7 +267,7 @@ func (f *fakeResults) Status(_ context.Context, vm VM, run JobRun) (Status, erro
 		return Status{State: Done, RC: 143}, nil
 	case fr.plan.gone:
 		return Status{State: Gone}, nil
-	case fr.plan.hang || fr.plan.wedge || fr.plan.preempt || fr.plan.vanish || fr.polls < fr.plan.polls:
+	case fr.plan.hang || fr.plan.wedge || fr.plan.lateTail != "" || fr.plan.preempt || fr.plan.vanish || fr.polls < fr.plan.polls:
 		return Status{State: Running}, nil
 	}
 	return Status{State: Done, RC: fr.plan.rc}, nil
@@ -271,10 +277,33 @@ func (f *fakeResults) Log(_ context.Context, vm VM, run JobRun, from int64) ([]b
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fr := f.runs[runKey(run)]
+	if fr.plan.lateTail != "" && !f.reachable(vm, fr) {
+		return nil, errSSHRefused
+	}
 	if int(from) >= len(fr.plan.log) {
 		return nil, nil
 	}
 	return []byte(fr.plan.log[from:]), nil
+}
+
+// Follow streams the whole log, late tail included, then holds the
+// connection open as a wedged VM's would.
+func (f *fakeResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error {
+	f.mu.Lock()
+	fr := f.runs[runKey(run)]
+	if !f.reachable(vm, fr) {
+		f.mu.Unlock()
+		return errSSHRefused
+	}
+	full := fr.plan.log + fr.plan.lateTail
+	f.mu.Unlock()
+	if int(from) < len(full) {
+		if _, err := w.Write([]byte(full[from:])); err != nil {
+			return err
+		}
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (f *fakeResults) Fetch(_ context.Context, vm VM, run JobRun, dir string) error {
