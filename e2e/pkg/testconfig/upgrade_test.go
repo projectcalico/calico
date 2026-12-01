@@ -139,7 +139,7 @@ func TestUpgradePhaseVerifyOnIncludeLessLane(t *testing.T) {
 	})
 }
 
-// A normal run of a lane that doesn't extend base.yaml still leaves the
+// A normal run of a lane that doesn't name ci-base.yaml still leaves the
 // scenario specs out.
 func TestUpgradePhaseUnsetWithoutBaseExcludes(t *testing.T) {
 	cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", "include:\n  - sig-calico\n")})
@@ -156,7 +156,7 @@ func TestUpgradePhaseUnsetWithoutBaseExcludes(t *testing.T) {
 	})
 }
 
-// A lane config that forgot base.yaml would otherwise run scenario specs in
+// A lane that forgot ci-base.yaml would otherwise run scenario specs in
 // every normal run.
 func TestUpgradePhaseNeedsBaseExcludes(t *testing.T) {
 	cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", "include:\n  - sig-calico\n")})
@@ -189,9 +189,20 @@ func TestUpgradePhaseRejectsNamePatternLane(t *testing.T) {
 	}
 }
 
-// The seed run's real config list: a lane plus the scenarios.yaml marker.
+// An upgrade lane's real configs, the marker suite among them, select the
+// same way in both phases.
 func TestUpgradePhasesOnRepoLane(t *testing.T) {
-	lane := []string{"../../config/upgrade/xtables.yaml", "../../config/upgrade/scenarios.yaml"}
+	var lane []string
+	for _, c := range []string{
+		"ci-base.yaml",
+		"suite/upgrade-scenarios.yaml",
+		"suite/calico-conformance.yaml",
+		"cluster/install/operator.yaml",
+		"cluster/dataplane/iptables.yaml",
+		"cluster/ip-family/ipv4.yaml",
+	} {
+		lane = append(lane, "../../config/"+c)
+	}
 
 	seed, err := LoadAll(lane)
 	if err != nil {
@@ -203,10 +214,10 @@ func TestUpgradePhasesOnRepoLane(t *testing.T) {
 	checkSelection(t, seed, []selectionCase{
 		{labels: seedV333, runs: true},
 		{labels: []string{"Conformance", "sig-calico"}, runs: false},
-		{labels: append(seedV333, "Dataplane:BPF"), runs: false},
+		{labels: append(seedV333, "Requires:BPF"), runs: false},
 	})
 
-	verify, err := LoadAll(lane[:1])
+	verify, err := LoadAll(lane)
 	if err != nil {
 		t.Fatalf("LoadAll: %v", err)
 	}

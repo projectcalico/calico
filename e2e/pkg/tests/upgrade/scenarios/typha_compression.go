@@ -33,6 +33,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
@@ -64,10 +66,10 @@ var compressionTroubleRE = regexp.MustCompile(`(?i)(\[(warning|error)\]|level=(w
 // node rolled.
 func init() {
 	upgrade.Register(upgrade.Scenario{
-		Name:    "typha-compression",
-		Feature: "Datapath",
-		From:    []string{"v3.32", "v3.33"},
-		Labels:  []any{describe.RequiresOperator()},
+		Name:   "typha-compression",
+		Area:   area.Datapath,
+		From:   []string{"v3.32", "v3.33"},
+		Labels: []any{describe.Requires(capability.Operator)},
 		// Rolls Typha to expose its metrics.
 		Serial: true,
 		Samplers: []upgrade.Sampler{{
@@ -87,11 +89,11 @@ func init() {
 	// Serial one: a later Serial Restore that rolls calico-node would take
 	// the upgrade-time logs with it.
 	upgrade.Register(upgrade.Scenario{
-		Name:    "typha-compression-logs",
-		Feature: "Datapath",
-		From:    []string{"v3.32", "v3.33"},
-		Labels:  []any{describe.RequiresOperator()},
-		Verify:  verifyCompressionLogs,
+		Name:   "typha-compression-logs",
+		Area:   area.Datapath,
+		From:   []string{"v3.32", "v3.33"},
+		Labels: []any{describe.Requires(capability.Operator)},
+		Verify: verifyCompressionLogs,
 	})
 }
 

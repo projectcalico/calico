@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
 
@@ -54,7 +55,7 @@ var cnpFailClosedLogs = []*regexp.Regexp{
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "cnp-named-port",
-		Feature:  "ClusterNetworkPolicy",
+		Area:     area.NetworkPolicy,
 		From:     []string{"v3.32", "v3.33"},
 		Fixtures: upgrade.Sub(cnpNamedPortFS, "testdata/cnp-named-port"),
 		Probes: []upgrade.Probe{

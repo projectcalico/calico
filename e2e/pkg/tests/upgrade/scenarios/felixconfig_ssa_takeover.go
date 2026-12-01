@@ -33,6 +33,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
@@ -57,9 +59,9 @@ const (
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:    "felixconfig-ssa-takeover",
-		Feature: "Operator",
+		Area:    area.Operator,
 		From:    []string{"v3.32", "v3.33"},
-		Labels:  []any{describe.RequiresOperator()},
+		Labels:  []any{describe.Requires(capability.Operator)},
 		Serial:  true, // changes FelixConfiguration and BGPConfiguration default
 		Seed:    seedUserConfig,
 		Verify:  verifyUserConfigKept,

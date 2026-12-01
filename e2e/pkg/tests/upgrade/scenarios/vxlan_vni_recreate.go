@@ -30,6 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
@@ -53,9 +55,9 @@ var (
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "vxlan-vni-recreate",
-		Feature:  "Datapath",
+		Area:     area.Datapath,
 		From:     []string{"v3.32", "v3.33"},
-		Labels:   []any{describe.WithDataplane(describe.BPF), describe.RequiresVXLAN()},
+		Labels:   []any{describe.Requires(capability.BPF), describe.Requires(capability.VXLAN)},
 		Fixtures: upgrade.Sub(vxlanVNIFS, "testdata/vxlan-vni-recreate"),
 		Probes:   vxlanProbes("pod"),
 		Seed:     seedVXLANIfindexes,
@@ -65,9 +67,9 @@ func init() {
 	// The same over IPv6: eBPF carries both families on the one device.
 	upgrade.Register(upgrade.Scenario{
 		Name:     "vxlan-vni-recreate-dual",
-		Feature:  "Datapath",
+		Area:     area.Datapath,
 		From:     []string{"v3.32", "v3.33"},
-		Labels:   []any{describe.WithDataplane(describe.BPF), describe.RequiresVXLAN(), describe.RequiresDualStack()},
+		Labels:   []any{describe.Requires(capability.BPF), describe.Requires(capability.VXLAN), describe.Requires(capability.IPv4), describe.Requires(capability.IPv6)},
 		Fixtures: upgrade.Sub(vxlanVNIFS, "testdata/vxlan-vni-recreate"),
 		Probes:   vxlanProbes("pod6"),
 		Seed:     seedVXLANIfindexes,

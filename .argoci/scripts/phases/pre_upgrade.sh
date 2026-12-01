@@ -33,10 +33,9 @@ else
   # The test phase exits when it finishes, hence a child shell. The component-log
   # check belongs to the post-upgrade run, which reads the whole job's logs.
   _seed_rc=0
-  # The appended marker config gates the run on a hashrelease whose binary
-  # knows the phase.
+  # The lane names suite/upgrade-scenarios.yaml, which gates the run on a
+  # hashrelease whose binary knows the phase.
   E2E_UPGRADE_PHASE=seed E2E_UPGRADE_FROM="${RELEASE_STREAM}" STERN_CHECK=DISABLED SANDCAT=DISABLED \
-    E2E_TEST_CONFIG="${E2E_TEST_CONFIG:-} e2e/config/upgrade/scenarios.yaml" \
     bash "$(dirname "${BASH_SOURCE[0]}")/run_tests.sh" || _seed_rc=$?
 
   # The post-upgrade run reuses these paths, so keep the seed results apart.

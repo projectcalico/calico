@@ -38,6 +38,8 @@ import (
 	"k8s.io/kubernetes/test/e2e/framework"
 	"k8s.io/utils/ptr"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
@@ -84,9 +86,9 @@ const (
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "ipam-leak-and-live",
-		Feature:  "IPAM",
+		Area:     area.IPAM,
 		From:     []string{"v3.32", "v3.33"},
-		Labels:   []any{describe.RequiresCalicoIPAM()},
+		Labels:   []any{describe.Requires(capability.CalicoIPAM)},
 		Serial:   true, // changes the cluster-wide leak grace period
 		Fixtures: upgrade.Sub(ipamLeakFS, "testdata/ipam-leak-and-live"),
 		Seed:     seedIPAMLeak,

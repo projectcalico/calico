@@ -66,7 +66,7 @@ func declareSpecs(s *Scenario) {
 
 	describe.CalicoDescribe(
 		describe.WithTeam(describe.Core),
-		describe.WithFeature(s.Feature),
+		describe.Covers(s.Area),
 		fmt.Sprintf("[upgrade] %s", s.Name),
 		func() {
 			f := utils.NewDefaultFramework("e2e-upgrade")
@@ -74,7 +74,7 @@ func declareSpecs(s *Scenario) {
 			f.SkipNamespaceCreation = true
 
 			// Per-scenario decorators go on an inner container so that
-			// WithFeature stays a literal CalicoDescribe argument.
+			// Covers stays a literal CalicoDescribe argument.
 			framework.Context(append(decorators, "scenario", func() {
 				framework.It("seed", framework.WithLabel(testconfig.UpgradeSeedLabel), func(ctx context.Context) {
 					ctx, cancel := context.WithTimeout(ctx, seedTimeout)

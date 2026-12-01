@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
 
@@ -62,7 +63,7 @@ var crdInvalidProbes = []upgrade.Probe{
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "crd-invalid-stored",
-		Feature:  "NetworkPolicy",
+		Area:     area.NetworkPolicy,
 		From:     []string{"v3.32", "v3.33"},
 		Fixtures: upgrade.Sub(crdInvalidFS, "testdata/crd-invalid-stored"),
 		Probes:   crdInvalidProbes,
