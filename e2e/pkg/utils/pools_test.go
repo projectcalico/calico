@@ -19,7 +19,13 @@ import (
 
 	"github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
 func testPool(name, cidr string, mutate ...func(*v3.IPPoolSpec)) v3.IPPool {
@@ -106,6 +112,269 @@ func TestPoolFamilies(t *testing.T) {
 			}
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(got).To(gomega.Equal(tc.want))
+		})
+	}
+}
+
+func testPod(name string, phase corev1.PodPhase, hostNetwork bool, ips ...string) corev1.Pod {
+	p := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       corev1.PodSpec{HostNetwork: hostNetwork},
+		Status:     corev1.PodStatus{Phase: phase},
+	}
+	for _, ip := range ips {
+		p.Status.PodIPs = append(p.Status.PodIPs, corev1.PodIP{IP: ip})
+	}
+	return p
+}
+
+type podFamiliesTestCase struct {
+	name    string
+	pods    []corev1.Pod
+	want    []IPFamily
+	wantErr string
+}
+
+func TestPodFamilies(t *testing.T) {
+	for _, tc := range []podFamiliesTestCase{
+		{
+			name: "IPv4 pod network",
+			pods: []corev1.Pod{testPod("coredns", corev1.PodRunning, false, "10.244.1.5")},
+			want: []IPFamily{IPv4},
+		},
+		{
+			name: "dual-stack lists IPv4 first",
+			pods: []corev1.Pod{testPod("coredns", corev1.PodRunning, false, "fd00:10::5", "10.244.1.5")},
+			want: []IPFamily{IPv4, IPv6},
+		},
+		{
+			name: "host-networked pod on a dual-stack host doesn't add IPv6",
+			pods: []corev1.Pod{
+				testPod("kube-proxy", corev1.PodRunning, true, "10.0.0.4", "fd00:1::4"),
+				testPod("coredns", corev1.PodRunning, false, "10.244.1.5"),
+			},
+			want: []IPFamily{IPv4},
+		},
+		{
+			name: "pending and finished pods don't count",
+			pods: []corev1.Pod{
+				testPod("pending", corev1.PodPending, false, "fd00:10::6"),
+				testPod("done", corev1.PodSucceeded, false, "fd00:10::7"),
+				testPod("coredns", corev1.PodRunning, false, "10.244.1.5"),
+			},
+			want: []IPFamily{IPv4},
+		},
+		{
+			name:    "no pod-network pods",
+			pods:    []corev1.Pod{testPod("kube-proxy", corev1.PodRunning, true, "10.0.0.4")},
+			wantErr: "no IPPools found, and no running pod-network pod has an IP",
+		},
+		{
+			name:    "no pods",
+			wantErr: "no IPPools found, and no running pod-network pod has an IP",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			got, err := podFamilies(tc.pods)
+			if tc.wantErr != "" {
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.wantErr)))
+				return
+			}
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(got).To(gomega.Equal(tc.want))
+		})
+	}
+}
+
+type readPodNetworkTestCase struct {
+	name    string
+	objs    []ctrlclient.Object
+	want    []IPFamily
+	wantErr string
+}
+
+func ipamTestScheme(t *testing.T) *runtime.Scheme {
+	g := gomega.NewWithT(t)
+	scheme := runtime.NewScheme()
+	g.Expect(v3.AddToScheme(scheme)).To(gomega.Succeed())
+	g.Expect(corev1.AddToScheme(scheme)).To(gomega.Succeed())
+	g.Expect(operatorv1.AddToScheme(scheme)).To(gomega.Succeed())
+	return scheme
+}
+
+func computedInstallation(ipam operatorv1.IPAMPluginType) *operatorv1.Installation {
+	return &operatorv1.Installation{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Status: operatorv1.InstallationStatus{Computed: &operatorv1.InstallationSpec{
+			CNI: &operatorv1.CNISpec{IPAM: &operatorv1.IPAMSpec{Type: ipam}},
+		}},
+	}
+}
+
+func calicoConfig(cniConfig string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "calico-config"},
+		Data:       map[string]string{"cni_network_config": cniConfig},
+	}
+}
+
+// Trimmed from manifests/calico.yaml and manifests/calico-policy-only.yaml; the
+// unquoted __CNI_MTU__ placeholder is why the config isn't parsed as JSON.
+const (
+	manifestCalicoIPAM = `{
+  "name": "k8s-pod-network",
+  "plugins": [
+    {
+      "type": "calico",
+      "mtu": __CNI_MTU__,
+      "ipam": {
+          "type": "calico-ipam"
+      },
+      "policy": {
+          "type": "k8s"
+      }
+    }
+  ]
+}`
+	manifestHostLocal = `{
+  "name": "k8s-pod-network",
+  "plugins": [
+    {
+      "type": "calico",
+      "mtu": 1500,
+      "ipam": {
+          "type": "host-local",
+          "subnet": "usePodCidr"
+      }
+    }
+  ]
+}`
+)
+
+type calicoIPAMTestCase struct {
+	name       string
+	objs       []ctrlclient.Object
+	wantCalico bool
+	wantKnown  bool
+	wantSource string
+}
+
+func TestCalicoIPAM(t *testing.T) {
+	for _, tc := range []calicoIPAMTestCase{
+		{
+			name:       "operator install with Calico IPAM",
+			objs:       []ctrlclient.Object{computedInstallation(operatorv1.IPAMPluginCalico)},
+			wantCalico: true, wantKnown: true,
+			wantSource: "the Installation's IPAM plugin is Calico",
+		},
+		{
+			name:       "operator install with AWS VPC IPAM",
+			objs:       []ctrlclient.Object{computedInstallation(operatorv1.IPAMPluginAmazonVPC)},
+			wantKnown:  true,
+			wantSource: "the Installation's IPAM plugin is AmazonVPC",
+		},
+		{
+			name:       "the Installation outranks a stray calico-config",
+			objs:       []ctrlclient.Object{computedInstallation(operatorv1.IPAMPluginHostLocal), calicoConfig(manifestCalicoIPAM)},
+			wantKnown:  true,
+			wantSource: "IPAM plugin is HostLocal",
+		},
+		{
+			name:       "manifest install with Calico IPAM",
+			objs:       []ctrlclient.Object{calicoConfig(manifestCalicoIPAM)},
+			wantCalico: true, wantKnown: true,
+			wantSource: "CNI IPAM type is calico-ipam",
+		},
+		{
+			name:       "manifest install with host-local IPAM",
+			objs:       []ctrlclient.Object{calicoConfig(manifestHostLocal)},
+			wantKnown:  true,
+			wantSource: "CNI IPAM type is host-local",
+		},
+		{
+			name:       "an Installation the operator hasn't computed yet says nothing",
+			objs:       []ctrlclient.Object{&operatorv1.Installation{ObjectMeta: metav1.ObjectMeta{Name: "default"}}},
+			wantSource: "neither a computed Installation nor kube-system/calico-config",
+		},
+		{
+			name:       "a calico-config without an IPAM entry says nothing",
+			objs:       []ctrlclient.Object{calicoConfig(`{"type": "calico"}`)},
+			wantSource: "neither a computed Installation nor kube-system/calico-config",
+		},
+		{
+			name:       "nothing records the IPAM plugin",
+			wantSource: "neither a computed Installation nor kube-system/calico-config",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			cli := fake.NewClientBuilder().WithScheme(ipamTestScheme(t)).WithObjects(tc.objs...).Build()
+			calico, known, source := CalicoIPAM(cli)
+			g.Expect(calico).To(gomega.Equal(tc.wantCalico))
+			g.Expect(known).To(gomega.Equal(tc.wantKnown))
+			g.Expect(source).To(gomega.ContainSubstring(tc.wantSource))
+			g.Expect(UsesCalicoIPAM(cli)).To(gomega.Equal(tc.wantCalico || !tc.wantKnown))
+		})
+	}
+}
+
+func TestReadPodNetwork(t *testing.T) {
+	pod := func(name string, ips ...string) *corev1.Pod {
+		p := testPod(name, corev1.PodRunning, false, ips...)
+		p.Namespace = "kube-system"
+		return &p
+	}
+	pool := func(name, cidr string, mutate ...func(*v3.IPPoolSpec)) *v3.IPPool {
+		p := testPool(name, cidr, mutate...)
+		return &p
+	}
+	disabled := func(s *v3.IPPoolSpec) { s.Disabled = true }
+	vpc := computedInstallation(operatorv1.IPAMPluginAmazonVPC)
+
+	for _, tc := range []readPodNetworkTestCase{
+		{
+			name: "no pools under another IPAM falls back to pod IPs",
+			objs: []ctrlclient.Object{vpc, pod("coredns", "10.244.1.5", "fd00:10::5")},
+			want: []IPFamily{IPv4, IPv6},
+		},
+		{
+			name: "no pools under manifest host-local IPAM falls back to pod IPs",
+			objs: []ctrlclient.Object{calicoConfig(manifestHostLocal), pod("coredns", "10.244.1.5")},
+			want: []IPFamily{IPv4},
+		},
+		{
+			name:    "no pools under Calico IPAM is an error",
+			objs:    []ctrlclient.Object{computedInstallation(operatorv1.IPAMPluginCalico), pod("coredns", "10.244.1.5")},
+			wantErr: "no IPPools found, but Calico IPAM is in use: the Installation's IPAM plugin is Calico",
+		},
+		{
+			name:    "no pools and no record of the IPAM is an error",
+			objs:    []ctrlclient.Object{pod("coredns", "10.244.1.5")},
+			wantErr: "no IPPools found, and can't tell whether Calico IPAM is in use",
+		},
+		{
+			name: "pools win over pod IPs",
+			objs: []ctrlclient.Object{pool("v4", "192.168.0.0/16"), pod("coredns", "fd00:10::5")},
+			want: []IPFamily{IPv4},
+		},
+		{
+			name:    "pools that are all skipped don't fall back to pods",
+			objs:    []ctrlclient.Object{vpc, pool("off", "192.168.0.0/16", disabled), pod("coredns", "10.244.1.5")},
+			wantErr: "no IPPool assigns pod addresses automatically",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			cli := fake.NewClientBuilder().WithScheme(ipamTestScheme(t)).WithObjects(tc.objs...).Build()
+			got, err := ReadPodNetwork(cli)
+			if tc.wantErr != "" {
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.wantErr)))
+				return
+			}
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(got.Families).To(gomega.Equal(tc.want))
+			g.Expect(got.EncapDevices).NotTo(gomega.BeNil())
 		})
 	}
 }
