@@ -183,6 +183,7 @@ type IstioTrustAnchor struct {
 	// PEM is the certificate in PEM form.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=16384
 	PEM string `json:"pem,omitempty"`
 }
 

@@ -15,6 +15,7 @@
 package istio
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -481,10 +482,12 @@ var _ = Describe("Istio controller certificate authority", func() {
 				{PEM: string(leaf.certPEM)},
 				{Secret: &operatorv1.IstioCASecret{Name: "missing-root"}},
 				{Secret: &operatorv1.IstioCASecret{Name: "wrong-key"}},
+				{Secret: &operatorv1.IstioCASecret{Name: "oversized"}},
 			}}
 			createResources()
 			createOperatorSecret("partner-root", map[string][]byte{istio.RootCertKey: a.certPEM})
 			createOperatorSecret("wrong-key", map[string][]byte{"tls.crt": a.certPEM})
+			createOperatorSecret("oversized", map[string][]byte{istio.RootCertKey: bytes.Repeat(a.certPEM, istio.TrustAnchorMaxBytes/len(a.certPEM)+1)})
 			reconcileIstio()
 
 			own, err := istio.LoadCA(getSecret(operatorCAKey).Data)
@@ -499,6 +502,7 @@ var _ = Describe("Istio controller certificate authority", func() {
 				"spec.trustAnchors.additional[3]: certificate 1 is not a CA",
 				"spec.trustAnchors.additional[4]: Secret "+operatorNS+"/missing-root does not exist",
 				"spec.trustAnchors.additional[5] (Secret "+operatorNS+"/wrong-key): key root-cert.pem is missing",
+				"spec.trustAnchors.additional[6] (Secret "+operatorNS+"/oversized): key root-cert.pem is larger than 16384 bytes",
 			)
 		})
 

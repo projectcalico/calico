@@ -505,6 +505,10 @@ func (r *ReconcileIstio) resolveAdditionalAnchors(ctx context.Context, instance 
 				in.problems = append(in.problems, fmt.Sprintf("%s: key %s is missing", source, istio.RootCertKey))
 				continue
 			}
+			if len(pemData) > istio.TrustAnchorMaxBytes {
+				in.problems = append(in.problems, fmt.Sprintf("%s: key %s is larger than %d bytes", source, istio.RootCertKey, istio.TrustAnchorMaxBytes))
+				continue
+			}
 		case anchor.PEM != "":
 			pemData = []byte(anchor.PEM)
 		default:

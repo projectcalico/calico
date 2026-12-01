@@ -102,6 +102,7 @@ var _ = Describe("CRD schema validation", Ordered, func() {
 			},
 			Entry("accepts secret", opv1.IstioTrustAnchor{Secret: &opv1.IstioCASecret{Name: "partner-root"}}, true),
 			Entry("accepts pem", opv1.IstioTrustAnchor{PEM: "-----BEGIN CERTIFICATE-----"}, true),
+			Entry("rejects pem over 16384 bytes", opv1.IstioTrustAnchor{PEM: strings.Repeat("A", 16385)}, false),
 			Entry("rejects an empty entry", opv1.IstioTrustAnchor{}, false),
 			Entry("rejects both members",
 				opv1.IstioTrustAnchor{

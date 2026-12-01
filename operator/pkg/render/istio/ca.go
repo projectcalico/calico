@@ -53,6 +53,10 @@ const (
 	TrustExportConfigMapName = "istio-trust-export"
 
 	// Keys of Istio's plug-in CA layout, used by cacerts and by the operator CA Secret.
+	// TrustAnchorMaxBytes bounds one trust anchor's PEM, from the CR or a Secret,
+	// so that a few anchors cannot fill istiod's bundle.
+	TrustAnchorMaxBytes = 16384
+
 	CACertKey    = "ca-cert.pem"
 	CAKeyKey     = "ca-key.pem"
 	CertChainKey = "cert-chain.pem"

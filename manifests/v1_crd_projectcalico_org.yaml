@@ -22474,6 +22474,7 @@ spec:
                         properties:
                           pem:
                             description: PEM is the certificate in PEM form.
+                            maxLength: 16384
                             minLength: 1
                             type: string
                           secret:
