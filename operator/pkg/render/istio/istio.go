@@ -430,7 +430,9 @@ func (c *IstioComponent) ztunnelTrustHash() string {
 	if c.cfg.LocalCA == nil || (running && !IstiodRolledOut(live.Istiod, c.cacertsSecret())) {
 		return current
 	}
-	if len(c.cfg.LocalCA.ExtraRoots) == 0 && len(c.cfg.AdditionalRoots) == 0 {
+	// An annotation left out of the render keeps its live value, so withdrawing
+	// the last root still has to move the hash.
+	if len(c.cfg.LocalCA.ExtraRoots) == 0 && len(c.cfg.AdditionalRoots) == 0 && current == "" {
 		return ""
 	}
 	return rmeta.AnnotationHash(ComposeRootBundle(c.cfg.LocalCA.ExtraRoots, c.cfg.AdditionalRoots))

@@ -645,6 +645,28 @@ var _ = Describe("Istio Component Rendering", func() {
 				Expect(ztunnelHash()).To(Equal(want))
 			})
 
+			It("rolls ztunnel when the last root beside the signer's is withdrawn", func() {
+				rolledOutIstiod := func(objs []client.Object) *appsv1.Deployment {
+					istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+					Expect(err).NotTo(HaveOccurred())
+					replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+					istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+					return istiod
+				}
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				objs := renderObjects()
+				ztunnel := ztunnelOf(objs).DeepCopy()
+				withA := ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				cfg.Live = &istio.LiveWorkloads{Istiod: rolledOutIstiod(objs), ZTunnel: ztunnel}
+
+				cfg.AdditionalRoots = nil
+				Expect(ztunnelHash()).To(Equal(withA))
+				cfg.Live.Istiod = rolledOutIstiod(renderObjects())
+				hash := ztunnelHash()
+				Expect(hash).NotTo(BeEmpty())
+				Expect(hash).NotTo(Equal(withA))
+			})
+
 			It("keeps the running hash without a local CA", func() {
 				ztunnel := ztunnelOf(renderObjects()).DeepCopy()
 				if ztunnel.Spec.Template.Annotations == nil {
