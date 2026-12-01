@@ -1,10 +1,15 @@
-[sig-calico] [Team:CORE] [Category:Policy] [Feature:AutoHEPs] auto host endpoint tests should create host endpoints for each node [Conformance] [Serial]	label Feature:AutoHEPs: serial specs that provision host endpoints on every node; the autohep lanes enable this label
-[sig-network] DNS should provide /etc/hosts entries for the cluster [Conformance]	excluded: EKS pod networking limits, see CORE-6725
-[sig-network] DNS should provide DNS for ExternalName services [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] DNS should provide DNS for pods for Hostname [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] DNS should provide DNS for pods for Subdomain [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] DNS should provide DNS for services [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] DNS should provide DNS for the cluster [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] DNS should resolve DNS of partial qualified names for services [LinuxOnly] [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] Proxy version v1 A set of valid responses are returned for both pod and service Proxy [Conformance]	excluded: EKS control plane cannot reach the pod network
-[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]	excluded: EKS control plane cannot reach the pod network
+[sig-calico] [Team:CORE] [Covers:AutoHEPs] [Requires:AutoHEPs] auto host endpoint tests should create host endpoints for each node [Conformance] [Serial]	Requires:AutoHEPs not provided
+[sig-calico] [Team:CORE] [Covers:HostPorts] [Requires:HostPorts] HostPorts tests with host port resources active on :8080 should support Pod HostPorts [Conformance] [Serial]	Requires:HostPorts not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others	Requires:AggregatedAPI not provided
+[sig-network] DNS should provide /etc/hosts entries for the cluster [Conformance]	upstream: EKS pod networking limits, see CORE-6725
+[sig-network] DNS should provide DNS for ExternalName services [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] DNS should provide DNS for pods for Hostname [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] DNS should provide DNS for pods for Subdomain [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] DNS should provide DNS for services [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] DNS should provide DNS for the cluster [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] DNS should resolve DNS of partial qualified names for services [LinuxOnly] [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] Proxy version v1 A set of valid responses are returned for both pod and service Proxy [Conformance]	upstream: EKS control plane cannot reach the pod network
+[sig-network] Proxy version v1 should proxy through a service and a pod [Conformance]	upstream: EKS control plane cannot reach the pod network
