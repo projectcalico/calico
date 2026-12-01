@@ -17,7 +17,7 @@ steps:
         value: 10m
       # Sandcat cannot diagnose API-authorization failures.
       - name: SANDCAT_SPEC_EXCLUDE
-        value: '\[Feature:Tiered-RBAC\]'
+        value: '\[Covers:Tiered-RBAC\]'
     secretBundles:
       - name: sandcat-nightly
         keys:
