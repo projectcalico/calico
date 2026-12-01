@@ -30,8 +30,6 @@ import (
 
 var ErrStopBucketIteration = errors.New("stop bucket iteration")
 
-type lookupFn func(key types.FlowKey) *DiachronicFlow
-
 type BucketRing struct {
 	// buckets is a ring buffer of aggregation buckets for efficient rollover.
 	buckets   []*AggregationBucket
@@ -136,12 +134,9 @@ func NewBucketRing(n, interval int, now int64, opts ...BucketRingOption) *Bucket
 		ring.rollover(nil, false)
 	}
 
-	// Tell each bucket its absolute index and initialize the lookup function.
+	// Tell each bucket its absolute index.
 	for i := range ring.buckets {
 		ring.buckets[i].index = i
-		ring.buckets[i].lookupFlow = func(key types.FlowKey) *DiachronicFlow {
-			return ring.diachronics[key]
-		}
 	}
 
 	logrus.WithFields(logrus.Fields{
@@ -423,24 +418,17 @@ func (r *BucketRing) AddFlow(f FlowFromNode) bool {
 		}
 	}
 
-	// A flow with no reporting node has nothing to scope a claim to, so callers that do not
-	// name one accumulate the way they always have.
-	if f.Node != "" && !bucket.claimEmission(emissionKey{
-		flowID: d.ID,
-		start:  flow.StartTime,
-		end:    flow.EndTime,
-		node:   r.nodeID(f.Node),
-	}) {
-		return true
+	// A flow with no reporting node keeps the zero node ID, which the bucket never deduplicates,
+	// so callers that do not name one accumulate the way they always have.
+	emission := emissionKey{flowID: d.ID, start: flow.StartTime, end: flow.EndTime}
+	if f.Node != "" {
+		emission.node = r.nodeID(f.Node)
 	}
-
-	d.AddFlow(flow, bucket.StartTime, bucket.EndTime)
 
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		logrus.WithFields(bucket.Fields()).WithField("flowStart", flow.StartTime).WithField("head", r.headIndex).Debug("Adding flow to bucket")
 	}
-	bucket.AddFlow(flow)
-	return false
+	return bucket.AddFlow(d, flow, emission)
 }
 
 // nodeID returns this node's identifier, assigning one if it is the first flow from it.

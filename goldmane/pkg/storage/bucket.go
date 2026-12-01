@@ -41,9 +41,6 @@ type AggregationBucket struct {
 	// pushed indicates whether this bucket has been pushed to the emitter.
 	pushed bool
 
-	// LookupFlow is a function that can be used to look up a DiachronicFlow by its key.
-	lookupFlow lookupFn
-
 	// Flows contains an indication of the flows that are part of this bucket.
 	Flows set.Set[*DiachronicFlow]
 
@@ -55,33 +52,28 @@ type AggregationBucket struct {
 	emissions map[emissionKey]struct{}
 }
 
-func (b *AggregationBucket) AddFlow(flow *types.Flow) {
+// AddFlow records flow, the latest report for d, in this bucket and in d's window for it. It
+// reports whether the flow was skipped because its node had already reported this emission here.
+// The dedup claim and both updates share one bucket lock, so ingest takes the lock once per flow.
+func (b *AggregationBucket) AddFlow(d *DiachronicFlow, flow *types.Flow, emission emissionKey) bool {
 	b.Lock()
 	defer b.Unlock()
 
 	if b.pushed {
 		logrus.WithField("flow", flow).Warn("Adding flow to already published bucket")
 	}
+	if !b.claimEmission(emission) {
+		return true
+	}
 
-	if flow == nil {
-		logrus.Fatal("BUG: Attempted to add nil flow to bucket")
-	}
-	if flow.Key == nil {
-		logrus.WithField("flow", flow).Fatal("BUG: Attempted to add flow with nil key to bucket")
-	}
-	if b.lookupFlow == nil {
-		logrus.WithField("flow", flow).Fatal("BUG: Attempted to add flow to bucket with no lookup function")
-	}
-	d := b.lookupFlow(*flow.Key)
-	if d == nil {
-		logrus.WithField("flow", flow).Fatal("BUG: Attempted to add flow with no corresponding DiachronicFlow")
-	}
+	d.AddFlow(flow, b.StartTime, b.EndTime)
 
 	// Mark this Flow as part of this bucket.
 	b.Flows.Add(d)
 
 	// Track policy stats.
 	b.stats.AddFlow(flow)
+	return false
 }
 
 func NewAggregationBucket(start, end time.Time) *AggregationBucket {
@@ -95,7 +87,9 @@ func NewAggregationBucket(start, end time.Time) *AggregationBucket {
 }
 
 // emissionKey identifies one Felix flow log within a bucket. Felix emits on its own window,
-// which does not align with the bucket, so a bucket can hold several emissions of one flow.
+// which does not align with the bucket, so a bucket can hold several emissions of one flow. A zero
+// node means the flow named no reporting node, so there is nothing to scope a claim to and it is
+// never deduplicated.
 type emissionKey struct {
 	flowID int64
 	start  int64
@@ -103,12 +97,10 @@ type emissionKey struct {
 	node   uint32
 }
 
-// claimEmission records an emission and reports whether it had not been seen before.
+// claimEmission records an emission and reports whether it had not been seen before. Callers must
+// hold the bucket lock.
 func (b *AggregationBucket) claimEmission(k emissionKey) bool {
-	b.Lock()
-	defer b.Unlock()
-
-	if b.emissions == nil {
+	if k.node == 0 || b.emissions == nil {
 		return true
 	}
 	if _, seen := b.emissions[k]; seen {
