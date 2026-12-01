@@ -1350,26 +1350,26 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         # deletes its LiveMigration.  A port without a device_id has no LiveMigration.
         #
         # A migration succeeds when the binding host moves to the migration target.
-        # That can happen with ``migrating_to`` still set, and then the later update
-        # that clears it is not the end of the migration.
-        ended = None
+        # That can happen with ``migrating_to`` still set, and then no later update
+        # (including the one that clears it) is a completion.
+        lm_completion_log = None
         if old_migrating_to and original.get("device_id"):
             if new_host == old_migrating_to:
                 if new_host != old_host:
-                    ended = (
+                    lm_completion_log = (
                         "succeeded, port %s migrated from %s to %s",
                         old_host,
                         new_host,
                     )
             elif new_migrating_to != old_migrating_to:
                 if not new_host:
-                    ended = ("failed, port %s unbound",)
+                    lm_completion_log = ("failed, port %s unbound",)
                 elif new_host == old_host:
-                    ended = ("failed, port %s remains on %s", new_host)
+                    lm_completion_log = ("failed, port %s remains on %s", new_host)
                 else:
-                    ended = ("failed, port %s now on %s", new_host)
-        if ended is not None:
-            ended_uid = self.endpoint_syncer.live_migration_uid(
+                    lm_completion_log = ("failed, port %s now on %s", new_host)
+        if lm_completion_log is not None:
+            lm_completion_log_uid = self.endpoint_syncer.live_migration_uid(
                 original, old_migrating_to
             )
 
@@ -1385,9 +1385,11 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         ):
             self.endpoint_syncer.sync_wep(slot_port, host, plugin_context)
 
-        if ended is not None:
-            fmt, *args = ended
-            LOG.info("Live migration %s: " + fmt, ended_uid, port["id"], *args)
+        if lm_completion_log is not None:
+            fmt, *args = lm_completion_log
+            LOG.info(
+                "Live migration %s: " + fmt, lm_completion_log_uid, port["id"], *args
+            )
         if (
             new_migrating_to
             and new_migrating_to != old_migrating_to
