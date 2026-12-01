@@ -375,6 +375,8 @@ var _ = Describe("Istio CA", func() {
 				concatPEM([]byte("junk\n"), a.certPEM),
 				concatPEM(a.certPEM, []byte("junk\n"), b.certPEM),
 				concatPEM(a.certPEM, []byte("-----BEGIN CERTIFICATE-----\nMIIB")),
+				concatPEM([]byte("-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n"), b.certPEM),
+				concatPEM([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n"), b.certPEM),
 			} {
 				_, err := istio.ParseCACertificates(data)
 				Expect(err).To(HaveOccurred(), "%q", data)
