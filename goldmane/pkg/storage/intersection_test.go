@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unique"
 )
 
 func TestSortedCSVIntersection(t *testing.T) {
@@ -88,6 +89,34 @@ func BenchmarkCSVIntersection(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				sortedCSVIntersection(a, bStr)
+			}
+		})
+	}
+}
+
+// labelIntersectionCase is one pair of label sets for BenchmarkLabelIntersection.
+type labelIntersectionCase struct {
+	name string
+	a, b string
+}
+
+// BenchmarkLabelIntersection measures intersecting two interned label sets, the way aggregation
+// does when a flow's labels change between windows. Labels usually only gain entries over time,
+// so the subset cases are the common ones.
+func BenchmarkLabelIntersection(b *testing.B) {
+	all := buildSortedCSV(10)
+	most := buildSortedCSV(8)
+	cases := []labelIntersectionCase{
+		{name: "a_subset_of_b", a: most, b: all},
+		{name: "b_subset_of_a", a: all, b: most},
+		{name: "partial_overlap", a: all, b: buildSortedCSVWithOffset(10)},
+	}
+	for _, tc := range cases {
+		ha, hb := unique.Make(tc.a), unique.Make(tc.b)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				intersection(ha, hb)
 			}
 		})
 	}
