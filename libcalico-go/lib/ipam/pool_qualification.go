@@ -318,7 +318,7 @@ func NewPoolClaim(use v3.IPPoolAllowedUse, pools []net.IPNet, selectors PoolSele
 	return PoolClaim{use: use, pools: named, selectors: selectors}
 }
 
-// ResolvePools turns pool names and CIDRs, the forms the CNI plugin accepts, into the CIDRs of IP version version
+// ResolvePools turns pool names and CIDRs, the forms the CNI plugin accepts, into the CIDRs of the IP version
 // that NewPoolClaim takes. Pass every IP pool, as the CNI plugin does, so a disabled pool's name still resolves. An
 // entry that parses as a CIDR must match a pool's network in any form; any other entry must be a pool's name. An
 // entry that matches no pool, or a pool of the other family, is an error.

@@ -161,7 +161,7 @@ func isEKS(ctx context.Context, c kubernetes.Interface) (bool, error) {
 		return false, err
 	}
 
-	// This is a config map that that use to be present in EKS cluster but now seems to be deprecated.
+	// This is a config map that used to be present in EKS clusters but now seems to be deprecated.
 	// We'll keep this detection so we ensure we detect EKS in older clusters that have this.
 	_, err = c.CoreV1().ConfigMaps("kube-system").Get(ctx, "eks-certificates-controller", metav1.GetOptions{})
 	if err == nil {

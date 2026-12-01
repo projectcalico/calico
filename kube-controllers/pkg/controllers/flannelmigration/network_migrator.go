@@ -216,7 +216,7 @@ func (m *networkMigrator) setupCalicoNetworkForNode(node *v1.Node) error {
 	}
 
 	// Remove nodeMigrationInProgress label so that if migration controller restarts,
-	// it will not try to to migrate this node again.
+	// it will not try to migrate this node again.
 	err = n.removeNodeLabels(m.k8sClientset, nodeMigrationInProgress)
 	if err != nil {
 		log.WithError(err).Errorf("failed to remove node migration in process label for node %s", node.Name)
