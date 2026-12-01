@@ -252,8 +252,12 @@ func currentSigner(cacerts, selfSigned *corev1.Secret) signer {
 	switch {
 	case cacerts != nil:
 		secret = cacerts
-		s.source = istio.CASource(cacerts.Labels[istio.CACertsLabel])
-		if s.source == "" {
+		// A label value the operator never renders means the Secret is not its
+		// own, so it must not be replaced.
+		switch src := istio.CASource(cacerts.Labels[istio.CACertsLabel]); src {
+		case istio.CASourceOperatorManaged, istio.CASourceSelfSigned:
+			s.source = src
+		default:
 			s.source = istio.CASourceUnmanaged
 		}
 	case selfSigned != nil && !selfSignedRetired(selfSigned):

@@ -717,6 +717,34 @@ var _ = Describe("Istio controller certificate authority", func() {
 			expectNotDegraded()
 		})
 
+		It("leaves a cacerts alone when its source label has a value the operator never writes", func() {
+			root := newTestCert("hand-made-root", nil, true)
+			handMade := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      istio.CACertsSecretName,
+					Namespace: istio.IstioNamespace,
+					Labels:    map[string]string{istio.CACertsLabel: "true"},
+				},
+				Data: map[string][]byte{
+					istio.CACertKey:    root.certPEM,
+					istio.CAKeyKey:     root.keyPEM,
+					istio.CertChainKey: root.certPEM,
+					istio.RootCertKey:  root.certPEM,
+				},
+			}
+			Expect(cli.Create(ctx, handMade)).NotTo(HaveOccurred())
+			reconcileIstio()
+			reconcileIstio()
+
+			cacerts := getSecret(cacertsKey)
+			Expect(cacerts.Data).To(Equal(handMade.Data))
+			Expect(cacerts.Labels).To(HaveKeyWithValue(istio.CACertsLabel, "true"))
+			Expect(cacerts.Annotations).To(BeEmpty())
+			secretAbsent(operatorCAKey)
+			expectPublished(root.cert)
+			expectNotDegraded()
+		})
+
 		It("leaves a kubernetes.io/tls cacerts the operator did not create alone, and publishes its roots", func() {
 			root := newTestCert("hand-made-root", nil, true)
 			intermediate := newTestCert("hand-made-intermediate", root, true)
