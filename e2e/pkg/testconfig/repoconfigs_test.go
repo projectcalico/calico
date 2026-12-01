@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package testconfig
+package testconfig_test
 
 import (
 	"os"
@@ -24,6 +24,7 @@ import (
 
 	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/cilanes"
+	"github.com/projectcalico/calico/e2e/pkg/testconfig"
 )
 
 const (
@@ -31,7 +32,7 @@ const (
 	repoRoot  = "../../.."
 )
 
-func eachConfig(t *testing.T, fn func(t *testing.T, rel string, cfg *Config)) {
+func eachConfig(t *testing.T, fn func(t *testing.T, rel string, cfg *testconfig.Config)) {
 	t.Helper()
 	var found int
 	err := filepath.Walk(configDir, func(p string, info os.FileInfo, err error) error {
@@ -44,7 +45,7 @@ func eachConfig(t *testing.T, fn func(t *testing.T, rel string, cfg *Config)) {
 			return err
 		}
 		t.Run(rel, func(t *testing.T) {
-			cfg, err := Load(p)
+			cfg, err := testconfig.Load(p)
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -65,18 +66,18 @@ func eachConfig(t *testing.T, fn func(t *testing.T, rel string, cfg *Config)) {
 // provisioned a cluster. A file without a kind skips the per-kind key checks,
 // so every file must declare one.
 func TestRepoConfigsAreValid(t *testing.T) {
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
-		if _, err := ToFlags(cfg); err != nil {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
+		if _, err := testconfig.ToFlags(cfg); err != nil {
 			t.Fatalf("to flags: %v", err)
 		}
 		switch cfg.Kind {
 		case "":
 			t.Error("no kind, so nothing checks which keys this file may carry")
-		case KindSuite:
+		case testconfig.KindSuite:
 			if len(cfg.Include.Labels) == 0 && len(cfg.Include.NamePatterns) == 0 {
 				t.Error("a suite with no include selects nothing")
 			}
-		case KindCluster:
+		case testconfig.KindCluster:
 			if cfg.Provides == nil {
 				t.Error("a cluster fragment must declare provides, even as [], or its lane never filters on Requires labels")
 			}
@@ -106,7 +107,7 @@ func unknownAreas(exprs []string) []string {
 // excludes against the areas specs can declare, so the YAML side is held to
 // the same list as describe.Covers.
 func TestConfigsCoverKnownAreas(t *testing.T) {
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
 		var exprs []string
 		for _, e := range cfg.Include.Labels {
 			exprs = append(exprs, e.Label)
@@ -141,8 +142,8 @@ func TestThereIsOnePolicyFile(t *testing.T) {
 func policyFiles(t *testing.T) []string {
 	t.Helper()
 	var files []string
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
-		if cfg.Kind == KindPolicy {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
+		if cfg.Kind == testconfig.KindPolicy {
 			files = append(files, rel)
 		}
 	})
@@ -152,14 +153,14 @@ func policyFiles(t *testing.T) []string {
 // TestNeedsNameClusterFragments checks that every needs entry, which is
 // relative to cluster/, names a cluster fragment that exists.
 func TestNeedsNameClusterFragments(t *testing.T) {
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
 		for _, n := range cfg.Needs {
-			needed, err := Load(filepath.Join(configDir, "cluster", n))
+			needed, err := testconfig.Load(filepath.Join(configDir, "cluster", n))
 			if err != nil {
 				t.Errorf("needs %q: %v", n, err)
 				continue
 			}
-			if needed.Kind != KindCluster {
+			if needed.Kind != testconfig.KindCluster {
 				t.Errorf("needs %q, which is a %s file, not a cluster fragment", n, needed.Kind)
 			}
 		}
@@ -171,7 +172,7 @@ func TestNeedsNameClusterFragments(t *testing.T) {
 // compiles as a regex and matches nothing. Patterns must be single-quoted.
 func TestNamePatternsSurviveYAML(t *testing.T) {
 	controlChars := regexp.MustCompile(`[\x00-\x1f\x7f]`)
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
 		entries := slices.Concat(cfg.Include.NamePatterns, cfg.Exclude.NamePatterns, cfg.Upstream)
 		for _, entry := range entries {
 			for _, p := range entry.AllPatterns() {
@@ -187,7 +188,7 @@ func TestNamePatternsSurviveYAML(t *testing.T) {
 // file. Selection is unaffected, but the repeat shows up in the label filter
 // an engineer reads when working out why a lane selected the wrong specs.
 func TestNoDuplicateEntries(t *testing.T) {
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
 		lists := map[string][]string{
 			"provides": cfg.Provides,
 			"needs":    cfg.Needs,
@@ -249,7 +250,7 @@ func TestLanesSelectWithValidConfigs(t *testing.T) {
 			for _, c := range configs {
 				paths = append(paths, filepath.Join(configDir, c))
 			}
-			if _, err := LoadAll(paths); err != nil {
+			if _, err := testconfig.LoadAll(paths); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Contains(configs, policy[0]) {
@@ -269,7 +270,7 @@ func TestLanesNameWhatTheirFragmentsNeed(t *testing.T) {
 	_, byLane := laneConfigs(t)
 	for lane, configs := range byLane {
 		for _, c := range configs {
-			cfg, err := Load(filepath.Join(configDir, c))
+			cfg, err := testconfig.Load(filepath.Join(configDir, c))
 			if err != nil {
 				t.Fatalf("%s: %v", lane, err)
 			}
@@ -286,7 +287,7 @@ func TestLanesNameWhatTheirFragmentsNeed(t *testing.T) {
 // nobody names is dead weight that still reads as authoritative.
 func TestNoOrphanedConfigs(t *testing.T) {
 	byConfig, _ := laneConfigs(t)
-	eachConfig(t, func(t *testing.T, rel string, cfg *Config) {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
 		if len(byConfig[rel]) == 0 {
 			t.Error("no CI lane names this config")
 		}
