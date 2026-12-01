@@ -61,7 +61,7 @@ func Build(chart Chart, opts ...BuildOption) error {
 	if s.index == nil {
 		return nil
 	}
-	s.repoURL, s.chartURL, s.indexDir = s.index.repoURL, s.index.chartURL, s.index.dir
+	s.chartURL, s.indexDir = s.index.chartURL, s.index.dir
 	s.Logger().Info("Building helm index")
 	if err := s.buildIndex(); err != nil {
 		return err
@@ -175,7 +175,7 @@ func (s settings) verify() error {
 }
 
 func (s settings) resetTree() {
-	if _, err := command.Git(s.Runner()).In(s.RepoRoot).Run("checkout", chartsDirName); err != nil {
+	if _, err := command.Git(s.Runner()).In(s.RepoRoot).Run("checkout", DirName); err != nil {
 		s.Logger().WithError(err).Error("Failed to reset changes to charts")
 	}
 }
@@ -232,7 +232,7 @@ func (s settings) buildIndex() error {
 }
 
 func (s settings) downloadIndex() (string, error) {
-	indexURL, err := url.JoinPath(s.repoURL, indexFileName)
+	indexURL, err := url.JoinPath(s.Repo(), indexFileName)
 	if err != nil {
 		return "", s.Errorf("constructing helm index url: %w", err)
 	}
@@ -437,7 +437,7 @@ func ModifyValues(v Values, opts ...Option) error {
 		byChart[e.Chart] = append(byChart[e.Chart], e.Edit)
 	}
 	for _, chart := range order {
-		path := filepath.Join(v.RepoRoot, chartsDirName, chart, valuesFileName)
+		path := filepath.Join(v.RepoRoot, DirName, chart, valuesFileName)
 		if err := yamledit.ApplyToFile(path, byChart[chart]...); err != nil {
 			return s.Errorf("%w", err)
 		}
