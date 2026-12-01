@@ -100,7 +100,7 @@ func (n *nodesInfo) checkFamilies(families []IPFamily, count int) error {
 	for i := 0; i < count; i++ {
 		for _, f := range families {
 			if n.ips[f][i] == "" {
-				missing = append(missing, fmt.Sprintf("node %s has no %s InternalIP (has %v), but the cluster's IP pools include %s", n.nodeNames[i], f, n.internalIPs[i], f))
+				missing = append(missing, fmt.Sprintf("node %s has no %s InternalIP (has %v), but pods get %s addresses", n.nodeNames[i], f, n.internalIPs[i], f))
 			}
 		}
 	}

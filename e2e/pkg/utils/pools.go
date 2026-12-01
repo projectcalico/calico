@@ -28,7 +28,7 @@ import (
 )
 
 // PodNetwork is the IP families pods get, and the tunnel device each family's
-// traffic uses (none when another CNI owns the pod network).
+// traffic uses (none when no IP pool sets one).
 type PodNetwork struct {
 	Families     []IPFamily
 	EncapDevices map[IPFamily]string
@@ -50,8 +50,11 @@ func ReadPodNetwork(cli ctrlclient.Client) (PodNetwork, error) {
 	// With no pools at all, another CNI's IPAM (e.g. Azure or VPC CNI) hands out
 	// pod addresses, so the pods themselves are the only record of the families.
 	if len(pools.Items) == 0 {
+		// A cluster-wide pod list can be slow, so it doesn't share the pool list's deadline.
+		podCtx, podCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer podCancel()
 		pods := &corev1.PodList{}
-		if err := cli.List(ctx, pods); err != nil {
+		if err := cli.List(podCtx, pods); err != nil {
 			return PodNetwork{}, fmt.Errorf("no IPPools found; listing pods to find pod IP families: %w", err)
 		}
 		families, err := podFamilies(pods.Items)

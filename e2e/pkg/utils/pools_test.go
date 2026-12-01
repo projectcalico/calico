@@ -21,6 +21,9 @@ import (
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func testPool(name, cidr string, mutate ...func(*v3.IPPoolSpec)) v3.IPPool {
@@ -178,6 +181,60 @@ func TestPodFamilies(t *testing.T) {
 			}
 			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(got).To(gomega.Equal(tc.want))
+		})
+	}
+}
+
+type readPodNetworkTestCase struct {
+	name    string
+	objs    []ctrlclient.Object
+	want    []IPFamily
+	wantErr string
+}
+
+func TestReadPodNetwork(t *testing.T) {
+	scheme := runtime.NewScheme()
+	gomega.NewWithT(t).Expect(v3.AddToScheme(scheme)).To(gomega.Succeed())
+	gomega.NewWithT(t).Expect(corev1.AddToScheme(scheme)).To(gomega.Succeed())
+	pod := func(name string, ips ...string) *corev1.Pod {
+		p := testPod(name, corev1.PodRunning, false, ips...)
+		p.Namespace = "kube-system"
+		return &p
+	}
+	pool := func(name, cidr string, mutate ...func(*v3.IPPoolSpec)) *v3.IPPool {
+		p := testPool(name, cidr, mutate...)
+		return &p
+	}
+	disabled := func(s *v3.IPPoolSpec) { s.Disabled = true }
+
+	for _, tc := range []readPodNetworkTestCase{
+		{
+			name: "no pools falls back to pod IPs",
+			objs: []ctrlclient.Object{pod("coredns", "10.244.1.5", "fd00:10::5")},
+			want: []IPFamily{IPv4, IPv6},
+		},
+		{
+			name: "pools win over pod IPs",
+			objs: []ctrlclient.Object{pool("v4", "192.168.0.0/16"), pod("coredns", "fd00:10::5")},
+			want: []IPFamily{IPv4},
+		},
+		{
+			name:    "pools that are all skipped don't fall back to pods",
+			objs:    []ctrlclient.Object{pool("off", "192.168.0.0/16", disabled), pod("coredns", "10.244.1.5")},
+			wantErr: "no IPPool assigns pod addresses automatically",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.objs...).Build()
+			got, err := ReadPodNetwork(cli)
+			if tc.wantErr != "" {
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.wantErr)))
+				return
+			}
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(got.Families).To(gomega.Equal(tc.want))
+			g.Expect(got.EncapDevices).NotTo(gomega.BeNil())
 		})
 	}
 }
