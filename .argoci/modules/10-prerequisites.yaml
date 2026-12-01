@@ -271,6 +271,25 @@ steps:
       make check-thirdparty-dep-patches
       make check-dirty
 
+  # The VM pool runner the felix-fv and node-kind lanes drive their VMs with.
+  - name: build-vm-runner
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
+    jobSize: small
+    requests: {cpu: 2000m, memory: 2Gi}
+    goCache: read
+    changes:
+      in:
+        - ^hack/cmd/vm-runner/
+        - ^go\.mod$
+        - ^go\.sum$
+        - ^\.argoci/modules/10-prerequisites\.yaml$
+    commands: |
+      CGO_ENABLED=0 go build -o vm-runner ./hack/cmd/vm-runner
+      artifact push workflow vm-runner
+
   # The calico binary, and the cgo and race builds and libbpf the Felix lanes
   # take. It stages the image's build context rather than building the image:
   # the image goes through buildkit, so nothing here needs docker.
