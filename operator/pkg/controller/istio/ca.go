@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/common"
@@ -371,6 +373,9 @@ func (r *ReconcileIstio) ensureOperatorCA(ctx context.Context, trustDomain strin
 		if err != nil {
 			return nil, invalidCAError{fmt.Errorf("%w (delete the Secret to generate a new CA; this changes the mesh root)", err)}
 		}
+		if err := r.refreshCAMetadata(ctx, secret, ca); err != nil {
+			return nil, err
+		}
 		return ca, nil
 	}
 
@@ -399,6 +404,28 @@ func (r *ReconcileIstio) ensureOperatorCA(ctx context.Context, trustDomain strin
 		return r.ensureOperatorCA(ctx, trustDomain)
 	}
 	return ca, nil
+}
+
+// refreshCAMetadata keeps the certificate labels and annotations in step with
+// the CA a user put in the Secret, since the expiry metrics read only those.
+func (r *ReconcileIstio) refreshCAMetadata(ctx context.Context, secret *corev1.Secret, ca *istio.CA) error {
+	labels, annotations := certificatemanagement.TLSSecretMetadata(ca.CertPEM)
+	patched := secret.DeepCopy()
+	for _, k := range []string{certificatemanagement.DNSNamesAnnotation, certificatemanagement.IPSANsAnnotation} {
+		delete(patched.Annotations, k)
+	}
+	if patched.Labels == nil {
+		patched.Labels = map[string]string{}
+	}
+	if patched.Annotations == nil {
+		patched.Annotations = map[string]string{}
+	}
+	maps.Copy(patched.Labels, labels)
+	maps.Copy(patched.Annotations, annotations)
+	if maps.Equal(patched.Labels, secret.Labels) && maps.Equal(patched.Annotations, secret.Annotations) {
+		return nil
+	}
+	return r.Patch(ctx, patched, client.MergeFrom(secret))
 }
 
 func (r *ReconcileIstio) getSecret(ctx context.Context, name, namespace string) (*corev1.Secret, error) {
