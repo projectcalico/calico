@@ -68,9 +68,11 @@ func ipamGroup(e *upgrade.Env) schema.GroupVersion {
 
 const (
 	leakHandlePrefix = "e2e-upgrade-ipam-leak-and-live-leak-"
-	livePods         = 30
-	leakReleaseBy    = 8 * time.Minute
-	reclaimedMetric  = "ipam_allocations_gc_reclamations"
+	// Every scenario's pods stay up from seed to verify, so this stays small
+	// enough for EKS's per-node pod limit.
+	livePods        = 12
+	leakReleaseBy   = 8 * time.Minute
+	reclaimedMetric = "ipam_allocations_gc_reclamations"
 )
 
 // A leak inherited from the old version must be released by the new version's

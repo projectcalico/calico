@@ -71,10 +71,11 @@ steps:
             value: stable-1
           - name: EKS_CNI
             value: calico
-          # Three nodes for the vxlan.calico recreate scenarios; bz drops to
-          # one when AWS_ZONE lists several zones.
+          # The vxlan.calico recreate scenarios need three nodes, and every
+          # scenario's pods together overrun three nodes' EKS pod limit. bz
+          # drops to one node when AWS_ZONE lists several zones.
           - name: CLUSTER_NODES
-            value: "3"
+            value: "4"
           - name: ENCAPSULATION_TYPE
             value: VXLAN
           - name: INSTALLER
