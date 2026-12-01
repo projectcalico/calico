@@ -102,18 +102,21 @@ func proberDeployment(namespace string, p Probe, client map[string]any, host str
 }
 
 // avoidNodes matches on the node's name, which unlike its hostname label is
-// always what a pod's spec.nodeName holds.
+// always what a pod's spec.nodeName holds. A node field selector takes one
+// value, so each node gets its own requirement; requirements in a term AND.
 func avoidNodes(nodes []string) *corev1.Affinity {
 	if len(nodes) == 0 {
 		return nil
 	}
+	var reqs []corev1.NodeSelectorRequirement
+	for _, n := range nodes {
+		reqs = append(reqs, corev1.NodeSelectorRequirement{
+			Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{n},
+		})
+	}
 	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-				MatchFields: []corev1.NodeSelectorRequirement{{
-					Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: nodes,
-				}},
-			}},
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchFields: reqs}},
 		},
 	}}
 }

@@ -313,9 +313,16 @@ func TestAvoidNodes(t *testing.T) {
 		t.Fatal("no nodes to avoid should leave affinity unset")
 	}
 	a := avoidNodes([]string{"n1", "n2"})
-	req := a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0]
-	if req.Key != "metadata.name" || req.Operator != corev1.NodeSelectorOpNotIn || strings.Join(req.Values, ",") != "n1,n2" {
-		t.Fatalf("affinity = %+v", req)
+	terms := a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) != 1 || len(terms[0].MatchFields) != 2 {
+		t.Fatalf("want one term of two requirements, got %+v", terms)
+	}
+	// The API server rejects a node field selector with more than one value.
+	for i, req := range terms[0].MatchFields {
+		want := []string{"n1", "n2"}[i]
+		if req.Key != "metadata.name" || req.Operator != corev1.NodeSelectorOpNotIn || len(req.Values) != 1 || req.Values[0] != want {
+			t.Fatalf("requirement %d = %+v, want metadata.name NotIn [%s]", i, req, want)
+		}
 	}
 }
 

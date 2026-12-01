@@ -10,8 +10,13 @@
 # when it rejects the object: the field's path, or the rule's message where
 # the rule reports only "spec" or no path. List-level rules report the list,
 # not the item.
+#
+# Descending port ranges sit only on staged policies: stored on a
+# NetworkPolicy, GlobalNetworkPolicy or FelixConfiguration, one fails the old
+# operator's whole list of that kind, which stalls its reconciles for every
+# other scenario.
 apiVersion: crd.projectcalico.org/v1
-kind: GlobalNetworkPolicy
+kind: StagedGlobalNetworkPolicy
 metadata:
   name: default.e2e-upgrade-crd-invalid-stored-v1-desc-port  # 14465
   annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
@@ -21,7 +26,7 @@ spec:
   ingress: [{action: Allow, protocol: TCP, destination: {ports: ['9000:8000']}}]
 ---
 apiVersion: crd.projectcalico.org/v1
-kind: NetworkPolicy
+kind: StagedNetworkPolicy
 metadata:
   name: default.e2e-upgrade-crd-invalid-stored-v1-np-desc-port  # 14465
   annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
@@ -83,13 +88,6 @@ metadata:
   name: node.e2e-upgrade-crd-invalid-stored-v1-fake-1  # 14283
   annotations: {e2e.projectcalico.org/invalid-field: 'spec.bpfDataIfacePattern'}
 spec: {bpfDataIfacePattern: '['}
----
-apiVersion: crd.projectcalico.org/v1
-kind: FelixConfiguration
-metadata:
-  name: node.e2e-upgrade-crd-invalid-stored-v1-fake-2  # 14465
-  annotations: {e2e.projectcalico.org/invalid-field: 'spec.kubeNodePortRanges'}
-spec: {kubeNodePortRanges: ['32000:31000']}
 ---
 apiVersion: crd.projectcalico.org/v1
 kind: HostEndpoint

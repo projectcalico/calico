@@ -206,8 +206,7 @@ func crdEstablished(c *unstructured.Unstructured) bool {
 // deletes every seed. prefix is the corpus's name prefix.
 func checkStoredSeeds(ctx context.Context, e *upgrade.Env, seeds []upgrade.ObjRef, prefix string) []error {
 	fixes := map[string]seedFix{
-		prefix + "-desc-port":        {types.JSONPatchType, `[{"op":"replace","path":"/spec/ingress/0/destination/ports/0","value":"8000:9000"}]`},
-		"node." + prefix + "-fake-2": {types.MergePatchType, `{"spec":{"kubeNodePortRanges":["31000:32000"]}}`},
+		prefix + "-desc-port": {types.JSONPatchType, `[{"op":"replace","path":"/spec/ingress/0/destination/ports/0","value":"8000:9000"}]`},
 	}
 	var errs []error
 	for _, s := range seeds {
