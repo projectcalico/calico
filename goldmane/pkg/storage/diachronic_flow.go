@@ -413,7 +413,63 @@ func intersection(a unique.Handle[string], b unique.Handle[string]) unique.Handl
 	if a == b {
 		return a
 	}
-	return unique.Make(sortedCSVIntersection(a.Value(), b.Value()))
+
+	// If every label in one set is also in the other, that set is the intersection, so we return
+	// its handle instead of building and interning a new string.
+	av, bv := a.Value(), b.Value()
+	aWithinB, bWithinA := sortedCSVSubsets(av, bv)
+	if aWithinB {
+		return a
+	}
+	if bWithinA {
+		return b
+	}
+
+	// Each set has labels the other lacks, so we build the intersection.
+	return unique.Make(sortedCSVIntersection(av, bv))
+}
+
+// sortedCSVSubsets reports whether every element of a is in b, and whether every element of b is
+// in a, for two sorted, comma-separated strings. It walks them together like sortedCSVIntersection,
+// but stops as soon as each has an element the other lacks, and builds nothing.
+func sortedCSVSubsets(a, b string) (aWithinB, bWithinA bool) {
+	aHasExtra, bHasExtra := false, false
+	ai, bi := 0, 0
+	for ai < len(a) && bi < len(b) {
+		// Find where each side's next element ends: at the next comma, or the end of the string.
+		ae := strings.IndexByte(a[ai:], ',')
+		if ae == -1 {
+			ae = len(a) - ai
+		}
+		be := strings.IndexByte(b[bi:], ',')
+		if be == -1 {
+			be = len(b) - bi
+		}
+
+		// Both lists are sorted, so whichever element is smaller is missing from the other list.
+		switch strings.Compare(a[ai:ai+ae], b[bi:bi+be]) {
+		case 0:
+			// Both sides have this element.
+			ai += ae + 1
+			bi += be + 1
+		case -1:
+			// Only a has this element.
+			aHasExtra = true
+			ai += ae + 1
+		case 1:
+			// Only b has this element.
+			bHasExtra = true
+			bi += be + 1
+		}
+
+		// Once each side has an element the other lacks, neither can be a subset.
+		if aHasExtra && bHasExtra {
+			return false, false
+		}
+	}
+
+	// Whatever is left of either string after the walk has no match in the other.
+	return !aHasExtra && ai >= len(a), !bHasExtra && bi >= len(b)
 }
 
 // sortedCSVIntersection computes the intersection of two sorted, comma-separated strings

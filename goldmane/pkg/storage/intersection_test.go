@@ -55,6 +55,52 @@ func TestSortedCSVIntersection(t *testing.T) {
 	}
 }
 
+// labelHandleCase is one intersection input pair and the label set it should produce.
+type labelHandleCase struct {
+	name     string
+	a        string
+	b        string
+	expected string
+}
+
+// TestIntersectionHandles checks that intersecting interned label sets gives the right set
+// whether or not one input is a subset of the other, which is when intersection returns an input
+// handle instead of building a new one.
+func TestIntersectionHandles(t *testing.T) {
+	tests := []labelHandleCase{
+		{name: "a subset of b", a: "app=x,env=prod", b: "app=x,env=prod,tier=web", expected: "app=x,env=prod"},
+		{name: "a subset of b, missing a middle label", a: "app=x,tier=web", b: "app=x,env=prod,tier=web", expected: "app=x,tier=web"},
+		{name: "a ends with a label b lacks", a: "app=x,env=prod", b: "app=x", expected: "app=x"},
+		{name: "b subset of a", a: "app=x,env=prod,tier=web", b: "env=prod,tier=web", expected: "env=prod,tier=web"},
+		{name: "partial overlap", a: "app=x,env=prod", b: "app=y,env=prod", expected: "env=prod"},
+		{name: "disjoint", a: "app=x", b: "app=y", expected: ""},
+		{name: "a empty", a: "", b: "app=x", expected: ""},
+		{name: "b empty", a: "app=x", b: "", expected: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := intersection(unique.Make(tt.a), unique.Make(tt.b))
+			if got != unique.Make(tt.expected) {
+				t.Errorf("intersection(%q, %q) = %q, want %q", tt.a, tt.b, got.Value(), tt.expected)
+			}
+		})
+	}
+}
+
+// TestIntersectionSubsetDoesNotAllocate checks that the subset case returns an input handle
+// without allocating, while a partial overlap still has to build the result.
+func TestIntersectionSubsetDoesNotAllocate(t *testing.T) {
+	small, large := unique.Make("app=x,env=prod"), unique.Make("app=x,env=prod,tier=web")
+	if n := testing.AllocsPerRun(100, func() { intersection(small, large) }); n != 0 {
+		t.Errorf("subset intersection allocated %v times per run, want 0", n)
+	}
+
+	other := unique.Make("app=y,env=prod,tier=web")
+	if n := testing.AllocsPerRun(100, func() { intersection(small, other) }); n == 0 {
+		t.Error("partial overlap did not allocate, so the subset check above proves nothing")
+	}
+}
+
 // buildSortedCSV generates a sorted, comma-separated string of n labels like "key-00=val-00,...".
 func buildSortedCSV(n int) string {
 	parts := make([]string, n)
@@ -97,12 +143,13 @@ func BenchmarkCSVIntersection(b *testing.B) {
 // labelIntersectionCase is one pair of label sets for BenchmarkLabelIntersection.
 type labelIntersectionCase struct {
 	name string
-	a, b string
+	a    string
+	b    string
 }
 
 // BenchmarkLabelIntersection measures intersecting two interned label sets, the way aggregation
-// does when a flow's labels change between windows. Labels usually only gain entries over time,
-// so the subset cases are the common ones.
+// does when a flow's labels differ between windows. It covers either set being a subset of the
+// other, which returns an input handle, and a partial overlap, which builds a new set.
 func BenchmarkLabelIntersection(b *testing.B) {
 	all := buildSortedCSV(10)
 	most := buildSortedCSV(8)
