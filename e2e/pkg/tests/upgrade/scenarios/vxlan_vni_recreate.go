@@ -165,7 +165,10 @@ func verifyVXLANRecreate(ctx context.Context, e *upgrade.Env) error {
 		}
 	}
 
-	ginkgo.By("Checking each calico-node logged exactly one recreate")
+	// A pod that logged none can be the second of two rollouts, after an
+	// earlier pod did the recreate; the ifindex check above already proves
+	// it happened. More than one means calico-node kept tearing it down.
+	ginkgo.By("Checking no calico-node recreated vxlan.calico more than once")
 	matches, err := upgrade.LogMatches(ctx, e, e.CalicoNamespace, "k8s-app=calico-node", vxlanRecreateRE, e.Window.Start)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
@@ -175,8 +178,8 @@ func verifyVXLANRecreate(ctx context.Context, e *upgrade.Env) error {
 		return errors.Join(append(errs, err)...)
 	}
 	for _, p := range pods.Items {
-		if n := len(matches[p.Name]); n != 1 {
-			errs = append(errs, fmt.Errorf("calico-node %s on %s logged %d vxlan.calico recreates since the upgrade began, want 1: %q",
+		if n := len(matches[p.Name]); n > 1 {
+			errs = append(errs, fmt.Errorf("calico-node %s on %s logged %d vxlan.calico recreates since the upgrade began, want at most 1: %q",
 				p.Name, p.Spec.NodeName, n, matches[p.Name]))
 		}
 	}
