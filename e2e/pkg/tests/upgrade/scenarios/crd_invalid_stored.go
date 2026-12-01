@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -266,12 +267,33 @@ func touchStored(ctx context.Context, res dynamic.ResourceInterface, obj *unstru
 	switch {
 	case err == nil:
 		framework.Logf("label update on stored %s %s accepted", obj.GetKind(), obj.GetName())
-	case strings.Contains(err.Error(), field):
+	case rejectedFor(err.Error(), field):
 		framework.Logf("label update on stored %s %s rejected for %s: %v", obj.GetKind(), obj.GetName(), field, err)
 	default:
 		return fmt.Errorf("label update on stored %s %s was rejected, and not for its invalid field %q: %w", obj.GetKind(), obj.GetName(), field, err)
 	}
 	return nil
+}
+
+// The aggregated API server names fields by Go struct path and often only
+// the leaf ("Port: Invalid value"), where the CRD gives the JSON path
+// ("spec.ingress[0].destination.ports"), so a path also matches on its leaf.
+func rejectedFor(msg, field string) bool {
+	if strings.Contains(msg, field) {
+		return true
+	}
+	if !strings.HasPrefix(field, "spec.") {
+		return false
+	}
+	leaf := field[strings.LastIndex(field, ".")+1:]
+	if i := strings.IndexByte(leaf, '['); i >= 0 {
+		leaf = leaf[:i]
+	}
+	alts := []string{regexp.QuoteMeta(leaf)}
+	if strings.HasSuffix(leaf, "s") && !strings.HasSuffix(leaf, "ss") {
+		alts = append(alts, regexp.QuoteMeta(strings.TrimSuffix(leaf, "s")))
+	}
+	return regexp.MustCompile(`(?i)\b(?:` + strings.Join(alts, "|") + `)\b`).MatchString(msg)
 }
 
 // checkNewPolicyEnforced creates policy only after probe judging ends, so it

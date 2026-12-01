@@ -386,43 +386,77 @@ var apiServiceGVR = schema.GroupVersionResource{Group: "apiregistration.k8s.io",
 
 // APIMode reports how the cluster serves projectcalico.org/v3.
 func APIMode(ctx context.Context, e *Env) (Mode, error) {
-	_, err := e.Dynamic.Resource(apiServiceGVR).Get(ctx, "v3.projectcalico.org", metav1.GetOptions{})
+	svc, err := e.Dynamic.Resource(apiServiceGVR).Get(ctx, "v3.projectcalico.org", metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return ModeV3CRD, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("reading APIService v3.projectcalico.org: %w", err)
 	}
-	return ModeV1, nil
+	return apiServiceMode(svc), nil
+}
+
+// kube-apiserver registers a local APIService (no spec.service) for every
+// group it serves from CRDs, so the object existing does not mean the
+// aggregated Calico API server is up.
+func apiServiceMode(svc *unstructured.Unstructured) Mode {
+	if s, found, _ := unstructured.NestedMap(svc.Object, "spec", "service"); found && s != nil {
+		return ModeV1
+	}
+	return ModeV3CRD
 }
 
 // WatchChanges counts MODIFIED events on one object over d, to tell a
 // controller that settles from one that keeps rewriting what it manages.
 func WatchChanges(ctx context.Context, e *Env, gvr schema.GroupVersionResource, ns, name string, d time.Duration) (int, error) {
-	obj, err := Get(ctx, e, gvr, ns, name)
-	if err != nil {
-		return 0, err
-	}
 	res := e.Dynamic.Resource(gvr).Namespace(ns)
-	rv := obj.GetResourceVersion()
+	sel := metav1.ListOptions{FieldSelector: "metadata.name=" + name}
 	deadline := time.Now().Add(d)
-	n := 0
-	// The API server may close a watch early; resume from the last version.
+	n, expired := 0, 0
+	// Start from a list's version, not the object's: the aggregated API
+	// server can answer a watch from an object's version with 410 Gone.
+	rv := ""
 	for time.Now().Before(deadline) {
+		if rv == "" {
+			l, err := res.List(ctx, sel)
+			if err != nil {
+				return n, fmt.Errorf("listing %s %s: %w", gvr.Resource, name, err)
+			}
+			if len(l.Items) == 0 {
+				return n, fmt.Errorf("%s %s not found", gvr.Resource, name)
+			}
+			rv = l.GetResourceVersion()
+		}
 		wctx, cancel := context.WithDeadline(ctx, deadline)
-		w, err := res.Watch(wctx, metav1.ListOptions{FieldSelector: "metadata.name=" + name, ResourceVersion: rv})
+		opts := sel
+		opts.ResourceVersion = rv
+		w, err := res.Watch(wctx, opts)
 		if err != nil {
 			cancel()
 			if ctx.Err() != nil {
 				return n, ctx.Err()
 			}
+			if isExpired(err) && expired < 5 {
+				expired++
+				rv = ""
+				continue
+			}
 			return n, fmt.Errorf("watching %s %s: %w", gvr.Resource, name, err)
 		}
+		// The API server may close a watch early; resume from the last version.
 		for ev := range w.ResultChan() {
 			if ev.Type == watch.Error {
+				err := apierrors.FromObject(ev.Object)
+				if isExpired(err) && expired < 5 {
+					// Changes between the old version and the re-list go
+					// uncounted, which can only hide churn, never invent it.
+					expired++
+					rv = ""
+					break
+				}
 				w.Stop()
 				cancel()
-				return n, fmt.Errorf("watching %s %s: %w", gvr.Resource, name, apierrors.FromObject(ev.Object))
+				return n, fmt.Errorf("watching %s %s: %w", gvr.Resource, name, err)
 			}
 			if u, ok := ev.Object.(*unstructured.Unstructured); ok {
 				rv = u.GetResourceVersion()
@@ -431,9 +465,14 @@ func WatchChanges(ctx context.Context, e *Env, gvr schema.GroupVersionResource, 
 				n++
 			}
 		}
+		w.Stop()
 		cancel()
 	}
 	return n, ctx.Err()
+}
+
+func isExpired(err error) bool {
+	return apierrors.IsResourceExpired(err) || apierrors.IsGone(err)
 }
 
 // ExecCalicoNode runs a command in the calico-node container on node, for
