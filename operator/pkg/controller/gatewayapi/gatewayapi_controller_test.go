@@ -756,7 +756,7 @@ var _ = Describe("Gateway API controller tests", func() {
 		Expect(c.Get(ctx, client.ObjectKey{Name: gatewayapi.GatewayClassName}, &gapi.GatewayClass{})).NotTo(HaveOccurred())
 	})
 
-	It("writes the bundle and operator-secrets RoleBinding, but not WAF resources, on Calico", func() {
+	It("writes the bundle and operator-secrets RoleBinding", func() {
 		r.newComponentHandler = utils.NewComponentHandler
 		bundle, err := certificatemanagement.CreateTrustedBundleWithSystemRootCertificates(nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -765,12 +765,9 @@ var _ = Describe("Gateway API controller tests", func() {
 		}
 		Expect(r.ReconcileGatewayNamespaceResources(ctx, bundle, nil, gateways, map[string]bool{gatewayapi.GatewayClassName: true})).NotTo(HaveOccurred())
 
-		// The operator needs secret CRUD for the UI gateway TLS secret on
-		// both variants; the WAF SA/RoleBinding are Enterprise-only.
+		// The operator needs secret CRUD for the UI gateway TLS secret.
 		Expect(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: certificatemanagement.TrustedCertConfigMapName}, &corev1.ConfigMap{})).NotTo(HaveOccurred())
 		Expect(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: "tigera-operator-secrets"}, &rbacv1.RoleBinding{})).NotTo(HaveOccurred())
-		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: "waf-http-filter"}, &corev1.ServiceAccount{}))).To(BeTrue())
-		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: "waf-http-filter-gateway-resources"}, &rbacv1.RoleBinding{}))).To(BeTrue())
 	})
 
 	It("writes per-namespace Gateway resources owned by the namespace's Gateways", func() {

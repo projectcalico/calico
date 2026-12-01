@@ -24,7 +24,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/components"
 	"github.com/projectcalico/calico/operator/pkg/extensions"
 )
@@ -80,10 +79,10 @@ var _ = Describe("AddControllers", func() {
 			got = o
 			return nil
 		}})
-		opts.Variant = operatorv1.CalicoEnterprise
+		opts.Variant = extendedVariant
 
 		Expect(opts.AddControllers(nil)).NotTo(HaveOccurred())
-		Expect(got.Variant).To(Equal(operatorv1.CalicoEnterprise))
+		Expect(got.Variant).To(Equal(extendedVariant))
 	})
 
 	It("names the controller that failed", func() {

@@ -562,7 +562,7 @@ var _ = Describe("Windows rendering tests", func() {
 				Expect(ds.Spec.Template.Spec.Tolerations).To(ConsistOf(rmeta.TolerateAll))
 
 				// Verify readiness and liveness probes.
-				verifyWindowsProbesAndLifecycle(ds, true)
+				verifyWindowsProbesAndLifecycle(ds)
 			})
 		}
 	})
@@ -949,7 +949,7 @@ var _ = Describe("Windows rendering tests", func() {
 		Expect(ds.Spec.Template.Spec.Tolerations).To(ConsistOf(rmeta.TolerateAll))
 
 		// Verify readiness and liveness probes.
-		verifyWindowsProbesAndLifecycle(ds, true)
+		verifyWindowsProbesAndLifecycle(ds)
 	})
 
 	It("should properly render a configuration using the AmazonVPC CNI plugin", func() {
@@ -1093,7 +1093,7 @@ var _ = Describe("Windows rendering tests", func() {
 		Expect(ds.Spec.Template.Spec.Tolerations).To(ConsistOf(rmeta.TolerateAll))
 
 		// Verify readiness and liveness probes.
-		verifyWindowsProbesAndLifecycle(ds, true)
+		verifyWindowsProbesAndLifecycle(ds)
 	})
 
 	DescribeTable("should properly render configuration using non-Calico CNI plugin",
@@ -1147,7 +1147,7 @@ var _ = Describe("Windows rendering tests", func() {
 			}
 
 			// Verify readiness and liveness probes.
-			verifyWindowsProbesAndLifecycle(ds, true)
+			verifyWindowsProbesAndLifecycle(ds)
 		},
 		Entry("GKE", operatorv1.PluginGKE, operatorv1.IPAMPluginHostLocal),
 		Entry("AmazonVPC", operatorv1.PluginAmazonVPC, operatorv1.IPAMPluginAmazonVPC),
@@ -1290,7 +1290,7 @@ var _ = Describe("Windows rendering tests", func() {
 		Expect(rtest.GetContainer(ds.Spec.Template.Spec.Containers, "felix").Env).To(ConsistOf(expectedNodeEnv))
 		Expect(rtest.GetContainer(ds.Spec.Template.Spec.Containers, "confd").Env).To(ConsistOf(expectedNodeEnv))
 
-		verifyWindowsProbesAndLifecycle(ds, true)
+		verifyWindowsProbesAndLifecycle(ds)
 	})
 
 	Describe("AKS", func() {
@@ -1791,7 +1791,7 @@ var _ = Describe("Windows rendering tests", func() {
 		Expect(rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "uninstall-calico").Env).To(ConsistOf(expectedUninstallEnv))
 
 		// Verify readiness and liveness probes.
-		verifyWindowsProbesAndLifecycle(ds, true)
+		verifyWindowsProbesAndLifecycle(ds)
 	})
 
 	Context("With calico-node-windows DaemonSet overrides", func() {
@@ -1973,9 +1973,7 @@ var _ = Describe("Windows rendering tests", func() {
 })
 
 // verifyWindowsProbesAndLifecycle asserts the expected node liveness and readiness probe plus pod lifecycle settings.
-// The unused argument is kept temporarily so existing call sites compile while the OSS/Enterprise distinction
-// is being phased out.
-func verifyWindowsProbesAndLifecycle(ds *appsv1.DaemonSet, _ bool) {
+func verifyWindowsProbesAndLifecycle(ds *appsv1.DaemonSet) {
 	livenessCmd := []string{"$env:CONTAINER_SANDBOX_MOUNT_POINT/CalicoWindows/calico.exe", "component", "node", "health", "--felix-live"}
 	readinessCmd := []string{"$env:CONTAINER_SANDBOX_MOUNT_POINT/CalicoWindows/calico.exe", "component", "node", "health", "--felix-ready"}
 	preStopCmd := []string{"$env:CONTAINER_SANDBOX_MOUNT_POINT/CalicoWindows/calico.exe", "component", "node", "shutdown"}

@@ -227,7 +227,7 @@ var _ = Describe("kube-controllers rendering tests", func() {
 		Expect(ds.Spec.Template.Spec.Tolerations).To(ConsistOf(rmeta.TolerateCriticalAddonsAndControlPlane))
 	})
 
-	It("should render all calico kube-controllers resources using CalicoEnterprise on Openshift", func() {
+	It("should render all calico kube-controllers resources on Openshift", func() {
 		expectedResources := []struct {
 			name    string
 			ns      string
@@ -243,7 +243,6 @@ var _ = Describe("kube-controllers rendering tests", func() {
 			{name: "calico-kube-controllers-endpoint-controller", ns: "", group: "rbac.authorization.k8s.io", version: "v1", kind: "ClusterRoleBinding"},
 			{name: kubecontrollers.KubeControllerMetrics, ns: common.CalicoNamespace, group: "", version: "v1", kind: "Service"},
 		}
-		instance.Variant = operatorv1.CalicoEnterprise
 		instance.KubernetesProvider = operatorv1.ProviderOpenShift
 		component := kubecontrollers.NewCalicoKubeControllers(&cfg)
 		Expect(component.ResolveImages(nil)).To(BeNil())
@@ -272,8 +271,6 @@ var _ = Describe("kube-controllers rendering tests", func() {
 		// Set node selector.
 		instance.ControlPlaneNodeSelector = map[string]string{"nodeName": "control01"}
 
-		// Simulate enterprise config.
-		instance.Variant = operatorv1.CalicoEnterprise
 		cfg.MetricsPort = 0
 
 		component := kubecontrollers.NewCalicoKubeControllers(&cfg)
@@ -645,17 +642,15 @@ var _ = Describe("kube-controllers rendering tests", func() {
 	})
 
 	It("should add prometheus annotations to metrics service", func() {
-		for _, variant := range []operatorv1.ProductVariant{operatorv1.Calico, operatorv1.CalicoEnterprise} {
-			cfg.Installation.Variant = variant
-			component := kubecontrollers.NewCalicoKubeControllers(&cfg)
-			Expect(component.ResolveImages(nil)).To(BeNil())
-			resources, _ := component.Objects()
-			obj := rtest.GetResource(resources, kubecontrollers.KubeControllerMetrics, common.CalicoNamespace, "", "v1", "Service")
-			Expect(obj).ToNot(BeNil())
-			svc := obj.(*corev1.Service)
-			Expect(svc.Annotations["prometheus.io/scrape"]).To(Equal("true"))
-			Expect(svc.Annotations["prometheus.io/port"]).To(Equal(fmt.Sprintf("%d", cfg.MetricsPort)))
-		}
+		component := kubecontrollers.NewCalicoKubeControllers(&cfg)
+		Expect(component.ResolveImages(nil)).To(BeNil())
+		resources, _ := component.Objects()
+		obj := rtest.GetResource(resources, kubecontrollers.KubeControllerMetrics, common.CalicoNamespace, "", "v1", "Service")
+		Expect(obj).ToNot(BeNil())
+		svc, ok := obj.(*corev1.Service)
+		Expect(ok).To(BeTrue())
+		Expect(svc.Annotations["prometheus.io/scrape"]).To(Equal("true"))
+		Expect(svc.Annotations["prometheus.io/port"]).To(Equal(fmt.Sprintf("%d", cfg.MetricsPort)))
 	})
 
 	Context("kube-controllers calico-system rendering", func() {
@@ -668,7 +663,6 @@ var _ = Describe("kube-controllers rendering tests", func() {
 				} else {
 					cfg.Installation.KubernetesProvider = operatorv1.ProviderNone
 				}
-				instance.Variant = operatorv1.CalicoEnterprise
 				defaultDenyPolicy := &v3.NetworkPolicy{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "default-deny",
@@ -717,7 +711,7 @@ var _ = Describe("kube-controllers rendering tests", func() {
 		})
 	})
 
-	It("should add egress policy with Enterprise variant and K8SServiceEndpoint defined", func() {
+	It("should add egress policy when K8SServiceEndpoint defined", func() {
 		cfg.K8sServiceEp.Host = "k8shost"
 		cfg.K8sServiceEp.Port = "1234"
 		objects, _ := kubecontrollers.NewCalicoKubeControllersPolicy(&cfg, nil).Objects()
