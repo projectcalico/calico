@@ -36,7 +36,8 @@ type PodNetwork struct {
 
 // ReadPodNetwork reads the IP pools once, so every answer comes from the same
 // pools: disabled, tunnel-only and manual-assignment pools count for neither.
-// A cluster with no pools at all falls back to the addresses of running pods.
+// A cluster with no pools whose IPAM isn't Calico's falls back to the addresses
+// of running pods.
 // Families come from the pools rather than node addresses because an IPv4-only
 // Calico cluster can run on dual-stack hosts, whose nodes report an IPv6
 // InternalIP Calico never uses.
@@ -47,9 +48,17 @@ func ReadPodNetwork(cli ctrlclient.Client) (PodNetwork, error) {
 	if err := cli.List(ctx, pools); err != nil {
 		return PodNetwork{}, fmt.Errorf("listing IPPools: %w", err)
 	}
-	// With no pools at all, another CNI's IPAM (e.g. Azure or VPC CNI) hands out
-	// pod addresses, so the pods themselves are the only record of the families.
+	// With no pools, another IPAM (e.g. Azure or VPC CNI) may hand out pod addresses,
+	// and then the pods are the only record of the families. Under Calico IPAM, or when
+	// nothing says which IPAM runs, missing pools are a broken cluster, not a shape.
 	if len(pools.Items) == 0 {
+		calico, known, source := CalicoIPAM(cli)
+		if calico {
+			return PodNetwork{}, fmt.Errorf("no IPPools found, but Calico IPAM is in use: %s", source)
+		}
+		if !known {
+			return PodNetwork{}, fmt.Errorf("no IPPools found, and can't tell whether Calico IPAM is in use: %s", source)
+		}
 		// A cluster-wide pod list can be slow, so it doesn't share the pool list's deadline.
 		podCtx, podCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer podCancel()
