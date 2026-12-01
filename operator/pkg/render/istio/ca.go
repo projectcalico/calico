@@ -374,13 +374,18 @@ func allowsMutualTLS(c *x509.Certificate) bool {
 }
 
 // ParseCertificates decodes every PEM block, each of which must be a CERTIFICATE.
+// Anything but whitespace around the blocks is an error, since pem.Decode
+// would otherwise skip it and a truncated bundle would pass.
 func ParseCertificates(pemData []byte) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
-	for rest := pemData; ; {
+	for rest := bytes.TrimSpace(pemData); len(rest) > 0; rest = bytes.TrimSpace(rest) {
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+			return nil, errors.New("data outside a PEM block")
+		}
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
-			break
+			return nil, fmt.Errorf("PEM block %d does not decode", len(certs)+1)
 		}
 		if block.Type != pemTypeCertificate {
 			return nil, fmt.Errorf("PEM block %d is a %s, not a CERTIFICATE", len(certs)+1, block.Type)

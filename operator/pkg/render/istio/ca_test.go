@@ -462,10 +462,27 @@ var _ = Describe("Istio CA", func() {
 		})
 
 		It("rejects data with no certificate", func() {
-			_, err := istio.ParseCACertificates([]byte("not a certificate"))
+			_, err := istio.ParseCACertificates([]byte(" \n"))
 			Expect(err).To(MatchError("no PEM certificate found"))
 			_, err = istio.ParseCACertificates(nil)
 			Expect(err).To(MatchError("no PEM certificate found"))
+		})
+
+		It("accepts whitespace around the certificates and rejects anything else", func() {
+			a, b := newTestCert("a", nil, true), newTestCert("b", nil, true)
+			certs, err := istio.ParseCACertificates(concatPEM([]byte("\n  "), a.certPEM, []byte("\n\n"), b.certPEM, []byte("\n")))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(certs).To(HaveLen(2))
+
+			for _, data := range [][]byte{
+				[]byte("not a certificate"),
+				concatPEM([]byte("junk\n"), a.certPEM),
+				concatPEM(a.certPEM, []byte("junk\n"), b.certPEM),
+				concatPEM(a.certPEM, []byte("-----BEGIN CERTIFICATE-----\nMIIB")),
+			} {
+				_, err := istio.ParseCACertificates(data)
+				Expect(err).To(HaveOccurred(), "%q", data)
+			}
 		})
 
 		It("rejects a certificate that does not parse", func() {
