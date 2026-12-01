@@ -227,6 +227,18 @@ func Istio(cfg *Configuration) (*IstioComponentCRDs, *IstioComponent, error) {
 
 	crds := &IstioComponentCRDs{resources: resources}
 	istio := &IstioComponent{cfg: cfg, resources: resources}
+	// A cacerts over the Secret size limit would fail every write, so it is
+	// refused before anything is applied and istiod keeps the bundle it has.
+	if cfg.LocalCA != nil {
+		size := 0
+		for _, v := range istio.cacertsSecret().Data {
+			size += len(v)
+		}
+		if size > corev1.MaxSecretSize {
+			return nil, nil, fmt.Errorf("Secret %s/%s would hold %d bytes, more than the %d a Secret can hold; trust fewer roots",
+				IstioNamespace, CACertsSecretName, size, corev1.MaxSecretSize)
+		}
+	}
 	return crds, istio, nil
 }
 

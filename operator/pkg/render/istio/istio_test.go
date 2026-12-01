@@ -577,6 +577,20 @@ var _ = Describe("Istio Component Rendering", func() {
 			Expect(cm.Data[istio.RootCertKey]).To(Equal(string(ca.CertPEM)))
 		})
 
+		It("refuses a cacerts that would not fit in a Secret", func() {
+			for size := 0; size <= corev1.MaxSecretSize; {
+				root := newTestCert("anchor", nil, true)
+				cfg.AdditionalRoots = append(cfg.AdditionalRoots, root.cert)
+				size += len(root.certPEM)
+			}
+			_, _, err := istio.Istio(cfg)
+			Expect(err).To(MatchError(ContainSubstring("Secret calico-system/cacerts would hold")))
+
+			cfg.AdditionalRoots = cfg.AdditionalRoots[:1]
+			_, _, err = istio.Istio(cfg)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("renders no hash annotation without any cacerts", func() {
 			cfg.LocalCA = nil
 			Expect(istiodHashOf(renderObjects())).To(BeEmpty())
