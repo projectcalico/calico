@@ -85,7 +85,7 @@ func (k *KeyPair) Secret(namespace string) *corev1.Secret {
 	data[corev1.TLSPrivateKeyKey] = k.PrivateKeyPEM
 	data[corev1.TLSCertKey] = k.CertificatePEM
 
-	labels, annotations := tlsSecretMetadata(k.CertificatePEM)
+	labels, annotations := TLSSecretMetadata(k.CertificatePEM)
 	if v := k.HashAnnotationValue(); v != "" {
 		annotations[k.HashAnnotationKey()] = v
 	}
@@ -180,9 +180,9 @@ func (k *KeyPair) InitContainer(namespace string, securityContext *corev1.Securi
 	return initContainer
 }
 
-// tlsSecretMetadata parses certPEM and returns labels and annotations that surface
+// TLSSecretMetadata parses certPEM and returns labels and annotations that surface
 // certificate metadata on the owning Secret. On parse failure it returns empty maps.
-func tlsSecretMetadata(certPEM []byte) (labels map[string]string, annotations map[string]string) {
+func TLSSecretMetadata(certPEM []byte) (labels map[string]string, annotations map[string]string) {
 	labels = map[string]string{}
 	annotations = map[string]string{}
 
@@ -201,10 +201,10 @@ func tlsSecretMetadata(certPEM []byte) (labels map[string]string, annotations ma
 	annotations[ExpiryAnnotation] = cert.NotAfter.UTC().Format(ExpiryFormat)
 
 	if len(cert.DNSNames) > 0 {
-		annotations["certificates.operator.tigera.io/dns-names"] = strings.Join(cert.DNSNames, ",")
+		annotations[DNSNamesAnnotation] = strings.Join(cert.DNSNames, ",")
 	}
 	if len(cert.IPAddresses) > 0 {
-		annotations["certificates.operator.tigera.io/ip-sans"] = strings.Join(ipStrings(cert.IPAddresses), ",")
+		annotations[IPSANsAnnotation] = strings.Join(ipStrings(cert.IPAddresses), ",")
 	}
 
 	return labels, annotations
