@@ -77,8 +77,9 @@ func TestRingListPagesTiedStartTimes(t *testing.T) {
 	}
 }
 
-// TestRingListPartialBucket pins how a flow whose only window ends past StartTimeLt is listed:
-// it matches, but aggregates nothing, so it sorts last with a zero start time.
+// TestRingListPartialBucket checks that a flow whose only window ends past StartTimeLt, as the
+// current bucket's does when the range ends at the current time, is left out of List and its total
+// until a range covers the whole bucket.
 func TestRingListPartialBucket(t *testing.T) {
 	ring := newPagingRing()
 	start := ring.EndOfHistory() - 2*pagingInterval
@@ -87,17 +88,17 @@ func TestRingListPartialBucket(t *testing.T) {
 
 	flows, meta, err := ring.List(&proto.FlowListRequest{StartTimeGte: start - pagingInterval, StartTimeLt: start + 1})
 	require.NoError(t, err)
-	require.Equal(t, 2, meta.TotalResults)
-	require.Equal(t, []string{"complete", "partial"}, keyNames(flows))
+	require.Equal(t, 1, meta.TotalResults)
+	require.Equal(t, []string{"complete"}, keyNames(flows))
 	require.Equal(t, start-pagingInterval, flows[0].StartTime)
 	require.Equal(t, int64(1), flows[0].PacketsIn)
-	require.Zero(t, flows[1].StartTime)
-	require.Zero(t, flows[1].PacketsIn)
 
-	// Once the range covers the whole bucket, the flow aggregates normally.
-	flows, _, err = ring.List(&proto.FlowListRequest{StartTimeGte: start - pagingInterval, StartTimeLt: start + pagingInterval})
+	// Once the range covers the whole bucket, the flow is listed with its stats, newest first.
+	flows, meta, err = ring.List(&proto.FlowListRequest{StartTimeGte: start - pagingInterval, StartTimeLt: start + pagingInterval})
 	require.NoError(t, err)
+	require.Equal(t, 2, meta.TotalResults)
 	require.Equal(t, []string{"partial", "complete"}, keyNames(flows))
+	require.Equal(t, start, flows[0].StartTime)
 	require.Equal(t, int64(1), flows[0].PacketsIn)
 }
 

@@ -119,10 +119,6 @@ func (w *Window) Contains(t int64) bool {
 	return t >= w.start && t <= w.end
 }
 
-func (w *Window) inRange(startGte, startLt int64) bool {
-	return (startGte == 0 || w.start >= startGte) && (startLt == 0 || w.end <= startLt)
-}
-
 func NewDiachronicFlow(k *types.FlowKey, id int64) *DiachronicFlow {
 	return &DiachronicFlow{
 		ID:  id,
@@ -305,19 +301,18 @@ func (d *DiachronicFlow) Aggregate(startGte, startLt int64) *types.Flow {
 	f := newAggregateFlow(d)
 	var mask windowSet
 	for i := range ws {
-		if w := &ws[i]; w.inRange(startGte, startLt) {
-			d.aggregateWindow(f, w)
-			mask.set(bitIndex(w.start, w.end))
-		}
+		w := &ws[i]
+		d.aggregateWindow(f, w)
+		mask.set(bitIndex(w.start, w.end))
 	}
 	f.SourceIps, f.DestIps = d.ipsMatching(&mask)
 	return f
 }
 
-// Within reports whether the flow has data in [startGte, startLt), a zero bound being open, and if
-// so returns the StartTime that Aggregate would give it, without building the flow. That start is
-// zero when the flow's only window in the range is the current bucket's, which ends after
-// startLt.
+// Within reports whether the flow has a window lying wholly in [startGte, startLt), a zero bound
+// being open, and if so returns the StartTime that Aggregate would give it, without building the
+// flow. A flow seen only in the current bucket is not within a range ending at the current time,
+// since that bucket's window ends after it; the flow appears once the bucket closes.
 func (d *DiachronicFlow) Within(startGte, startLt int64) (int64, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -333,24 +328,22 @@ func (d *DiachronicFlow) Within(startGte, startLt int64) (int64, bool) {
 		return 0, false
 	}
 
-	// Each window starts after the one before it ends, so if the first window ends past the range,
-	// every window does.
-	if ws[0].inRange(startGte, startLt) {
-		return ws[0].start, true
-	}
-	return 0, true
+	return ws[0].start, true
 }
 
-// windowsWithin returns the windows that start in [startGte, startLt), a zero bound being open.
-// They may end after startLt, unlike the windows Window.inRange accepts, which start and end in
-// the range; every one of those is among them. Callers must hold mu.
+// windowsWithin returns the windows that start at or after startGte and end by startLt, a zero
+// bound being open. A window that starts in the range but ends after startLt, like the current
+// bucket's when startLt is the current time, holds partial data and is left out. Callers must
+// hold mu.
 func (d *DiachronicFlow) windowsWithin(startGte, startLt int64) []Window {
 	lo, hi := 0, len(d.windows)
 	if startGte != 0 {
 		lo = sort.Search(hi, func(i int) bool { return d.windows[i].start >= startGte })
 	}
+
+	// Windows don't overlap, so they are sorted by end as well as by start.
 	if startLt != 0 {
-		hi = lo + sort.Search(hi-lo, func(i int) bool { return d.windows[lo+i].start >= startLt })
+		hi = lo + sort.Search(hi-lo, func(i int) bool { return d.windows[lo+i].end > startLt })
 	}
 	return d.windows[lo:hi]
 }
@@ -361,9 +354,7 @@ func (d *DiachronicFlow) bucketWindow(startGte, startLt int64) (Window, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Each window starts after the one before it ends, so if the first window starting in the range
-	// ends past it, every one does.
-	if ws := d.windowsWithin(startGte, startLt); len(ws) > 0 && ws[0].inRange(startGte, startLt) {
+	if ws := d.windowsWithin(startGte, startLt); len(ws) > 0 {
 		return ws[0], true
 	}
 	return Window{}, false

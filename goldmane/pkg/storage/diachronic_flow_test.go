@@ -495,18 +495,16 @@ type scanResult struct {
 	packets int64
 }
 
-// scanRange applies Within's rule (a window starts in the range) and Aggregate's rule (a window
-// lies wholly in it) to every window, a zero bound being open.
+// scanRange applies the rule Within and Aggregate share, that a window counts only when it lies
+// wholly in the range, to every window, a zero bound being open.
 func scanRange(windows []scanWindow, startGte, startLt int64) scanResult {
 	var r scanResult
 	for _, w := range windows {
-		if (startGte == 0 || w.start >= startGte) && (startLt == 0 || w.start < startLt) {
-			r.within = true
-		}
 		if (startGte == 0 || w.start >= startGte) && (startLt == 0 || w.end <= startLt) {
-			if r.start == 0 {
+			if !r.within {
 				r.start = w.start
 			}
+			r.within = true
 			r.packets += w.packets
 		}
 	}
