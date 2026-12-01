@@ -298,13 +298,10 @@ func (c *nodeComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obje
 	}
 
 	// Expose Felix's metrics port through a Service while Felix metrics are on, and delete it when off.
-	// Skipped for Enterprise: the extension owns a Service of the same name.
-	if !c.cfg.Installation.Variant.IsEnterprise() {
-		if port, enabled := felixMetricsPort(c.cfg.Installation, c.cfg.FelixConfiguration); enabled {
-			objs = append(objs, c.nodeMetricsService(port))
-		} else {
-			objsToDelete = append(objsToDelete, c.nodeMetricsService(port))
-		}
+	if port, enabled := felixMetricsPort(c.cfg.Installation, c.cfg.FelixConfiguration); enabled {
+		objs = append(objs, c.nodeMetricsService(port))
+	} else {
+		objsToDelete = append(objsToDelete, c.nodeMetricsService(port))
 	}
 
 	// These are objects to keep even when we're terminating. They will be deleted by the Kubernetes

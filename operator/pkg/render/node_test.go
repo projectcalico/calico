@@ -1901,11 +1901,10 @@ var _ = Describe("Node rendering tests", func() {
 				}
 
 				BeforeEach(func() {
-					defaultInstance.Variant = operatorv1.Calico
 					defaultInstance.NodeMetricsPort = nil
 				})
 
-				It("should render only Felix's port, from FelixConfiguration, for Calico with metrics on", func() {
+				It("should render only Felix's port, from FelixConfiguration, when metrics are on", func() {
 					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
 					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
 
@@ -1935,13 +1934,13 @@ var _ = Describe("Node rendering tests", func() {
 					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(1234)))
 				})
 
-				It("should delete the Service for Calico when Felix metrics are off", func() {
+				It("should delete the Service when Felix metrics are off", func() {
 					svc, deleted := renderMetricsService()
 					Expect(svc).To(BeNil())
 					Expect(deleted).To(BeTrue())
 				})
 
-				It("should delete the Service for Calico when FelixConfiguration disables metrics explicitly", func() {
+				It("should delete the Service when FelixConfiguration disables metrics explicitly", func() {
 					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(false)
 					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
 
@@ -1949,33 +1948,17 @@ var _ = Describe("Node rendering tests", func() {
 					Expect(svc).To(BeNil())
 					Expect(deleted).To(BeTrue())
 				})
-
-				It("should neither create nor delete the Service for Enterprise with metrics on", func() {
-					defaultInstance.Variant = operatorv1.CalicoEnterprise
-					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
-
-					svc, deleted := renderMetricsService()
-					Expect(svc).To(BeNil())
-					Expect(deleted).To(BeFalse())
-				})
-
-				It("should neither create nor delete the Service for Enterprise with metrics off", func() {
-					defaultInstance.Variant = operatorv1.CalicoEnterprise
-
-					svc, deleted := renderMetricsService()
-					Expect(svc).To(BeNil())
-					Expect(deleted).To(BeFalse())
-				})
 			})
 
 			It("should set FELIX_PROMETHEUSMETRICSPORT with a custom value if NodeMetricsPort is set", func() {
 				var nodeMetricsPort int32 = 1234
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = &nodeMetricsPort
 				component := render.Node(&cfg)
 				Expect(component.ResolveImages(nil)).To(BeNil())
 				resources, _ := component.Objects()
-				Expect(len(resources)).To(Equal(defaultNumExpectedResources))
+
+				// NodeMetricsPort turns Felix metrics on, which adds the metrics Service.
+				Expect(len(resources)).To(Equal(defaultNumExpectedResources + 1))
 
 				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
 				Expect(dsResource).ToNot(BeNil())
