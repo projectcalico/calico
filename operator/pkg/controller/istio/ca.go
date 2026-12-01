@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -219,7 +220,9 @@ func (r *ReconcileIstio) checkLostSigner(ctx context.Context, current *signer, d
 	for _, c := range append(append([]*x509.Certificate{}, desired.Roots...), current.roots...) {
 		held[string(c.Raw)] = true
 	}
+	isPublished := map[string]bool{}
 	for _, c := range published {
+		isPublished[string(c.Raw)] = true
 		if !held[string(c.Raw)] {
 			current.roots = published
 			current.problem = fmt.Sprintf("Secret %s/%s is missing, and ConfigMap %s/%s publishes roots the desired CA does not hold. "+
@@ -227,6 +230,12 @@ func (r *ReconcileIstio) checkLostSigner(ctx context.Context, current *signer, d
 				istio.IstioNamespace, istio.CACertsSecretName, istio.IstioNamespace, istio.TrustExportConfigMapName)
 			return nil
 		}
+	}
+	// A self-signed CA whose root was never published was created by a new
+	// istiod after cacerts went, so the mesh trusts only the desired CA's
+	// roots. Migrating from it would roll istiod onto a root no ztunnel trusts.
+	if current.source == istio.CASourceSelfSigned && !slices.ContainsFunc(current.roots, func(c *x509.Certificate) bool { return isPublished[string(c.Raw)] }) {
+		*current = signer{}
 	}
 	return nil
 }

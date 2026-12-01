@@ -875,6 +875,24 @@ var _ = Describe("Istio controller certificate authority", func() {
 			expectDegradedMentioning(istio.IstioNamespace+"/"+istio.CACertsSecretName+" is missing", istio.TrustExportConfigMapName)
 		})
 
+		It("signs with the operator-managed CA at once when a new istiod creates a self-signed CA after cacerts is deleted at rest", func() {
+			reconcileIstio()
+			markIstiodRolled()
+			reconcileIstio()
+			Expect(transitionRecord(getSecret(cacertsKey))).To(BeEmpty())
+
+			Expect(cli.Delete(ctx, getSecret(cacertsKey))).NotTo(HaveOccurred())
+			createIstioCASecret()
+			reconcileIstio()
+
+			cacerts := getSecret(cacertsKey)
+			Expect(transitionRecord(cacerts)).To(BeEmpty())
+			Expect(cacerts.Labels).To(HaveKeyWithValue(istio.CACertsLabel, string(istio.CASourceOperatorManaged)))
+			Expect(cacerts.Data).To(Equal(inPluginLayout(getSecret(operatorCAKey).Data)))
+			expectPublished(operatorCA().Roots[0])
+			expectNotDegraded()
+		})
+
 		It("holds and goes Degraded, leaving the ConfigMap as it is, when the published roots do not parse", func() {
 			corrupt := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Name: istio.TrustExportConfigMapName, Namespace: istio.IstioNamespace},
