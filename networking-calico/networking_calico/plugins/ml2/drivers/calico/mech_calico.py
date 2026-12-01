@@ -1346,22 +1346,36 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             return list(unique.values())
 
         # The LiveMigration's UID correlates these logs with Felix's on the source and
-        # target nodes.  An ending migration's UID has to be read before ``sync_lm``
-        # deletes its LiveMigration.  A port without a device_id has no LiveMigration.
-        #
+        # target nodes.  A LiveMigration is identified by its device_id and migration
+        # target, and exists when ``sync_lm`` would write it.
+        def _lm(slot_port, dest_host):
+            device_id = slot_port.get("device_id")
+            if self.endpoint_syncer._lm_desired_present(
+                slot_port, dest_host, device_id
+            ):
+                return (device_id, dest_host)
+            return None
+
+        old_lm = _lm(original, old_migrating_to)
+        new_lm = _lm(port, new_migrating_to)
+
         # A migration succeeds when the binding host moves to the migration target.
         # That can happen with ``migrating_to`` still set, and then no later update
-        # (including the one that clears it) is a completion.
+        # (including the one that clears it) is a completion.  The completion is logged
+        # before the syncs, because ``sync_lm`` deletes the LiveMigration whose UID the
+        # log needs, and because a sync that raises would otherwise lose it for good.
         lm_completion_log = None
-        if old_migrating_to and original.get("device_id"):
+        if old_lm is not None:
             if new_host == old_migrating_to:
-                if new_host != old_host:
+                if old_host and old_host != new_host:
                     lm_completion_log = (
                         "succeeded, port %s migrated from %s to %s",
                         old_host,
                         new_host,
                     )
-            elif new_migrating_to != old_migrating_to:
+                elif not old_host:
+                    lm_completion_log = ("succeeded, port %s now on %s", new_host)
+            elif new_lm != old_lm:
                 if not new_host:
                     lm_completion_log = ("failed, port %s unbound",)
                 elif new_host == old_host:
@@ -1369,8 +1383,12 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                 else:
                     lm_completion_log = ("failed, port %s now on %s", new_host)
         if lm_completion_log is not None:
-            lm_completion_log_uid = self.endpoint_syncer.live_migration_uid(
-                original, old_migrating_to
+            fmt, *args = lm_completion_log
+            LOG.info(
+                "Live migration %s: " + fmt,
+                self.endpoint_syncer.live_migration_uid(original, old_migrating_to),
+                port["id"],
+                *args,
             )
 
         # LMs first, so that on a fresh migration Felix sees the LiveMigration before
@@ -1385,16 +1403,8 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         ):
             self.endpoint_syncer.sync_wep(slot_port, host, plugin_context)
 
-        if lm_completion_log is not None:
-            fmt, *args = lm_completion_log
-            LOG.info(
-                "Live migration %s: " + fmt, lm_completion_log_uid, port["id"], *args
-            )
-        if (
-            new_migrating_to
-            and new_migrating_to != old_migrating_to
-            and port.get("device_id")
-        ):
+        # A new LiveMigration's UID exists only once ``sync_lm`` has written it.
+        if new_lm is not None and new_lm != old_lm:
             LOG.info(
                 "Live migration %s: pre-migrate port %s from %s to %s",
                 self.endpoint_syncer.live_migration_uid(port, new_migrating_to),
