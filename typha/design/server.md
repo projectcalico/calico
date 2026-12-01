@@ -69,8 +69,7 @@ syncer → SyncerCallbacksDecoupler → ValidationFilter
   full, backpressure reaches the syncer, and the backlog
   accumulates in the datastore watcher, which can coalesce it.
 - `calc.ValidationFilter` validates each value and **nils out
-  invalid ones** (treating them as deletions): one bad resource
-  in the datastore must not take out every Felix. v1-model values
+  invalid ones** (treating them as deletions). v1-model values
   are checked by `pkg/validator/v1` (dataplane validity, not API
   validation); v3 resources by the API validator, which in etcd
   mode also applies CRD schema defaults in place, as the API
@@ -169,18 +168,19 @@ sees is still a valid syncer stream:
   type, keeping downstream stats eventually consistent.
 - No-op updates (same value, different revision) are dropped;
   this is where the kubelet-heartbeat firehose dies.
-- Deletions are forwarded even when the tree doesn't hold the
-  key. Update types are minted upstream (the `watchersyncer`'s
-  per-key cache) against the **raw** view; the tree holds the
-  **validated** view, from which `ValidationFilter`'s nil-ing of
-  an invalid value drops the key. A real deletion can therefore
-  arrive for a tree-absent key, and downstream `New`/`Deleted`
-  refcounts (Felix's stats collector) only stay balanced if it is
-  passed through.
-- `InSync` is only attached to the **last** crumb of a batch —
-  a mid-batch crumb doesn't yet reflect everything the syncer
-  told us, and claiming in-sync early would trigger premature
-  dataplane programming in Felix.
+- Deletions are forwarded even for keys the tree doesn't hold.
+  The tree only holds valid values, so a key whose value failed
+  validation is absent from it, yet clients were still told the
+  key exists (a `KVNew` with a `nil` value). Its eventual deletion
+  must reach them too, or Felix's stats collector's
+  `New`/`Deleted` counts drift.
+- A status change goes on the **last** of a run of crumbs. The
+  cache drains its input queue in chunks; a chunk can hold more
+  updates than fit in one crumb, plus a status change such as
+  `InSync`. Attaching `InSync` to the first crumb would tell
+  clients they have the full picture while later crumbs still
+  carry updates the syncer sent before it — and Felix programs its
+  dataplane on `InSync`. Delaying a status is always safe.
 
 ### Review notes
 
