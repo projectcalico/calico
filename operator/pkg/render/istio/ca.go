@@ -219,6 +219,10 @@ func LoadCA(data map[string][]byte) (*CA, error) {
 	if len(chains) == 0 {
 		return nil, fmt.Errorf("%s: the extended key usage of the chain does not allow TLS client and server authentication", certKey)
 	}
+	chains = pathLenAllowsWorkloads(chains)
+	if len(chains) == 0 {
+		return nil, fmt.Errorf("%s: a path length constraint on an issuer leaves no room for the workload certificates it signs", certKey)
+	}
 
 	ca := &CA{CertPEM: EncodeCertificates(cert), KeyPEM: keyPEM, Chain: chains[0]}
 	own := map[string]bool{}
@@ -242,6 +246,24 @@ func mutualTLSChains(chains [][]*x509.Certificate) [][]*x509.Certificate {
 		ok := true
 		for _, c := range chain {
 			ok = ok && allowsMutualTLS(c)
+		}
+		if ok {
+			out = append(out, chain)
+		}
+	}
+	return out
+}
+
+// pathLenAllowsWorkloads keeps the chains on which a workload certificate
+// signed by the CA would verify. Verifying the CA as a leaf counts one CA
+// fewer against each issuer's path length constraint.
+func pathLenAllowsWorkloads(chains [][]*x509.Certificate) [][]*x509.Certificate {
+	var out [][]*x509.Certificate
+	for _, chain := range chains {
+		ok := true
+		for below, c := range chain {
+			constrained := c.BasicConstraintsValid && (c.MaxPathLen > 0 || c.MaxPathLenZero)
+			ok = ok && (!constrained || c.MaxPathLen >= below)
 		}
 		if ok {
 			out = append(out, chain)
