@@ -28,9 +28,9 @@ esac
 
 # The build VM's image may lack these; pods have them.
 need_tools() {
-	command -v make >/dev/null && command -v patch >/dev/null && return
+	command -v make >/dev/null && command -v patch >/dev/null && command -v zstd >/dev/null && return
 	sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
-	sudo apt-get -o DPkg::Lock::Timeout=300 install -y -qq make patch curl
+	sudo apt-get -o DPkg::Lock::Timeout=300 install -y -qq make patch curl zstd
 }
 need_tools
 

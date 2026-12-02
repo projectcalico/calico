@@ -104,7 +104,11 @@ sub-image-%:
 image: $(BUILD_IMAGES)
 
 $(ENVOYBINARY_IMAGE): $(ENVOYBINARY_IMAGE_CREATED)
+# Unpacked here rather than with ADD, which the repo's Dockerfile check bans.
+ENVOY_RELEASE_DIR=envoy/build/envoy/$(ENVOY_ARCH)/bin
 $(ENVOYBINARY_IMAGE_CREATED): Dockerfile build
+	rm -rf $(ENVOY_RELEASE_DIR)/unpacked && mkdir -p $(ENVOY_RELEASE_DIR)/unpacked
+	zstd -dc $(ENVOY_RELEASE_DIR)/release.tar.zst | tar -x --no-same-owner -C $(ENVOY_RELEASE_DIR)/unpacked
 	$(DOCKER_BUILD) --build-arg ENVOY_ARCH=$(ENVOY_ARCH) \
 		-t $(ENVOYBINARY_IMAGE):$(LATEST_IMAGE_TAG)-$(ARCH) -f Dockerfile .
 	$(MAKE) retag-build-images-with-registries VALIDARCHES=$(ARCH) IMAGETAG=$(LATEST_IMAGE_TAG)
