@@ -214,10 +214,5 @@ metadata:
   name: node.e2e-upgrade-crd-invalid-stored-v1-fake-1
   annotations: {e2e.projectcalico.org/invalid-field: 'spec.communities'}
 spec: {communities: [{name: big, value: '999999999999:1'}]}
----
-apiVersion: crd.projectcalico.org/v1
-kind: BGPPeer
-metadata:
-  name: e2e-upgrade-crd-invalid-stored-v1-peer-asn
-  annotations: {e2e.projectcalico.org/invalid-field: 'spec.asNumber'}
-spec: {node: e2e-upgrade-crd-invalid-stored-v1-no-such-node, peerIP: 192.0.2.1, asNumber: -1}
+# No negative-asNumber BGPPeer: CRDs before v3.32.4 store one, but Typha can
+# then never list BGPPeers, which wedges every later Typha and the upgrade.
