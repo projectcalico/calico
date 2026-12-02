@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
@@ -137,13 +138,13 @@ var componentImage = func(component string) string { return component }
 // with more of them replaces this.
 var productComponents = calicoComponents
 
-func calicoComponents(cfg Config, branch, productVer string) (map[string]registry.Component, error) {
+func calicoComponents(cfg Config, branchName, productVer string) (map[string]registry.Component, error) {
 	// Only a generated pin derives a branch; a reused one never gets here.
 	if cfg.ReleaseBranchPrefix == "" {
 		return nil, fmt.Errorf("release branch prefix is required to generate a pin")
 	}
 	networkingCalico := defaults.Branch
-	if rb, ok := version.ParseReleaseBranch(cfg.ReleaseBranchPrefix, branch); ok {
+	if rb, ok := branch.ParseReleaseBranch(cfg.ReleaseBranchPrefix, branchName); ok {
 		networkingCalico = rb.String()
 	}
 	components := map[string]registry.Component{
@@ -221,12 +222,12 @@ var hash = func(productVer string, repoComponents map[string]registry.Component)
 	return h
 }
 
-var releaseName = func(branch, productVer string) (string, error) {
+var releaseName = func(branchName, productVer string) (string, error) {
 	v, err := version.New(productVer)
 	if err != nil {
 		return "", err
 	}
-	name := fmt.Sprintf("%s-%s-%s", time.Now().Format("2006-01-02"), version.PublishStream(branch, v), RandomWord())
+	name := fmt.Sprintf("%s-%s-%s", time.Now().Format("2006-01-02"), branch.PublishStream(branchName, v), RandomWord())
 	return strings.ReplaceAll(name, ".", "-"), nil
 }
 
