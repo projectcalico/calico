@@ -215,8 +215,6 @@ func TestProbes(t *testing.T) {
 		{name: "calico-apiserver isn't V3CRDs", capability: V3CRDs, objects: []ctrlclient.Object{calicoAPIService(true)}},
 		{name: "unencapsulated pool", capability: NoEncap, objects: []ctrlclient.Object{ipPool("a", "", v3.VXLANModeNever)}, wantPresent: true},
 		{name: "IPIP pool", capability: NoEncap, objects: []ctrlclient.Object{ipPool("a", v3.IPIPModeAlways, "")}},
-		{name: "VXLAN pools", capability: VXLAN, objects: []ctrlclient.Object{ipPool("a", "", v3.VXLANModeAlways), ipPool("b", "", v3.VXLANModeCrossSubnet)}, wantPresent: true},
-		{name: "one pool without VXLAN", capability: VXLAN, objects: []ctrlclient.Object{ipPool("a", "", v3.VXLANModeAlways), ipPool("b", v3.IPIPModeAlways, "")}},
 		{name: "mesh with IPIP", capability: BGPMesh, objects: []ctrlclient.Object{iptablesInstall(), ipPool("a", v3.IPIPModeAlways, "")}, wantPresent: true},
 		{name: "mesh beside VXLAN", capability: BGPMesh, objects: []ctrlclient.Object{iptablesInstall(), ipPool("a", "", v3.VXLANModeAlways)}},
 		{name: "BIRD routing", capability: BGPRouting, objects: []ctrlclient.Object{iptablesInstall(), felixConfig(felixDefaults)}, wantPresent: true},

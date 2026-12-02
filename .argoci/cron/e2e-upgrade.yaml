@@ -94,7 +94,6 @@ steps:
           cluster/api/aggregated.yaml
           cluster/dataplane/bpf.yaml
           cluster/cni/calico.yaml
-          cluster/routing/vxlan.yaml
           cluster/cloud/aws.yaml
           cluster/platform/eks.yaml
           cluster/ip-family/ipv4.yaml
@@ -116,9 +115,9 @@ steps:
             value: stable-1
           - name: EKS_CNI
             value: calico
-          # The vxlan.calico recreate scenarios need three nodes, and every
-          # scenario's pods together overrun three nodes' EKS pod limit. bz
-          # drops to one node when AWS_ZONE lists several zones.
+          # Every scenario's pods stay up from seed to verify, and EKS caps
+          # pods per node. bz drops to one node when AWS_ZONE lists several
+          # zones.
           - name: CLUSTER_NODES
             value: "4"
           - name: ENCAPSULATION_TYPE
@@ -265,7 +264,7 @@ steps:
             value: CalicoBPF
     commands: |
       .argoci/scripts/body_standard.sh
-  # Dual-stack eBPF over VXLAN, for the vxlan.calico recreate scenarios. On
+  # The only dual-stack upgrade cell: eBPF over VXLAN on both pools. On
   # aws-kubeadm because that is the provisioner the e2e-bpf cron already runs
   # dual stack on.
   - name: calico-tests-kubeadm-bpf-vxlan-dual
@@ -285,7 +284,6 @@ steps:
           cluster/api/aggregated.yaml
           cluster/dataplane/bpf.yaml
           cluster/cni/calico.yaml
-          cluster/routing/vxlan.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/dual-stack.yaml
@@ -355,7 +353,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/vxlan.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/calico-mtu.yaml
