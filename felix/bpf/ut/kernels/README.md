@@ -17,7 +17,7 @@ make -C felix ut-bpf-kernels SUITE=full PARALLEL=4
 
 | Knob | Meaning | Default |
 |---|---|---|
-| `KERNELS` | Comma list of names from `kernels.list`, or a pinned image `quay.io/lvh-images/kernel-images:<tag>@sha256:<digest>` | every kernel listed for `SUITE` |
+| `KERNELS` | Comma list of names from `kernels.list`, or a pinned image `quay.io/lvh-images/kernel-images:<tag>@sha256:<digest>`, reported under its tag | every kernel listed for `SUITE` |
 | `SUITE` | `load`: `TestPrecompiledBinariesAreLoadable` and `TestPolicyLoad*`. `full`: all of `ut-bpf` | `load` |
 | `PARALLEL` | How many kernel VMs run at once | 1 |
 | `VM_MEM`, `VM_CPU` | Size of each VM | 2G (load) or 6G (full), 2 CPUs |
@@ -33,10 +33,10 @@ test2json output. The target prints a summary and fails if any kernel failed.
 |---|---|
 | `pass` | Every test passed |
 | `hang-after-pass` | Every test passed, then the VM hung; counts as a pass |
-| `fail` | A test failed |
+| `fail` | A test failed, or no test ran |
 | `timeout` | The tests did not finish by `DEADLINE` |
 | `crash` | The VM stopped before the tests finished |
-| `infra` | The kernel never reached `vm-init`, or a jitharden kernel lacks `CONFIG_BPF_JIT_ALWAYS_ON=y` |
+| `infra` | The kernel image could not be fetched, a jitharden kernel lacks `CONFIG_BPF_JIT_ALWAYS_ON=y`, or the kernel never reached `vm-init` |
 
 On a run with only infra errors, `report` exits with 2, but make reports it as
 a plain error.
@@ -59,5 +59,6 @@ first run builds the rootfs and pulls the kernels; later runs reuse them.
 ## Adding a kernel
 
 Add a line to `kernels.list`: a name, the image `tag@sha256`, the suites, whether
-netkit must run, and whether to run with `bpf_jit_harden=2`. The last column
+netkit must run, and whether to run with `bpf_jit_harden=2`. With netkit `yes`,
+the netkit tests fail instead of skipping when the kernel lacks netkit. The last column
 is a Go `-test.skip` regex of tests to exclude on that kernel, or `-`.
