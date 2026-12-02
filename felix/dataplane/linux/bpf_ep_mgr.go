@@ -94,8 +94,9 @@ const (
 	bpfEPManagerHealthName = "BPFEndpointManager"
 	bpfHostIPHealthName    = "BPFHostIP"
 
-	// bpfKernelRequirement states the documented kernel floor for the eBPF dataplane.
-	bpfKernelRequirement = "Calico eBPF dataplane requires kernel 5.17+ (RHEL: 5.14+)."
+	// bpfKernelRequirement states the documented kernel floor and the versions with full feature support.
+	bpfKernelRequirement = "Calico eBPF dataplane requires kernel 5.17+ (RHEL: 5.14+); " +
+		"all features are supported only on 6.6+, and netkit on 6.7+."
 )
 
 var (
