@@ -71,9 +71,8 @@ steps:
             value: stable-1
           - name: EKS_CNI
             value: calico
-          # The vxlan.calico recreate scenarios need three nodes, and every
-          # scenario's pods together overrun three nodes' EKS pod limit. bz
-          # drops to one node when AWS_ZONE lists several zones.
+          # Every scenario's pods together overrun three nodes' EKS pod limit.
+          # bz drops to one node when AWS_ZONE lists several zones.
           - name: CLUSTER_NODES
             value: "4"
           - name: ENCAPSULATION_TYPE
@@ -154,52 +153,57 @@ steps:
             value: CalicoBPF
     commands: |
       .argoci/scripts/body_standard.sh
-  # Dual-stack eBPF over VXLAN, for the vxlan.calico recreate scenarios. On
-  # aws-kubeadm because that is the provisioner the e2e-bpf cron already runs
-  # dual stack on.
-  - name: calico-tests-kubeadm-bpf-vxlan-dual
+  # REG-3's shape: operator nftables from the previous release. bz installs
+  # v3.33 in v3 CRD mode on k8s 1.36+, which this lane config doesn't expect;
+  # the v3crd cell covers that mode.
+  - name: calico-tests-kubeadm-nftables
     services:
       - docker
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/bpf-vxlan-dual.yaml
+        value: e2e/config/upgrade/xtables.yaml
     matrix:
-      - name: aws-kubeadm-stable-operator-calicobpf-dual
+      - name: gcp-kubeadm-stable-operator-caliconftables
         env:
           - name: PROVISIONER
-            value: aws-kubeadm
+            value: gcp-kubeadm
           - name: K8S_VERSION
             value: stable
           - name: INSTALLER
             value: operator
           - name: DATAPLANE
-            value: CalicoBPF
-          # The recreate scenarios need srv, cli and a NodePort prober on three
-          # different nodes.
-          - name: CLUSTER_NODES
-            value: "3"
-          - name: IP_FAMILY
-            value: dual
-          - name: ENCAPSULATION_TYPE
-            value: VXLAN
-          - name: ENCAPSULATION_TYPE_V6
-            value: VXLAN
-          - name: IPV4_POD_CIDR
-            value: 192.168.0.0/16
-          - name: IPV6_POD_CIDR
-            value: fd00:10:244::/64
-          - name: NAT_OUTGOING
-            value: Enabled
-          - name: NAT_OUTGOING_V6
-            value: Enabled
-          - name: K8S_E2E_DOCKER_EXTRA_FLAGS
-            value: --env IP_FAMILY
-          # bz picks v3 CRD mode for v3.33 on k8s 1.36+; the v3crd cell covers
-          # that, and the dual-stack scenarios don't depend on it.
+            value: CalicoNftables
           - name: USE_API_SERVER
             value: "true"
           - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # Upgrades to the candidate and rolls back to the installed v3.33 patch by
+  # re-applying its operator manifests, as a user would. Runs only the
+  # downgrade scenarios. On k8s 1.35 so v3.33 installs in v1 CRD mode.
+  - name: calico-tests-kubeadm-downgrade
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/downgrade.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-2-operator-calicoiptables-downgrade
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable-2
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoIptables
+          - name: RELEASE_STREAM
+            value: v3.33
+          - name: DOWNGRADE_RELEASE_STREAM
             value: v3.33
     commands: |
       .argoci/scripts/body_standard.sh

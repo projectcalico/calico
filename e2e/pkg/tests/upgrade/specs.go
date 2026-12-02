@@ -60,6 +60,12 @@ func declareSpecs(s *Scenario) {
 		decorators = append(decorators, framework.WithLabel(testconfig.UpgradeFromLabel(f)))
 	}
 	decorators = append(decorators, s.Labels...)
+	if s.Downgrade {
+		decorators = append(decorators, framework.WithLabel(testconfig.UpgradeDowngradeLabel))
+	}
+	if s.OneOff {
+		decorators = append(decorators, framework.WithLabel(testconfig.UpgradeOneOffLabel))
+	}
 	if s.Serial {
 		decorators = append(decorators, describe.WithSerial())
 	}

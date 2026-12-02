@@ -107,6 +107,9 @@ type Probe struct {
 type Window struct {
 	Start, End time.Time
 	Failed     bool
+	// Downgrade is "succeeded", or "failed (...)" with the step and exit code;
+	// empty when the cell didn't downgrade.
+	Downgrade string
 }
 
 // Env is what Seed and Verify get.
@@ -135,7 +138,13 @@ type Scenario struct {
 	Labels []any
 	// Serial runs both specs alone; required when the scenario changes
 	// cluster-wide behaviour.
-	Serial   bool
+	Serial bool
+	// Downgrade scenarios run only on downgrade cells, which upgrade and then
+	// roll back before verify; nothing else runs there.
+	Downgrade bool
+	// OneOff scenarios test a transition worth checking once per release
+	// cycle; only the parked one-off cron runs them.
+	OneOff   bool
 	Fixtures fs.FS
 	Probes   []Probe
 	Samplers []Sampler

@@ -114,3 +114,67 @@ func ApplyUpgradePhase(cfg *Config, phase, from string) error {
 	})
 	return nil
 }
+
+// Labels and switches for scenarios that run only on some upgrade cells.
+const (
+	UpgradeDowngradeLabel  = "Upgrade:Downgrade"
+	UpgradeOneOffLabel     = "Upgrade:OneOff"
+	UpgradeDowngradeEnvVar = "E2E_UPGRADE_DOWNGRADE"
+	UpgradeOneOffEnvVar    = "E2E_UPGRADE_ONEOFF"
+)
+
+// ApplyUpgradeVariants applies, after ApplyUpgradePhase, which kinds of
+// scenario this cell runs.
+//
+// A downgrade cell runs only downgrade scenarios, in both phases, and none of
+// the lane's normal suite: after the downgrade the cluster is older than the
+// binary, so upgrade scenarios' verify specs and the normal suite would test
+// the wrong release.
+func ApplyUpgradeVariants(cfg *Config, phase, from, downgrade, oneOff string) error {
+	isDowngrade, err := parseSwitch(UpgradeDowngradeEnvVar, downgrade)
+	if err != nil {
+		return err
+	}
+	isOneOff, err := parseSwitch(UpgradeOneOffEnvVar, oneOff)
+	if err != nil {
+		return err
+	}
+	if !isOneOff {
+		excludeLabel(cfg, UpgradeOneOffLabel, "one-off upgrade scenarios run only under "+UpgradeOneOffEnvVar)
+	}
+	if !isDowngrade {
+		excludeLabel(cfg, UpgradeDowngradeLabel, "downgrade scenarios run only under "+UpgradeDowngradeEnvVar)
+		return nil
+	}
+
+	var selected string
+	switch phase {
+	case UpgradePhaseSeed:
+		selected = UpgradeSeedLabel
+	case UpgradePhaseVerify:
+		selected = UpgradeVerifyLabel
+	default:
+		return fmt.Errorf("%s=true needs %s: a downgrade cell runs only its scenarios' phases, and without a seed there is nothing to verify", UpgradeDowngradeEnvVar, UpgradePhaseEnvVar)
+	}
+	cfg.Include.Labels = []IncludeEntry{{
+		Label:  fmt.Sprintf("%s && %s && %s", selected, UpgradeFromLabel(from), UpgradeDowngradeLabel),
+		Reason: "downgrade scenario phase selected by " + UpgradeDowngradeEnvVar,
+	}}
+	return nil
+}
+
+func parseSwitch(name, v string) (bool, error) {
+	switch v {
+	case "":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s=%q: want true or unset", name, v)
+}
+
+func excludeLabel(cfg *Config, label, reason string) {
+	if !excludesLabel(cfg, label) {
+		cfg.Exclude.Labels = append(cfg.Exclude.Labels, ExcludeLabel{Label: label, Reason: reason})
+	}
+}

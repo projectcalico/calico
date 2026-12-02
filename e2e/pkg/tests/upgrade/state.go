@@ -97,6 +97,7 @@ func readWindow(ctx context.Context, kube kubernetes.Interface) (Window, error) 
 		return Window{}, fmt.Errorf("upgrade window end (the upgrade may not have finished): %w", err)
 	}
 	w.Failed = cm.Data["result"] != "succeeded"
+	w.Downgrade = cm.Data["downgrade"]
 	if w.End.Before(w.Start) {
 		return Window{}, fmt.Errorf("upgrade window ends (%s) before it starts (%s)", w.End, w.Start)
 	}

@@ -137,11 +137,23 @@ of more than three intervals is inconclusive.
   `Verify`. Keep the old values in `Env.Record.Values`. Pick values that are
   harmless to the specs that run in between.
 
+### `OneOff` and `Downgrade`
+
+- `OneOff` scenarios test a transition worth checking once per release cycle.
+  Only `.argoci/cron/e2e-upgrade-oneoff.yaml` runs them: it never fires on its
+  own, and exports `E2E_UPGRADE_ONEOFF=true`.
+- `Downgrade` scenarios run only on cells that set `DOWNGRADE_RELEASE_STREAM`.
+  `migrate.sh` upgrades, then rolls back with a second `bz upgrade`, and records
+  the outcome in the window's `downgrade` field (`Env.Window.Downgrade`). Those
+  cells run nothing else: after the rollback the cluster is older than the
+  binary.
+
 ### Retirement
 
-`scenarios_test.go` fails if a scenario's `From` shares no stream with
-`.argoci/cron/e2e-upgrade.yaml`. When the cron moves on, delete the scenario or
-update `From`.
+`scenarios_test.go` fails if no cell runs a scenario: one in
+`.argoci/cron/e2e-upgrade.yaml` (or the one-off file, for `OneOff`) whose
+stream is in `From` and that downgrades exactly when the scenario is
+`Downgrade`. When the cron moves on, delete the scenario or update `From`.
 
 ## How it runs
 
@@ -160,6 +172,11 @@ vars, applied by `testconfig.ApplyUpgradePhase`, reopen them:
 | `seed` | **only** `Upgrade:Seed && UpgradeFrom:$E2E_UPGRADE_FROM`, keeping the lane's other excludes |
 | `verify` | the lane's normal scope, **plus** `Upgrade:Verify && UpgradeFrom:$E2E_UPGRADE_FROM` |
 
+`testconfig.ApplyUpgradeVariants` then excludes `Upgrade:OneOff` unless
+`E2E_UPGRADE_ONEOFF=true`, and `Upgrade:Downgrade` unless
+`E2E_UPGRADE_DOWNGRADE=true`. With it, both phases select **only**
+`<phase label> && UpgradeFrom:$E2E_UPGRADE_FROM && Upgrade:Downgrade`.
+
 In CI (`.argoci/scripts/body_standard.sh`) the order is:
 
 provision → install → seed_images → configure → **pre_upgrade** → migrate → load_images → run_tests
@@ -167,7 +184,7 @@ provision → install → seed_images → configure → **pre_upgrade** → migr
 | Phase | What happens |
 |---|---|
 | `pre_upgrade.sh` | Runs `run_tests.sh` with `E2E_UPGRADE_PHASE=seed`, writing `junit-upgrade-seed.xml`. A failure doesn't stop the job: the scenario's verify then fails with "no seed record". It is skipped when the hashrelease doesn't ship `e2e/config/upgrade/scenarios.yaml`, because older binaries ignore `E2E_UPGRADE_PHASE` and would run the whole lane. |
-| `migrate.sh` | Writes ConfigMap `e2e-upgrade-system/upgrade-window` (`start`, `end`, `result`). `end` is recorded once calico-node, kube-controllers, typha and the TigeraStatuses have settled, not when `bz upgrade` returns. A failed upgrade or rollout stops the job. |
+| `migrate.sh` | Writes ConfigMap `e2e-upgrade-system/upgrade-window` (`start`, `end`, `result`). `end` is recorded once calico-node, kube-controllers, typha and the TigeraStatuses have settled, not when `bz upgrade` returns. A failed upgrade or rollout stops the job. With `DOWNGRADE_RELEASE_STREAM` it then rolls back and records `downgrade`; a failed rollback doesn't stop the job. |
 | `run_tests.sh` | The normal post-upgrade suite, plus the verify specs. |
 
 ### State between phases

@@ -49,10 +49,14 @@ var (
 // across the recreate, so it stays red while CORE-14014 (BPF conntrack
 // keeping the old ifindex) is open.
 //
+// One-off: the recreate happens once per cluster, and needs cells (dual-stack
+// eBPF over VXLAN, four EKS nodes) not worth running every week.
+//
 // Retire once no supported from-stream creates the device without a filter.
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "vxlan-vni-recreate",
+		OneOff:   true,
 		Feature:  "Datapath",
 		From:     []string{"v3.32", "v3.33"},
 		Labels:   []any{describe.WithDataplane(describe.BPF), describe.RequiresVXLAN()},
@@ -65,6 +69,7 @@ func init() {
 	// The same over IPv6: eBPF carries both families on the one device.
 	upgrade.Register(upgrade.Scenario{
 		Name:     "vxlan-vni-recreate-dual",
+		OneOff:   true,
 		Feature:  "Datapath",
 		From:     []string{"v3.32", "v3.33"},
 		Labels:   []any{describe.WithDataplane(describe.BPF), describe.RequiresVXLAN(), describe.RequiresDualStack()},

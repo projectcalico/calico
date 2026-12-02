@@ -8,6 +8,8 @@
 #   DESIRED_POLICY       - run the AKS migration add-on
 #     (see https://docs.tigera.io/calico/latest/getting-started/kubernetes/managed-public-cloud/aks-migrate)
 #   UPLEVEL_RELEASE_STREAM - run bz upgrade
+#   DOWNGRADE_RELEASE_STREAM - after the upgrade, roll back to this stream
+#     (DOWNGRADE_RELEASE_PATCH, or the patch originally installed)
 #
 # Required env:
 #   BZ_LOGS_DIR, CI_HOME, CI_GIT_DIR (and BZ_LOCAL_DIR for an upgrade)
@@ -38,11 +40,14 @@ upgrade_kubectl() {
 
 # record_upgrade_window - tell the upgrade scenarios' verify specs when the
 # upgrade ran; they read this ConfigMap by name. Called with no argument at the
-# start, and with the result at the end.
+# start, and with the result (and any downgrade result) at the end.
 record_upgrade_window() {
   local args=(--from-literal=start="${_upgrade_start}")
   if [[ -n "${1:-}" ]]; then
     args+=(--from-literal=end="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --from-literal=result="$1")
+  fi
+  if [[ -n "${2:-}" ]]; then
+    args+=(--from-literal=downgrade="$2")
   fi
   if ! { upgrade_kubectl create namespace e2e-upgrade-system --dry-run=client -o yaml | upgrade_kubectl apply -f - >/dev/null &&
          upgrade_kubectl -n e2e-upgrade-system create configmap upgrade-window "${args[@]}" --dry-run=client -o yaml \
@@ -109,9 +114,46 @@ calico_node_image() {
   upgrade_kubectl -n "$(calico_ns)" get ds calico-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="calico-node")].image}' 2>/dev/null
 }
 
+# run_downgrade - roll the upgraded cluster back, the way a user would: bz
+# applies the older release's operator CRDs and tigera-operator.yaml. Prints
+# only the result for the upgrade window; everything else goes to stderr.
+run_downgrade() {
+  local patch="${DOWNGRADE_RELEASE_PATCH:-}" rc=0 key tag
+  # By default, back to exactly what was installed, so a patch released
+  # mid-run can't change the target. Taken from the image that ran, since bz
+  # records an empty patch when the cell didn't pin one.
+  if [[ -z "${patch}" && "${DOWNGRADE_RELEASE_STREAM}" == "${RELEASE_STREAM}" ]]; then
+    tag="${_installed_image##*:}"
+    if [[ "${tag}" =~ ^${RELEASE_STREAM//./\\.}\.([0-9]+)$ ]]; then
+      patch="${BASH_REMATCH[1]}"
+    else
+      echo "[ERROR] can't tell the installed ${RELEASE_STREAM} patch from calico-node image '${_installed_image}'" >&2
+      echo "failed (installed patch unknown)"
+      return
+    fi
+  fi
+  # bz appends these on every upgrade, and a second copy is a duplicate YAML
+  # key that stops it parsing the profile.
+  for key in PRODUCT RELEASE_STREAM RELEASE_PATCH DOCS_MANIFEST_URL RELEASE_ARTIFACTS_URL DOCS_URL; do
+    "${BZ_LOCAL_DIR}/bin/yq" d -i Taskvars.yml "DOWNLEVEL_${key}" >&2 || true
+  done
+  echo "[INFO] downgrading to ${DOWNGRADE_RELEASE_STREAM}${patch:+.${patch}}..." >&2
+  _pre_image="$(calico_node_image || true)"
+  UPLEVEL_RELEASE_STREAM="${DOWNGRADE_RELEASE_STREAM}" UPLEVEL_RELEASE_PATCH="${patch}" UPLEVEL_PRE_RELEASE=false \
+    bz upgrade ${VERBOSE} |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/downgrade.log.gz") >&2 || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    echo "failed (bz upgrade, rc=${rc})"
+  elif ! wait_for_rollout >&2; then
+    echo "failed (rollout didn't settle)"
+  else
+    echo "succeeded"
+  fi
+}
+
 if [[ -n "${UPLEVEL_RELEASE_STREAM}" ]]; then
   echo "[INFO] starting bz upgrade..."
   _pre_image="$(calico_node_image || true)"
+  _installed_image="${_pre_image}"
   _upgrade_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   record_upgrade_window
   _upgrade_rc=0
@@ -124,5 +166,11 @@ if [[ -n "${UPLEVEL_RELEASE_STREAM}" ]]; then
     record_upgrade_window failed
     exit ${_upgrade_rc}
   fi
-  record_upgrade_window succeeded
+  if [[ -n "${DOWNGRADE_RELEASE_STREAM:-}" ]]; then
+    # A failed downgrade doesn't stop the job: the downgrade scenarios' verify
+    # specs report it, with what the cluster looks like afterwards.
+    record_upgrade_window succeeded "$(run_downgrade)"
+  else
+    record_upgrade_window succeeded
+  fi
 fi

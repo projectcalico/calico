@@ -256,6 +256,28 @@ if [[ -z "${E2E_UPGRADE_PHASE:-}" && -n "${E2E_UPGRADE_SEEDED:-}" ]]; then
   export E2E_UPGRADE_PHASE=verify E2E_UPGRADE_FROM="${RELEASE_STREAM}"
 fi
 
+# A downgrade cell runs only its downgrade scenarios; the binary reads this.
+# Without a seed there is nothing to verify, so report that rather than let
+# the binary reject its config with no junit for the lane.
+if [[ -n "${DOWNGRADE_RELEASE_STREAM:-}" ]]; then
+  if [[ -z "${E2E_UPGRADE_PHASE:-}" ]]; then
+    echo "[ERROR] downgrade cell has no upgrade phase: the seed run wrote no results"
+    mkdir -p "${REPORT_DIR}"
+    cat > "${REPORT_DIR}/junit.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="1" failures="1" errors="0" skipped="0">
+  <testsuite name="e2e upgrade downgrade" tests="1" failures="1" errors="0" skipped="0">
+    <testcase name="downgrade scenarios were seeded" classname="run_tests">
+      <failure message="the seed run wrote no results, so no downgrade scenario can be verified"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+EOF
+    exit 1
+  fi
+  export E2E_UPGRADE_DOWNGRADE=true
+fi
+
 # E2E_BINARY is a set/unset sentinel (its value is not used here -- make
 # e2e-run locates the binary itself). Take the structured path whenever a
 # k8s-e2e binary was acquired above; non-e2e test types fall through to bz
@@ -390,6 +412,8 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
     -e WINDOWS_OS \
     -e E2E_UPGRADE_PHASE \
     -e E2E_UPGRADE_FROM \
+    -e E2E_UPGRADE_DOWNGRADE \
+    -e E2E_UPGRADE_ONEOFF \
     ${K8S_E2E_DOCKER_EXTRA_FLAGS:-} \
     "${auth_mount[@]}" \
     "${aws_cred_env[@]}" \

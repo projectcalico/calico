@@ -219,3 +219,87 @@ func TestUpgradePhasesOnRepoLane(t *testing.T) {
 		{labels: seedV333, runs: false},
 	})
 }
+
+func applyBoth(t *testing.T, phase, from, downgrade, oneOff string) *Config {
+	t.Helper()
+	cfg := loadUpgradeLane(t)
+	if err := ApplyUpgradePhase(cfg, phase, from); err != nil {
+		t.Fatalf("ApplyUpgradePhase: %v", err)
+	}
+	if err := ApplyUpgradeVariants(cfg, phase, from, downgrade, oneOff); err != nil {
+		t.Fatalf("ApplyUpgradeVariants: %v", err)
+	}
+	return cfg
+}
+
+// An ordinary weekly cell runs neither downgrade nor one-off scenarios.
+func TestUpgradeVariantsOffByDefault(t *testing.T) {
+	for _, phase := range []string{UpgradePhaseSeed, UpgradePhaseVerify} {
+		cfg := applyBoth(t, phase, "v3.33", "", "")
+		plain := seedV333
+		if phase == UpgradePhaseVerify {
+			plain = verifyV333
+		}
+		checkSelection(t, cfg, []selectionCase{
+			{labels: plain, runs: true},
+			{labels: append(plain, UpgradeOneOffLabel), runs: false},
+			{labels: append(plain, UpgradeDowngradeLabel), runs: false},
+		})
+	}
+	checkSelection(t, applyBoth(t, "", "", "", ""), []selectionCase{
+		{labels: normalSpec, runs: true},
+	})
+}
+
+func TestUpgradeVariantsOneOff(t *testing.T) {
+	cfg := applyBoth(t, UpgradePhaseVerify, "v3.33", "", "true")
+	checkSelection(t, cfg, []selectionCase{
+		{labels: verifyV333, runs: true},
+		{labels: append(verifyV333, UpgradeOneOffLabel), runs: true},
+		{labels: append(verifyV333, UpgradeDowngradeLabel), runs: false},
+		{labels: normalSpec, runs: true},
+	})
+}
+
+// A downgrade cell runs only its downgrade scenarios, never the normal suite
+// or an upgrade scenario, and still honours the lane's excludes.
+func TestUpgradeVariantsDowngrade(t *testing.T) {
+	seed := applyBoth(t, UpgradePhaseSeed, "v3.33", "true", "")
+	checkSelection(t, seed, []selectionCase{
+		{labels: append(seedV333, UpgradeDowngradeLabel), runs: true},
+		{labels: seedV333, runs: false},
+		{labels: append(seedV333, UpgradeDowngradeLabel, "Dataplane:BPF"), runs: false},
+		{labels: append(seedV333, UpgradeDowngradeLabel, UpgradeOneOffLabel), runs: false},
+		{labels: append(verifyV333, UpgradeDowngradeLabel), runs: false},
+	})
+	verify := applyBoth(t, UpgradePhaseVerify, "v3.33", "true", "")
+	checkSelection(t, verify, []selectionCase{
+		{labels: append(verifyV333, UpgradeDowngradeLabel), runs: true},
+		{labels: verifyV333, runs: false},
+		{labels: normalSpec, runs: false},
+		{labels: []string{"sig-calico", UpgradeVerifyLabel, "UpgradeFrom:v3.32", UpgradeDowngradeLabel}, runs: false},
+	})
+	both := applyBoth(t, UpgradePhaseVerify, "v3.33", "true", "true")
+	checkSelection(t, both, []selectionCase{
+		{labels: append(verifyV333, UpgradeDowngradeLabel, UpgradeOneOffLabel), runs: true},
+		{labels: append(verifyV333, UpgradeOneOffLabel), runs: false},
+	})
+}
+
+func TestUpgradeVariantsRejectsBadInput(t *testing.T) {
+	for _, tc := range []struct{ phase, downgrade, oneOff, want string }{
+		{UpgradePhaseSeed, "yes", "", UpgradeDowngradeEnvVar},
+		{UpgradePhaseSeed, "", "1", UpgradeOneOffEnvVar},
+		{"", "true", "", "needs " + UpgradePhaseEnvVar},
+	} {
+		cfg := loadUpgradeLane(t)
+		from := "v3.33"
+		if tc.phase == "" {
+			from = ""
+		}
+		err := ApplyUpgradeVariants(cfg, tc.phase, from, tc.downgrade, tc.oneOff)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ApplyUpgradeVariants(%q, %q, %q) = %v, want error containing %q", tc.phase, tc.downgrade, tc.oneOff, err, tc.want)
+		}
+	}
+}

@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/onsi/ginkgo/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
@@ -80,6 +82,11 @@ func init() {
 			{Name: "eg-srv-8080", Client: "eg", Target: "pod:srv:8080", Protocol: "tcp", Expect: upgrade.Expect{Before: upgrade.Allowed, After: upgrade.Denied}},
 			{Name: "eg-dns", Client: "eg", Target: "dns:kubernetes.default", Protocol: "dns", Expect: upgrade.Expect{Before: upgrade.Allowed, After: upgrade.Denied}},
 			{Name: "oth-dns", Client: "oth", Target: "dns:kubernetes.default", Protocol: "dns", Expect: upgrade.AlwaysAllowed},
+
+			// The failed Pass: before the upgrade it defers to a tier with
+			// nothing for srv3; after it, it's a deny-all below the 8080 Accept.
+			{Name: "oth-srv3-80", Client: "oth", Target: "pod:srv3:80", Protocol: "tcp", Expect: upgrade.Expect{Before: upgrade.Allowed, After: upgrade.Denied}},
+			{Name: "oth-srv3-8080", Client: "oth", Target: "pod:srv3:8080", Protocol: "tcp", Expect: upgrade.AlwaysAllowed},
 		},
 		Verify: verifyCNPNamedPort,
 	})
@@ -117,5 +124,68 @@ func verifyCNPNamedPort(ctx context.Context, e *upgrade.Env) error {
 	} else if v := crd.GetAnnotations()["policy.networking.k8s.io/bundle-version"]; !regexp.MustCompile(`^v0\.3\.`).MatchString(v) {
 		errs = append(errs, fmt.Errorf("CNP CRD bundle-version is %q after the upgrade, want v0.3.x", v))
 	}
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return editAndDeletePrunedCNP(ctx, e)
+}
+
+type connCheck struct {
+	client, target string
+	want           upgrade.State
+	// hold requires want on every attempt, for a change that shouldn't move
+	// the result.
+	hold bool
+}
+
+// editAndDeletePrunedCNP updates and then deletes a CNP whose rule failed to
+// convert. An update to such an object goes through the converter's
+// retry-then-resync path, which no valid object reaches, so each step checks
+// the dataplane caught up. oth's Allowed check proves srv4 is up, since a dead
+// pod also looks denied.
+func editAndDeletePrunedCNP(ctx context.Context, e *upgrade.Env) error {
+	const name = "e2e-upgrade-cnp-named-port-edit"
+	cnps := e.Dynamic.Resource(cnpGVR)
+	up := connCheck{client: "oth", target: "pod:srv4:9090", want: upgrade.Allowed}
+	check := func(step string, checks ...connCheck) error {
+		for _, c := range checks {
+			connect := upgrade.ConnectOnce
+			if c.hold {
+				connect = upgrade.ConnectHolds
+			}
+			if err := connect(ctx, e, c.client, c.target, "tcp", c.want); err != nil {
+				return fmt.Errorf("%s: %w", step, err)
+			}
+		}
+		return nil
+	}
+
+	ginkgo.By("Checking the edit CNP's failed Deny denies every port")
+	if err := check("before editing", up, connCheck{client: "cli4", target: "pod:srv4:80", want: upgrade.Denied}, connCheck{client: "cli4", target: "pod:srv4:8080", want: upgrade.Denied}); err != nil {
+		return err
+	}
+
+	ginkgo.By("Annotating the pruned CNP")
+	patch := []byte(`{"metadata":{"annotations":{"e2e-upgrade/edited":"true"}}}`)
+	if _, err := cnps.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("annotating %s: %w", name, err)
+	}
+	if err := check("after annotating", up, connCheck{client: "cli4", target: "pod:srv4:8080", want: upgrade.Denied, hold: true}); err != nil {
+		return err
+	}
+
+	ginkgo.By("Replacing the pruned named port with numeric port 80")
+	patch = []byte(`[{"op":"replace","path":"/spec/ingress/1/protocols","value":[{"tcp":{"destinationPort":{"number":80}}}]}]`)
+	if _, err := cnps.Patch(ctx, name, types.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("fixing %s: %w", name, err)
+	}
+	if err := check("after the fix", connCheck{client: "cli4", target: "pod:srv4:8080", want: upgrade.Allowed}, connCheck{client: "cli4", target: "pod:srv4:80", want: upgrade.Denied}); err != nil {
+		return err
+	}
+
+	ginkgo.By("Deleting the CNP")
+	if err := cnps.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		return fmt.Errorf("deleting %s: %w", name, err)
+	}
+	return check("after deleting", connCheck{client: "cli4", target: "pod:srv4:80", want: upgrade.Allowed})
 }

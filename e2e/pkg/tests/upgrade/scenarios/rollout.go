@@ -103,14 +103,18 @@ func waitForTigeraStatus(ctx context.Context, e *upgrade.Env, name string) error
 		}
 		conds, _, _ := unstructured.NestedSlice(ts.Object, "status", "conditions")
 		state := map[string]string{}
+		degraded := ""
 		for _, c := range conds {
 			m, _ := c.(map[string]any)
 			t, _ := m["type"].(string)
 			st, _ := m["status"].(string)
 			state[t] = st
+			if t == "Degraded" && st == "True" {
+				degraded, _ = m["message"].(string)
+			}
 		}
 		if state["Available"] != "True" || state["Progressing"] == "True" || state["Degraded"] == "True" {
-			lastErr = fmt.Errorf("not settled: %v", state)
+			lastErr = fmt.Errorf("not settled: %v %s", state, degraded)
 			return false, nil
 		}
 		return true, nil

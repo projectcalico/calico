@@ -108,8 +108,12 @@ func applyTestConfig(paths []string) error {
 		return fmt.Errorf("load: %w", err)
 	}
 
-	if err := testconfig.ApplyUpgradePhase(cfg, os.Getenv(testconfig.UpgradePhaseEnvVar), os.Getenv(testconfig.UpgradeFromEnvVar)); err != nil {
+	phase, from := os.Getenv(testconfig.UpgradePhaseEnvVar), os.Getenv(testconfig.UpgradeFromEnvVar)
+	if err := testconfig.ApplyUpgradePhase(cfg, phase, from); err != nil {
 		return fmt.Errorf("upgrade phase: %w", err)
+	}
+	if err := testconfig.ApplyUpgradeVariants(cfg, phase, from, os.Getenv(testconfig.UpgradeDowngradeEnvVar), os.Getenv(testconfig.UpgradeOneOffEnvVar)); err != nil {
+		return fmt.Errorf("upgrade variants: %w", err)
 	}
 
 	flags, err := testconfig.ToFlags(cfg)

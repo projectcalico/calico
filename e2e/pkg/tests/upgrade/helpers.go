@@ -249,8 +249,19 @@ func calicoNS(e *Env, ns string) string {
 // still being programmed; the caller pairs a Denied check with an Allowed
 // one to the same destination, since a dead target is also "denied".
 func ConnectOnce(ctx context.Context, e *Env, client, targetSpec, protocol string, want State) error {
+	return connect(ctx, e, client, targetSpec, protocol, want, false)
+}
+
+// ConnectHolds is ConnectOnce with every one of 20 attempts, a second apart,
+// required to give want. Use it where a change shouldn't move the result, so
+// there is no new result to wait for and a regression may land seconds later.
+func ConnectHolds(ctx context.Context, e *Env, client, targetSpec, protocol string, want State) error {
+	return connect(ctx, e, client, targetSpec, protocol, want, true)
+}
+
+func connect(ctx context.Context, e *Env, client, targetSpec, protocol string, want State, hold bool) error {
 	if want == Any {
-		return fmt.Errorf("ConnectOnce: want Allowed or Denied")
+		return fmt.Errorf("connect: want Allowed or Denied")
 	}
 	tg, err := parseTarget(targetSpec)
 	if err != nil {
@@ -276,6 +287,16 @@ func ConnectOnce(ctx context.Context, e *Env, client, targetSpec, protocol strin
   sleep 1
 done
 exit 1`, check, wantResult)
+	failMsg := "never gave %s in 30 attempts"
+	if hold {
+		script = fmt.Sprintf(`for i in $(seq 20); do
+  if timeout 2 %s >/dev/null 2>&1; then r=ok; else r=fail; fi
+  echo "attempt $i: $r"
+  [ $r = %s ] || exit 1
+  sleep 1
+done`, check, wantResult)
+		failMsg = "didn't give %s on every one of 20 attempts"
+	}
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -302,7 +323,7 @@ exit 1`, check, wantResult)
 	}
 	out, err := runPod(ctx, e, pod)
 	if err != nil {
-		return fmt.Errorf("%s -> %s (%s) never gave %s in 30 attempts: %w\n%s", client, targetSpec, protocol, want, err, out)
+		return fmt.Errorf("%s -> %s (%s) %s: %w\n%s", client, targetSpec, protocol, fmt.Sprintf(failMsg, want), err, out)
 	}
 	return nil
 }
@@ -333,6 +354,64 @@ func ExecOnNode(ctx context.Context, e *Env, node string, cmd ...string) (string
 		return out, fmt.Errorf("%v on node %s: %w", cmd, node, err)
 	}
 	return out, nil
+}
+
+// NodeFiles reads small files from directory dir on node, through a read-only
+// hostPath mount. A missing file reads as "".
+func NodeFiles(ctx context.Context, e *Env, node, dir string, names ...string) (map[string]string, error) {
+	var script strings.Builder
+	for _, n := range names {
+		if strings.ContainsAny(n, "/'") {
+			return nil, fmt.Errorf("file name %q must be a plain name", n)
+		}
+		fmt.Fprintf(&script, "printf '%%s=%%s\\n' '%s' \"$(cat '/host/%s' 2>/dev/null)\"\n", n, n)
+	}
+	out, err := runPod(ctx, e, hostDirPod(e, node, dir, true, script.String()))
+	if err != nil {
+		return nil, fmt.Errorf("reading %v in %s on node %s: %w", names, dir, node, err)
+	}
+	files := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			files[k] = strings.TrimSpace(v)
+		}
+	}
+	return files, nil
+}
+
+// WriteNodeFile writes value to file name in directory dir on node.
+func WriteNodeFile(ctx context.Context, e *Env, node, dir, name, value string) error {
+	if strings.ContainsAny(name, "/'") || strings.Contains(value, "'") {
+		return fmt.Errorf("file name %q must be a plain name and value %q unquoted", name, value)
+	}
+	script := fmt.Sprintf("printf '%%s' '%s' > '/host/%s'", value, name)
+	if out, err := runPod(ctx, e, hostDirPod(e, node, dir, false, script)); err != nil {
+		return fmt.Errorf("writing %s in %s on node %s: %w\n%s", name, dir, node, err, out)
+	}
+	return nil
+}
+
+func hostDirPod(e *Env, node, dir string, readOnly bool, script string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "files-" + utilrand.String(8), Namespace: e.Namespace},
+		Spec: corev1.PodSpec{
+			NodeName:                      node,
+			RestartPolicy:                 corev1.RestartPolicyNever,
+			TerminationGracePeriodSeconds: ptr.To[int64](1),
+			Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			Volumes: []corev1.Volume{{
+				Name:         "host",
+				VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: dir}},
+			}},
+			Containers: []corev1.Container{{
+				Name:            "files",
+				Image:           images.Netshoot,
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Command:         []string{"sh", "-c", script},
+				VolumeMounts:    []corev1.VolumeMount{{Name: "host", MountPath: "/host", ReadOnly: readOnly}},
+			}},
+		},
+	}
 }
 
 // runPod runs a pod to completion and returns its log. It fails if the pod
