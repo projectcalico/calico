@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -278,7 +279,7 @@ func TestSSHResultsFollow(t *testing.T) {
 	// Killing ssh never reaches the remote end without a tty, so the stream
 	// must end with the job by itself, or every attempt leaks a tail on a
 	// reused VM.
-	go func() { done <- s.Follow(context.Background(), vm, run, 2, &buf) }()
+	go func() { done <- s.Follow(testCtx(t), vm, run, 2, &buf) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -309,15 +310,51 @@ func TestSSHResultsFollowGivesUpOnUnstartedJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.Follow(context.Background(), VM{Name: "v"}, run, 0, io.Discard) }()
+	go func() { done <- s.Follow(testCtx(t), VM{Name: "v"}, run, 0, io.Discard) }()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Error("Follow of a job that never wrote a log succeeded")
+		// Status reports the job unstarted; a stream error would only blame SSH.
+		if err != nil {
+			t.Errorf("Follow of an unstarted job: %v, want a quiet end", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("stream still waiting for a log the job will never write")
 	}
+}
+
+// A finished job's wrapper pid may since belong to a long-lived process,
+// which a tail tied to it would wait on for the VM's life.
+func TestSSHResultsFollowOfFinishedJobEnds(t *testing.T) {
+	home := t.TempDir()
+	s := sshResults{remote: localRemote{home: home}}
+	run := JobRun{Job: Job{ID: "4"}, Attempt: 1}
+	d := filepath.Join(home, "vm-runner", "4-1")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"pid": strconv.Itoa(os.Getpid()), "log": "done", "rc": "0"} {
+		if err := os.WriteFile(filepath.Join(d, name), []byte(data+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf lockedBuffer
+	done := make(chan error, 1)
+	go func() { done <- s.Follow(testCtx(t), VM{Name: "v"}, run, 0, &buf) }()
+	select {
+	case err := <-done:
+		if err != nil || buf.String() != "done\n" {
+			t.Errorf("Follow: %v, %q; want the whole log", err, buf.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("stream of a finished job still open, tied to a reused pid")
+	}
+}
+
+// testCtx kills whatever a failed test left streaming.
+func testCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 func TestSSHResultsKillAndRestart(t *testing.T) {

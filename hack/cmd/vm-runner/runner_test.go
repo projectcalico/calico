@@ -380,6 +380,18 @@ func TestVerdictLineEndsTheLog(t *testing.T) {
 	}
 }
 
+// The verdict must count output the stream had in flight when it was cut.
+func TestVerdictCountsTheStreamsLastOutput(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		return fakeJob{log: "SUCCESS! -- 3 Passed\n", lateTail: "SUCCESS! -- 2 Passed\n", afterStop: "FAIL! -- 1 Failed\n"}
+	}
+	recs := byID(h.run([]Job{{ID: "1", Command: []string{"make", "fv"}, TimeoutMinutes: 55, LogSummaries: 2}}))
+	if r := recs["1"]; r.Outcome != OutcomeFail {
+		t.Errorf("job 1: %s (%s), want the fail its log ends with", r.Outcome, r.Reason)
+	}
+}
+
 func TestFailingStreamIsReportedOnceAndPollsCarryOn(t *testing.T) {
 	h := newHarness(t, 1)
 	var out lockedBuffer
@@ -396,8 +408,10 @@ func TestFailingStreamIsReportedOnceAndPollsCarryOn(t *testing.T) {
 	if n := strings.Count(out.String(), "log stream"); n != 1 {
 		t.Errorf("stream failure reported %d times, want once:\n%s", n, out.String())
 	}
-	if h.results.follows < 2 {
-		t.Errorf("stream tried %d times, want a retry per poll", h.results.follows)
+	// One at the start, then one per poll that finds the job running; a job
+	// already done has nothing left to stream.
+	if h.results.follows != 5 {
+		t.Errorf("stream tried %d times, want 5", h.results.follows)
 	}
 }
 

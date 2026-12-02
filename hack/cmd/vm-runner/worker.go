@@ -89,12 +89,12 @@ type attemptRun struct {
 	run     JobRun
 	att     Attempt
 	logPath string
-	// logMu guards offset, partial, following and streamFailed: the log
-	// stream and the polls both advance them.
-	logMu        sync.Mutex
-	offset       int64
-	following    bool
-	streamFailed bool
+	// logMu guards offset, partial, following and streamErr: the log stream
+	// and the polls both advance them.
+	logMu     sync.Mutex
+	offset    int64
+	following bool
+	streamErr string
 	// partial is the unterminated last line of the log pulled so far.
 	partial    []byte
 	streamCtx  context.Context
@@ -170,7 +170,9 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		st, err := r.results.Status(ctx, vm, run)
 		if err == nil {
 			lastOK = r.now()
-			r.follow(ar)
+			if st.State == Running {
+				r.follow(ar)
+			}
 			_ = r.pullLog(ctx, ar)
 			// A spot VM shutting down for preemption kills the job first.
 			if (st.State == Done && st.RC != 0) || st.State == Gone {
@@ -323,6 +325,13 @@ func (r *Runner) checkLoss(ctx context.Context, ar *attemptRun, wedgeOK bool) (O
 	}
 	log, _ := os.ReadFile(ar.logPath)
 	verdict := logVerdict(log, ar.run.Job.LogSummaries)
+	if verdict != "" {
+		// Any verdict decides the attempt, so the stream can end; what it
+		// still had in flight counts.
+		ar.endStream()
+		log, _ = os.ReadFile(ar.logPath)
+		verdict = logVerdict(log, ar.run.Job.LogSummaries)
+	}
 	// A lost VM's tests may have been interrupted, and an interrupted run
 	// prints a failing summary; only a pass is trusted then.
 	if verdict == OutcomePass || (verdict != "" && !lost) {
@@ -444,9 +453,11 @@ func (r *Runner) follow(ar *attemptRun) {
 		err := r.results.Follow(ctx, ar.vm, ar.run, from, &logWriter{r: r, ar: ar, pos: from})
 		ar.logMu.Lock()
 		ar.following = false
-		// Once per attempt: a poll retries it every interval.
-		report := err != nil && ctx.Err() == nil && !ar.streamFailed
-		ar.streamFailed = ar.streamFailed || report
+		// Only a new error: a poll retries the stream every interval.
+		report := err != nil && ctx.Err() == nil && err.Error() != ar.streamErr
+		if report {
+			ar.streamErr = err.Error()
+		}
 		ar.logMu.Unlock()
 		if report {
 			r.logf("%s log stream from %s failed, polls carry on: %v", ar.prefix, ar.vm.Name, err)
