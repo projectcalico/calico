@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,10 +58,11 @@ const (
 	// subject and key with one of them verifies the signer as well, so the
 	// signer's own roots cannot be told apart from root-cert.pem alone.
 	SignerRootsAnnotation = "operator.tigera.io/istio-ca-signer-roots"
-	// TrustAnchorRootsAnnotation names, in the same form, the roots root-cert.pem
-	// holds for spec.trustAnchors, so they can be kept while an anchor that
-	// provided them does not resolve.
-	TrustAnchorRootsAnnotation = "operator.tigera.io/istio-ca-trust-anchor-roots"
+	// TrustAnchorSecretRootsAnnotation maps, as JSON, each spec.trustAnchors
+	// Secret to the fingerprints, in the same form, of the roots it put in
+	// root-cert.pem, so a Secret that stops resolving keeps its own roots and
+	// no other entry's.
+	TrustAnchorSecretRootsAnnotation = "operator.tigera.io/istio-ca-trust-anchor-secret-roots"
 
 	// ztunnelSecretTTLEnv is ztunnel's name for its workload certificate TTL.
 	ztunnelSecretTTLEnv = "SECRET_TTL"
@@ -203,13 +205,37 @@ func SignerRoots(cacerts *corev1.Secret) []*x509.Certificate {
 	return selectByFingerprint(roots, cacerts.Annotations[SignerRootsAnnotation])
 }
 
-// TrustAnchorRoots are the roots cacerts holds for spec.trustAnchors.
-func TrustAnchorRoots(cacerts *corev1.Secret) []*x509.Certificate {
-	if cacerts == nil {
+// TrustAnchorSecretRoots are the roots cacerts holds for each spec.trustAnchors
+// Secret, by Secret name. A value that does not parse yields none.
+func TrustAnchorSecretRoots(cacerts *corev1.Secret) map[string][]*x509.Certificate {
+	if cacerts == nil || cacerts.Annotations[TrustAnchorSecretRootsAnnotation] == "" {
+		return nil
+	}
+	var fingerprints map[string]string
+	if err := json.Unmarshal([]byte(cacerts.Annotations[TrustAnchorSecretRootsAnnotation]), &fingerprints); err != nil {
 		return nil
 	}
 	roots, _ := ParseCertificates(cacerts.Data[RootCertKey])
-	return selectByFingerprint(roots, cacerts.Annotations[TrustAnchorRootsAnnotation])
+	out := map[string][]*x509.Certificate{}
+	for name, fps := range fingerprints {
+		if selected := selectByFingerprint(roots, fps); len(selected) > 0 {
+			out[name] = selected
+		}
+	}
+	return out
+}
+
+func anchorSecretRootsAnnotation(bySecret map[string][]*x509.Certificate) string {
+	if len(bySecret) == 0 {
+		return ""
+	}
+	fingerprints := make(map[string]string, len(bySecret))
+	for name, roots := range bySecret {
+		fingerprints[name] = Fingerprints(roots)
+	}
+	// encoding/json writes map keys sorted, so the value is stable across renders.
+	out, _ := json.Marshal(fingerprints)
+	return string(out)
 }
 
 // Roots are the roots a recorded transition publishes beside the signer's.

@@ -48,8 +48,11 @@ type trustInputs struct {
 	source     istio.CASource
 	transition *istio.SignerTransition
 	additional []*x509.Certificate
-	ownRoots   []*x509.Certificate
-	current    *corev1.Secret
+	// anchorSecretRoots are the roots each spec.trustAnchors Secret puts in
+	// cacerts, by Secret name.
+	anchorSecretRoots map[string][]*x509.Certificate
+	ownRoots          []*x509.Certificate
+	current           *corev1.Secret
 	// requeueAfter is when a transition in progress next has to be looked at.
 	requeueAfter time.Duration
 	// problems need a human: each sets Degraded and names its source.
@@ -502,60 +505,75 @@ func (r *ReconcileIstio) ensureOperatorCA(ctx context.Context, trustDomain strin
 	return ca, nil
 }
 
-// resolveAdditionalAnchors reads spec.trustAnchors. While any entry does not
-// resolve, every root the anchors put in cacerts stays: dropping one rolls
-// istiod onto a bundle without it, and the peer it stood for loses mTLS. Roots
-// are removed only once every entry resolves.
+// resolveAdditionalAnchors reads spec.trustAnchors. A Secret entry that stops
+// resolving keeps the roots it last put in cacerts: dropping them would roll
+// istiod onto a bundle without them, and the peer they stand for would lose
+// mTLS. Removing the entry from the CR drops its roots at once, so a root can
+// always be withdrawn on purpose.
 func (r *ReconcileIstio) resolveAdditionalAnchors(ctx context.Context, instance *operatorv1.Istio, in *trustInputs) error {
 	if instance.Spec.TrustAnchors == nil {
 		return nil
 	}
-	problems := len(in.problems)
-	defer func() {
-		if len(in.problems) > problems {
-			in.problems = append(in.problems, "spec.trustAnchors: no trust anchor root is removed from the mesh until every entry resolves")
-			in.additional = append(in.additional, istio.TrustAnchorRoots(in.current)...)
-		}
-		in.additional = uniqueCertificates(in.additional)
-	}()
+	previous := istio.TrustAnchorSecretRoots(in.current)
+	in.anchorSecretRoots = map[string][]*x509.Certificate{}
 	for i, anchor := range instance.Spec.TrustAnchors.Additional {
 		source := fmt.Sprintf("spec.trustAnchors.additional[%d]", i)
-		var pemData []byte
 		switch {
 		case anchor.Secret != nil:
 			name := anchor.Secret.Name
-			secret := &corev1.Secret{}
-			if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: common.OperatorNamespace()}, secret); err != nil {
-				if !errors.IsNotFound(err) {
-					return err
+			roots, problem, err := r.readAnchorSecret(ctx, source, name)
+			if err != nil {
+				return err
+			}
+			if problem != "" {
+				if kept := previous[name]; len(kept) > 0 {
+					roots = kept
+					problem += "; the roots it last provided stay trusted until it resolves"
 				}
-				in.problems = append(in.problems, fmt.Sprintf("%s: Secret %s/%s does not exist", source, common.OperatorNamespace(), name))
-				continue
+				in.problems = append(in.problems, problem)
 			}
-			source = fmt.Sprintf("%s (Secret %s/%s)", source, common.OperatorNamespace(), name)
-			pemData = secret.Data[istio.RootCertKey]
-			if len(pemData) == 0 {
-				in.problems = append(in.problems, fmt.Sprintf("%s: key %s is missing", source, istio.RootCertKey))
-				continue
-			}
-			if len(pemData) > istio.TrustAnchorMaxBytes {
-				in.problems = append(in.problems, fmt.Sprintf("%s: key %s is larger than %d bytes", source, istio.RootCertKey, istio.TrustAnchorMaxBytes))
-				continue
+			if len(roots) > 0 {
+				in.anchorSecretRoots[name] = roots
+				in.additional = append(in.additional, roots...)
 			}
 		case anchor.PEM != "":
-			pemData = []byte(anchor.PEM)
+			roots, err := istio.ParseCACertificates([]byte(anchor.PEM))
+			if err != nil {
+				in.problems = append(in.problems, fmt.Sprintf("%s: %v", source, err))
+				continue
+			}
+			in.additional = append(in.additional, roots...)
 		default:
 			in.problems = append(in.problems, fmt.Sprintf("%s: set secret or pem", source))
-			continue
 		}
-		roots, err := istio.ParseCACertificates(pemData)
-		if err != nil {
-			in.problems = append(in.problems, fmt.Sprintf("%s: %v", source, err))
-			continue
-		}
-		in.additional = append(in.additional, roots...)
 	}
+	in.additional = uniqueCertificates(in.additional)
 	return nil
+}
+
+// readAnchorSecret returns the roots a trust anchor Secret holds, or why it
+// does not resolve. It returns an error only for API failures.
+func (r *ReconcileIstio) readAnchorSecret(ctx context.Context, source, name string) ([]*x509.Certificate, string, error) {
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: common.OperatorNamespace()}, secret); err != nil {
+		if !errors.IsNotFound(err) {
+			return nil, "", err
+		}
+		return nil, fmt.Sprintf("%s: Secret %s/%s does not exist", source, common.OperatorNamespace(), name), nil
+	}
+	source = fmt.Sprintf("%s (Secret %s/%s)", source, common.OperatorNamespace(), name)
+	pemData := secret.Data[istio.RootCertKey]
+	if len(pemData) == 0 {
+		return nil, fmt.Sprintf("%s: key %s is missing", source, istio.RootCertKey), nil
+	}
+	if len(pemData) > istio.TrustAnchorMaxBytes {
+		return nil, fmt.Sprintf("%s: key %s is larger than %d bytes", source, istio.RootCertKey, istio.TrustAnchorMaxBytes), nil
+	}
+	roots, err := istio.ParseCACertificates(pemData)
+	if err != nil {
+		return nil, fmt.Sprintf("%s: %v", source, err), nil
+	}
+	return roots, "", nil
 }
 
 func uniqueCertificates(certs []*x509.Certificate) []*x509.Certificate {
