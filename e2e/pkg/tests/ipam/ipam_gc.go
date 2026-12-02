@@ -58,9 +58,6 @@ var _ = describe.CalicoDescribe(
 			cli, err = client.New(f.ClientConfig())
 			Expect(err).NotTo(HaveOccurred(), "failed to create controller-runtime client")
 
-			// Verify that the cluster uses Calico IPAM. The Installation resource
-			// provides a definitive answer when available; IP pools serve as a
-			// fallback indicator for manifest-based installs.
 			Expect(utils.UsesCalicoIPAM(cli)).To(BeTrue(), "cluster does not use Calico IPAM; this test requires Calico IPAM")
 
 			// Additionally verify IP pools exist as a sanity check.

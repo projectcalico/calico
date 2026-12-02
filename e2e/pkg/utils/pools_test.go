@@ -15,16 +15,22 @@
 package utils
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/meta/testrestmapper"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/projectcalico/calico/e2e/pkg/utils/client"
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
@@ -203,6 +209,17 @@ func ipamTestScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
+// The fake client's default REST mapper is empty, which would read as a cluster serving no
+// operator kinds.
+func ipamTestClient(t *testing.T, objs ...ctrlclient.Object) ctrlclient.Client {
+	scheme := ipamTestScheme(t)
+	return fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(testrestmapper.TestOnlyStaticRESTMapper(scheme)).
+		WithObjects(objs...).
+		Build()
+}
+
 func computedInstallation(ipam operatorv1.IPAMPluginType) *operatorv1.Installation {
 	return &operatorv1.Installation{
 		ObjectMeta: metav1.ObjectMeta{Name: "default"},
@@ -293,6 +310,27 @@ func TestCalicoIPAM(t *testing.T) {
 			wantSource: "CNI IPAM type is host-local",
 		},
 		{
+			name: "a computed Installation without an IPAM type falls through to calico-config",
+			objs: []ctrlclient.Object{
+				&operatorv1.Installation{
+					ObjectMeta: metav1.ObjectMeta{Name: "default"},
+					Status:     operatorv1.InstallationStatus{Computed: &operatorv1.InstallationSpec{}},
+				},
+				calicoConfig(manifestHostLocal),
+			},
+			wantKnown:  true,
+			wantSource: "kube-system/calico-config's CNI IPAM type is host-local",
+		},
+		{
+			name: "a calico-config outside kube-system says nothing",
+			objs: []ctrlclient.Object{func() ctrlclient.Object {
+				cm := calicoConfig(manifestCalicoIPAM)
+				cm.Namespace = "calico-system"
+				return cm
+			}()},
+			wantSource: "neither a computed Installation nor kube-system/calico-config",
+		},
+		{
 			name:       "an Installation the operator hasn't computed yet says nothing",
 			objs:       []ctrlclient.Object{&operatorv1.Installation{ObjectMeta: metav1.ObjectMeta{Name: "default"}}},
 			wantSource: "neither a computed Installation nor kube-system/calico-config",
@@ -309,14 +347,83 @@ func TestCalicoIPAM(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := gomega.NewWithT(t)
-			cli := fake.NewClientBuilder().WithScheme(ipamTestScheme(t)).WithObjects(tc.objs...).Build()
-			calico, known, source := CalicoIPAM(cli)
+			cli := ipamTestClient(t, tc.objs...)
+			calico, known, source, err := CalicoIPAM(context.Background(), cli)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
 			g.Expect(calico).To(gomega.Equal(tc.wantCalico))
 			g.Expect(known).To(gomega.Equal(tc.wantKnown))
 			g.Expect(source).To(gomega.ContainSubstring(tc.wantSource))
 			g.Expect(UsesCalicoIPAM(cli)).To(gomega.Equal(tc.wantCalico || !tc.wantKnown))
 		})
 	}
+}
+
+// noOperatorCRDs answers like a manifest install, where the operator's kinds aren't served.
+type noOperatorCRDs struct {
+	ctrlclient.Client
+	mapper meta.RESTMapper
+}
+
+func (c noOperatorCRDs) Get(ctx context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+	if _, ok := obj.(*operatorv1.Installation); ok {
+		return &meta.NoKindMatchError{GroupKind: operatorv1.GroupVersion.WithKind("Installation").GroupKind(), SearchedVersions: []string{"v1"}}
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c noOperatorCRDs) RESTMapper() meta.RESTMapper {
+	return c.mapper
+}
+
+// The e2e client retries NoKindMatch for minutes, so a missing Installation kind has to be
+// spotted before the Get, not by waiting the retries out.
+func TestCalicoIPAMWithoutOperatorCRDsAnswersPromptly(t *testing.T) {
+	g := gomega.NewWithT(t)
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
+	base := fake.NewClientBuilder().WithScheme(ipamTestScheme(t)).WithObjects(calicoConfig(manifestHostLocal)).Build()
+	cli := client.WithRetry(noOperatorCRDs{Client: base, mapper: mapper})
+
+	start := time.Now()
+	calico, known, source, err := CalicoIPAM(context.Background(), cli)
+	g.Expect(time.Since(start)).To(gomega.BeNumerically("<", 5*time.Second))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(calico).To(gomega.BeFalse())
+	g.Expect(known).To(gomega.BeTrue())
+	g.Expect(source).To(gomega.ContainSubstring("CNI IPAM type is host-local"))
+}
+
+// forbiddenInstallation answers like an operator install whose Installation can't be read.
+type forbiddenInstallation struct {
+	ctrlclient.Client
+}
+
+func (c forbiddenInstallation) Get(ctx context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+	if _, ok := obj.(*operatorv1.Installation); ok {
+		return apierrors.NewForbidden(operatorv1.GroupVersion.WithResource("installations").GroupResource(), key.Name, nil)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// A manifest-to-operator migration leaves calico-config behind, so it mustn't stand in for an
+// Installation that exists but couldn't be read.
+func TestCalicoIPAMReturnsInstallationErrors(t *testing.T) {
+	g := gomega.NewWithT(t)
+	cli := forbiddenInstallation{ipamTestClient(t, calicoConfig(manifestHostLocal), testPodPtr("coredns", "10.244.1.5"))}
+
+	_, _, _, err := CalicoIPAM(context.Background(), cli)
+	g.Expect(apierrors.IsForbidden(err)).To(gomega.BeTrue(), "got %v", err)
+
+	_, err = ReadPodNetwork(cli)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("checking which IPAM is in use failed")))
+
+	g.Expect(UsesCalicoIPAM(cli)).To(gomega.BeTrue())
+}
+
+func testPodPtr(name string, ips ...string) *corev1.Pod {
+	p := testPod(name, corev1.PodRunning, false, ips...)
+	p.Namespace = "kube-system"
+	return &p
 }
 
 func TestReadPodNetwork(t *testing.T) {
@@ -366,7 +473,7 @@ func TestReadPodNetwork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := gomega.NewWithT(t)
-			cli := fake.NewClientBuilder().WithScheme(ipamTestScheme(t)).WithObjects(tc.objs...).Build()
+			cli := ipamTestClient(t, tc.objs...)
 			got, err := ReadPodNetwork(cli)
 			if tc.wantErr != "" {
 				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.wantErr)))

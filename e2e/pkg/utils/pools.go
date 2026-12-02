@@ -52,7 +52,12 @@ func ReadPodNetwork(cli ctrlclient.Client) (PodNetwork, error) {
 	// and then the pods are the only record of the families. Under Calico IPAM, or when
 	// nothing says which IPAM runs, missing pools are a broken cluster, not a shape.
 	if len(pools.Items) == 0 {
-		calico, known, source := CalicoIPAM(cli)
+		ipamCtx, ipamCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ipamCancel()
+		calico, known, source, err := CalicoIPAM(ipamCtx, cli)
+		if err != nil {
+			return PodNetwork{}, fmt.Errorf("no IPPools found, and checking which IPAM is in use failed: %w", err)
+		}
 		if calico {
 			return PodNetwork{}, fmt.Errorf("no IPPools found, but Calico IPAM is in use: %s", source)
 		}
