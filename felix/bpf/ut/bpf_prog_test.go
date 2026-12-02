@@ -832,10 +832,18 @@ func tcUpdateJumpMap(obj *libbpf.Obj, progs []int, hasPolicyProg, hasHostConflic
 	return nil
 }
 
+// objLoadMaps are the program and jump maps that the last objLoad opened.
+var objLoadMaps []maps.Map
+
 func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostConflictProg, hasMaglev, useIngressProgMap bool) (*libbpf.Obj, error) {
 	log.WithField("program", fname).Debug("Loading BPF program")
 
 	forXDP := topts.xdp
+
+	// Open fds keep replaced program arrays, and every program in them, alive.
+	for _, m := range objLoadMaps {
+		_ = m.Close()
+	}
 
 	// XXX we do not need to create both sets of maps, but, well, who cares here ;-)
 	progMap = hook.NewProgramsMaps()
@@ -862,6 +870,7 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 	Expect(err).NotTo(HaveOccurred())
 	err = policyJumpMapXDP.EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	objLoadMaps = []maps.Map{progMap[hook.Ingress], progMap[hook.Egress], policyJumpMap[hook.Ingress], policyJumpMap[hook.Egress], progMapXDP, policyJumpMapXDP}
 
 	obj, err := libbpf.OpenObject(fname)
 	if err != nil {
@@ -993,6 +1002,7 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 			log.WithError(err).Debug("error getting map FD by pin")
 		} else {
 			mapInfo, err := maps.GetMapInfo(fd)
+			_ = fd.Close()
 			if err != nil {
 				log.WithError(err).Debug("error getting mapInfo by FD")
 			} else {
@@ -1110,6 +1120,7 @@ func objUTLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHos
 			log.WithError(err).Debug("error getting map FD by pin")
 		} else {
 			mapInfo, err := maps.GetMapInfo(fd)
+			_ = fd.Close()
 			if err != nil {
 				log.WithError(err).Debug("error getting mapInfo by FD")
 			} else {
@@ -2422,11 +2433,13 @@ func TestMapIterWithDeleteLastOfBatch(t *testing.T) {
 func TestJumpMap(t *testing.T) {
 	RegisterTestingT(t)
 
-	progMap = hook.NewProgramsMaps()
+	progMap := hook.NewProgramsMaps()
 	err := progMap[hook.Ingress].EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	defer progMap[hook.Ingress].Close()
 	err = progMap[hook.Egress].EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	defer progMap[hook.Egress].Close()
 
 	jumpMapFD := progMap[hook.Ingress].MapFD()
 	pg := polprog.NewBuilder(idalloc.New(), ipsMap.MapFD(), stateMap.MapFD(), jumpMapFD, policyJumpMap[hook.Ingress].MapFD(),
@@ -2437,6 +2450,7 @@ func TestJumpMap(t *testing.T) {
 	Expect(insns).To(HaveLen(1))
 	progFD, err := bpf.LoadBPFProgramFromInsns(insns[0], "calico_policy", "Apache-2.0", unix.BPF_PROG_TYPE_SCHED_CLS)
 	Expect(err).NotTo(HaveOccurred())
+	defer progFD.Close()
 
 	k := make([]byte, 4)
 	v := make([]byte, 4)
