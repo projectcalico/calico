@@ -117,8 +117,11 @@ func istiodRolledOut(d *appsv1.Deployment, image string) bool {
 	if d.Spec.Replicas != nil {
 		want = *d.Spec.Replicas
 	}
+	// With no replicas nothing serves the new image, so the data plane must
+	// keep waiting.
 	s := d.Status
-	return s.ObservedGeneration >= d.Generation &&
+	return want > 0 &&
+		s.ObservedGeneration >= d.Generation &&
 		s.Replicas == want &&
 		s.UpdatedReplicas == want &&
 		s.AvailableReplicas == want
