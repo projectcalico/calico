@@ -62,6 +62,9 @@ type Configuration struct {
 	Transition *SignerTransition
 	// AdditionalRoots are validated static trust anchors appended to root-cert.pem.
 	AdditionalRoots []*x509.Certificate
+	// AnchorSecretRoots are the roots in AdditionalRoots that each trust anchor
+	// Secret provides, by Secret name.
+	AnchorSecretRoots map[string][]*x509.Certificate
 	// OwnRoots are the roots published for peers when LocalCA is nil; with a
 	// LocalCA its own roots are published.
 	OwnRoots []*x509.Certificate
@@ -452,8 +455,8 @@ func (c *IstioComponent) cacertsSecret() *corev1.Secret {
 		annotations[k] = v
 	}
 	annotations[SignerRootsAnnotation] = Fingerprints(ca.Roots)
-	if len(c.cfg.AdditionalRoots) > 0 {
-		annotations[TrustAnchorRootsAnnotation] = Fingerprints(c.cfg.AdditionalRoots)
+	if v := anchorSecretRootsAnnotation(c.cfg.AnchorSecretRoots); v != "" {
+		annotations[TrustAnchorSecretRootsAnnotation] = v
 	}
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
