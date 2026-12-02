@@ -180,6 +180,28 @@ steps:
             value: v3.33
     commands: |
       .argoci/scripts/body_standard.sh
+  # The only Helm upgrade cell, from the first release whose CRDs ship in a
+  # chart of their own.
+  - name: calico-tests-kubeadm-helm
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/xtables.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-3-helmerator-caliconftables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable-3
+          - name: INSTALLER
+            value: helmerator
+          - name: DATAPLANE
+            value: CalicoNftables
+    commands: |
+      .argoci/scripts/body_standard.sh
   # Upgrades to the candidate and rolls back to the installed v3.33 patch by
   # re-applying its operator manifests, as a user would. Runs only the
   # downgrade scenarios. On k8s 1.35 so v3.33 installs in v1 CRD mode.
