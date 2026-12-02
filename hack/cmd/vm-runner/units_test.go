@@ -313,7 +313,8 @@ func TestSSHResultsFollowGivesUpOnUnstartedJob(t *testing.T) {
 	go func() { done <- s.Follow(testCtx(t), VM{Name: "v"}, run, 0, io.Discard) }()
 	select {
 	case err := <-done:
-		// Status reports the job unstarted; a stream error would only blame SSH.
+		// The status poll reports the job unstarted; a stream error would
+		// only blame SSH.
 		if err != nil {
 			t.Errorf("Follow of an unstarted job: %v, want a quiet end", err)
 		}
@@ -347,6 +348,39 @@ func TestSSHResultsFollowOfFinishedJobEnds(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("stream of a finished job still open, tied to a reused pid")
+	}
+}
+
+// A wrapper that died without writing its log has nothing to stream, and
+// says something is wrong.
+func TestSSHResultsFollowOfDeadWrapperWithoutLogFails(t *testing.T) {
+	home := t.TempDir()
+	s := sshResults{remote: localRemote{home: home}}
+	run := JobRun{Job: Job{ID: "5"}, Attempt: 1}
+	d := filepath.Join(home, "vm-runner", "5-1")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "pid"), []byte(strconv.Itoa(dead.Process.Pid)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(d, old, old); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Follow(testCtx(t), VM{Name: "v"}, run, 0, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Follow of a dead wrapper's missing log ended quietly")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("stream still waiting for a dead wrapper's log")
 	}
 }
 

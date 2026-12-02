@@ -179,11 +179,13 @@ func (s sshResults) Log(ctx context.Context, vm VM, run JobRun, from int64) ([]b
 func (s sshResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error {
 	// tail -f fails on a missing file, and -F prints a late one from the
 	// start, ignoring the offset; so wait for the log first. An unstarted job
-	// ends quietly: Status reports it. Killing ssh never reaches a remote
-	// command without a tty, so --pid ends the tail with the job's wrapper
-	// instead of leaving one behind on a reused VM per attempt. Once rc is
-	// written the pid may already belong to another process.
-	return s.remote.Stream(ctx, vm, fmt.Sprintf(`cd %s || exit 1; until [ -e log ]; do if %s; then exit 0; fi; sleep 1; done; if [ -f rc ]; then exec tail -c +%[3]d log; fi; exec tail --pid="$(cat pid)" -c +%[3]d -f log`,
+	// ends quietly, left for the status poll to report. Killing ssh never
+	// reaches a remote command without a tty, so --pid ends the tail with the
+	// job's wrapper instead of leaving one behind on a reused VM per attempt.
+	// Once rc is written the pid may already belong to another process; a
+	// wrapper that exits between that check and tail starting, and has its
+	// pid reused at once, still leaks one.
+	return s.remote.Stream(ctx, vm, fmt.Sprintf(`cd %s || exit 1; until [ -e log ]; do if [ -e pid ]; then kill -0 "$(cat pid)" 2>/dev/null || exit 1; elif %s; then exit 0; fi; sleep 1; done; if [ -f rc ]; then exec tail -c +%[3]d log; fi; exec tail --pid="$(cat pid)" -c +%[3]d -f log`,
 		shq(attemptDir(run)), unstartedTest, from+1), w)
 }
 

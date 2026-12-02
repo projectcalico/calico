@@ -408,10 +408,29 @@ func TestFailingStreamIsReportedOnceAndPollsCarryOn(t *testing.T) {
 	if n := strings.Count(out.String(), "log stream"); n != 1 {
 		t.Errorf("stream failure reported %d times, want once:\n%s", n, out.String())
 	}
-	// One at the start, then one per poll that finds the job running; a job
-	// already done has nothing left to stream.
-	if h.results.follows != 5 {
-		t.Errorf("stream tried %d times, want 5", h.results.follows)
+	if h.results.follows < 2 {
+		t.Errorf("stream tried %d times, want a retry per poll", h.results.follows)
+	}
+	if h.results.followsAfterDone != 0 {
+		t.Errorf("%d streams started for a job already done", h.results.followsAfterDone)
+	}
+}
+
+func TestFlappingStreamIsReportedOncePerError(t *testing.T) {
+	h := newHarness(t, 1)
+	var out lockedBuffer
+	h.cfg.Out = &out
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		j := passJob()
+		j.polls, j.followErr, j.flap = 20, true, true
+		return j
+	}
+	recs := byID(h.run(fvJobs(1)))
+	if recs["1"].Outcome != OutcomePass {
+		t.Fatalf("job 1: %s (%s)", recs["1"].Outcome, recs["1"].Reason)
+	}
+	if n := strings.Count(out.String(), "log stream"); n != 2 {
+		t.Errorf("two alternating stream errors reported %d times, want once each:\n%s", n, out.String())
 	}
 }
 

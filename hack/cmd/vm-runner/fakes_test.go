@@ -181,8 +181,9 @@ type fakeJob struct {
 	lateTail string
 	// afterStop is output still in the stream's pipe when it is cut.
 	afterStop string
-	// followErr fails every stream, leaving the polls to read the log.
-	followErr bool
+	// followErr fails every stream, leaving the polls to read the log;
+	// flap alternates two errors.
+	followErr, flap bool
 }
 
 type fakeRun struct {
@@ -206,6 +207,8 @@ type fakeResults struct {
 	starts  []startRec
 	kills   int
 	follows int
+	// followsAfterDone counts streams started after a poll found the job done.
+	followsAfterDone int
 }
 
 func newFakeResults(cloud *fakeCloud, plan func(VM, JobRun) fakeJob) *fakeResults {
@@ -221,7 +224,10 @@ func passJob() fakeJob {
 
 func runKey(run JobRun) string { return fmt.Sprintf("%s/%d", run.Job.ID, run.Attempt) }
 
-var errSSHRefused = errors.New("ssh: connect to host: Connection refused")
+var (
+	errSSHRefused = errors.New("ssh: connect to host: Connection refused")
+	errSSHTimeout = errors.New("ssh: connect to host: Connection timed out")
+)
 
 func (f *fakeResults) reachable(vm VM, fr *fakeRun) bool {
 	if fr != nil && fr.plan.lateTail != "" {
@@ -298,6 +304,13 @@ func (f *fakeResults) Follow(ctx context.Context, vm VM, run JobRun, from int64,
 	f.mu.Lock()
 	fr := f.runs[runKey(run)]
 	f.follows++
+	if fr.plan.polls > 0 && fr.polls >= fr.plan.polls {
+		f.followsAfterDone++
+	}
+	if fr.plan.flap && f.follows%2 == 0 {
+		f.mu.Unlock()
+		return errSSHTimeout
+	}
 	if fr.plan.followErr || !f.reachable(vm, fr) {
 		f.mu.Unlock()
 		return errSSHRefused

@@ -89,12 +89,12 @@ type attemptRun struct {
 	run     JobRun
 	att     Attempt
 	logPath string
-	// logMu guards offset, partial, following and streamErr: the log stream
-	// and the polls both advance them.
-	logMu     sync.Mutex
-	offset    int64
-	following bool
-	streamErr string
+	// logMu guards offset, partial, following and streamErrs: the log
+	// stream and the polls both advance them.
+	logMu      sync.Mutex
+	offset     int64
+	following  bool
+	streamErrs map[string]bool
 	// partial is the unterminated last line of the log pulled so far.
 	partial    []byte
 	streamCtx  context.Context
@@ -327,7 +327,7 @@ func (r *Runner) checkLoss(ctx context.Context, ar *attemptRun, wedgeOK bool) (O
 	verdict := logVerdict(log, ar.run.Job.LogSummaries)
 	if verdict != "" {
 		// Any verdict decides the attempt, so the stream can end; what it
-		// still had in flight counts.
+		// had already delivered to the pipe counts.
 		ar.endStream()
 		log, _ = os.ReadFile(ar.logPath)
 		verdict = logVerdict(log, ar.run.Job.LogSummaries)
@@ -453,10 +453,13 @@ func (r *Runner) follow(ar *attemptRun) {
 		err := r.results.Follow(ctx, ar.vm, ar.run, from, &logWriter{r: r, ar: ar, pos: from})
 		ar.logMu.Lock()
 		ar.following = false
-		// Only a new error: a poll retries the stream every interval.
-		report := err != nil && ctx.Err() == nil && err.Error() != ar.streamErr
+		// Each error once: a poll retries the stream every interval.
+		report := err != nil && ctx.Err() == nil && !ar.streamErrs[err.Error()]
 		if report {
-			ar.streamErr = err.Error()
+			if ar.streamErrs == nil {
+				ar.streamErrs = map[string]bool{}
+			}
+			ar.streamErrs[err.Error()] = true
 		}
 		ar.logMu.Unlock()
 		if report {
