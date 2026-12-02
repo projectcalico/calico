@@ -1,0 +1,44 @@
+From e670b3f7d66eddb25f7fce4bcf7ed436379dc351 Mon Sep 17 00:00:00 2001
+From: Seth Malaki <seth@tigera.io>
+Date: Thu, 22 Oct 2026 21:42:00 +0100
+Subject: [PATCH] bazel: bump c-ares to 1.34.9
+
+Envoy release/v1.39 still pins c-ares 1.34.6. 1.34.9 fixes CVE-2026-33630,
+CVE-2026-69184, CVE-2026-69186 and the c-ares advisories published on
+2026-10-20.
+---
+ bazel/deps.yaml                | 2 +-
+ bazel/repository_locations.bzl | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/bazel/deps.yaml b/bazel/deps.yaml
+index f374e76..16287e1 100644
+--- a/bazel/deps.yaml
++++ b/bazel/deps.yaml
+@@ -164,7 +164,7 @@ c_ares:
+   project_name: "c-ares"
+   project_desc: "C library for asynchronous DNS requests"
+   project_url: "https://c-ares.haxx.se/"
+-  release_date: "2025-12-08"
++  release_date: "2026-10-20"
+   use_category:
+   - dataplane_core
+   - controlplane
+diff --git a/bazel/repository_locations.bzl b/bazel/repository_locations.bzl
+index 58dcba1..a68c3a3 100644
+--- a/bazel/repository_locations.bzl
++++ b/bazel/repository_locations.bzl
+@@ -144,8 +144,8 @@ REPOSITORY_LOCATIONS_SPEC = dict(
+         urls = ["https://github.com/google/perfetto/releases/download/v{version}/perfetto-cpp-sdk-src.zip"],
+     ),
+     c_ares = dict(
+-        version = "1.34.6",
+-        sha256 = "912dd7cc3b3e8a79c52fd7fb9c0f4ecf0aaa73e45efda880266a2d6e26b84ef5",
++        version = "1.34.9",
++        sha256 = "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f",
+         strip_prefix = "c-ares-{version}",
+         urls = ["https://github.com/c-ares/c-ares/releases/download/v{version}/c-ares-{version}.tar.gz"],
+     ),
+-- 
+2.50.1 (Apple Git-155)
+
