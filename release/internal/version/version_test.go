@@ -15,7 +15,10 @@
 package version
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 func TestNew(t *testing.T) {
@@ -45,10 +48,6 @@ func TestStream(t *testing.T) {
 	}{
 		{"v3.29.0", "v3.29"},
 		{"v3.29.0-0.dev-424-gfd40f1838223", "v3.29"},
-		{"v3.28.0-1.0", "v3.28-1"},
-		{"v3.28.0-1.0-0.dev-424-gfd40f1838223", "v3.28-1"},
-		{"v3.27.0-2.0", "v3.27"},
-		{"v3.27.0-2.0-0.dev-424-gfd40f1838223", "v3.27"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			if got := mustNew(t, tc.version).Stream(); got != tc.want {
@@ -56,6 +55,23 @@ func TestStream(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("early preview", func(t *testing.T) {
+		withEarlyPreview(t)
+		for _, tc := range []struct {
+			version string
+			want    string
+		}{
+			{"v3.28.0-1.0", "v3.28-1"},
+			{"v3.28.0-1.0-0.dev-424-gfd40f1838223", "v3.28-1"},
+			{"v3.27.0-2.0", "v3.27"},
+			{"v3.27.0-2.0-0.dev-424-gfd40f1838223", "v3.27"},
+		} {
+			if got := mustNew(t, tc.version).Stream(); got != tc.want {
+				t.Errorf("%s: Stream() = %q, want %q", tc.version, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestNextBranchVersion(t *testing.T) {
@@ -65,8 +81,6 @@ func TestNextBranchVersion(t *testing.T) {
 	}{
 		{"v3.29.0", "v3.30.0"},
 		{"v3.29.0-0.dev-424-gfd40f1838223", "v3.30.0"},
-		{"v3.28.0-1.0", "v3.28.0-2.0"},
-		{"v3.27.0-2.0", "v3.28.0-1.0"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			if got := mustNew(t, tc.version).NextBranchVersion().String(); got != tc.want {
@@ -74,6 +88,21 @@ func TestNextBranchVersion(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("early preview", func(t *testing.T) {
+		withEarlyPreview(t)
+		for _, tc := range []struct {
+			version string
+			want    string
+		}{
+			{"v3.28.0-1.0", "v3.28.0-2.0"},
+			{"v3.27.0-2.0", "v3.28.0-1.0"},
+		} {
+			if got := mustNew(t, tc.version).NextBranchVersion().String(); got != tc.want {
+				t.Errorf("%s: NextBranchVersion() = %q, want %q", tc.version, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestNextReleaseVersion(t *testing.T) {
@@ -83,10 +112,6 @@ func TestNextReleaseVersion(t *testing.T) {
 	}{
 		{"v3.29.0", "v3.29.1"},
 		{"v3.29.0-0.dev-424-gfd40f1838223", "v3.29.0"},
-		{"v3.28.0-1.0", "v3.28.0-1.1"},
-		{"v3.28.0-1.0-0.dev-424-gfd40f1838223", "v3.28.0-1.1"},
-		{"v3.27.0-2.0", "v3.27.1"},
-		{"v3.27.0-2.0-0.dev-424-gfd40f1838223", "v3.27.1"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			got, err := mustNew(t, tc.version).NextReleaseVersion()
@@ -98,12 +123,32 @@ func TestNextReleaseVersion(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("early preview", func(t *testing.T) {
+		withEarlyPreview(t)
+		for _, tc := range []struct {
+			version string
+			want    string
+		}{
+			{"v3.28.0-1.0", "v3.28.0-1.1"},
+			{"v3.28.0-1.0-0.dev-424-gfd40f1838223", "v3.28.0-1.1"},
+			{"v3.27.0-2.0", "v3.27.1"},
+			{"v3.27.0-2.0-0.dev-424-gfd40f1838223", "v3.27.1"},
+		} {
+			got, err := mustNew(t, tc.version).NextReleaseVersion()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("%s: NextReleaseVersion() = %q, want %q", tc.version, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestIsRelease(t *testing.T) {
 	for ver, want := range map[string]bool{
 		"v3.29.0":                         true,
-		"v3.28.0-1.0":                     false,
 		"v3.29.0-0.dev-424-gfd40f1838223": false,
 		"v3.29.0-12-gfd40f1838223":        false,
 	} {
@@ -143,17 +188,16 @@ func TestHasDevTag(t *testing.T) {
 	}{
 		{"v3.15.0-0.dev-1-g1a2b3c4d5e67", "0.dev", true},
 		{"v3.15.0-0.dev-1-g1a2b3c4d5e67", "-0.dev", true},
-		{"v3.15.0-1.0-0.dev-1-g1a2b3c4d5e67-dirty", "0.dev", true},
 		{"v3.15.0-0xdev-1-g1a2b3c4d5e67", "0.dev", false},
 		{"v3.15.0-0.dev-1-g1a2b3c4d5e67", "(", false},
 	} {
 		t.Run(tc.version+" "+tc.suffix, func(t *testing.T) {
-			got, err := hasDevTag(mustNew(t, tc.version), tc.suffix)
+			got, err := HasDevTag(mustNew(t, tc.version), tc.suffix)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got != tc.want {
-				t.Errorf("hasDevTag(%q, %q) = %v, want %v", tc.version, tc.suffix, got, tc.want)
+				t.Errorf("HasDevTag(%q, %q) = %v, want %v", tc.version, tc.suffix, got, tc.want)
 			}
 		})
 	}
@@ -191,4 +235,20 @@ func mustNew(t *testing.T, s string) Version {
 		t.Fatal(err)
 	}
 	return v
+}
+
+// withEarlyPreview treats a "1.x" or "2.x" prerelease as early-preview line 1 or 2.
+func withEarlyPreview(t *testing.T) {
+	t.Helper()
+	orig := epIsEarlyPreview
+	t.Cleanup(func() { epIsEarlyPreview = orig })
+	epIsEarlyPreview = func(v *semver.Version) (bool, int) {
+		switch {
+		case strings.HasPrefix(v.Prerelease(), "1."):
+			return true, 1
+		case strings.HasPrefix(v.Prerelease(), "2."):
+			return true, 2
+		}
+		return false, -1
+	}
 }

@@ -31,7 +31,7 @@ var (
 	releasePattern         = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	operatorReleasePattern = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
-	devTagPatternFormat = `^v\d+\.\d+\.\d+(-\d+\.\d+)?-%s-\d+-g[0-9a-f]{12}(-dirty)?$`
+	devTagPatternFormat = `^v\d+\.\d+\.\d+-%s-\d+-g[0-9a-f]{12}(-dirty)?$`
 )
 
 // Version is a parsed semver version. Build one with New; the zero value is
@@ -110,17 +110,7 @@ func (v Version) NextBranchVersion() Version {
 	return fromSemver(ver.IncMinor())
 }
 
-var epIsEarlyPreview = func(v *semver.Version) (bool, int) {
-	if v.Prerelease() == "" {
-		return false, -1
-	}
-	if strings.HasPrefix(v.Prerelease(), "1.") {
-		return true, 1
-	} else if strings.HasPrefix(v.Prerelease(), "2.") {
-		return true, 2
-	}
-	return false, -1
-}
+var epIsEarlyPreview = func(v *semver.Version) (bool, int) { return false, -1 }
 
 // IsRelease reports whether a release may carry v, as opposed to a dev build.
 func (v Version) IsRelease() bool {
@@ -177,17 +167,15 @@ func GitVersion(r command.CommandRunner) (Version, error) {
 	return New(previousTag)
 }
 
-// hasDevTag returns true if the version has the given dev tag suffix.
+// HasDevTag returns true if the version has the given dev tag suffix.
 // The dev tag suffix is expected to be in one of the following formats:
 //   - vX.Y.Z-<devTagSuffix>-N-gCOMMIT
 //   - vX.Y.Z-<devTagSuffix>-N-gCOMMIT-dirty
-//   - vX.Y.Z-A.B-<devTagSuffix>-N-gCOMMIT
-//   - vX.Y.Z-A.B-<devTagSuffix>-N-gCOMMIT-dirty
 //
 // where vX.Y.Z is the semver version, <devTagSuffix> is the dev tag suffix, N is the number of commits since the tag,
-// A.B is the EP version, and COMMIT is the git commit hash abbreviated to 12 characters (e.g., 1a2b3c4d5e67).
+// and COMMIT is the git commit hash abbreviated to 12 characters (e.g., 1a2b3c4d5e67).
 // The "dirty" suffix indicates that the working directory is dirty.
-func hasDevTag(v Version, devTagSuffix string) (bool, error) {
+func HasDevTag(v Version, devTagSuffix string) (bool, error) {
 	devTagSuffix = strings.TrimPrefix(devTagSuffix, "-")
 	re, err := regexp.Compile(fmt.Sprintf(devTagPatternFormat, regexp.QuoteMeta(devTagSuffix)))
 	if err != nil {
@@ -206,7 +194,7 @@ func DetermineReleaseVersion(v Version, devTagSuffix string) (Version, error) {
 
 	// There are two types of tag that this might be - either it was a previous patch release,
 	// or it was a "vX.Y.Z-<devTagSuffix>" tag produced when cutting the release branch.
-	if has, err := hasDevTag(v, devTagSuffix); err != nil {
+	if has, err := HasDevTag(v, devTagSuffix); err != nil {
 		return Version{}, fmt.Errorf("failed to check dev tag: %w", err)
 	} else if has {
 		// This is the first release from this branch - we can simply extract the version from

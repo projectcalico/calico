@@ -27,7 +27,6 @@ func TestReleaseBranch(t *testing.T) {
 	}{
 		{"v3.29.0", "release-v3.29"},
 		{"v3.29.0-0.dev-424-gfd40f1838223", "release-v3.29"},
-		{"v3.28.0-1.0", "release-v3.28-1"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			if got := ReleaseBranch("release", mustVersion(t, tc.version)); got != tc.want {
@@ -79,26 +78,6 @@ func TestParseReleaseBranch(t *testing.T) {
 	}
 }
 
-func TestEpLine(t *testing.T) {
-	for _, tc := range []struct {
-		stream string
-		want   int
-	}{
-		{"v3.29", 0},
-		{"v3.29-1", 1},
-		{"v3.29-2", 2},
-		{"v3.29.2", 0},
-		{"v3.29.2-2", 0},
-		{"v3.29-hotfix.1", 0},
-	} {
-		t.Run(tc.stream, func(t *testing.T) {
-			if got := epLine(tc.stream); got != tc.want {
-				t.Errorf("epLine(%q) = %d, want %d", tc.stream, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPublishStream(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -109,9 +88,6 @@ func TestPublishStream(t *testing.T) {
 		{"release branch", "release-v3.29", "v3.29.0", "v3.29"},
 		{"default branch", "master", "v3.29.0-0.dev-424-gfd40f1838223", "master"},
 		{"prefix with a dash", "release-x-v3.29", "v3.29.0", "v3.29"},
-		{"EP1 version on a plain branch", "release-x-v3.29", "v3.29.0-1.0", "v3.29-1"},
-		{"EP2 version on an EP2 line", "release-x-v3.29-2", "v3.29.0-2.0", "v3.29-2"},
-		{"dev build on an EP2 line", "release-x-v3.29-2", "v3.29.0-2.0-0.dev-4-gfd40f1838223", "v3.29-2"},
 		{"custom tail", "release-x-v3.29-hotfix.1", "v3.29.1", "v3.29"},
 		{"patch branch", "release-x-v3.29.2", "v3.29.2", "v3.29"},
 		{"not a release branch", "build-v3.29.0", "v3.29.0", "v3.29"},

@@ -15,9 +15,7 @@
 package branch
 
 import (
-	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/projectcalico/calico/release/internal/defaults"
@@ -26,7 +24,6 @@ import (
 
 var (
 	streamRe      = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
-	epLineRe      = regexp.MustCompile(`^v\d+\.\d+-(\d+)$`)
 	buildBranchRe = regexp.MustCompile(`^build-v\d+\.\d+\.\d+$`)
 )
 
@@ -44,19 +41,6 @@ func ParseReleaseBranch(prefix, branch string) (string, bool) {
 	return stream, true
 }
 
-// epLine returns N for a "vX.Y-N" stream, and 0 for any other stream.
-func epLine(stream string) int {
-	m := epLineRe.FindStringSubmatch(stream)
-	if m == nil {
-		return 0
-	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil {
-		return 0
-	}
-	return n
-}
-
 // IsBuildBranch reports whether branch is a "build-vX.Y.Z" branch, which a
 // release may be cut from.
 func IsBuildBranch(branch string) bool {
@@ -68,20 +52,12 @@ func IsBuildBranch(branch string) bool {
 var branchStream = func(branch string) (string, bool) { return "", false }
 
 // PublishStream returns the stream a build of v on branch publishes to.
-// Early preview line number comes from the branch.
 func PublishStream(branch string, v version.Version) string {
 	if branch == defaults.Branch {
 		return branch
 	}
 	if stream, ok := branchStream(branch); ok {
 		return stream
-	}
-	if i := strings.LastIndex(branch, "-v"); i > 0 {
-		if stream, ok := ParseReleaseBranch(branch[:i], branch); ok {
-			if n := epLine(stream); n > 0 {
-				return fmt.Sprintf("%s-%d", v.PrimaryStream(), n)
-			}
-		}
 	}
 	return v.Stream()
 }
