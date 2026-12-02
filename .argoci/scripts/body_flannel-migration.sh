@@ -52,7 +52,7 @@ cd "${BZ_HOME}"
 
 # The pre-migration smoke run selects its own configs, so check those too.
 SMOKE_E2E_CONFIG='ci-base.yaml suite/pre-migration-smoke.yaml cluster/ip-family/ipv4.yaml'
-E2E_PRECHECK_EXTRA_CONFIG="${SMOKE_E2E_CONFIG}"
+export E2E_PRECHECK_EXTRA_CONFIG="${SMOKE_E2E_CONFIG}"
 source "${PHASES}/check_e2e_config.sh"
 source "${PHASES}/provision.sh"
 
