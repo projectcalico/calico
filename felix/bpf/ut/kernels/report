@@ -8,7 +8,7 @@ declare -A pkgs=([bpf]=$pkg/bpf [ut]=$pkg/bpf/ut)
 failed=0 infra=0
 xml_esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' <<<"$1"; }
 
-printf '\n%-8s %-16s %6s %6s %7s  %s\n' KERNEL OUTCOME PASS FAIL WALL DETAIL
+printf '\n%-12s %-16s %6s %6s %7s  %s\n' KERNEL OUTCOME PASS FAIL WALL DETAIL
 for out in "$reports"/*/; do
 	out=${out%/}
 	name=$(basename "$out")
@@ -42,7 +42,7 @@ for out in "$reports"/*/; do
 		<testcase classname="kernel-$name" name="vm ($outcome)" time="$(cat "$out/wall" 2>/dev/null || echo 0)">$tc</testcase>
 		</testsuite></testsuites>
 	EOF
-	printf '%-8s %-16s %6s %6s %6ss  %s\n' "$name" "$outcome" "$pass" "$fail" "$(cat "$out/wall" 2>/dev/null || echo ?)" "$msg"
+	printf '%-12s %-16s %6s %6s %6ss  %s\n' "$name" "$outcome" "$pass" "$fail" "$(cat "$out/wall" 2>/dev/null || echo ?)" "$msg"
 	[ "$fail" = 0 ] || grep -o '"Action":"fail","Package":[^,]*,"Test":"[^"]*"' "$out"/*.json |
 		sed 's/.*"Test":/    failed: /' | head -20
 done
