@@ -417,7 +417,7 @@ func checkGuardedPods(ctx context.Context, e *Env) error {
 }
 
 func waitForEndpoints(ctx context.Context, e *Env, svc string) error {
-	return wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
 		slices, err := e.Kube.DiscoveryV1().EndpointSlices(e.Namespace).List(ctx, metav1.ListOptions{
 			LabelSelector: discoveryv1.LabelServiceName + "=" + svc,
 		})
@@ -433,6 +433,10 @@ func waitForEndpoints(ctx context.Context, e *Env, svc string) error {
 		}
 		return false, nil
 	})
+	if err != nil {
+		return fmt.Errorf("waiting for a Ready endpoint of Service %s: %w", svc, err)
+	}
+	return nil
 }
 
 // proberPod returns the single pod of p's Deployment.
