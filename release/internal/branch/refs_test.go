@@ -61,6 +61,32 @@ func ran(r *command.Recorder, prefix string) bool {
 	return false
 }
 
+func TestRecordedReleaseBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		out     string
+		err     error
+		want    string
+		wantErr bool
+	}{
+		{name: "reads the trailer", out: "release-v3.33\n", want: "release-v3.33"},
+		{name: "takes the first of several values", out: "release-v3.33\nrelease-v3.32\n", want: "release-v3.33"},
+		{name: "no trailer records none", out: "\n"},
+		{name: "a git failure is an error", err: &command.Error{Err: errFake, ExitCode: 128}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := fakeRunner(firstTwo, map[string]string{"log -1": tc.out}, map[string]error{"log -1": tc.err})
+			got, err := RecordedReleaseBranch(command.Git(g))
+			if (err != nil) != tc.wantErr {
+				t.Errorf("err = %v, want error %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLocalBranchExists(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -51,8 +51,6 @@ import (
 // Global configuration for releases.
 const (
 	binDir = "bin"
-
-	gitTrailerReleaseBranch = "Release-branch"
 )
 
 const (
@@ -1413,26 +1411,24 @@ func (r *CalicoManager) releaseBranch() (string, error) {
 	if r.releaseBranchPrefix == "" {
 		return "", fmt.Errorf("release branch prefix is not set")
 	}
-	branch, err := r.determineBranch()
+	name, err := r.determineBranch()
 	if err != nil {
 		return "", err
 	}
-	if branch == defaultBranch {
-		return branch, nil
+	if name == defaultBranch {
+		return name, nil
 	}
-	if branch == r.prepBranchName() {
-		out, err := r.git("log", "-1", "-i", "--grep=^"+gitTrailerReleaseBranch+": ",
-			"--format=%(trailers:key="+gitTrailerReleaseBranch+",valueonly)")
-		if err != nil {
-			return "", fmt.Errorf("read %s trailer: %w", gitTrailerReleaseBranch, err)
+	if name == r.prepBranchName() {
+		if name, err = branch.RecordedReleaseBranch(command.Git(r.runner).In(r.repoRoot)); err != nil {
+			return "", err
 		}
-		if branch, _, _ = strings.Cut(strings.TrimSpace(out), "\n"); branch == "" {
-			return "", fmt.Errorf("no %s trailer on %s", gitTrailerReleaseBranch, r.prepBranchName())
+		if name == "" {
+			return "", fmt.Errorf("no %s trailer on %s", branch.ReleaseBranchTrailer, r.prepBranchName())
 		}
 	}
-	rb, ok := version.ParseReleaseBranch(r.releaseBranchPrefix, branch)
+	rb, ok := version.ParseReleaseBranch(r.releaseBranchPrefix, name)
 	if !ok {
-		logrus.WithField("branch", branch).Info("Not on a release branch, skipping branch tag publish")
+		logrus.WithField("branch", name).Info("Not on a release branch, skipping branch tag publish")
 		return "", nil
 	}
 	return rb.String(), nil
@@ -1769,7 +1765,7 @@ func (r *CalicoManager) updateAndCommitPrep(baseBranch string) error {
 		return fmt.Errorf("failed to stage files: %w", err)
 	}
 	if _, err := r.git("commit", "-m", fmt.Sprintf("build: %s release", r.calicoVersion.String()),
-		"--trailer", gitTrailerReleaseBranch+": "+baseBranch); err != nil {
+		"--trailer", branch.ReleaseBranchTrailer+": "+baseBranch); err != nil {
 		return fmt.Errorf("failed to commit changes: %w", err)
 	}
 	return nil
