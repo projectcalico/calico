@@ -13,6 +13,9 @@ globalPrologue: |
   cd "${CI_HOME}/${CI_GIT_DIR}"
   export ARGO_WORKFLOW_NAME="{{workflow.name}}"
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
+  # The crd-invalid-stored seeds write invalid objects on purpose, and the
+  # API server logs each rejection as an error.
+  export STERN_EXCLUDES="${STERN_EXCLUDES-[\"e2e-upgrade-crd-invalid-stored\", \"calico-apiserver\"]}"
   export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE:-container}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-upgrade.yml}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
