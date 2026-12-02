@@ -33,6 +33,8 @@ import (
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	e2eclient "github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -51,8 +53,8 @@ import (
 //   - At least 2 schedulable worker nodes
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("KubeVirt"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.KubeVirt),
+	describe.Requires(capability.KubeVirt),
 	"KubeVirt IP persistence",
 	func() {
 		f := utils.NewDefaultFramework("calico-kubevirt-ip")

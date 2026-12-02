@@ -1,0 +1,9 @@
+[sig-calico] [Team:CORE] [Covers:AutoHEPs] [Requires:AutoHEPs] auto host endpoint tests should create host endpoints for each node [Conformance] [Serial]	Requires:AutoHEPs not provided
+[sig-calico] [Team:CORE] [Covers:Flow-Logs] [Requires:Goldmane] staged network policy Test presence in flow logs StagedGlobalNetworkPolicy Validate name, tier, action [Conformance]	Requires:Goldmane not provided
+[sig-calico] [Team:CORE] [Covers:Flow-Logs] [Requires:Goldmane] staged network policy Test presence in flow logs StagedKubernetesNetworkPolicy Validate name, tier, action [Conformance]	Requires:Goldmane not provided
+[sig-calico] [Team:CORE] [Covers:Flow-Logs] [Requires:Goldmane] staged network policy Test presence in flow logs StagedNetworkPolicy Validate name, tier, action [Conformance]	Requires:Goldmane not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC operator-rendered passthrough [Requires:Operator] should grant the tiered policy write verbs and no read verbs in v3 CRD mode	Requires:Operator not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others	Requires:AggregatedAPI not provided
