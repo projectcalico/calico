@@ -30,16 +30,27 @@ export VM_NAME="${VM_NAME:-$1}"
 # shellcheck disable=SC2016 # expanded on the VM
 remote='set -e
 calico_dir="$1"
-containers="$(docker ps -aq)"
-[ -z "$containers" ] || docker rm -f $containers >/dev/null
+remove_containers() {
+  local containers
+  containers="$(docker ps -aq)"
+  [ -z "$containers" ] || docker rm -f $containers >/dev/null
+}
+remove_containers
+# Docker 20.10 can go on listing containers that rm reports as missing; a
+# daemon restart either drops them or reloads them as removable.
+if [ -n "$(docker ps -aq)" ]; then
+  sudo systemctl restart docker
+  remove_containers
+fi
 docker network prune -f >/dev/null
 sudo find /tmp -mindepth 1 -maxdepth 1 -newer /var/tmp/vm-runner-setup-done \
   ! -name "systemd-private-*" ! -name "snap-private-tmp" ! -name "ssh-*" -exec rm -rf {} +
 sudo rm -rf "$calico_dir/felix/fv/cwlogs" "$calico_dir/felix/fv/data-races.log" "$calico_dir/felix/fv/latency.log"
 mkdir -p "$calico_dir/felix/fv/cwlogs"
-left="$(docker ps -aq | wc -l)"
-if [ "$left" -ne 0 ]; then
-  echo "clean-fv-vm: $left containers survived docker rm" >&2
+left="$(docker ps -a --format "{{.ID}} {{.Status}} {{.Names}}")"
+if [ -n "$left" ]; then
+  echo "clean-fv-vm: containers survived docker rm and a docker restart:" >&2
+  echo "$left" >&2
   exit 1
 fi'
 "$repo_dir/.semaphore/vms/on-test-vm" "bash -c $(printf %q "$remote") _ $(printf %q "${CALICO_DIR_NAME:-calico}")"
