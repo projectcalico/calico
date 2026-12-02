@@ -57,6 +57,10 @@ const (
 	// subject and key with one of them verifies the signer as well, so the
 	// signer's own roots cannot be told apart from root-cert.pem alone.
 	SignerRootsAnnotation = "operator.tigera.io/istio-ca-signer-roots"
+	// TrustAnchorRootsAnnotation names, in the same form, the roots root-cert.pem
+	// holds for spec.trustAnchors, so they can be kept while an anchor that
+	// provided them does not resolve.
+	TrustAnchorRootsAnnotation = "operator.tigera.io/istio-ca-trust-anchor-roots"
 
 	// ztunnelSecretTTLEnv is ztunnel's name for its workload certificate TTL.
 	ztunnelSecretTTLEnv = "SECRET_TTL"
@@ -197,6 +201,15 @@ func SignerRoots(cacerts *corev1.Secret) []*x509.Certificate {
 	}
 	roots, _ := ParseCertificates(cacerts.Data[RootCertKey])
 	return selectByFingerprint(roots, cacerts.Annotations[SignerRootsAnnotation])
+}
+
+// TrustAnchorRoots are the roots cacerts holds for spec.trustAnchors.
+func TrustAnchorRoots(cacerts *corev1.Secret) []*x509.Certificate {
+	if cacerts == nil {
+		return nil
+	}
+	roots, _ := ParseCertificates(cacerts.Data[RootCertKey])
+	return selectByFingerprint(roots, cacerts.Annotations[TrustAnchorRootsAnnotation])
 }
 
 // Roots are the roots a recorded transition publishes beside the signer's.

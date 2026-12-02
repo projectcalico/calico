@@ -452,6 +452,9 @@ func (c *IstioComponent) cacertsSecret() *corev1.Secret {
 		annotations[k] = v
 	}
 	annotations[SignerRootsAnnotation] = Fingerprints(ca.Roots)
+	if len(c.cfg.AdditionalRoots) > 0 {
+		annotations[TrustAnchorRootsAnnotation] = Fingerprints(c.cfg.AdditionalRoots)
+	}
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{

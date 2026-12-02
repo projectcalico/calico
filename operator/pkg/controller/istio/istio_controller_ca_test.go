@@ -536,6 +536,64 @@ var _ = Describe("Istio controller certificate authority", func() {
 			)
 		})
 
+		It("keeps an anchor's root while its Secret is missing, and drops it once the entry is removed", func() {
+			partner := newTestCert("partner", nil, true)
+			istioCR.Spec.TrustAnchors = &operatorv1.IstioTrustAnchors{Additional: []operatorv1.IstioTrustAnchor{{Secret: &operatorv1.IstioCASecret{Name: "partner-root"}}}}
+			createResources()
+			createOperatorSecret("partner-root", map[string][]byte{istio.RootCertKey: partner.certPEM})
+			reconcileIstio()
+			cacerts := getSecret(cacertsKey)
+			Expect(cacerts.Annotations).To(HaveKeyWithValue(istio.TrustAnchorRootsAnnotation, istio.Fingerprint(partner.cert)))
+			hash := getIstiod().Spec.Template.Annotations[istio.CACertsHashAnnotation]
+
+			Expect(cli.Delete(ctx, getSecret(types.NamespacedName{Name: "partner-root", Namespace: operatorNS}))).NotTo(HaveOccurred())
+			reconcileIstio()
+
+			Expect(getSecret(cacertsKey).Data).To(Equal(cacerts.Data))
+			Expect(getIstiod().Spec.Template.Annotations[istio.CACertsHashAnnotation]).To(Equal(hash))
+			expectDegradedMentioning(
+				"spec.trustAnchors.additional[0]: Secret "+operatorNS+"/partner-root does not exist",
+				"no trust anchor root is removed",
+			)
+
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).NotTo(HaveOccurred())
+			current.Spec.TrustAnchors = &operatorv1.IstioTrustAnchors{}
+			Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+			mockStatus.Calls = nil
+			reconcileIstio()
+
+			own, err := istio.LoadCA(getSecret(operatorCAKey).Data)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(getSecret(cacertsKey).Data[istio.RootCertKey]).To(Equal(istio.ComposeRootBundle(own.Roots)))
+			Expect(getSecret(cacertsKey).Annotations).NotTo(HaveKey(istio.TrustAnchorRootsAnnotation))
+			expectNotDegraded()
+		})
+
+		It("keeps an anchor's root while its Secret does not parse, and still adds new anchors", func() {
+			partner, extra := newTestCert("partner", nil, true), newTestCert("extra", nil, true)
+			istioCR.Spec.TrustAnchors = &operatorv1.IstioTrustAnchors{Additional: []operatorv1.IstioTrustAnchor{{Secret: &operatorv1.IstioCASecret{Name: "partner-root"}}}}
+			createResources()
+			createOperatorSecret("partner-root", map[string][]byte{istio.RootCertKey: partner.certPEM})
+			reconcileIstio()
+
+			secret := getSecret(types.NamespacedName{Name: "partner-root", Namespace: operatorNS})
+			secret.Data[istio.RootCertKey] = []byte("not a certificate")
+			Expect(cli.Update(ctx, secret)).NotTo(HaveOccurred())
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).NotTo(HaveOccurred())
+			current.Spec.TrustAnchors.Additional = append(current.Spec.TrustAnchors.Additional, operatorv1.IstioTrustAnchor{PEM: string(extra.certPEM)})
+			Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+			reconcileIstio()
+
+			own, err := istio.LoadCA(getSecret(operatorCAKey).Data)
+			Expect(err).NotTo(HaveOccurred())
+			cacerts := getSecret(cacertsKey)
+			Expect(cacerts.Data[istio.RootCertKey]).To(Equal(istio.ComposeRootBundle(own.Roots, []*x509.Certificate{partner.cert, extra.cert})))
+			Expect(cacerts.Annotations).To(HaveKeyWithValue(istio.TrustAnchorRootsAnnotation, istio.Fingerprints([]*x509.Certificate{partner.cert, extra.cert})))
+			expectDegradedMentioning("spec.trustAnchors.additional[0] (Secret "+operatorNS+"/partner-root)", "no trust anchor root is removed")
+		})
+
 		It("changes the istiod hash when an anchor is added", func() {
 			createResources()
 			reconcileIstio()

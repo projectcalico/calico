@@ -502,10 +502,22 @@ func (r *ReconcileIstio) ensureOperatorCA(ctx context.Context, trustDomain strin
 	return ca, nil
 }
 
+// resolveAdditionalAnchors reads spec.trustAnchors. While any entry does not
+// resolve, every root the anchors put in cacerts stays: dropping one rolls
+// istiod onto a bundle without it, and the peer it stood for loses mTLS. Roots
+// are removed only once every entry resolves.
 func (r *ReconcileIstio) resolveAdditionalAnchors(ctx context.Context, instance *operatorv1.Istio, in *trustInputs) error {
 	if instance.Spec.TrustAnchors == nil {
 		return nil
 	}
+	problems := len(in.problems)
+	defer func() {
+		if len(in.problems) > problems {
+			in.problems = append(in.problems, "spec.trustAnchors: no trust anchor root is removed from the mesh until every entry resolves")
+			in.additional = append(in.additional, istio.TrustAnchorRoots(in.current)...)
+		}
+		in.additional = uniqueCertificates(in.additional)
+	}()
 	for i, anchor := range instance.Spec.TrustAnchors.Additional {
 		source := fmt.Sprintf("spec.trustAnchors.additional[%d]", i)
 		var pemData []byte
@@ -544,6 +556,18 @@ func (r *ReconcileIstio) resolveAdditionalAnchors(ctx context.Context, instance 
 		in.additional = append(in.additional, roots...)
 	}
 	return nil
+}
+
+func uniqueCertificates(certs []*x509.Certificate) []*x509.Certificate {
+	seen := map[string]bool{}
+	var unique []*x509.Certificate
+	for _, c := range certs {
+		if !seen[string(c.Raw)] {
+			seen[string(c.Raw)] = true
+			unique = append(unique, c)
+		}
+	}
+	return unique
 }
 
 // refreshCAMetadata keeps the certificate labels and annotations in step with
