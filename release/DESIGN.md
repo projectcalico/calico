@@ -225,6 +225,20 @@ changing the steps.
 
 - Do put new behaviour in a step package. Don't add it to the manager when it
   could be a step verb.
+- Do give every plan node that has a `Do` a read-only `Done` that checks the
+  node's own output. Some older nodes predate this rule and have none.
+- Do name in `Requires` every node whose output a node reads, so a skipped
+  producer is checked before anything runs.
+- Do check flags and destinations in the node's own `Validate`, or a
+  distribution handler's `Check`. A check on another node's output goes through
+  `Requires` and that node's `Done`, since `Validate` runs before any `Do`. Keep
+  the prep nodes to checks on the run as a whole.
+- Don't turn a node off with an early return in `Do`. Use `When` or an upload's
+  `Skip`, so `Requires` and `Done` see the node as off.
+- Don't name consumers, such as a CI lane or a test harness, in release code or
+  docs. Describe what is published.
+- Don't parse a version or a release branch name with a regex.
+  `internal/version` owns versions and `internal/branch` owns branch names.
 - Don't make a verb check flags, `--skip`, or a hashrelease boolean. Gating
   belongs to its caller.
 - Do make every publish verb safe to rerun, and record refs before reporting a
