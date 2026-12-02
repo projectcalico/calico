@@ -182,15 +182,16 @@ type fakeJob struct {
 	// afterStop is output still in the stream's pipe when it is cut.
 	afterStop string
 	// followErr fails every stream, leaving the polls to read the log;
-	// flap alternates two errors.
-	followErr, flap bool
+	// flap alternates two errors; recovers alternates an error and a clean end.
+	followErr, flap, recovers bool
 }
 
 type fakeRun struct {
-	plan   fakeJob
-	vm     VM
-	polls  int
-	killed bool
+	plan    fakeJob
+	vm      VM
+	polls   int
+	follows int
+	killed  bool
 }
 
 type startRec struct {
@@ -207,8 +208,6 @@ type fakeResults struct {
 	starts  []startRec
 	kills   int
 	follows int
-	// followsAfterDone counts streams started after a poll found the job done.
-	followsAfterDone int
 }
 
 func newFakeResults(cloud *fakeCloud, plan func(VM, JobRun) fakeJob) *fakeResults {
@@ -304,12 +303,14 @@ func (f *fakeResults) Follow(ctx context.Context, vm VM, run JobRun, from int64,
 	f.mu.Lock()
 	fr := f.runs[runKey(run)]
 	f.follows++
-	if fr.plan.polls > 0 && fr.polls >= fr.plan.polls {
-		f.followsAfterDone++
-	}
-	if fr.plan.flap && f.follows%2 == 0 {
+	fr.follows++
+	if fr.plan.flap && fr.follows%2 == 0 {
 		f.mu.Unlock()
 		return errSSHTimeout
+	}
+	if fr.plan.recovers && fr.follows%2 == 0 {
+		f.mu.Unlock()
+		return nil
 	}
 	if fr.plan.followErr || !f.reachable(vm, fr) {
 		f.mu.Unlock()

@@ -453,7 +453,10 @@ func (r *Runner) follow(ar *attemptRun) {
 		err := r.results.Follow(ctx, ar.vm, ar.run, from, &logWriter{r: r, ar: ar, pos: from})
 		ar.logMu.Lock()
 		ar.following = false
-		// Each error once: a poll retries the stream every interval.
+		// Each error once per outage: a poll retries the stream every interval.
+		if err == nil {
+			ar.streamErrs = nil
+		}
 		report := err != nil && ctx.Err() == nil && !ar.streamErrs[err.Error()]
 		if report {
 			if ar.streamErrs == nil {

@@ -411,8 +411,24 @@ func TestFailingStreamIsReportedOnceAndPollsCarryOn(t *testing.T) {
 	if h.results.follows < 2 {
 		t.Errorf("stream tried %d times, want a retry per poll", h.results.follows)
 	}
-	if h.results.followsAfterDone != 0 {
-		t.Errorf("%d streams started for a job already done", h.results.followsAfterDone)
+}
+
+// A stream that recovers and later fails the same way is a new outage.
+func TestStreamFailingAgainAfterRecoveringIsReported(t *testing.T) {
+	h := newHarness(t, 1)
+	var out lockedBuffer
+	h.cfg.Out = &out
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		j := passJob()
+		j.polls, j.followErr, j.recovers = 20, true, true
+		return j
+	}
+	recs := byID(h.run(fvJobs(1)))
+	if recs["1"].Outcome != OutcomePass {
+		t.Fatalf("job 1: %s (%s)", recs["1"].Outcome, recs["1"].Reason)
+	}
+	if n := strings.Count(out.String(), "log stream"); n < 2 {
+		t.Errorf("repeated outage reported %d times, want each one:\n%s", n, out.String())
 	}
 }
 

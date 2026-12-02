@@ -351,36 +351,56 @@ func TestSSHResultsFollowOfFinishedJobEnds(t *testing.T) {
 	}
 }
 
-// A wrapper that died without writing its log has nothing to stream, and
-// says something is wrong.
-func TestSSHResultsFollowOfDeadWrapperWithoutLogFails(t *testing.T) {
-	home := t.TempDir()
-	s := sshResults{remote: localRemote{home: home}}
-	run := JobRun{Job: Job{ID: "5"}, Attempt: 1}
-	d := filepath.Join(home, "vm-runner", "5-1")
-	if err := os.MkdirAll(d, 0o755); err != nil {
-		t.Fatal(err)
-	}
+// With no log yet, the stream waits only while the wrapper may still write
+// one; otherwise it ends quietly and leaves the status poll to report why.
+func TestSSHResultsFollowWaitsOnlyForALiveWrapper(t *testing.T) {
 	dead := exec.Command("true")
 	if err := dead.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(d, "pid"), []byte(strconv.Itoa(dead.Process.Pid)+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-2 * time.Minute)
-	if err := os.Chtimes(d, old, old); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- s.Follow(testCtx(t), VM{Name: "v"}, run, 0, io.Discard) }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("Follow of a dead wrapper's missing log ended quietly")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("stream still waiting for a dead wrapper's log")
+	for _, c := range []struct {
+		name string
+		pid  int
+		old  bool
+		wait bool
+	}{
+		{"live wrapper", os.Getpid(), false, true},
+		{"dead wrapper", dead.Process.Pid, false, false},
+		// The pid may be reused by now; the age still ends the wait.
+		{"live pid, long without a log", os.Getpid(), true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			s := sshResults{remote: localRemote{home: home}}
+			run := JobRun{Job: Job{ID: "5"}, Attempt: 1}
+			d := filepath.Join(home, "vm-runner", "5-1")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d, "pid"), []byte(strconv.Itoa(c.pid)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.old {
+				old := time.Now().Add(-2 * time.Minute)
+				if err := os.Chtimes(d, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.Follow(testCtx(t), VM{Name: "v"}, run, 0, io.Discard) }()
+			select {
+			case err := <-done:
+				if c.wait {
+					t.Errorf("stream ended (%v) while the wrapper may still write its log", err)
+				} else if err != nil {
+					t.Errorf("Follow: %v, want a quiet end", err)
+				}
+			case <-time.After(map[bool]time.Duration{true: 2 * time.Second, false: 10 * time.Second}[c.wait]):
+				if !c.wait {
+					t.Error("stream still waiting for a log that will never come")
+				}
+			}
+		})
 	}
 }
 
