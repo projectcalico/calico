@@ -1146,6 +1146,11 @@ func TestCTLBAttach(t *testing.T) {
 
 func TestAttachInterfaceRecreate(t *testing.T) {
 	RegisterTestingT(t)
+
+	if !tc.IsTcxSupported() {
+		t.Skip("TCX not supported on this kernel")
+	}
+
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
 
@@ -1242,6 +1247,11 @@ func TestAttachInterfaceRecreate(t *testing.T) {
 
 func TestAttachTcx(t *testing.T) {
 	RegisterTestingT(t)
+
+	if !tc.IsTcxSupported() {
+		t.Skip("TCX not supported on this kernel")
+	}
+
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
 
