@@ -194,6 +194,7 @@ ut/%.ll: ut/%.c ut/%.d
 ut/%.d: CFLAGS += $(UT_CFLAGS)
 ut/%.d: ut/%.c
 	$(COMPILE_DEPS)
+ut/%_v6.d: CFLAGS += -DIPVER6
 ut/%_v6.d: ut/%.c
 	$(COMPILE_DEPS)
 
