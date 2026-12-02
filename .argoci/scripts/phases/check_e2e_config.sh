@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Tigera, Inc. All rights reserved.
 #
-# check_e2e_config.sh - fail a scheduled e2e lane before provisioning when the
+# check_e2e_config.sh - end a scheduled e2e lane before provisioning when the
 # latest hashrelease doesn't ship the configs the lane selects.
 #
 # A lane whose cron names a config merged after the last hashrelease can't run
-# until the next one. Checking first makes that failure cost a download rather
-# than a cluster. run_tests.sh repeats the check against the hashrelease it
-# actually tests with.
+# until the next one, so it skips (or fails, past the age limit in
+# e2e_config.sh). Checking first makes that cost a download rather than a
+# cluster. run_tests.sh repeats the check against the hashrelease it tests with.
 #
 # Required env:
 #   CI_HOME, CI_GIT_DIR, HOME, REPORT_DIR, RELEASE_STREAM, TEST_TYPE
@@ -15,7 +15,7 @@
 #   E2E_TEST_CONFIG - the lane's selection
 #   E2E_PRECHECK_EXTRA_CONFIG - entries for a second selection the body runs
 #
-# Sourced from body_*.sh. Exits 1 when an entry is missing.
+# Sourced from body_*.sh. Exits 0 to skip or 1 to fail when an entry is missing.
 
 source "$(dirname "${BASH_SOURCE[0]}")/../e2e_config.sh"
 
@@ -28,10 +28,9 @@ if [[ -z "${RUN_LOCAL_TESTS:-}" && "${TEST_TYPE}" == "k8s-e2e" ]]; then
 
   # The selections are space-separated lists, so they split unquoted.
   # shellcheck disable=SC2086
-  e2e_check_config_published \
+  e2e_require_configs_published \
     "${CI_HOME}/${CI_GIT_DIR}/e2e/config" \
     "${_hashrel_url}" \
     ${E2E_TEST_CONFIG:-} \
-    ${E2E_PRECHECK_EXTRA_CONFIG:-} \
-    || exit 1
+    ${E2E_PRECHECK_EXTRA_CONFIG:-}
 fi

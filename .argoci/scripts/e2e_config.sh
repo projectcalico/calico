@@ -45,16 +45,18 @@ e2e_fetch_config() {
   echo "[INFO] e2e config path: ${url} unpacked to ${e2e_dir}/config"
 }
 
-# e2e_check_config_published returns 1, with a failed JUnit case, when a config
-# entry is missing from <config_dir>. PR CI proves entries exist in the
-# checkout, so a missing one predates the hashrelease.
-e2e_check_config_published() {
+# e2e_require_configs_published ends the lane unless every config entry is in
+# <config_dir>. A hashrelease up to E2E_UNPUBLISHED_MAX_DAYS old skips the lane
+# with exit 0; an older one fails it.
+e2e_require_configs_published() {
   local config_dir="$1" hashrel_url="$2"
   shift 2
-  local entry cfg msg
+  local entry cfg max_days hr_date hr_age_days skip_msg
   local missing=()
 
-  # Entries resolve the way `make e2e-run` resolves E2E_TEST_CONFIG.
+  # Entries resolve the way `make e2e-run` resolves E2E_TEST_CONFIG. PR CI
+  # proves every entry exists in the checkout, so a missing one predates the
+  # hashrelease.
   for entry in "$@"; do
     case "${entry}" in
       /*) cfg="${entry}" ;;
@@ -69,24 +71,40 @@ e2e_check_config_published() {
     return 0
   fi
 
-  # The lane fails rather than passing untested: ArgoCI shows an exit-0 step
-  # as green, which reads as a pass.
-  msg="e2e configs ${missing[*]} are not in ${hashrel_url}; this lane can run only once a hashrelease built after they merged ships them"
-  echo "[ERROR] ${msg}"
+  # No test runs from here on, so the epilogue's sandcat fallback would only
+  # file a diagnosis of nothing.
+  touch "${HOME}/.sandcat-analyzed"
+
+  # The wait is bounded by the hashrelease's age, read from the date in its
+  # name, so a stalled or rarely rebuilt hashrelease fails the lane. Three days
+  # covers a Friday merge waiting for Monday's build.
+  max_days="${E2E_UNPUBLISHED_MAX_DAYS:-3}"
+  hr_date="$(grep -o -E -m1 '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"${hashrel_url}" || true)"
+  if [[ -z "${hr_date}" ]]; then
+    echo "[ERROR] e2e configs ${missing[*]} are not in ${hashrel_url}, and its name has no date to bound the wait by"
+    exit 1
+  fi
+  hr_age_days=$(( ($(date -u +%s) - $(date -u -d "${hr_date}" +%s)) / 86400 ))
+
+  # Past the limit, the missing entries are no longer a hashrelease in flight.
+  if (( hr_age_days > max_days )); then
+    echo "[ERROR] e2e configs ${missing[*]} are not in ${hashrel_url}, which is ${hr_age_days} days old (limit ${max_days}); check that hashreleases are still being built"
+    exit 1
+  fi
+
+  # Within the limit the lane skips, recording why in a skipped JUnit case.
+  skip_msg="lane waits for a hashrelease that ships ${missing[*]}; ${hashrel_url} predates them (${hr_age_days} of ${max_days} days)"
+  echo "[WARN] skipping ${CI_STEP_NAME:-this lane}: ${skip_msg}"
   mkdir -p "${REPORT_DIR}"
   cat > "${REPORT_DIR}/junit.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuites tests="1" failures="1" errors="0" skipped="0">
-  <testsuite name="e2e config publication" tests="1" failures="1" errors="0" skipped="0">
+<testsuites tests="1" failures="0" errors="0" skipped="1">
+  <testsuite name="e2e config publication" tests="1" failures="0" errors="0" skipped="1">
     <testcase name="e2e config published in hashrelease" classname="run_tests">
-      <failure message="${msg}"/>
+      <skipped message="${skip_msg}"/>
     </testcase>
   </testsuite>
 </testsuites>
 EOF
-
-  # No test ran, so the epilogue's sandcat fallback would only file a
-  # diagnosis of nothing.
-  touch "${HOME}/.sandcat-analyzed"
-  return 1
+  exit 0
 }

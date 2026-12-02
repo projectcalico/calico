@@ -8,7 +8,8 @@
 #     CI). E2E_TEST_CONFIG lists the YAML configs that select the specs. Per-PR
 #     runs read them from the checkout; scheduled runs unpack e2e/config from the
 #     same hashrelease over the checkout's, with no fallback. A lane naming a
-#     config the hashrelease doesn't ship yet fails with a JUnit failure case;
+#     config the hashrelease doesn't ship yet is skipped, with a skipped JUnit
+#     case, until a hashrelease built after that config merged.
 #     check_e2e_config.sh normally catches that before provisioning.
 #   - Else (non-e2e test types: benchmarks, certification, etc.) → `bz tests`.
 #
@@ -188,11 +189,10 @@ elif [[ "${TEST_TYPE}" == "k8s-e2e" ]]; then
   # check_e2e_config.sh passed before provisioning, but a hashrelease built
   # since may have dropped a config the lane names, by renaming it.
   # shellcheck disable=SC2086
-  e2e_check_config_published \
+  e2e_require_configs_published \
     "${CI_HOME}/${CI_GIT_DIR}/e2e/config" \
     "${HASHREL_URL}" \
-    ${E2E_TEST_CONFIG:-} \
-    || exit 1
+    ${E2E_TEST_CONFIG:-}
 fi
 
 # E2E_BINARY is a set/unset sentinel (its value is not used here -- make
