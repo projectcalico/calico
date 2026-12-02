@@ -11,30 +11,10 @@
 # the rule reports only "spec" or no path. List-level rules report the list,
 # not the item.
 #
-# Descending port ranges sit only on staged policies: stored on a
-# NetworkPolicy, GlobalNetworkPolicy or FelixConfiguration, one fails the old
-# operator's whole list of that kind, which stalls its reconciles for every
-# other scenario.
-apiVersion: crd.projectcalico.org/v1
-kind: StagedGlobalNetworkPolicy
-metadata:
-  name: default.e2e-upgrade-crd-invalid-stored-v1-desc-port  # 14465
-  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
-spec:
-  tier: default
-  selector: app == 'crdv-none'
-  ingress: [{action: Allow, protocol: TCP, destination: {ports: ['9000:8000']}}]
----
-apiVersion: crd.projectcalico.org/v1
-kind: StagedNetworkPolicy
-metadata:
-  name: default.e2e-upgrade-crd-invalid-stored-v1-np-desc-port  # 14465
-  annotations: {e2e.projectcalico.org/invalid-field: 'spec.ingress[0].destination.ports'}
-spec:
-  tier: default
-  selector: app == 'crdv-none'
-  ingress: [{action: Allow, protocol: TCP, destination: {ports: ['9000:8000']}}]
----
+# Nothing here stores a descending port range, on any kind: one fails the old
+# Typha's, kube-controllers' and operator's whole list of that kind, so no
+# restarted Typha ever syncs and the upgrade wedges. New v1 writes of one are
+# still checked for rejection after the upgrade.
 apiVersion: crd.projectcalico.org/v1
 kind: GlobalNetworkPolicy
 metadata:
