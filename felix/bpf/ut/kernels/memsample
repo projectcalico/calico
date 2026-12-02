@@ -1,6 +1,5 @@
 #!/bin/bash
-# Runs in the kernel VM: every $2 seconds appends memory and kernel-wide BPF object
-# counts to $1 (TSV) and keeps the latest map and prog lists next to it.
+# In the kernel VM, appends memory and BPF object counts to $1 every $2 seconds.
 out=$1 every=${2:-10}
 dir=$(dirname "$out")
 m() { awk -v k="$1:" '$1==k{print $2}' /proc/meminfo; }

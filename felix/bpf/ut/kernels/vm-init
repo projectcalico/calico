@@ -1,9 +1,6 @@
 #!/bin/bash
-# PID 1 of a kernel VM. Gives the tests what a privileged container gets, runs
-# run-ut-bpf for the suite, writes test2json and exit codes to the mount, powers off.
-#
-# The kernel command line sets KMATRIX_OUT, the output dir relative to the felix tree.
-# That dir holds vm.env: SUITE, SKIP, JITHARDEN, EXPECT_NETKIT, MEMSAMPLE, MODDIR.
+# PID 1 of a kernel VM: sets up what a privileged container has, runs the suite, powers off.
+# KMATRIX_OUT, from the kernel command line, names the output dir holding vm.env.
 
 felix=$(cd "$(dirname "$0")/../../.." && pwd)
 out=$felix/$KMATRIX_OUT
@@ -61,9 +58,8 @@ ip route add default via 10.0.2.2
 ip -6 route add default via fec0::2 dev "$nic"
 sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2
 
+# ut-bpf-kernels has checked CONFIG_BPF_JIT_ALWAYS_ON in the kernel's config.
 if [ "$JITHARDEN" = 1 ]; then
-	zcat /proc/config.gz | grep -qx CONFIG_BPF_JIT_ALWAYS_ON=y ||
-		infra "jitharden kernel without CONFIG_BPF_JIT_ALWAYS_ON=y"
 	sysctl -qw net.core.bpf_jit_harden=2 || infra "cannot set bpf_jit_harden=2"
 fi
 export EXPECT_NETKIT
