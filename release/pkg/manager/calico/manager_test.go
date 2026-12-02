@@ -2580,6 +2580,18 @@ func TestBuildMetadata(t *testing.T) {
 			t.Errorf("node = %+v, want %+v", got.Components["node"], want)
 		}
 	})
+
+	t.Run("a local release leaves an unpublished digest out", func(t *testing.T) {
+		r := newManager(t)
+		r.planOptions = plan.Options{Local: true}
+		got, err := build(t, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (outputs.Component{Version: "v3.30.0", Image: nodeRef}); got.Components["node"] != want {
+			t.Errorf("node = %+v, want %+v", got.Components["node"], want)
+		}
+	})
 }
 
 func TestSourceMetadata(t *testing.T) {

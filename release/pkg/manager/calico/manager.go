@@ -498,7 +498,7 @@ func (r *CalicoManager) releaseArchiveRequires() []string {
 }
 
 func (r *CalicoManager) BuildMetadata(dir string) error {
-	d := outputs.Digests{Resolve: r.digestResolver(), Require: !r.isHashRelease}
+	d := r.metadataDigests()
 	released := r.releasedComponents()
 	op, hasOperator := released[r.operatorImage]
 	delete(released, r.operatorImage)
@@ -532,6 +532,11 @@ func (r *CalicoManager) BuildMetadata(dir string) error {
 		Artifacts:       artifacts,
 		Components:      components,
 	}, dir)
+}
+
+// A local run pushes no images, so their digests cannot be required.
+func (r *CalicoManager) metadataDigests() outputs.Digests {
+	return outputs.Digests{Resolve: r.digestResolver(), Require: !r.isHashRelease && !r.planOptions.Local}
 }
 
 func (r *CalicoManager) metadataRequires() []string {
