@@ -411,7 +411,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 	nodes = append(
 		nodes,
 		r.operatorNode(),
-		plan.Node{Name: images.Step, When: func() bool { return r.images }, Do: r.buildContainerImages},
+		plan.Node{Name: images.Step, When: func() bool { return r.images }, Do: r.buildContainerImages, Done: r.containerImagesBuilt},
 		plan.Node{
 			Name: binaries.Step,
 			When: func() bool { return r.binaries },
@@ -1198,6 +1198,16 @@ func (r *CalicoManager) buildContainerImages() error {
 		return fmt.Errorf("build images: %w", err)
 	}
 	return nil
+}
+
+func (r *CalicoManager) containerImagesBuilt() error {
+	return images.Built(
+		r.repoRoot, r.calicoVersion.String(),
+		images.NarrowVariants(images.BuildVariants, r.imageReleaseDirs),
+		images.WithRunner(r.runner),
+		images.WithRegistries(r.imageRegistries...),
+		images.WithArches(r.architectures...),
+	)
 }
 
 func (r *CalicoManager) publishContainerImages() error {

@@ -344,6 +344,72 @@ func TestBuild(t *testing.T) {
 	})
 }
 
+func TestBuilt(t *testing.T) {
+	// absent lists the refs docker reports as not in the local store.
+	runner := func(absent ...string) *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			switch {
+			case slices.Contains(c.Args, "build-images"):
+				return "node node-windows", nil
+			case c.Name == "docker" && slices.Contains(absent, c.Args[len(c.Args)-1]):
+				return "", errors.New("no such image")
+			}
+			return "", nil
+		}}
+	}
+	inspected := func(r *command.Recorder) []string {
+		var out []string
+		for _, c := range r.Calls() {
+			if c.Name == "docker" {
+				out = append(out, c.Args[len(c.Args)-1])
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	variants := []Variant{
+		{Name: StandardVariant, Target: "release-build", ReleaseDirs: []string{"node"}},
+		{Name: WindowsVariant, Target: "image-windows", ReleaseDirs: []string{"node"}},
+	}
+
+	t.Run("checks every standard per-arch tag and the bare tag", func(t *testing.T) {
+		r := runner()
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("amd64", "arm64"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		want := []string{
+			testRegistry + "/node:" + testVersion,
+			testRegistry + "/node:" + testVersion + "-amd64",
+			testRegistry + "/node:" + testVersion + "-arm64",
+		}
+		if diff := cmp.Diff(want, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("skips the bare tag without amd64", func(t *testing.T) {
+		r := runner()
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("arm64"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		if diff := cmp.Diff([]string{testRegistry + "/node:" + testVersion + "-arm64"}, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("names every missing image", func(t *testing.T) {
+		missing := []string{testRegistry + "/node:" + testVersion + "-arm64"}
+		err := Built(testRepoRoot, testVersion, variants, buildOpts(runner(missing...), WithArches("amd64", "arm64"))...)
+		got, ok := OnlyMissing(err)
+		if !ok {
+			t.Fatalf("Built: %v, want only missing images", err)
+		}
+		if diff := cmp.Diff(missing, got); diff != "" {
+			t.Errorf("missing (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestLogPaths(t *testing.T) {
 	t.Run("no logs dir captures in memory", func(t *testing.T) {
 		f := newFakeRunner(nil)
