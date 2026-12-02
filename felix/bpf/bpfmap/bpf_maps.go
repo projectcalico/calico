@@ -105,6 +105,10 @@ func (m *Maps) pinned() []pinnedMap {
 	}
 	ret := make([]pinnedMap, 0, len(mps))
 	for _, m := range mps {
+		// IPv6 has no ipfrags maps.
+		if m == nil {
+			continue
+		}
 		ret = append(ret, m.(pinnedMap))
 	}
 	return ret
