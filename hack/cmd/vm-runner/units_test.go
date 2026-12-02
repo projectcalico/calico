@@ -273,17 +273,50 @@ func TestSSHResultsFollow(t *testing.T) {
 	if err := s.Start(context.Background(), vm, run); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	var buf lockedBuffer
 	done := make(chan error, 1)
-	go func() { done <- s.Follow(ctx, vm, run, 2, &buf) }()
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(buf.String(), "two") && time.Now().Before(end); {
-		time.Sleep(20 * time.Millisecond)
+	// Killing ssh never reaches the remote end without a tty, so the stream
+	// must end with the job by itself, or every attempt leaks a tail on a
+	// reused VM.
+	go func() { done <- s.Follow(context.Background(), vm, run, 2, &buf) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Follow: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("stream still open 10s after the job ended; got %q", buf.String())
 	}
-	cancel()
-	<-done
 	if got := buf.String(); got != "e\ntwo\n" {
 		t.Errorf("followed %q from offset 2, want the rest of the log as it grew", got)
+	}
+	if st, err := s.Status(context.Background(), vm, run); err != nil || st.State != Done {
+		t.Errorf("status %+v, %v after the stream ended, want done", st, err)
+	}
+}
+
+func TestSSHResultsFollowGivesUpOnUnstartedJob(t *testing.T) {
+	home := t.TempDir()
+	s := sshResults{remote: localRemote{home: home}}
+	run := JobRun{Job: Job{ID: "3"}, Attempt: 1}
+	// Start claimed the attempt, but the wrapper never ran.
+	d := filepath.Join(home, "vm-runner", "3-1")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(d, old, old); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Follow(context.Background(), VM{Name: "v"}, run, 0, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Follow of a job that never wrote a log succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("stream still waiting for a log the job will never write")
 	}
 }
 

@@ -338,8 +338,8 @@ func TestWedgedVMAfterPassTakesVerdictFromLog(t *testing.T) {
 	}
 }
 
-// The BPF UTs' VM often wedges in teardown seconds after the summary line,
-// before any later poll can read it.
+// A VM can wedge seconds after its job prints the summary line, before any
+// later poll can read it.
 func TestSummaryWrittenAsVMWedgesIsRead(t *testing.T) {
 	h := newHarness(t, 1)
 	h.results.plan = func(vm VM, run JobRun) fakeJob {
@@ -355,6 +355,49 @@ func TestSummaryWrittenAsVMWedgesIsRead(t *testing.T) {
 	log, _ := os.ReadFile(filepath.Join(h.cfg.Artifacts, "test-ut.log"))
 	if !strings.Contains(string(log), "DONE 2399 tests") {
 		t.Errorf("log lacks its tail:\n%s", log)
+	}
+}
+
+// The stream outlives the decision to read the verdict from the log; its
+// last output must not land after, or inside, the runner's verdict line.
+func TestVerdictLineEndsTheLog(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		return fakeJob{log: "PASS felix/a (0.1s)\n", lateTail: "DONE 2 tests in 1s\nPASS felix/b",
+			afterStop: " (0.2s)\nteardown\n"}
+	}
+	recs := byID(h.run([]Job{{ID: "ut", Command: []string{"make", "ut"}, TimeoutMinutes: 55}}))
+	if ut := recs["ut"]; ut.Outcome != OutcomePass {
+		t.Fatalf("ut: %s (%s), want pass from the log", ut.Outcome, ut.Reason)
+	}
+	log, _ := os.ReadFile(filepath.Join(h.cfg.Artifacts, "test-ut.log"))
+	lines := strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "RUNNER: Job ut: verdict pass") {
+		t.Errorf("log does not end with the verdict line:\n%s", log)
+	}
+	if !strings.Contains(string(log), "PASS felix/b (0.2s)\nteardown\n") {
+		t.Errorf("log lost the stream's last output:\n%s", log)
+	}
+}
+
+func TestFailingStreamIsReportedOnceAndPollsCarryOn(t *testing.T) {
+	h := newHarness(t, 1)
+	var out lockedBuffer
+	h.cfg.Out = &out
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		j := passJob()
+		j.polls, j.followErr = 5, true
+		return j
+	}
+	recs := byID(h.run(fvJobs(1)))
+	if recs["1"].Outcome != OutcomePass {
+		t.Fatalf("job 1: %s (%s)", recs["1"].Outcome, recs["1"].Reason)
+	}
+	if n := strings.Count(out.String(), "log stream"); n != 1 {
+		t.Errorf("stream failure reported %d times, want once:\n%s", n, out.String())
+	}
+	if h.results.follows < 2 {
+		t.Errorf("stream tried %d times, want a retry per poll", h.results.follows)
 	}
 }
 

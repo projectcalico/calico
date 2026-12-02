@@ -89,13 +89,17 @@ type attemptRun struct {
 	run     JobRun
 	att     Attempt
 	logPath string
-	// logMu guards offset, partial and following: the log stream and the
-	// polls both advance them.
-	logMu     sync.Mutex
-	offset    int64
-	following bool
+	// logMu guards offset, partial, following and streamFailed: the log
+	// stream and the polls both advance them.
+	logMu        sync.Mutex
+	offset       int64
+	following    bool
+	streamFailed bool
 	// partial is the unterminated last line of the log pulled so far.
-	partial []byte
+	partial    []byte
+	streamCtx  context.Context
+	stopStream context.CancelFunc
+	streams    sync.WaitGroup
 	// fetchBy bounds fetches only once the runner is stopping, as CI kills
 	// the step soon after; a finished job otherwise gets the full timeout.
 	fetchBy time.Time
@@ -142,10 +146,9 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		}
 		return OutcomeVMLost, "could not start the job: " + err.Error(), true
 	}
-	fctx, stopFollow := context.WithCancel(ctx)
-	var follows sync.WaitGroup
-	defer func() { stopFollow(); follows.Wait() }()
-	r.follow(fctx, ar, &follows)
+	ar.streamCtx, ar.stopStream = context.WithCancel(ctx)
+	defer ar.endStream()
+	r.follow(ar)
 	if ar.a.simulate {
 		if vm.Model == Spot {
 			r.logf("%s asking GCE to preempt spot VM %s.", ar.prefix, vm.Name)
@@ -167,7 +170,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		st, err := r.results.Status(ctx, vm, run)
 		if err == nil {
 			lastOK = r.now()
-			r.follow(fctx, ar, &follows)
+			r.follow(ar)
 			_ = r.pullLog(ctx, ar)
 			// A spot VM shutting down for preemption kills the job first.
 			if (st.State == Done && st.RC != 0) || st.State == Gone {
@@ -347,7 +350,7 @@ func (r *Runner) verdictFromLog(ctx context.Context, ar *attemptRun, verdict Out
 	if err := writeSyntheticJUnit(r.layout.reportDir(id), id, "log-verdict", msg, verdict != OutcomePass, r.now().Sub(ar.att.Start)); err != nil {
 		r.logf("%s WARNING: %v", ar.prefix, err)
 	}
-	_ = appendFile(ar.logPath, []byte("RUNNER: "+msg+"\n"))
+	r.note(ar, "RUNNER: "+msg)
 	// A lost VM's pass is used but not memoised: it can't be told from an
 	// interrupted run's apart from the summary count.
 	if verdict == OutcomePass && ar.run.Job.MemoLogVerdict && !lost {
@@ -422,10 +425,11 @@ func (r *Runner) pullLog(ctx context.Context, ar *attemptRun) error {
 	return nil
 }
 
-// follow streams the log while the job runs: the BPF UTs' VM often wedges
-// seconds after printing its summary, before the next poll could read it.
-// A poll restarts the stream if it has dropped.
-func (r *Runner) follow(ctx context.Context, ar *attemptRun, wg *sync.WaitGroup) {
+// follow streams the log while the job runs: a VM can wedge seconds after
+// its job prints the summary, before the next poll, and only an already-open
+// session still delivers it. A poll restarts the stream if it has dropped.
+func (r *Runner) follow(ar *attemptRun) {
+	ctx := ar.streamCtx
 	ar.logMu.Lock()
 	if ar.following || ctx.Err() != nil {
 		ar.logMu.Unlock()
@@ -434,14 +438,40 @@ func (r *Runner) follow(ctx context.Context, ar *attemptRun, wg *sync.WaitGroup)
 	ar.following = true
 	from := ar.offset
 	ar.logMu.Unlock()
-	wg.Add(1)
+	ar.streams.Add(1)
 	go func() {
-		defer wg.Done()
-		_ = r.results.Follow(ctx, ar.vm, ar.run, from, &logWriter{r: r, ar: ar, pos: from})
+		defer ar.streams.Done()
+		err := r.results.Follow(ctx, ar.vm, ar.run, from, &logWriter{r: r, ar: ar, pos: from})
 		ar.logMu.Lock()
 		ar.following = false
+		// Once per attempt: a poll retries it every interval.
+		report := err != nil && ctx.Err() == nil && !ar.streamFailed
+		ar.streamFailed = ar.streamFailed || report
 		ar.logMu.Unlock()
+		if report {
+			r.logf("%s log stream from %s failed, polls carry on: %v", ar.prefix, ar.vm.Name, err)
+		}
 	}()
+}
+
+// endStream returns once nothing more can arrive from the stream.
+func (ar *attemptRun) endStream() {
+	if ar.stopStream != nil {
+		ar.stopStream()
+		ar.streams.Wait()
+	}
+}
+
+// note ends the log with a line of the runner's own; the stream is ended
+// first, so it can't split the line or land after it.
+func (r *Runner) note(ar *attemptRun, line string) {
+	ar.endStream()
+	ar.logMu.Lock()
+	defer ar.logMu.Unlock()
+	if len(ar.partial) > 0 {
+		line = "\n" + line
+	}
+	_ = appendFile(ar.logPath, []byte(line+"\n"))
 }
 
 type logWriter struct {

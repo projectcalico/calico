@@ -142,12 +142,16 @@ func (s sshResults) Status(ctx context.Context, vm VM, run JobRun) (Status, erro
 	// Each file is tested in the order the wrapper creates them, so one that
 	// appears mid-script can't be seen as missing after it was seen present.
 	out, err := s.remote.Run(ctx, vm, fmt.Sprintf(
-		`cd %s 2>/dev/null || { echo gone; exit 0; }; if [ -f rc ]; then echo "done $(cat rc)"; elif [ ! -f pid ]; then if [ $(( $(date +%%s) - $(stat -c %%Y .) )) -gt 60 ]; then echo unstarted; else echo running; fi; elif kill -0 "$(cat pid)" 2>/dev/null; then echo running; elif [ -f rc ]; then echo "done $(cat rc)"; else echo gone; fi`, d))
+		`cd %s 2>/dev/null || { echo gone; exit 0; }; if [ -f rc ]; then echo "done $(cat rc)"; elif [ ! -f pid ]; then if %s; then echo unstarted; else echo running; fi; elif kill -0 "$(cat pid)" 2>/dev/null; then echo running; elif [ -f rc ]; then echo "done $(cat rc)"; else echo gone; fi`, d, unstartedTest))
 	if err != nil {
 		return Status{}, err
 	}
 	return parseStatus(string(out))
 }
+
+// unstartedTest is true, in the attempt directory, once the wrapper has had
+// long enough to start and has not; the directory's mtime is its claim.
+const unstartedTest = `[ $(( $(date +%s) - $(stat -c %Y .) )) -gt 60 ]`
 
 func parseStatus(out string) (Status, error) {
 	fields := strings.Fields(out)
@@ -174,9 +178,11 @@ func (s sshResults) Log(ctx context.Context, vm VM, run JobRun, from int64) ([]b
 
 func (s sshResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error {
 	// tail -F on a file that appears later prints it from the start, ignoring
-	// the offset, so wait for the log first.
-	return s.remote.Stream(ctx, vm, fmt.Sprintf("cd %s || exit 1; until [ -e log ]; do sleep 1; done; exec tail -c +%d -f log",
-		shq(attemptDir(run)), from+1), w)
+	// the offset, so wait for the log first. Killing ssh never reaches a
+	// remote command without a tty, so --pid ends the tail with the job's
+	// wrapper instead of leaving one behind on a reused VM per attempt.
+	return s.remote.Stream(ctx, vm, fmt.Sprintf(`cd %s || exit 1; until [ -e log ]; do if %s; then exit 1; fi; sleep 1; done; exec tail --pid="$(cat pid)" -c +%d -f log`,
+		shq(attemptDir(run)), unstartedTest, from+1), w)
 }
 
 func (s sshResults) Fetch(ctx context.Context, vm VM, run JobRun, dir string) error {

@@ -179,6 +179,10 @@ type fakeJob struct {
 	// lateTail ends the log as the VM wedges: two polls answer, then no new
 	// SSH connection does, so only an already-open stream sees it.
 	lateTail string
+	// afterStop is output still in the stream's pipe when it is cut.
+	afterStop string
+	// followErr fails every stream, leaving the polls to read the log.
+	followErr bool
 }
 
 type fakeRun struct {
@@ -195,12 +199,13 @@ type startRec struct {
 }
 
 type fakeResults struct {
-	mu     sync.Mutex
-	cloud  *fakeCloud
-	plan   func(vm VM, run JobRun) fakeJob
-	runs   map[string]*fakeRun
-	starts []startRec
-	kills  int
+	mu      sync.Mutex
+	cloud   *fakeCloud
+	plan    func(vm VM, run JobRun) fakeJob
+	runs    map[string]*fakeRun
+	starts  []startRec
+	kills   int
+	follows int
 }
 
 func newFakeResults(cloud *fakeCloud, plan func(VM, JobRun) fakeJob) *fakeResults {
@@ -286,16 +291,22 @@ func (f *fakeResults) Log(_ context.Context, vm VM, run JobRun, from int64) ([]b
 	return []byte(fr.plan.log[from:]), nil
 }
 
-// Follow streams the whole log, late tail included, then holds the
-// connection open as a wedged VM's would.
+// Follow delivers a log only for a lateTail plan, so every other test reads
+// its log through the polls. It holds the connection open as a wedged VM's
+// would.
 func (f *fakeResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error {
 	f.mu.Lock()
 	fr := f.runs[runKey(run)]
-	if !f.reachable(vm, fr) {
+	f.follows++
+	if fr.plan.followErr || !f.reachable(vm, fr) {
 		f.mu.Unlock()
 		return errSSHRefused
 	}
-	full := fr.plan.log + fr.plan.lateTail
+	full := ""
+	if fr.plan.lateTail != "" {
+		full = fr.plan.log + fr.plan.lateTail
+	}
+	after := fr.plan.afterStop
 	f.mu.Unlock()
 	if int(from) < len(full) {
 		if _, err := w.Write([]byte(full[from:])); err != nil {
@@ -303,6 +314,9 @@ func (f *fakeResults) Follow(ctx context.Context, vm VM, run JobRun, from int64,
 		}
 	}
 	<-ctx.Done()
+	if after != "" {
+		_, _ = w.Write([]byte(after))
+	}
 	return ctx.Err()
 }
 
