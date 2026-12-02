@@ -299,19 +299,20 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 
 	// Render resources for Istio support
 	istioCfg := &istio.Configuration{
-		Installation:    installationSpec,
-		PullSecrets:     pullSecrets,
-		Istio:           instance,
-		IstioNamespace:  istio.IstioNamespace,
-		Scheme:          r.scheme,
-		ClusterID:       clusterID,
-		Live:            live,
-		LocalCA:         trust.localCA,
-		CASource:        trust.source,
-		Transition:      trust.transition,
-		AdditionalRoots: trust.additional,
-		OwnRoots:        trust.ownRoots,
-		CurrentCACerts:  trust.current,
+		Installation:      installationSpec,
+		PullSecrets:       pullSecrets,
+		Istio:             instance,
+		IstioNamespace:    istio.IstioNamespace,
+		Scheme:            r.scheme,
+		ClusterID:         clusterID,
+		Live:              live,
+		LocalCA:           trust.localCA,
+		CASource:          trust.source,
+		Transition:        trust.transition,
+		AdditionalRoots:   trust.additional,
+		AnchorSecretRoots: trust.anchorSecretRoots,
+		OwnRoots:          trust.ownRoots,
+		CurrentCACerts:    trust.current,
 	}
 	istioComponentCRDs, istioComponent, err := istio.Istio(istioCfg)
 	if err != nil {
