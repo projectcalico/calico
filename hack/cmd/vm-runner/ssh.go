@@ -285,11 +285,18 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm VM,
 	return nil
 }
 
+// artifactCommand runs the CI artifact CLI through bash: CI may export it as
+// a shell function that adds the credentials, and exec'ing the bare script
+// then reaches the store anonymously.
+func artifactCommand(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "bash", append([]string{"-c", `artifact "$@"`, "artifact"}, args...)...)
+}
+
 // artifactMemo stores through the CI artifact cache CLI that restores the memo.
 type artifactMemo struct{}
 
 func (artifactMemo) Store(ctx context.Context, key, dir string, paths []string) error {
-	c := exec.CommandContext(ctx, "artifact", append([]string{"cache", "store", key}, paths...)...)
+	c := artifactCommand(ctx, append([]string{"cache", "store", key}, paths...)...)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("artifact cache store %s: %w: %s", key, err, strings.TrimSpace(string(out)))

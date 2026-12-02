@@ -273,14 +273,14 @@ func restoreJob(cache cacheCLI, key, dir, id string) error {
 type artifactCache struct{}
 
 func (artifactCache) HasKey(key string) bool {
-	return exec.Command("artifact", "cache", "has_key", key).Run() == nil
+	return artifactCommand(context.Background(), "cache", "has_key", key).Run() == nil
 }
 
 func (artifactCache) Restore(key, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	c := exec.Command("artifact", "cache", "restore", key)
+	c := artifactCommand(context.Background(), "cache", "restore", key)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))

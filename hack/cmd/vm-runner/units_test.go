@@ -609,3 +609,44 @@ func TestSkipCachedRestoresAlone(t *testing.T) {
 		t.Error("an earlier copy of a job survived its restore")
 	}
 }
+
+// CI can provide the artifact CLI as an exported shell function that adds
+// the credentials, with no binary of that name to exec; elsewhere it is a
+// plain binary. Every memo call must work with either.
+func TestArtifactCLIAsFunctionOrBinary(t *testing.T) {
+	const script = `echo "$@" >> "$MEMO_MARK"; [ "$2" != has_key ] || [ "$3" = hit ]`
+	for _, asFunction := range []bool{true, false} {
+		t.Run(map[bool]string{true: "function", false: "binary"}[asFunction], func(t *testing.T) {
+			dir := t.TempDir()
+			mark := filepath.Join(dir, "calls")
+			t.Setenv("MEMO_MARK", mark)
+			if asFunction {
+				t.Setenv("PATH", "/usr/bin:/bin")
+				t.Setenv("BASH_FUNC_artifact%%", "() {  "+script+"; }")
+			} else {
+				bin := t.TempDir()
+				if err := os.WriteFile(filepath.Join(bin, "artifact"), []byte("#!/bin/bash\n"+script+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+":/usr/bin:/bin")
+				t.Setenv("BASH_FUNC_artifact%%", "")
+			}
+			if err := (artifactMemo{}).Store(context.Background(), "k/batch-1", dir, []string{"1", "2"}); err != nil {
+				t.Fatalf("Store: %v", err)
+			}
+			if !(artifactCache{}).HasKey("hit") {
+				t.Error("HasKey missed a stored key")
+			}
+			if (artifactCache{}).HasKey("miss") {
+				t.Error("HasKey found a key never stored")
+			}
+			if err := (artifactCache{}).Restore("k/batch-1", filepath.Join(dir, "r")); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			want := "cache store k/batch-1 1 2\ncache has_key hit\ncache has_key miss\ncache restore k/batch-1\n"
+			if got, _ := os.ReadFile(mark); string(got) != want {
+				t.Errorf("artifact calls:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
