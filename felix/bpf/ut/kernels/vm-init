@@ -1,0 +1,83 @@
+#!/bin/bash
+# PID 1 of a kernel VM: sets up what a privileged container has, runs the suite, powers off.
+# KMATRIX_OUT, from the kernel command line, names the output dir holding vm.env.
+
+felix=$(cd "$(dirname "$0")/../../.." && pwd)
+out=$felix/$KMATRIX_OUT
+
+power_off() {
+	sync
+	poweroff -f 2>/dev/null
+	echo o >/proc/sysrq-trigger
+	sleep 60
+}
+
+infra() {
+	echo "$*" >"$out/infra"
+	echo "kmatrix: infra error: $*"
+	power_off
+}
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/go/bin
+export HOME=/root
+# shellcheck source=/dev/null
+. "$out/vm.env" || infra "cannot read $out/vm.env"
+echo "kmatrix: kernel $(uname -r), suite $SUITE"
+
+grep -q ' /proc proc ' /proc/mounts || mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+# devtmpfs lacks the /dev/fd links that docker provides.
+ln -sfn /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mount -t bpf bpffs /sys/fs/bpf
+mount -t debugfs debugfs /sys/kernel/debug
+mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+mkdir -p /usr/lib/calico/bpf /lib/modules
+mount --bind "$felix/bpf-gpl/bin" /usr/lib/calico/bpf || infra "cannot bind the BPF objects"
+mount --bind "$felix/$MODDIR" /lib/modules || infra "cannot bind the kernel modules"
+hostname kmatrix
+ip link set lo up
+# Docker's limit; Go raises the soft limit to this hard limit.
+ulimit -n 524288
+# Network like docker's: v4 and v6 addresses, default routes, IPv4 forwarding on.
+# FIB-lookup tests depend on it. Addresses are QEMU user-net's.
+nic=$(ls /sys/class/net | grep -v '^lo$' | head -1)
+ip link set "$nic" up
+ip addr add 10.0.2.15/24 dev "$nic"
+ip addr add fec0::15/64 dev "$nic" nodad
+ip route add default via 10.0.2.2
+ip -6 route add default via fec0::2 dev "$nic"
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2
+
+# ut-bpf-kernels has checked CONFIG_BPF_JIT_ALWAYS_ON in the kernel's config.
+if [ "$JITHARDEN" = 1 ]; then
+	sysctl -qw net.core.bpf_jit_harden=2 || infra "cannot set bpf_jit_harden=2"
+fi
+export EXPECT_NETKIT
+
+case $SUITE in
+load) bins=ut run='^(TestPrecompiledBinariesAreLoadable|TestPolicyLoad.*)$' ;;
+full) bins="bpf ut" run= ;;
+*) infra "unknown suite $SUITE" ;;
+esac
+[ -n "${FOCUS:-}" ] && run=$FOCUS
+
+date +%s >"$out/started"
+[ -n "${MEMSAMPLE:-}" ] && "$felix/bpf/ut/kernels/memsample" "$out/mem.tsv" "$MEMSAMPLE" &
+for b in $bins; do
+	echo "kmatrix: running $b tests"
+	"$felix/bpf/ut/run-ut-bpf" "$b" "$run" "$SKIP" >"$out/$b.raw" 2>&1
+	echo $? >"$out/$b.rc"
+done
+date +%s >"$out/done"
+echo "kmatrix: tests finished, powering off"
+power_off
