@@ -140,6 +140,7 @@ for entry in "${entries[@]}"; do
 		JITHARDEN='$jith'
 		EXPECT_NETKIT='${EXPECT_NETKIT:-$netkit}'
 		MEMSAMPLE='${MEMSAMPLE:-}'
+		FOCUS='${FOCUS:-}'
 		MODDIR='${kdir#"$felix"/}/lib/modules'
 	EOF
 	while [ "$(jobs -rp | wc -l)" -ge "$PARALLEL" ]; do wait -n || true; done

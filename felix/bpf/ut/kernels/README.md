@@ -23,6 +23,7 @@ make -C felix ut-bpf-kernels SUITE=full PARALLEL=4
 | `VM_MEM`, `VM_CPU` | Size of each VM | 2G (load) or 6G (full), 2 CPUs |
 | `DEADLINE` | Per-kernel time limit, in `timeout(1)` format | 20m (load), 90m (full) |
 | `JITHARDEN=1`, `EXPECT_NETKIT=1` | Override the kernel list's flags | from `kernels.list` |
+| `FOCUS` | Go `-test.run` regex; replaces the suite's own selection, as in `make ut-bpf` | the suite's tests |
 | `MEMSAMPLE` | Seconds between samples of VM memory and BPF object counts, written to `mem.tsv` | off |
 
 Each kernel writes its results to `felix/report/kernels/<kernel>/`: one JUnit
