@@ -22748,6 +22748,10 @@ spec:
                     meshConfig.trustDomain and ztunnel's TRUST_DOMAIN. It is one or more
                     dot-separated DNS-1123 labels, optionally ending in a dot, and must be
                     identical in every cluster of a mesh. Defaults to cluster.local.
+                    The trust domain cannot change after the Istio CR is created, and adding
+                    or removing this field counts as a change unless the value is
+                    cluster.local: workloads switch to the new identity at once, and
+                    AuthorizationPolicy principals on the old domain stop matching.
                   maxLength: 253
                   pattern: ^([a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?\.?$
                   type: string
@@ -23959,6 +23963,13 @@ spec:
           x-kubernetes-validations:
             - message: resource name must be 'default'
               rule: self.metadata.name == 'default'
+            - message:
+                spec.trustDomain cannot change after the Istio CR is created (unset
+                means cluster.local)
+              rule:
+                '(has(self.spec) && has(self.spec.trustDomain) ? self.spec.trustDomain
+                : "cluster.local") == (has(oldSelf.spec) && has(oldSelf.spec.trustDomain)
+                ? oldSelf.spec.trustDomain : "cluster.local")'
       served: true
       storage: true
       subresources:
