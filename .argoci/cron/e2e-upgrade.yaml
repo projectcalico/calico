@@ -71,6 +71,10 @@ steps:
             value: stable-1
           - name: EKS_CNI
             value: calico
+          # Every scenario's pods together overrun three nodes' EKS pod limit.
+          # bz drops to one node when AWS_ZONE lists several zones.
+          - name: CLUSTER_NODES
+            value: "4"
           - name: ENCAPSULATION_TYPE
             value: VXLAN
           - name: INSTALLER
@@ -97,6 +101,36 @@ steps:
             value: operator
           - name: DATAPLANE
             value: CalicoIptables
+          # Covers the n-1 from-stream; the prologue default covers n-2.
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # The only manifest-install upgrade cell. It needs the Calico API server for
+  # the upgrade scenarios' projectcalico.org/v3 fixtures, which a manifest
+  # install doesn't include on its own.
+  - name: calico-tests-kubeadm-manifest
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/xtables-manifest.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-1-manual-calicoiptables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable-1
+          - name: INSTALLER
+            value: manual
+          - name: DATAPLANE
+            value: CalicoIptables
+          - name: ENABLE_CALICOCTL_APISERVER
+            value: "true"
+          - name: RELEASE_STREAM
+            value: v3.33
     commands: |
       .argoci/scripts/body_standard.sh
   - name: calico-tests-kubeadm-bpf
@@ -117,6 +151,110 @@ steps:
             value: operator
           - name: DATAPLANE
             value: CalicoBPF
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # REG-3's shape: operator nftables from the previous release. bz installs
+  # v3.33 in v3 CRD mode on k8s 1.36+, which this lane config doesn't expect;
+  # the v3crd cell covers that mode.
+  - name: calico-tests-kubeadm-nftables
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/xtables.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-operator-caliconftables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoNftables
+          - name: USE_API_SERVER
+            value: "true"
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # The only Helm upgrade cell, from the first release whose CRDs ship in a
+  # chart of their own.
+  - name: calico-tests-kubeadm-helm
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/xtables.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-3-helmerator-caliconftables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable-3
+          - name: INSTALLER
+            value: helmerator
+          - name: DATAPLANE
+            value: CalicoNftables
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # Upgrades to the candidate and rolls back to the installed v3.33 patch by
+  # re-applying its operator manifests, as a user would. Runs only the
+  # downgrade scenarios. On k8s 1.35 so v3.33 installs in v1 CRD mode.
+  - name: calico-tests-kubeadm-downgrade
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/downgrade.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-2-operator-calicoiptables-downgrade
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable-2
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoIptables
+          - name: RELEASE_STREAM
+            value: v3.33
+          - name: DOWNGRADE_RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # v3 CRD mode (no aggregated API server), where objects are validated by the
+  # CRDs alone.
+  - name: calico-tests-kubeadm-v3crd
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: e2e/config/upgrade/xtables-v3crd.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-operator-calicoiptables-v3crd
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoIptables
+          - name: CLUSTER_NODES
+            value: "3"
+          - name: USE_API_SERVER
+            value: "false"
+          - name: RELEASE_STREAM
+            value: v3.33
     commands: |
       .argoci/scripts/body_standard.sh
   - name: calico-tests-rke2
