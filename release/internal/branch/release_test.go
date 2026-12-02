@@ -50,15 +50,12 @@ func TestParseReleaseBranch(t *testing.T) {
 		{"release-x", "release-x-v3.29", "v3.29"},
 	} {
 		t.Run(tc.branch, func(t *testing.T) {
-			b, ok := ParseReleaseBranch(tc.prefix, tc.branch)
+			stream, ok := ParseReleaseBranch(tc.prefix, tc.branch)
 			if !ok {
 				t.Fatalf("ParseReleaseBranch(%q, %q) is not a release branch", tc.prefix, tc.branch)
 			}
-			if b.Stream != tc.want {
-				t.Errorf("Stream = %q, want %q", b.Stream, tc.want)
-			}
-			if b.String() != tc.branch {
-				t.Errorf("String() = %q, want %q", b.String(), tc.branch)
+			if stream != tc.want {
+				t.Errorf("ParseReleaseBranch(%q, %q) = %q, want %q", tc.prefix, tc.branch, stream, tc.want)
 			}
 		})
 	}
@@ -82,7 +79,7 @@ func TestParseReleaseBranch(t *testing.T) {
 	}
 }
 
-func TestEPLine(t *testing.T) {
+func TestEpLine(t *testing.T) {
 	for _, tc := range []struct {
 		stream string
 		want   int
@@ -95,8 +92,8 @@ func TestEPLine(t *testing.T) {
 		{"v3.29-hotfix.1", 0},
 	} {
 		t.Run(tc.stream, func(t *testing.T) {
-			if got := (releaseBranch{prefix: "release", Stream: tc.stream}).EPLine(); got != tc.want {
-				t.Errorf("EPLine() = %d, want %d", got, tc.want)
+			if got := epLine(tc.stream); got != tc.want {
+				t.Errorf("epLine(%q) = %d, want %d", tc.stream, got, tc.want)
 			}
 		})
 	}

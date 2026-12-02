@@ -24,11 +24,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/version"
 )
 
-type releaseBranch struct {
-	prefix string
-	Stream string
-}
-
 var (
 	streamRe      = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
 	epLineRe      = regexp.MustCompile(`^v\d+\.\d+-(\d+)$`)
@@ -36,26 +31,22 @@ var (
 )
 
 func ReleaseBranch(prefix string, v version.Version) string {
-	return releaseBranch{prefix: prefix, Stream: v.Stream()}.String()
+	return prefix + "-" + v.Stream()
 }
 
-// ParseReleaseBranch returns false for the default branch and any branch that is not
-// "<prefix>-vX.Y...".
-func ParseReleaseBranch(prefix, branch string) (releaseBranch, bool) {
+// ParseReleaseBranch returns the stream of a "<prefix>-vX.Y..." branch, and
+// false for the default branch and any other branch.
+func ParseReleaseBranch(prefix, branch string) (string, bool) {
 	stream, ok := strings.CutPrefix(branch, prefix+"-")
 	if !ok || !streamRe.MatchString(stream) {
-		return releaseBranch{}, false
+		return "", false
 	}
-	return releaseBranch{prefix: prefix, Stream: stream}, true
+	return stream, true
 }
 
-func (b releaseBranch) String() string {
-	return b.prefix + "-" + b.Stream
-}
-
-// EPLine returns N for a "vX.Y-N" stream, and 0 for any other stream.
-func (b releaseBranch) EPLine() int {
-	m := epLineRe.FindStringSubmatch(b.Stream)
+// epLine returns N for a "vX.Y-N" stream, and 0 for any other stream.
+func epLine(stream string) int {
+	m := epLineRe.FindStringSubmatch(stream)
 	if m == nil {
 		return 0
 	}
@@ -86,8 +77,10 @@ func PublishStream(branch string, v version.Version) string {
 		return stream
 	}
 	if i := strings.LastIndex(branch, "-v"); i > 0 {
-		if rb, ok := ParseReleaseBranch(branch[:i], branch); ok && rb.EPLine() > 0 {
-			return fmt.Sprintf("%s-%d", v.PrimaryStream(), rb.EPLine())
+		if stream, ok := ParseReleaseBranch(branch[:i], branch); ok {
+			if n := epLine(stream); n > 0 {
+				return fmt.Sprintf("%s-%d", v.PrimaryStream(), n)
+			}
 		}
 	}
 	return v.Stream()

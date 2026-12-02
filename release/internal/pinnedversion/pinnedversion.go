@@ -144,8 +144,8 @@ func calicoComponents(cfg Config, branchName, productVer string) (map[string]reg
 		return nil, fmt.Errorf("release branch prefix is required to generate a pin")
 	}
 	networkingCalico := defaults.Branch
-	if rb, ok := branch.ParseReleaseBranch(cfg.ReleaseBranchPrefix, branchName); ok {
-		networkingCalico = rb.String()
+	if _, ok := branch.ParseReleaseBranch(cfg.ReleaseBranchPrefix, branchName); ok {
+		networkingCalico = branchName
 	}
 	components := map[string]registry.Component{
 		apiComponentName:              {Version: productVer},

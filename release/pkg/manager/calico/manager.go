@@ -1415,12 +1415,11 @@ func (r *CalicoManager) releaseBranch() (string, error) {
 			return "", fmt.Errorf("no %s trailer on %s", gitTrailerReleaseBranch, r.prepBranchName())
 		}
 	}
-	rb, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name)
-	if !ok {
+	if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok {
 		logrus.WithField("branch", name).Info("Skipping tag publish, not on a release branch")
 		return "", nil
 	}
-	return rb.String(), nil
+	return name, nil
 }
 
 func (r *CalicoManager) publishOperatorBranchTag(branch string) error {
@@ -1655,11 +1654,11 @@ func derivedBranchEdits(derived, stream string) []branch.Edit {
 // prepareDerived is the PrepareDerived hook: on a fresh branch it applies the
 // edits, rewrites helm values, and runs code generation, returning changed files.
 func (r *CalicoManager) prepareDerived(derived string) ([]string, error) {
-	rb, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, derived)
+	stream, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, derived)
 	if !ok {
 		return nil, fmt.Errorf("%s is not a %s release branch", derived, r.releaseBranchPrefix)
 	}
-	written, _, err := branch.ApplyEdits(r.repoRoot, derivedBranchEdits(derived, rb.Stream))
+	written, _, err := branch.ApplyEdits(r.repoRoot, derivedBranchEdits(derived, stream))
 	if err != nil {
 		return nil, err
 	}
