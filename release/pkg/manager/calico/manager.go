@@ -411,7 +411,13 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 	nodes = append(
 		nodes,
 		r.operatorNode(),
-		plan.Node{Name: images.Step, When: func() bool { return r.images }, Do: r.buildContainerImages, Done: r.containerImagesBuilt},
+		plan.Node{
+			Name:     images.Step,
+			When:     func() bool { return r.images },
+			Validate: r.checkReleaseRegistries,
+			Do:       r.buildContainerImages,
+			Done:     r.containerImagesBuilt,
+		},
 		plan.Node{
 			Name: binaries.Step,
 			When: func() bool { return r.binaries },
@@ -869,13 +875,20 @@ func (r *CalicoManager) checkImagesPublish() error {
 	if !r.validate {
 		return nil
 	}
-	if !r.isHashRelease && r.repo.Is(calicoRepo) && !reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
-		return fmt.Errorf("image registries cannot be different from default registries for a release")
+	if err := r.checkReleaseRegistries(); err != nil {
+		return err
 	}
 	if r.isHashRelease && !r.images {
 		return nil
 	}
 	return r.assertImageVersions()
+}
+
+func (r *CalicoManager) checkReleaseRegistries() error {
+	if !r.validate || r.isHashRelease || !r.repo.Is(calicoRepo) || reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
+		return nil
+	}
+	return fmt.Errorf("image registries cannot be different from default registries for a release")
 }
 
 func (r *CalicoManager) checkHelmRegistries() error {
