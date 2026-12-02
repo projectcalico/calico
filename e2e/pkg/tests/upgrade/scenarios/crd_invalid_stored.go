@@ -257,8 +257,9 @@ type seedFix struct {
 // touchStored makes a metadata-only update. Ratcheting admits it on most
 // kinds, and a rule ratcheting can't apply rejects it; a rejection for any
 // other reason means the object can no longer be managed. The aggregated API
-// server has no ratcheting: it validates the whole object in its own words,
-// so there any Invalid rejection of a label-only patch is the stored spec's.
+// server and Calico's policy admission webhook have no ratcheting: they
+// validate the whole object in their own words, so any Invalid rejection of a
+// label-only patch from them is the stored spec's.
 func touchStored(ctx context.Context, res dynamic.ResourceInterface, obj *unstructured.Unstructured, aggregated bool) error {
 	field := obj.GetAnnotations()[invalidFieldAnnotation]
 	if field == "" {
@@ -273,6 +274,8 @@ func touchStored(ctx context.Context, res dynamic.ResourceInterface, obj *unstru
 		framework.Logf("label update on stored %s %s rejected for %s: %v", obj.GetKind(), obj.GetName(), field, err)
 	case aggregated && apierrors.IsInvalid(err):
 		framework.Logf("label update on stored %s %s rejected by the aggregated API server's validation: %v", obj.GetKind(), obj.GetName(), err)
+	case apierrors.IsInvalid(err) && strings.Contains(err.Error(), "admission webhook"):
+		framework.Logf("label update on stored %s %s rejected by an admission webhook's validation: %v", obj.GetKind(), obj.GetName(), err)
 	default:
 		return fmt.Errorf("label update on stored %s %s was rejected, and not for its invalid field %q: %w", obj.GetKind(), obj.GetName(), field, err)
 	}
