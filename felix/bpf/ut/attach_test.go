@@ -117,6 +117,7 @@ func expectedProgramCount(programs map[hook.AttachType]hook.Layout) int {
 func runAttachTest(t *testing.T, ipv6Enabled bool) {
 	bpfmaps, err := bpfmap.CreateBPFMaps(ipv6Enabled)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	commonMaps := bpfmaps.CommonMaps
 	programsIng := commonMaps.ProgramsMaps[hook.Ingress].(*hook.ProgramsMap)
@@ -818,6 +819,7 @@ func TestAttachWithMultipleWorkloadUpdate(t *testing.T) {
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	commonMaps := bpfmaps.CommonMaps
 	programsIng := commonMaps.ProgramsMaps[hook.Ingress].(*hook.ProgramsMap)
@@ -1008,6 +1010,7 @@ func TestRepeatedAttach(t *testing.T) {
 	// must be attached to egress.
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	bpfEpMgr, err := newBPFTestEpMgr(
 		&linux.Config{
@@ -1061,6 +1064,7 @@ func TestCTLBAttach(t *testing.T) {
 	testCtlbAttach := func(v4, v6 bool) {
 		bpfmaps, err := bpfmap.CreateBPFMaps(false)
 		Expect(err).NotTo(HaveOccurred())
+		defer bpfmaps.Close()
 
 		commonMaps := bpfmaps.CommonMaps
 		err = nat.InstallConnectTimeLoadBalancer(v4, v6, "", "debug", 60*time.Second, false, commonMaps.CTLBProgramsMaps)
@@ -1148,6 +1152,7 @@ func TestAttachInterfaceRecreate(t *testing.T) {
 	RegisterTestingT(t)
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	loglevel := "off"
 	bpfEpMgr, err := newBPFTestEpMgr(
@@ -1244,6 +1249,7 @@ func TestAttachTcx(t *testing.T) {
 	RegisterTestingT(t)
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	loglevel := "off"
 	bpfConfig := &linux.Config{
@@ -1375,6 +1381,7 @@ func TestAttachNetkit(t *testing.T) {
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	loglevel := "off"
 	bpfConfig := &linux.Config{
@@ -1467,6 +1474,7 @@ func TestReadyLinkAttachmentIsKept(t *testing.T) {
 
 			bpfmaps, err := bpfmap.CreateBPFMaps(false)
 			Expect(err).NotTo(HaveOccurred())
+			defer bpfmaps.Close()
 			bpfEpMgr, err := newBPFTestEpMgr(
 				&linux.Config{
 					Hostname:            "uthost",
@@ -1559,6 +1567,7 @@ func TestLogFilters(t *testing.T) {
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	commonMaps := bpfmaps.CommonMaps
 
