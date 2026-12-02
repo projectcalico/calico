@@ -103,9 +103,13 @@ func (m *Maps) pinned() []pinnedMap {
 	if m.V6 != nil {
 		mps = append(mps, m.V6.slice()...)
 	}
+	return pinnedMaps(mps)
+}
+
+// pinnedMaps skips nil entries: IPv6 has no ipfrags maps.
+func pinnedMaps(mps []maps.Map) []pinnedMap {
 	ret := make([]pinnedMap, 0, len(mps))
 	for _, m := range mps {
-		// IPv6 has no ipfrags maps.
 		if m == nil {
 			continue
 		}
@@ -242,10 +246,9 @@ func CreateBPFMaps(ipV6Enabled bool) (*Maps, error) {
 		}
 		err := bpfMap.EnsureExists()
 		if err != nil {
-			for j := range i {
-				m := mps[j]
-				os.Remove(m.(pinnedMap).Path())
-				m.(pinnedMap).Close()
+			for _, m := range pinnedMaps(mps[:i]) {
+				os.Remove(m.Path())
+				m.Close()
 			}
 
 			return nil, fmt.Errorf("failed to create %s map, err=%w", bpfMap.GetName(), err)
