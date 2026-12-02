@@ -52,11 +52,11 @@ func TestTouchStored(t *testing.T) {
 		aggregated bool
 		wantErr    bool
 	}{
-		"accepted":                              {},
-		"rejected for its field":                {patchErr: apierrors.NewBadRequest("spec.ingress[0].source.nets: bad"), wantErr: false},
-		"webhook validation":                    {patchErr: webhookInvalid, wantErr: false},
-		"webhook denial that isn't validation":  {patchErr: webhookForbidden, wantErr: true},
-		"CRD rejection not for its field":       {patchErr: crdInvalid, wantErr: true},
+		"accepted":                               {},
+		"rejected for its field":                 {patchErr: apierrors.NewBadRequest("spec.ingress[0].source.nets: bad"), wantErr: false},
+		"webhook validation":                     {patchErr: webhookInvalid, wantErr: false},
+		"webhook denial that isn't validation":   {patchErr: webhookForbidden, wantErr: true},
+		"CRD rejection not for its field":        {patchErr: crdInvalid, wantErr: true},
 		"aggregated rejection not for its field": {patchErr: crdInvalid, aggregated: true, wantErr: false},
 	} {
 		t.Run(name, func(t *testing.T) {
