@@ -15,9 +15,11 @@
 package scenarios
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,4 +61,68 @@ func TestFixtureControllersUseUnprivilegedPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The v1 corpus is written straight to the CRDs, so the from-version stores
+// whatever the CRD schema allows. A descending port range or a negative AS
+// number then fails the old Typha's whole list of that kind, and no Typha
+// restarted before the upgrade ever becomes ready.
+func TestV1CorpusHasNothingOldTyphaCannotList(t *testing.T) {
+	const path = "testdata/crd-invalid-stored-v1/seeds/corpus.yaml"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range strings.Split(string(data), "\n---") {
+		var obj map[string]any
+		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if obj == nil {
+			continue
+		}
+		u := unstructured.Unstructured{Object: obj}
+		for _, problem := range unlistable(obj) {
+			t.Errorf("%s: %s %s: %s", path, u.GetKind(), u.GetName(), problem)
+		}
+	}
+}
+
+func unlistable(v any) []string {
+	var out []string
+	switch v := v.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if k == "asNumber" {
+				if n, ok := child.(float64); ok && n < 0 {
+					out = append(out, fmt.Sprintf("negative asNumber %v", n))
+				}
+			}
+			if k == "ports" || k == "notPorts" {
+				if ports, ok := child.([]any); ok {
+					for _, p := range ports {
+						if s, ok := p.(string); ok && descendingRange(s) {
+							out = append(out, fmt.Sprintf("descending port range %q", s))
+						}
+					}
+				}
+			}
+			out = append(out, unlistable(child)...)
+		}
+	case []any:
+		for _, child := range v {
+			out = append(out, unlistable(child)...)
+		}
+	}
+	return out
+}
+
+func descendingRange(s string) bool {
+	lo, hi, ok := strings.Cut(s, ":")
+	if !ok {
+		return false
+	}
+	l, err1 := strconv.Atoi(lo)
+	h, err2 := strconv.Atoi(hi)
+	return err1 == nil && err2 == nil && l > h
 }
