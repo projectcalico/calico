@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -149,7 +148,7 @@ func verifyInvalidObjects(ctx context.Context, e *upgrade.Env) error {
 	if len(seeds) == 0 {
 		framework.Logf("the from-stream rejected every object; only the probes and the new-policy check test this upgrade")
 	}
-	errs = append(errs, checkStoredSeeds(ctx, e, seeds, "e2e-upgrade-crd-invalid-stored")...)
+	errs = append(errs, checkStoredSeeds(ctx, e, seeds, "e2e-upgrade-crd-invalid-stored", mode)...)
 	if err := checkNewPolicyEnforced(ctx, e); err != nil {
 		errs = append(errs, err)
 	}
@@ -205,7 +204,7 @@ func crdEstablished(c *unstructured.Unstructured) bool {
 
 // checkStoredSeeds reads, touches, fixes where the corpus has a fix, and
 // deletes every seed. prefix is the corpus's name prefix.
-func checkStoredSeeds(ctx context.Context, e *upgrade.Env, seeds []upgrade.ObjRef, prefix string) []error {
+func checkStoredSeeds(ctx context.Context, e *upgrade.Env, seeds []upgrade.ObjRef, prefix string, mode upgrade.Mode) []error {
 	fixes := map[string]seedFix{
 		prefix + "-desc-port": {types.JSONPatchType, `[{"op":"replace","path":"/spec/ingress/0/destination/ports/0","value":"8000:9000"}]`},
 	}
@@ -227,7 +226,8 @@ func checkStoredSeeds(ctx context.Context, e *upgrade.Env, seeds []upgrade.ObjRe
 			errs = append(errs, fmt.Errorf("%s %s is no longer readable through %s: %w", s.Kind, s.Name, s.APIVersion, err))
 			continue
 		}
-		if err := touchStored(ctx, res, obj); err != nil {
+		aggregated := mode == upgrade.ModeV1 && s.APIVersion == "projectcalico.org/v3"
+		if err := touchStored(ctx, res, obj, aggregated); err != nil {
 			errs = append(errs, err)
 		}
 		if f, ok := fixes[s.Name]; ok {
@@ -257,8 +257,10 @@ type seedFix struct {
 
 // touchStored makes a metadata-only update. Ratcheting admits it on most
 // kinds, and a rule ratcheting can't apply rejects it; a rejection for any
-// other reason means the object can no longer be managed.
-func touchStored(ctx context.Context, res dynamic.ResourceInterface, obj *unstructured.Unstructured) error {
+// other reason means the object can no longer be managed. The aggregated API
+// server has no ratcheting: it validates the whole object in its own words,
+// so there any Invalid rejection of a label-only patch is the stored spec's.
+func touchStored(ctx context.Context, res dynamic.ResourceInterface, obj *unstructured.Unstructured, aggregated bool) error {
 	field := obj.GetAnnotations()[invalidFieldAnnotation]
 	if field == "" {
 		return fmt.Errorf("stored %s %s has no %s annotation", obj.GetKind(), obj.GetName(), invalidFieldAnnotation)
@@ -268,33 +270,14 @@ func touchStored(ctx context.Context, res dynamic.ResourceInterface, obj *unstru
 	switch {
 	case err == nil:
 		framework.Logf("label update on stored %s %s accepted", obj.GetKind(), obj.GetName())
-	case rejectedFor(err.Error(), field):
+	case strings.Contains(err.Error(), field):
 		framework.Logf("label update on stored %s %s rejected for %s: %v", obj.GetKind(), obj.GetName(), field, err)
+	case aggregated && apierrors.IsInvalid(err):
+		framework.Logf("label update on stored %s %s rejected by the aggregated API server's validation: %v", obj.GetKind(), obj.GetName(), err)
 	default:
 		return fmt.Errorf("label update on stored %s %s was rejected, and not for its invalid field %q: %w", obj.GetKind(), obj.GetName(), field, err)
 	}
 	return nil
-}
-
-// The aggregated API server names fields by Go struct path and often only
-// the leaf ("Port: Invalid value"), where the CRD gives the JSON path
-// ("spec.ingress[0].destination.ports"), so a path also matches on its leaf.
-func rejectedFor(msg, field string) bool {
-	if strings.Contains(msg, field) {
-		return true
-	}
-	if !strings.HasPrefix(field, "spec.") {
-		return false
-	}
-	leaf := field[strings.LastIndex(field, ".")+1:]
-	if i := strings.IndexByte(leaf, '['); i >= 0 {
-		leaf = leaf[:i]
-	}
-	alts := []string{regexp.QuoteMeta(leaf)}
-	if strings.HasSuffix(leaf, "s") && !strings.HasSuffix(leaf, "ss") {
-		alts = append(alts, regexp.QuoteMeta(strings.TrimSuffix(leaf, "s")))
-	}
-	return regexp.MustCompile(`(?i)\b(?:` + strings.Join(alts, "|") + `)\b`).MatchString(msg)
 }
 
 // checkNewPolicyEnforced creates policy only after probe judging ends, so it
