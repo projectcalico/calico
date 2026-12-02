@@ -1,0 +1,30 @@
+# Verify edits and then deletes this CNP after its Deny has failed closed. The
+# Accept for oth on 9090 sits above the deny-all, so srv4 is provably up.
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata:
+  name: e2e-upgrade-cnp-named-port-edit
+spec:
+  tier: Admin
+  priority: 921
+  subject:
+    pods:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+      podSelector: {matchLabels: {app: srv4}}
+  ingress:
+  - name: accept-oth-9090
+    action: Accept
+    from:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: oth}}
+    protocols:
+    - tcp: {destinationPort: {number: 9090}}
+  - name: deny-cli4-http
+    action: Deny
+    from:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: cli4}}
+    protocols:
+    - destinationNamedPort: http

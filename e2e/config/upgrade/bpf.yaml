@@ -15,3 +15,7 @@ exclude:
       reason: "not an AWS lane; these specs need AWS VPC routing"
     - label: RequiresXtables
       reason: "BPF/VPP dataplane; these specs exercise iptables/nftables behaviour that does not exist here"
+    - label: Encap:VXLAN
+      reason: "not a VXLAN lane; these specs check the vxlan.calico device"
+    - label: IPFamily:Dual
+      reason: "single-stack lane; these specs need pods with IPv6 addresses"
