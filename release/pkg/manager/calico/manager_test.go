@@ -315,21 +315,34 @@ func TestBuild(t *testing.T) {
 	})
 }
 
-// releasePrereqs fails fast when the tag points at a different commit, before
-// the build runs.
-func TestReleasePrereqs(t *testing.T) {
-	newManager := func(t *testing.T, repo github.Repo) *CalicoManager {
-		f := newFakeRunner()
-		f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30", nil)
+func TestCheckImagesPublish(t *testing.T) {
+	newManager := func(repo github.Repo, registries ...string) *CalicoManager {
 		return &CalicoManager{
-			runner: f, calicoVersion: testVersion(t, "v3.30.0"), repo: repo,
-			imageRegistries: []string{"example.test/calico"},
+			runner: newFakeRunner(), calicoVersion: testVersion(t, "v3.30.0"), repo: repo,
+			imageRegistries: registries, validate: true,
+			releaseImages: func() ([]string, error) { return nil, errors.New("checked the built images") },
 		}
 	}
 
+	t.Run("needs a registry", func(t *testing.T) {
+		r := newManager(calicoRepo)
+		r.validate = false
+		if err := r.checkImagesPublish(); err == nil {
+			t.Error("checkImagesPublish() = nil, want a registries error")
+		}
+	})
+
 	t.Run("projectcalico/calico must use the default registries", func(t *testing.T) {
-		if err := newManager(t, calicoRepo).releasePrereqs(); err == nil {
-			t.Error("releasePrereqs() = nil, want a registries error")
+		if err := newManager(calicoRepo, "example.test/calico").checkImagesPublish(); err == nil {
+			t.Error("checkImagesPublish() = nil, want a registries error")
+		}
+	})
+
+	t.Run("a hashrelease may use other registries", func(t *testing.T) {
+		r := newManager(calicoRepo, "example.test/calico")
+		r.isHashRelease = true
+		if err := r.checkImagesPublish(); err != nil {
+			t.Errorf("checkImagesPublish() = %v, want nil", err)
 		}
 	})
 
@@ -350,8 +363,41 @@ func TestReleasePrereqs(t *testing.T) {
 		if got := github.DefaultRepo(); got != repo {
 			t.Fatalf("github.DefaultRepo() = %v, want %v", got, repo)
 		}
-		if err := newManager(t, repo).releasePrereqs(); err != nil {
-			t.Errorf("releasePrereqs() = %v, want nil", err)
+		r := newManager(repo, "example.test/calico")
+		r.releaseImages = func() ([]string, error) { return nil, nil }
+		if err := r.checkImagesPublish(); err != nil {
+			t.Errorf("checkImagesPublish() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a hashrelease checks the images only when it built them", func(t *testing.T) {
+		r := newManager(calicoRepo, defaultRegistries...)
+		r.isHashRelease = true
+		if err := r.checkImagesPublish(); err != nil {
+			t.Errorf("checkImagesPublish() with images skipped = %v, want nil", err)
+		}
+		r.images = true
+		if err := r.checkImagesPublish(); err == nil {
+			t.Error("checkImagesPublish() with images built = nil, want the built images checked")
+		}
+	})
+	t.Run("a release always checks the images", func(t *testing.T) {
+		r := newManager(calicoRepo, defaultRegistries...)
+		if err := r.checkImagesPublish(); err == nil {
+			t.Error("checkImagesPublish() with images skipped = nil, want the images checked")
+		}
+	})
+}
+
+func TestCheckHelmRegistries(t *testing.T) {
+	t.Run("needs a registry", func(t *testing.T) {
+		if err := (&CalicoManager{}).checkHelmRegistries(); err == nil {
+			t.Error("checkHelmRegistries() = nil, want an error")
+		}
+	})
+	t.Run("passes with one", func(t *testing.T) {
+		if err := (&CalicoManager{helmRegistries: []string{"quay.io/calico/charts"}}).checkHelmRegistries(); err != nil {
+			t.Errorf("checkHelmRegistries() = %v, want nil", err)
 		}
 	})
 }
@@ -1962,33 +2008,51 @@ func TestChartsAndIndexLocation(t *testing.T) {
 	}
 }
 
-func TestAssertOperatorImageVersion(t *testing.T) {
+func TestCheckOperatorPublish(t *testing.T) {
 	const version = "v1.42.0"
 	for _, tt := range []struct {
-		name    string
-		label   string
-		wantErr bool
+		name      string
+		validate  bool
+		label     string
+		wantErr   bool
+		wantCalls int
 	}{
-		{name: "image reports the published version", label: version},
-		{name: "image reports another version", label: "v1.41.0", wantErr: true},
+		{name: "image reports the published version", validate: true, label: version, wantCalls: 1},
+		{name: "image reports another version", validate: true, label: "v1.41.0", wantErr: true, wantCalls: 1},
+		{name: "skipped without validation", label: "v1.41.0"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeRunner().on("docker inspect", tt.label, nil)
 			r := &CalicoManager{
 				runner:           f,
-				operatorRegistry: "quay.io/tigera",
+				validate:         tt.validate,
+				calicoVersion:    testVersion(t, "v3.30.0"),
+				outputDir:        t.TempDir(),
+				operator:         operator.Driver{Do: func() error { return nil }},
+				operatorRegistry: "quay.io/calico",
 				operatorImage:    "operator",
 				operatorVersion:  version,
 			}
-
-			err := r.assertOperatorImageVersion()
-			if tt.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
+			var validate func() error
+			for _, n := range r.publishPlan() {
+				if n.Name == operator.Step {
+					validate = n.Validate
+				}
 			}
-			require.Len(t, f.calls(), 1)
-			require.Contains(t, f.calls()[0], "quay.io/tigera/operator:"+version)
+			if validate == nil {
+				t.Fatal("publish plan's operator node has no Validate")
+			}
+
+			if err := validate(); (err != nil) != tt.wantErr {
+				t.Errorf("Validate() = %v, want error %v", err, tt.wantErr)
+			}
+			calls := f.calls()
+			if len(calls) != tt.wantCalls {
+				t.Fatalf("calls = %v, want %d", calls, tt.wantCalls)
+			}
+			if tt.wantCalls > 0 && !strings.Contains(calls[0], "quay.io/calico/operator:"+version) {
+				t.Errorf("inspected %q, want the operator image", calls[0])
+			}
 		})
 	}
 }
