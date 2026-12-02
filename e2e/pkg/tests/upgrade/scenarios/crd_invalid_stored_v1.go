@@ -277,7 +277,7 @@ func verifyInvalidV1Objects(ctx context.Context, e *upgrade.Env) error {
 	for _, s := range seeds {
 		refs = append(refs, s.V3)
 	}
-	errs = append(errs, checkStoredSeeds(ctx, e, refs, crdInvalidV1Prefix)...)
+	errs = append(errs, checkStoredSeeds(ctx, e, refs, crdInvalidV1Prefix, upgrade.ModeV1)...)
 	return errors.Join(errs...)
 }
 
