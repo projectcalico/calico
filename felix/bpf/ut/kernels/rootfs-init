@@ -1,0 +1,7 @@
+#!/bin/sh
+# Baked into the VM rootfs as its init: mounts the felix tree over 9p and runs its vm-init.
+mount -t proc proc /proc
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144 host_mount /host/felix &&
+	exec /host/felix/bpf/ut/kernels/vm-init
+echo "kmatrix: cannot mount the felix tree" >&2
+echo o >/proc/sysrq-trigger
