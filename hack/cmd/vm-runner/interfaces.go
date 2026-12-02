@@ -16,8 +16,8 @@ package main
 
 import (
 	"context"
-	"io"
 	"errors"
+	"io"
 	"time"
 )
 
