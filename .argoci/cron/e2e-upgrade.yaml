@@ -264,6 +264,54 @@ steps:
             value: CalicoBPF
     commands: |
       .argoci/scripts/body_standard.sh
+  # Operator nftables from the previous release. USE_API_SERVER keeps the
+  # aggregated API server, which bz otherwise drops for v3 CRD mode on k8s
+  # 1.36+.
+  - name: calico-tests-kubeadm-nftables
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: USE_API_SERVER
+        value: "true"
+    matrix:
+      - name: gcp-kubeadm-stable-operator-caliconftables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoNftables
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
   # The only dual-stack upgrade cell: eBPF over VXLAN on both pools. On
   # aws-kubeadm because that is the provisioner the e2e-bpf cron already runs
   # dual stack on.

@@ -132,6 +132,7 @@
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-bpf-vxlan-dual [aws-kubeadm-stable-operator-calicobpf-dual] | cron/e2e-upgrade/calico-tests-kubeadm-bpf-vxlan-dual-aws-kubeadm-stable-operator-calicobpf-dual | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-iptables [aws-kubeadm-stable-3-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-kubeadm-iptables-aws-kubeadm-stable-3-operator-calicoiptables | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-manifest [gcp-kubeadm-stable-1-manual-calicoiptables] | cron/e2e-upgrade/calico-tests-kubeadm-manifest-gcp-kubeadm-stable-1-manual-calicoiptables | 87
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-nftables [gcp-kubeadm-stable-operator-caliconftables] | cron/e2e-upgrade/calico-tests-kubeadm-nftables-gcp-kubeadm-stable-operator-caliconftables | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-v3crd [gcp-kubeadm-stable-operator-calicoiptables-v3crd] | cron/e2e-upgrade/calico-tests-kubeadm-v3crd-gcp-kubeadm-stable-operator-calicoiptables-v3crd | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-openshift [4-22-11-calicoiptables-operator] | cron/e2e-upgrade/calico-tests-openshift-4-22-11-calicoiptables-operator | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-rke2 [-stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-rke2-stable-2-operator-calicoiptables | 91
