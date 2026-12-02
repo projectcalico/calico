@@ -1,0 +1,150 @@
+#!/bin/bash
+# Runs the BPF unit tests in one QEMU VM per kernel; see README.md for the knobs.
+set -euo pipefail
+shopt -s inherit_errexit
+
+here=$(cd "$(dirname "$0")" && pwd)
+felix=$(cd "$here/../../.." && pwd)
+cache=$here/.cache
+reports=$felix/report/kernels
+SUITE=${SUITE:-load}
+PARALLEL=${PARALLEL:-1}
+VM_CPU=${VM_CPU:-2}
+# The full suite leaks BPF objects and is OOM-killed at 3G.
+case $SUITE in
+load) DEADLINE=${DEADLINE:-20m} VM_MEM=${VM_MEM:-2G} ;;
+full) DEADLINE=${DEADLINE:-90m} VM_MEM=${VM_MEM:-6G} ;;
+*) echo "SUITE must be load or full" >&2; exit 2 ;;
+esac
+: "${CALICO_BUILD:?CALICO_BUILD must name the go-build image}"
+
+log() { echo "ut-bpf-kernels: $*" >&2; }
+
+# Runner image, tagged by the Dockerfile's hash so an edit rebuilds it.
+runner=calico/bpf-kernels-runner:$(sha256sum "$here/Dockerfile" | cut -c1-12)
+docker image inspect "$runner" >/dev/null 2>&1 ||
+	docker build -q -t "$runner" "$here" >/dev/null
+
+kvm_gid=$(stat -c %g /dev/kvm)
+run_runner() {
+	docker run --rm --device /dev/kvm --group-add "$kvm_gid" -u "$(id -u):$(id -g)" \
+		-v "$felix:$felix" -w "$felix" "$@"
+}
+
+# Rootfs: CALICO_BUILD exported to ext4, plus the init stub and a busybox modprobe.
+build_rootfs() {
+	local id size disk cid
+	docker image inspect "$CALICO_BUILD" >/dev/null 2>&1 || docker pull -q "$CALICO_BUILD" >/dev/null
+	id=$(docker image inspect -f '{{.Id}}' "$CALICO_BUILD" | cut -d: -f2 | cut -c1-12)
+	disk=$cache/rootfs-$id-$(cat "$here/rootfs-init" "$here/Dockerfile" | sha256sum | cut -c1-8).ext4
+	if [ ! -f "$disk" ]; then
+		log "building rootfs $disk from $CALICO_BUILD"
+		mkdir -p "$cache"
+		# .Size is the compressed size; the disk is a sparse file, so be generous.
+		size=$(($(docker image inspect -f '{{.Size}}' "$CALICO_BUILD") / 1048576 * 3 + 4096))
+		cid=$(docker create "$CALICO_BUILD")
+		docker export "$cid" | run_runner -i "$runner" sh -euc '
+			mke2fs -q -t ext4 -L kmatrix -d - "$1.tmp" "$2M"
+			debugfs -w -f - "$1.tmp" >/dev/null <<-EOF
+				mkdir /host
+				mkdir /host/felix
+				write /bin/busybox /usr/local/sbin/kmatrix-busybox
+				sif /usr/local/sbin/kmatrix-busybox mode 0100755
+				sif /usr/local/sbin/kmatrix-busybox uid 0
+				sif /usr/local/sbin/kmatrix-busybox gid 0
+				symlink /usr/sbin/modprobe /usr/local/sbin/kmatrix-busybox
+				write $3 /usr/local/sbin/kmatrix-init
+				sif /usr/local/sbin/kmatrix-init mode 0100755
+				sif /usr/local/sbin/kmatrix-init uid 0
+				sif /usr/local/sbin/kmatrix-init gid 0
+			EOF
+			mv "$1.tmp" "$1"' sh "$disk" "$size" "$here/rootfs-init"
+		docker rm "$cid" >/dev/null
+	fi
+	echo "$disk"
+}
+
+# Kernel: extracted once per digest; prints the dir holding boot/ and lib/modules.
+fetch_kernel() {
+	local ref=$1 dir cid repo=${1%@*} rc=0
+	repo=${repo%:*}
+	dir=$cache/kernels/$(echo "${ref##*@sha256:}" | cut -c1-12)
+	if [ ! -d "$dir" ]; then
+		log "extracting kernel $ref"
+		docker pull -q "$repo@${ref##*@}" >/dev/null || return 1
+		cid=$(docker create "$repo@${ref##*@}" /bin/true) || return 1
+		rm -rf "$dir.tmp" && mkdir -p "$dir.tmp"
+		docker export "$cid" | tar -x -C "$dir.tmp" --strip-components=3 --wildcards \
+			'data/kernels/*/boot/vmlinuz-*' 'data/kernels/*/boot/config-*' 'data/kernels/*/lib' || rc=1
+		docker rm "$cid" >/dev/null
+		[ $rc = 0 ] || return 1
+		mv "$dir.tmp" "$dir"
+	fi
+	echo "$dir"
+}
+
+# One kernel: prints "name ref suites netkit jitharden exclude".
+# A pinned ref outside the list is named after its tag.
+lookup() {
+	local k=$1
+	if [[ $k == *@sha256:* ]]; then
+		local tag=${k%@*}
+		echo "${tag##*:} $k load,full no no -"
+	else
+		awk -v k="$k" '$1 == k { print; f = 1 } END { exit !f }' "$here/kernels.list" ||
+			{ log "kernel $k is not in kernels.list"; exit 2; }
+	fi
+}
+
+if [ -z "${KERNELS:-}" ]; then
+	KERNELS=$(awk -v s="$SUITE" '!/^#/ && NF && $3 ~ s { printf "%s,", $1 }' "$here/kernels.list")
+fi
+
+# Resolve every kernel first, so a typo fails before any VM starts.
+entries=()
+for k in ${KERNELS//,/ }; do entries+=("$(lookup "$k")"); done
+
+# A kernel that cannot run is reported as an infra error; the others still run.
+infra() {
+	echo infra >"$out/outcome"
+	echo "$*" >"$out/outcome.msg"
+	log "kernel $name: infra: $*"
+}
+
+rootfs=$(build_rootfs)
+rm -rf "$reports" && mkdir -p "$reports"
+trap 'wait' EXIT
+for entry in "${entries[@]}"; do
+	read -r name ref suites netkit jith exclude <<<"$entry"
+	[[ ,$suites, == *,$SUITE,* ]] || log "warning: $name is not listed for the $SUITE suite"
+	[ "$netkit" = yes ] && netkit=1 || netkit=0
+	[ "$jith" = yes ] && jith=1 || jith=0
+	[ "$exclude" = - ] && exclude=
+	jith=${JITHARDEN:-$jith}
+	out=$reports/$name
+	rm -rf "$out" && mkdir -p "$out"
+	echo "IMAGE='$ref'" >"$out/vm.env"
+	if ! kdir=$(fetch_kernel "$ref"); then
+		infra "cannot fetch kernel image $ref"
+		continue
+	fi
+	if [ "$jith" = 1 ] && ! grep -qx CONFIG_BPF_JIT_ALWAYS_ON=y "$kdir"/boot/config-*; then
+		infra "jitharden kernel without CONFIG_BPF_JIT_ALWAYS_ON=y"
+		continue
+	fi
+	cat >"$out/vm.env" <<-EOF
+		KERNEL='$name'
+		IMAGE='$ref'
+		SUITE='$SUITE'
+		SKIP='$exclude'
+		JITHARDEN='$jith'
+		EXPECT_NETKIT='${EXPECT_NETKIT:-$netkit}'
+		MEMSAMPLE='${MEMSAMPLE:-}'
+		FOCUS='${FOCUS:-}'
+		MODDIR='${kdir#"$felix"/}/lib/modules'
+	EOF
+	while [ "$(jobs -rp | wc -l)" -ge "$PARALLEL" ]; do wait -n || true; done
+	log "starting kernel $name ($ref)"
+	run_runner --name "kmatrix-$name-$$" "$runner" "$here/launch-vm" \
+		"$out" "$rootfs" "$kdir" "$DEADLINE" "$VM_MEM" "$VM_CPU" &
+done
