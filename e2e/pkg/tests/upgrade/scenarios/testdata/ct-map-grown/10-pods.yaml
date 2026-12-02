@@ -1,0 +1,9 @@
+# Picks the node whose conntrack map is grown.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: srv
+  labels: {app: srv}
+spec:
+  containers:
+  - {name: srv, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}

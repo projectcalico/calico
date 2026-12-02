@@ -13,3 +13,5 @@ exclude:
       reason: "no external node on this lane (needs EXT_IP/EXT_KEY/EXT_USER)"
     - label: RequiresXtables
       reason: "BPF/VPP dataplane; these specs exercise iptables/nftables behaviour that does not exist here"
+    - label: IPFamily:Dual
+      reason: "single-stack lane; these specs need pods with IPv6 addresses"
