@@ -42,15 +42,31 @@ var (
 // that patched an operator CR must not return before then, or the next spec
 // starts on a cluster still rolling.
 func waitForOperatorRollout(ctx context.Context, e *upgrade.Env, status, kind, ns, name string, applied func(appsv1.DeploymentSpec, appsv1.DaemonSetSpec) bool) error {
-	var lastErr error
-	err := wait.PollUntilContextTimeout(ctx, 5*time.Second, rolloutTimeout, true, func(ctx context.Context) (bool, error) {
-		lastErr = rolledOut(ctx, e, kind, ns, name, applied)
-		return lastErr == nil, nil
+	err := pollKeepingCause(ctx, 5*time.Second, rolloutTimeout, func(ctx context.Context) error {
+		return rolledOut(ctx, e, kind, ns, name, applied)
 	})
 	if err != nil {
-		return fmt.Errorf("waiting for %s %s/%s to roll out: %w", kind, ns, name, errors.Join(err, lastErr))
+		return fmt.Errorf("waiting for %s %s/%s to roll out: %w", kind, ns, name, err)
 	}
 	return waitForTigeraStatus(ctx, e, status)
+}
+
+// pollKeepingCause polls until check passes, and on timeout reports the last
+// answer check gave before the deadline. The final poll runs on an expired
+// context, so its error is only ever the deadline.
+func pollKeepingCause(ctx context.Context, interval, timeout time.Duration, check func(context.Context) error) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
+		err := check(ctx)
+		if ctx.Err() == nil || lastErr == nil {
+			lastErr = err
+		}
+		return err == nil, nil
+	})
+	if err != nil {
+		return errors.Join(err, lastErr)
+	}
+	return nil
 }
 
 func rolledOut(ctx context.Context, e *upgrade.Env, kind, ns, name string, applied func(appsv1.DeploymentSpec, appsv1.DaemonSetSpec) bool) error {
