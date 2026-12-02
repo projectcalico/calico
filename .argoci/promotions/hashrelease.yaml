@@ -3,6 +3,12 @@ version: condensed
 generateName: hashrelease-
 timeout: 6h
 
+notifications:
+  webhook:
+    - secret: ci-notifier-webhook
+      project: calico
+      when: failure
+
 defaults:
   timeout: 6h
   jobSize: medium

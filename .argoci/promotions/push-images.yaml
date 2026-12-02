@@ -3,6 +3,12 @@ version: condensed
 generateName: push-images-
 timeout: 1h
 
+notifications:
+  webhook:
+    - secret: ci-notifier-webhook
+      project: calico
+      when: failure
+
 defaults:
   timeout: 1h
   services:
