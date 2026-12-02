@@ -44,6 +44,7 @@ const (
 	Wireguard       Area = "Wireguard"
 	FlowLogs        Area = "Flow-Logs"
 	Windows         Area = "Windows"
+	Operator        Area = "Operator"
 )
 
 // All is every area a spec may cover. describe.Covers rejects anything else,
@@ -71,6 +72,7 @@ var All = []Area{
 	Wireguard,
 	FlowLogs,
 	Windows,
+	Operator,
 }
 
 // IsKnown reports whether a is in All.
