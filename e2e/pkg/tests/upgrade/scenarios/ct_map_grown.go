@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
@@ -68,11 +69,10 @@ func init() {
 }
 
 func seedGrownCTMap(ctx context.Context, e *upgrade.Env) error {
-	srv, err := e.Kube.CoreV1().Pods(e.Namespace).Get(ctx, "srv", metav1.GetOptions{})
+	node, err := scheduledNode(ctx, e.Kube, e.Namespace, "srv", time.Second, 2*time.Minute)
 	if err != nil {
 		return err
 	}
-	node := srv.Spec.NodeName
 	size := strconv.Itoa(ctMapGrownSize)
 
 	ginkgo.By(fmt.Sprintf("Recording a grown conntrack map of %s on node %s", size, node))
@@ -109,6 +109,24 @@ func seedGrownCTMap(ctx context.Context, e *upgrade.Env) error {
 	e.Record.Values["ctNode"] = node
 	e.Record.Values["ctMapSize"] = size
 	return nil
+}
+
+// scheduledNode waits for the pod to be bound: seed runs straight after the
+// fixtures are applied, and only probed pods are waited for first.
+func scheduledNode(ctx context.Context, kube kubernetes.Interface, ns, name string, interval, timeout time.Duration) (string, error) {
+	var node string
+	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
+		pod, err := kube.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		node = pod.Spec.NodeName
+		return node != "", nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("waiting for pod %s/%s to be scheduled: %w", ns, name, err)
+	}
+	return node, nil
 }
 
 func verifyGrownCTMap(ctx context.Context, e *upgrade.Env) error {
