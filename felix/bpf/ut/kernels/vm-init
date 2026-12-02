@@ -69,6 +69,7 @@ load) bins=ut run='^(TestPrecompiledBinariesAreLoadable|TestPolicyLoad.*)$' ;;
 full) bins="bpf ut" run= ;;
 *) infra "unknown suite $SUITE" ;;
 esac
+[ -n "${FOCUS:-}" ] && run=$FOCUS
 
 date +%s >"$out/started"
 [ -n "${MEMSAMPLE:-}" ] && "$felix/bpf/ut/kernels/memsample" "$out/mem.tsv" "$MEMSAMPLE" &
