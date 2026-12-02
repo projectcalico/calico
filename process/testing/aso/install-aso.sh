@@ -22,6 +22,9 @@ set -o pipefail
 : "${KIND_CLUSTER_NAME:=kind}"
 : "${KINDEST_NODE_VERSION:=v1.31.0}"
 : "${CERT_MANAGER_VERSION:=v1.14.1}"
+
+# Pinned so an upstream chart release with a missing image can't break CI. Bump deliberately.
+: "${ASO_CHART_VERSION:=2.22.0}"
 CRD_PATTERN="resources.azure.com/*;containerservice.azure.com/*;compute.azure.com/*;network.azure.com/*"
 
 # Utilities
@@ -46,6 +49,7 @@ echo; echo "Installing ASO..."
 
 ${HELM} repo add aso2 https://raw.githubusercontent.com/Azure/azure-service-operator/main/v2/charts
 ${HELM} upgrade --install aso2 aso2/azure-service-operator \
+    --version "${ASO_CHART_VERSION}" \
     --create-namespace \
     --namespace=azureserviceoperator-system \
     --set crdPattern=${CRD_PATTERN}

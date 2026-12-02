@@ -65,8 +65,8 @@ func TestPrecompiledBinariesAreLoadable(t *testing.T) {
 
 	testObject := func(file string) {
 		obj, err := libbpf.OpenObject(file)
-		defer func() { _ = obj.Close() }()
 		Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("failed to open object %s", file))
+		defer func() { _ = obj.Close() }()
 		err = obj.Load()
 		Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("failed to load object %s", file))
 	}
