@@ -403,7 +403,7 @@ var _ = Describe("Istio Component Rendering", func() {
 		})
 	})
 
-	Describe("Certificate authority", func() {
+	Describe("Certificate authority and trust anchors", func() {
 		var ca *istio.CA
 
 		BeforeEach(func() {
@@ -436,6 +436,19 @@ var _ = Describe("Istio Component Rendering", func() {
 			Expect(cacerts.Data[istio.CAKeyKey]).To(Equal(ca.KeyPEM))
 			Expect(cacerts.Data[istio.CertChainKey]).To(Equal(istio.EncodeCertificates(ca.Chain...)))
 			Expect(cacerts.Data[istio.RootCertKey]).To(Equal(istio.ComposeRootBundle(ca.Roots)))
+
+			cfg.CASource = istio.CASourceSecret
+			Expect(cacertsOf(renderObjects()).Labels).To(HaveKeyWithValue(istio.CACertsLabel, "secret"))
+		})
+
+		It("appends additional roots and extra roots to root-cert.pem, deduplicated and sorted", func() {
+			a, b := newTestCert("a", nil, true), newTestCert("b", nil, true)
+			ca.ExtraRoots = []*x509.Certificate{b.cert}
+			cfg.AdditionalRoots = []*x509.Certificate{b.cert, a.cert, ca.Roots[0]}
+
+			bundle := cacertsOf(renderObjects()).Data[istio.RootCertKey]
+			Expect(pemBlockCount(bundle)).To(Equal(3))
+			Expect(bundle).To(Equal(istio.ComposeRootBundle(ca.Roots, []*x509.Certificate{a.cert, b.cert})))
 		})
 
 		It("labels cacerts with the signing certificate's issuer and expiry, alongside the transition record", func() {
@@ -451,6 +464,24 @@ var _ = Describe("Istio Component Rendering", func() {
 			Expect(cacerts.Annotations).To(HaveKey(istio.TransitionPhaseAnnotation))
 		})
 
+		It("labels cacerts with the earliest expiry on the chain when an issuer expires before the signer", func() {
+			rootExpiry := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+			root := reissueWith(newTestCert("root", nil, true), nil, func(c *x509.Certificate) { c.NotAfter = rootExpiry })
+			intermediate := newTestCert("intermediate", root, true)
+			Expect(intermediate.cert.NotAfter.After(rootExpiry)).To(BeTrue())
+			cfg.LocalCA = &istio.CA{
+				CertPEM: intermediate.certPEM,
+				KeyPEM:  intermediate.keyPEM,
+				Chain:   []*x509.Certificate{intermediate.cert, root.cert},
+				Roots:   []*x509.Certificate{root.cert},
+			}
+			cfg.CASource = istio.CASourceSecret
+
+			cacerts := cacertsOf(renderObjects())
+			Expect(cacerts.Annotations).To(HaveKeyWithValue(certificatemanagement.ExpiryAnnotation, rootExpiry.UTC().Format(certificatemanagement.ExpiryFormat)))
+			Expect(cacerts.Annotations).To(HaveKeyWithValue(certificatemanagement.IssuerAnnotation, "root"))
+		})
+
 		istiodHashOf := func(objs []client.Object) string {
 			d, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
 			Expect(err).NotTo(HaveOccurred())
@@ -458,6 +489,9 @@ var _ = Describe("Istio Component Rendering", func() {
 		}
 
 		It("publishes only its own root and the trust domain", func() {
+			a := newTestCert("a", nil, true)
+			ca.ExtraRoots = []*x509.Certificate{a.cert}
+			cfg.AdditionalRoots = []*x509.Certificate{newTestCert("b", nil, true).cert}
 			cfg.OwnRoots = []*x509.Certificate{newTestCert("ignored", nil, true).cert}
 
 			cm, err := rtest.GetResourceOfType[*corev1.ConfigMap](renderObjects(), istio.TrustExportConfigMapName, istio.IstioNamespace)
@@ -465,6 +499,48 @@ var _ = Describe("Istio Component Rendering", func() {
 			Expect(cm.Data).To(HaveLen(2))
 			Expect(cm.Data[istio.RootCertKey]).To(Equal(string(ca.CertPEM)))
 			Expect(cm.Data[istio.TrustDomainKey]).To(Equal("cluster.local"))
+		})
+
+		It("renders the trust domain to istiod, ztunnel and the published ConfigMap", func() {
+			cfg.Istio.Spec.TrustDomain = ptr.To("mesh.example")
+			objs := renderObjects()
+
+			meshCM, err := rtest.GetResourceOfType[*corev1.ConfigMap](objs, "istio", istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(meshCM.Data["mesh"]).To(ContainSubstring("trustDomain: mesh.example"))
+
+			ztunnel, err := rtest.GetResourceOfType[*appsv1.DaemonSet](objs, istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			rtest.ExpectEnv(ztunnel.Spec.Template.Spec.Containers[0].Env, "TRUST_DOMAIN", "mesh.example")
+
+			cm, err := rtest.GetResourceOfType[*corev1.ConfigMap](objs, istio.TrustExportConfigMapName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cm.Data[istio.TrustDomainKey]).To(Equal("mesh.example"))
+		})
+
+		It("defaults the trust domain to cluster.local", func() {
+			objs := renderObjects()
+			meshCM, err := rtest.GetResourceOfType[*corev1.ConfigMap](objs, "istio", istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(meshCM.Data["mesh"]).To(ContainSubstring("trustDomain: cluster.local"))
+			ztunnel, err := rtest.GetResourceOfType[*appsv1.DaemonSet](objs, istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			rtest.ExpectEnv(ztunnel.Spec.Template.Spec.Containers[0].Env, "TRUST_DOMAIN", "cluster.local")
+		})
+
+		It("renders the workload certificate TTL on ztunnel in whole seconds", func() {
+			cfg.Istio.Spec.WorkloadCertificateTTL = &metav1.Duration{Duration: 90 * time.Minute}
+			ztunnel, err := rtest.GetResourceOfType[*appsv1.DaemonSet](renderObjects(), istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			rtest.ExpectEnv(ztunnel.Spec.Template.Spec.Containers[0].Env, "SECRET_TTL", "5400s")
+		})
+
+		It("leaves ztunnel on its default workload certificate TTL", func() {
+			ztunnel, err := rtest.GetResourceOfType[*appsv1.DaemonSet](renderObjects(), istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			for _, env := range ztunnel.Spec.Template.Spec.Containers[0].Env {
+				Expect(env.Name).NotTo(Equal("SECRET_TTL"))
+			}
 		})
 
 		It("runs istiod as a multi-root mesh", func() {
@@ -479,9 +555,7 @@ var _ = Describe("Istio Component Rendering", func() {
 			Expect(hash).To(Equal(rmeta.SecretsAnnotationHash(cacertsOf(objs))))
 			Expect(istiodHashOf(renderObjects())).To(Equal(hash))
 
-			other, err := istio.GenerateCA("cluster.local")
-			Expect(err).NotTo(HaveOccurred())
-			cfg.LocalCA = other
+			cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
 			Expect(istiodHashOf(renderObjects())).NotTo(Equal(hash))
 		})
 
@@ -503,9 +577,144 @@ var _ = Describe("Istio Component Rendering", func() {
 			Expect(cm.Data[istio.RootCertKey]).To(Equal(string(ca.CertPEM)))
 		})
 
+		It("refuses a cacerts that would not fit in a Secret", func() {
+			for size := 0; size <= corev1.MaxSecretSize; {
+				root := newTestCert("anchor", nil, true)
+				cfg.AdditionalRoots = append(cfg.AdditionalRoots, root.cert)
+				size += len(root.certPEM)
+			}
+			_, _, err := istio.Istio(cfg)
+			Expect(err).To(MatchError(ContainSubstring("Secret calico-system/cacerts would hold")))
+
+			cfg.AdditionalRoots = cfg.AdditionalRoots[:1]
+			_, _, err = istio.Istio(cfg)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("renders no hash annotation without any cacerts", func() {
 			cfg.LocalCA = nil
 			Expect(istiodHashOf(renderObjects())).To(BeEmpty())
+		})
+
+		Context("ztunnel trust roll", func() {
+			ztunnelOf := func(objs []client.Object) *appsv1.DaemonSet {
+				ds, err := rtest.GetResourceOfType[*appsv1.DaemonSet](objs, istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				return ds
+			}
+			ztunnelHash := func() string {
+				return ztunnelOf(renderObjects()).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+			}
+
+			It("leaves ztunnel alone while it trusts only the signer", func() {
+				Expect(ztunnelHash()).To(BeEmpty())
+			})
+
+			It("rolls ztunnel when the roots beside the signer's change, and not for their order", func() {
+				a, b := newTestCert("a", nil, true), newTestCert("b", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				hash := ztunnelHash()
+				Expect(hash).NotTo(BeEmpty())
+
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert, b.cert}
+				withB := ztunnelHash()
+				Expect(withB).NotTo(Equal(hash))
+				cfg.AdditionalRoots = []*x509.Certificate{b.cert, a.cert}
+				Expect(ztunnelHash()).To(Equal(withB))
+
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				ca.ExtraRoots = []*x509.Certificate{b.cert}
+				Expect(ztunnelHash()).To(Equal(withB))
+			})
+
+			It("does not roll ztunnel for a signer change", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				hash := ztunnelHash()
+
+				next, err := istio.GenerateCA("cluster.local")
+				Expect(err).NotTo(HaveOccurred())
+				cfg.Transition = &istio.SignerTransition{
+					Phase:    istio.TransitionSwitchSigner,
+					Retiring: ca.Roots,
+					Incoming: next.Roots,
+				}
+				cfg.LocalCA = next
+				Expect(ztunnelHash()).To(Equal(hash))
+			})
+
+			It("moves the hash only once istiod serves the bundle", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				objs := renderObjects()
+				want := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				ztunnel := ztunnelOf(objs).DeepCopy()
+				ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+
+				Expect(ztunnelHash()).To(Equal("running"))
+
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				Expect(ztunnelHash()).To(Equal(want))
+			})
+
+			It("holds the hash while an istiod the operator ignores does not serve the bundle", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				objs := renderObjects()
+				want := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				ignored := istiod.DeepCopy()
+				ignored.Spec.Template.Annotations[istio.CACertsHashAnnotation] = "old"
+				ztunnel := ztunnelOf(objs).DeepCopy()
+				ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+				cfg.Live = &istio.LiveWorkloads{Istiod: ignored, ZTunnel: ztunnel, IstiodIgnored: true}
+
+				Expect(ztunnelHash()).To(Equal("running"))
+
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+				Expect(ztunnelHash()).To(Equal(want))
+			})
+
+			It("gives a ztunnel created while istiod rolls out a hash that rolls it again once istiod serves the bundle", func() {
+				a := newTestCert("a", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				objs := renderObjects()
+				want := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod}
+
+				pending := ztunnelHash()
+				Expect(pending).NotTo(BeEmpty())
+				Expect(pending).NotTo(Equal(want))
+				cfg.AdditionalRoots = nil
+				Expect(ztunnelHash()).To(Equal(pending), "removing the last root still needs a roll")
+
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				Expect(ztunnelHash()).To(Equal(want))
+
+				cfg.Live = &istio.LiveWorkloads{}
+				Expect(ztunnelHash()).To(Equal(want), "a new istiod starts on the new bundle")
+			})
+
+			It("keeps the running hash without a local CA", func() {
+				ztunnel := ztunnelOf(renderObjects()).DeepCopy()
+				if ztunnel.Spec.Template.Annotations == nil {
+					ztunnel.Spec.Template.Annotations = map[string]string{}
+				}
+				ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+				cfg.LocalCA = nil
+				Expect(ztunnelHash()).To(BeEmpty())
+
+				cfg.Live = &istio.LiveWorkloads{ZTunnel: ztunnel}
+				Expect(ztunnelHash()).To(Equal("running"))
+			})
 		})
 
 		Describe("IstiodRolledOut", func() {
@@ -556,10 +765,12 @@ var _ = Describe("Istio Component Rendering", func() {
 		})
 
 		Context("during a signer transition", func() {
-			var retiring, incoming *testCert
+			var retiring, incoming, extra *testCert
 
 			BeforeEach(func() {
 				retiring, incoming = newTestCert("retiring", nil, true), newTestCert("incoming", nil, true)
+				extra = newTestCert("extra", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{extra.cert}
 				cfg.Transition = &istio.SignerTransition{
 					Phase:    istio.TransitionAwaitDistribution,
 					Deadline: time.Date(2026, 10, 31, 12, 0, 0, 500, time.FixedZone("PCT", -7*60*60)),
@@ -576,6 +787,7 @@ var _ = Describe("Istio Component Rendering", func() {
 					istio.TransitionFromAnnotation:     istio.Fingerprint(retiring.cert),
 					istio.TransitionToAnnotation:       istio.Fingerprint(incoming.cert),
 				}))
+				Expect(cacerts.Annotations).To(HaveKeyWithValue(istio.SignerRootsAnnotation, istio.Fingerprints(cfg.LocalCA.Roots)))
 
 				state := istio.ReadTransition(cacerts)
 				Expect(state.Phase).To(Equal(istio.TransitionAwaitDistribution))
@@ -586,11 +798,11 @@ var _ = Describe("Istio Component Rendering", func() {
 				Expect(state.Incoming[0].Raw).To(Equal(incoming.cert.Raw))
 			})
 
-			It("keeps both signers' roots in root-cert.pem and publishes both", func() {
+			It("keeps both signers' roots in root-cert.pem beside the anchors, and publishes both and only both", func() {
 				objs := renderObjects()
 				bundle := cacertsOf(objs).Data[istio.RootCertKey]
-				Expect(pemBlockCount(bundle)).To(Equal(3))
-				Expect(bundle).To(Equal(istio.ComposeRootBundle(ca.Roots, []*x509.Certificate{retiring.cert, incoming.cert})))
+				Expect(pemBlockCount(bundle)).To(Equal(4))
+				Expect(bundle).To(Equal(istio.ComposeRootBundle(ca.Roots, []*x509.Certificate{retiring.cert, incoming.cert, extra.cert})))
 
 				cm, err := rtest.GetResourceOfType[*corev1.ConfigMap](objs, istio.TrustExportConfigMapName, istio.IstioNamespace)
 				Expect(err).NotTo(HaveOccurred())
@@ -609,6 +821,7 @@ var _ = Describe("Istio Component Rendering", func() {
 				cfg.Transition = nil
 				Expect(istiodHashOf(renderObjects())).NotTo(Equal(hash))
 				Expect(transitionRecord(cacertsOf(renderObjects()))).To(BeEmpty())
+				Expect(cacertsOf(renderObjects()).Annotations).To(HaveKeyWithValue(istio.SignerRootsAnnotation, istio.Fingerprints(cfg.LocalCA.Roots)))
 			})
 		})
 	})
