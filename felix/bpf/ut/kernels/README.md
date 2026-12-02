@@ -20,7 +20,7 @@ make -C felix ut-bpf-kernels SUITE=full PARALLEL=4
 | `KERNELS` | Comma list of names from `kernels.list`, or a pinned image `quay.io/lvh-images/kernel-images:<tag>@sha256:<digest>`, reported under its tag | every kernel listed for `SUITE` |
 | `SUITE` | `load`: `TestPrecompiledBinariesAreLoadable` and `TestPolicyLoad*`. `full`: all of `ut-bpf` | `load` |
 | `PARALLEL` | How many kernel VMs run at once | 1 |
-| `VM_MEM`, `VM_CPU` | Size of each VM | 2G (load) or 6G (full), 2 CPUs |
+| `VM_MEM`, `VM_CPU` | Size of each VM | 2G (load) or 3G (full), 2 CPUs |
 | `DEADLINE` | Per-kernel time limit, in `timeout(1)` format | 20m (load), 30m (full) |
 | `JITHARDEN=1`, `EXPECT_NETKIT=1` | Override the kernel list's flags | from `kernels.list` |
 | `FOCUS` | Go `-test.run` regex; replaces the suite's own selection, as in `make ut-bpf` | the suite's tests |

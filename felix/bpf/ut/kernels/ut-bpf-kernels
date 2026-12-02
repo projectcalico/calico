@@ -10,10 +10,9 @@ reports=$felix/report/kernels
 SUITE=${SUITE:-load}
 PARALLEL=${PARALLEL:-1}
 VM_CPU=${VM_CPU:-2}
-# The full suite leaks BPF objects and is OOM-killed at 3G.
 case $SUITE in
 load) DEADLINE=${DEADLINE:-20m} VM_MEM=${VM_MEM:-2G} ;;
-full) DEADLINE=${DEADLINE:-30m} VM_MEM=${VM_MEM:-6G} ;;
+full) DEADLINE=${DEADLINE:-30m} VM_MEM=${VM_MEM:-3G} ;;
 *) echo "SUITE must be load or full" >&2; exit 2 ;;
 esac
 : "${CALICO_BUILD:?CALICO_BUILD must name the go-build image}"
