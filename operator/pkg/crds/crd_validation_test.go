@@ -130,6 +130,30 @@ var _ = Describe("CRD schema validation", Ordered, func() {
 			Entry("rejects a value over 253 characters", strings.Repeat("a.", 127)+"a", false),
 		)
 
+		DescribeTable("trustDomain cannot change after creation",
+			func(from, to *string, valid bool) {
+				Expect(create(opv1.IstioSpec{TrustDomain: from})).To(Succeed())
+				istio := &opv1.Istio{}
+				Expect(c.Get(ctx, client.ObjectKey{Name: "default"}, istio)).To(Succeed())
+				istio.Spec.TrustDomain = to
+				expectValid(c.Update(ctx, istio), valid)
+			},
+			Entry("accepts the same value", ptr.To("mesh.example"), ptr.To("mesh.example"), true),
+			Entry("accepts setting the default explicitly", nil, ptr.To("cluster.local"), true),
+			Entry("accepts removing an explicit default", ptr.To("cluster.local"), nil, true),
+			Entry("rejects a change", ptr.To("mesh.example"), ptr.To("other.example"), false),
+			Entry("rejects setting a non-default value", nil, ptr.To("mesh.example"), false),
+			Entry("rejects removing a non-default value", ptr.To("mesh.example"), nil, false),
+		)
+
+		It("accepts other spec changes when trustDomain is set", func() {
+			Expect(create(opv1.IstioSpec{TrustDomain: ptr.To("mesh.example")})).To(Succeed())
+			istio := &opv1.Istio{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "default"}, istio)).To(Succeed())
+			istio.Spec.WorkloadCertificateTTL = &metav1.Duration{Duration: time.Hour}
+			Expect(c.Update(ctx, istio)).To(Succeed())
+		})
+
 		DescribeTable("workloadCertificateTTL is between 10m and 24h",
 			func(ttl time.Duration, valid bool) {
 				expectValid(create(opv1.IstioSpec{WorkloadCertificateTTL: &metav1.Duration{Duration: ttl}}), valid)

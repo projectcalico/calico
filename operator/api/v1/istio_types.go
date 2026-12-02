@@ -228,6 +228,10 @@ type IstioSpec struct {
 	// meshConfig.trustDomain and ztunnel's TRUST_DOMAIN. It is one or more
 	// dot-separated DNS-1123 labels, optionally ending in a dot, and must be
 	// identical in every cluster of a mesh. Defaults to cluster.local.
+	// The trust domain cannot change after the Istio CR is created, and adding
+	// or removing this field counts as a change unless the value is
+	// cluster.local: workloads switch to the new identity at once, and
+	// AuthorizationPolicy principals on the old domain stop matching.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?\.?$`
@@ -258,6 +262,7 @@ type IstioStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default'", message="resource name must be 'default'"
+// +kubebuilder:validation:XValidation:rule=`(has(self.spec) && has(self.spec.trustDomain) ? self.spec.trustDomain : "cluster.local") == (has(oldSelf.spec) && has(oldSelf.spec.trustDomain) ? oldSelf.spec.trustDomain : "cluster.local")`,message="spec.trustDomain cannot change after the Istio CR is created (unset means cluster.local)"
 
 // Istio is the Schema for the istios API
 type Istio struct {
