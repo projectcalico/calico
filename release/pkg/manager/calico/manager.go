@@ -667,7 +667,7 @@ func (r *CalicoManager) checkBranch(check func() error) error {
 }
 
 func (r *CalicoManager) PreReleaseValidate() error {
-	if err := r.assertReleaseNotesPresent(r.calicoVersion.String()); err != nil {
+	if err := outputs.CheckReleaseNotes(outputs.ReleaseNoteFilePath(r.repoRoot, r.calicoVersion.String())); err != nil {
 		return err
 	}
 
@@ -797,6 +797,7 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 					Text: "on GitHub",
 					URL:  r.repo.BlobURL(version.NewReleaseBranch(r.releaseBranchPrefix, r.calicoVersion).String(), outputs.ReleaseNoteFilePath("", ver)),
 				},
+				File: outputs.ReleaseNoteFilePath(r.repoRoot, ver),
 				Artifacts: []github.ReleaseArtifact{
 					{Name: archives.ArchiveFileName(r.archive()), Description: "container images, binaries, and kubernetes manifests."},
 					{Name: archives.WindowsFileName(ver), Description: "Calico for Windows."},
@@ -1486,21 +1487,6 @@ func (r *CalicoManager) buildReleaseNotes() error {
 	return err
 }
 
-func (r *CalicoManager) assertReleaseNotesPresent(ver string) error {
-	releaseNotesPath := outputs.ReleaseNoteFilePath(r.repoRoot, ver)
-	releaseNotesStat, err := os.Stat(releaseNotesPath)
-	if err != nil {
-		return fmt.Errorf("release notes file is invalid: %s", err.Error())
-	}
-
-	if releaseNotesStat.Size() == 0 {
-		return fmt.Errorf("release notes file is invalid: file is 0 bytes")
-	} else if releaseNotesStat.IsDir() {
-		return fmt.Errorf("release notes file is invalid: %s is a directory", releaseNotesPath)
-	}
-	return nil
-}
-
 // determineBranch returns the current checked out branch.
 func (r *CalicoManager) determineBranch() (string, error) {
 	out, err := r.git("rev-parse", "--abbrev-ref", "HEAD")
@@ -1891,13 +1877,6 @@ func (r *CalicoManager) prepPrereqs() error {
 		return nil
 	}); err != nil {
 		return err
-	}
-
-	// The GitHub release links to the notes, so a release without one needs none.
-	if r.githubRelease {
-		if err := r.assertReleaseNotesPresent(r.calicoVersion.String()); err != nil {
-			return err
-		}
 	}
 
 	// Check that the versions are release version.
