@@ -229,6 +229,14 @@ func TestBuild(t *testing.T) {
 		}
 	})
 
+	t.Run("a re-run with this release's tag at HEAD passes the prep check", func(t *testing.T) {
+		f, m := release(t)
+		f.on("git describe", m.calicoVersion.String(), nil)
+		if err := m.mustBuildValidation(); err != nil && strings.Contains(err.Error(), "run release prep first") {
+			t.Errorf("mustBuildValidation() = %v, want no prep mismatch", err)
+		}
+	})
+
 	t.Run("a release whose manifests lag git fails before anything runs, the operator included", func(t *testing.T) {
 		f, m := release(t)
 		f.on("git describe", "v3.30.1-0.dev-1-g111111111111", nil)
@@ -476,7 +484,8 @@ func TestCheckReleaseRegistries(t *testing.T) {
 
 func TestCreateTagNode(t *testing.T) {
 	const ver = "v3.30.0"
-	onTag := newFakeRunner().on("git describe", ver, nil)
+	onTag := newFakeRunner().on("git describe", "v3.29.0", nil)
+	ownTag := newFakeRunner().on("git describe", ver, nil)
 	untagged := newFakeRunner().on("git describe", "", errNoGitRef)
 	for _, tc := range []struct {
 		name     string
@@ -484,7 +493,8 @@ func TestCreateTagNode(t *testing.T) {
 		validate bool
 		wantErr  bool
 	}{
-		{name: "HEAD already carries a release tag", runner: onTag, validate: true, wantErr: true},
+		{name: "HEAD already carries another release tag", runner: onTag, validate: true, wantErr: true},
+		{name: "HEAD carries this release's tag on a re-run", runner: ownTag, validate: true},
 		{name: "HEAD has no release tag", runner: untagged, validate: true},
 		{name: "skipped without validation", runner: onTag},
 	} {
