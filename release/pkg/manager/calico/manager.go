@@ -664,10 +664,6 @@ func (r *CalicoManager) checkBranch(check func() error) error {
 }
 
 func (r *CalicoManager) PreReleaseValidate() error {
-	if err := r.assertReleaseNotesPresent(r.calicoVersion.String()); err != nil {
-		return err
-	}
-
 	// Check that we are on a release branch
 	if err := r.checkBranch(func() error {
 		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
@@ -825,6 +821,7 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 	}
 	checks := map[string]func() error{
 		branch.PushTagStep:                  r.checkTagAtHEAD,
+		github.ReleaseStep:                  func() error { return r.assertReleaseNotesPresent(r.calicoVersion.String()) },
 		distribution.HashreleasePublishStep: r.checkHashreleaseServer,
 	}
 	for _, u := range r.uploads() {

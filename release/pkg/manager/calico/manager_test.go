@@ -863,6 +863,19 @@ func TestAssertReleaseNotesPresent(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the GitHub release node runs it", func(t *testing.T) {
+		r := &CalicoManager{runner: newFakeRunner(), repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver), outputDir: t.TempDir()}
+		for _, n := range r.publishPlan() {
+			if n.Name == github.ReleaseStep {
+				if err := n.Validate(); err == nil || !strings.Contains(err.Error(), "release notes file is invalid") {
+					t.Errorf("GitHub release node Validate = %v, want a release notes file error", err)
+				}
+				return
+			}
+		}
+		t.Fatal("no GitHub release node")
+	})
 }
 
 func TestPreHashreleaseValidate(t *testing.T) {
@@ -889,13 +902,6 @@ func TestPreHashreleaseValidate(t *testing.T) {
 
 func TestPreReleaseValidate(t *testing.T) {
 	const ver = "v3.99.0"
-	t.Run("fails without release notes", func(t *testing.T) {
-		r := &CalicoManager{repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver)}
-		if err := r.PreReleaseValidate(); err == nil || !strings.Contains(err.Error(), "release notes") {
-			t.Errorf("PreReleaseValidate() = %v, want a release notes error", err)
-		}
-	})
-
 	for branch, wantErr := range map[string]bool{
 		"release-v3.99":   false,
 		"release-v3.99-1": false,
@@ -905,17 +911,9 @@ func TestPreReleaseValidate(t *testing.T) {
 		"feature-foo":     true,
 	} {
 		t.Run(branch, func(t *testing.T) {
-			root := t.TempDir()
-			path := outputs.ReleaseNoteFilePath(root, ver)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte("notes"), 0o644); err != nil {
-				t.Fatal(err)
-			}
 			f := newFakeRunner()
 			f.responses["git rev-parse --abbrev-ref HEAD"] = fakeResult{stdout: branch}
-			r := &CalicoManager{runner: f, repoRoot: root, calicoVersion: testVersion(t, ver), imageRegistries: []string{"example.test/calico"}, releaseBranchPrefix: "release", validateBranch: true}
+			r := &CalicoManager{runner: f, repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver), imageRegistries: []string{"example.test/calico"}, releaseBranchPrefix: "release", validateBranch: true}
 			err := r.PreReleaseValidate()
 			if got := err != nil && strings.Contains(err.Error(), "is not a release branch"); got != wantErr {
 				t.Errorf("PreReleaseValidate() = %v, want branch error %v", err, wantErr)
