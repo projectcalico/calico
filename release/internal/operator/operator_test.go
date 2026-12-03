@@ -46,8 +46,6 @@ func targets(f *command.Recorder) []string {
 	return out
 }
 
-// Variants() is overridable, so a verb test using it would assert the
-// product's list rather than the verb.
 func oneVariant() []Variant {
 	return []Variant{{Name: standardVariant}}
 }
@@ -915,6 +913,65 @@ func TestPublished(t *testing.T) {
 	}
 }
 
+func TestBuilt(t *testing.T) {
+	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+	for _, tc := range []struct {
+		name    string
+		arches  []string
+		absent  string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:   "checks every variant's per-arch and bare tags",
+			arches: []string{"amd64", "arm64"},
+			want: []string{
+				"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
+				"quay.io/a/operator:v1.44.0", "quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
+			},
+		},
+		{
+			name:   "skips the bare tag without amd64",
+			arches: []string{"arm64"},
+			want:   []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+		},
+		{
+			name:    "names a missing image",
+			arches:  []string{"arm64"},
+			absent:  "quay.io/a/operator-alt:v1.44.0-arm64",
+			want:    []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+			wantErr: "not built: quay.io/a/operator-alt:v1.44.0-arm64",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if c.Args[len(c.Args)-1] == tc.absent {
+					return "", errors.New("no such image")
+				}
+				return "", nil
+			}}
+			err := Built(oneRegistryOperator(), variants, WithRunner(f), WithArches(tc.arches...))
+			var got []string
+			for _, c := range f.Calls() {
+				got = append(got, c.Args[len(c.Args)-1])
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inspected (-want +got):\n%s", diff)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestPublishBranchTag(t *testing.T) {
 	t.Run("retags at the branch", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1013,7 +1070,7 @@ func verbs() []struct {
 
 func TestMetadata(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
-	op := registry.Component{Registry: "quay.io/tigera", Image: "operator", Version: "v1.38.0"}
+	op := registry.Component{Registry: "quay.io/calico", Image: "operator", Version: "v1.38.0"}
 	mustNotResolve := outputs.Digests{Resolve: func(string) (string, bool, error) {
 		return "", false, errors.New("must not resolve")
 	}}
@@ -1025,14 +1082,14 @@ func TestMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := w.Add("quay.io/tigera/operator:v1.38.0@" + digest); err != nil {
+			if err := w.Add("quay.io/calico/operator:v1.38.0@" + digest); err != nil {
 				t.Fatal(err)
 			}
 			got, err := Metadata(dir, op, mustNotResolve)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/tigera/operator:v1.38.0", Digest: digest}
+			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/calico/operator:v1.38.0", Digest: digest}
 			if got != want {
 				t.Errorf("operator = %+v, want %+v", got, want)
 			}
@@ -1055,7 +1112,7 @@ func TestMetadata(t *testing.T) {
 		_, err := Metadata(t.TempDir(), op, outputs.Digests{Require: true, Resolve: func(string) (string, bool, error) {
 			return "", false, nil
 		}})
-		if err == nil || !strings.Contains(err.Error(), "quay.io/tigera/operator:v1.38.0 is not published") {
+		if err == nil || !strings.Contains(err.Error(), "quay.io/calico/operator:v1.38.0 is not published") {
 			t.Errorf("err = %v, want the operator to be unpublished", err)
 		}
 	})

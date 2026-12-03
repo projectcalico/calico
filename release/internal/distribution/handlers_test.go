@@ -240,3 +240,63 @@ func parseURL(t *testing.T, s string) url.URL {
 	}
 	return *u
 }
+
+func TestS3Uploaded(t *testing.T) {
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour)
+
+	t.Run("a file the bucket holds at its size and a later time", func(t *testing.T) {
+		src := filepath.Join(writeTree(t, past, "index.yaml"), "index.yaml")
+		store := newFakeStore(map[string]fakeObject{"charts/index.yaml": {body: "index.yaml", modTime: time.Now()}})
+		if err := (S3{URL: parseURL(t, "s3://bucket/charts/"), store: store}).Uploaded(ctx, src); err != nil {
+			t.Errorf("Uploaded: %v", err)
+		}
+		if len(store.puts) != 0 {
+			t.Errorf("sent %v", store.puts)
+		}
+	})
+
+	t.Run("a file the bucket lacks", func(t *testing.T) {
+		src := filepath.Join(writeTree(t, past, "index.yaml"), "index.yaml")
+		err := (S3{URL: parseURL(t, "s3://bucket/charts/"), store: newFakeStore(nil)}).Uploaded(ctx, src)
+		if err == nil || !strings.Contains(err.Error(), "index.yaml") {
+			t.Errorf("error = %v, want it to name the file", err)
+		}
+	})
+
+	t.Run("a file rebuilt after the upload", func(t *testing.T) {
+		src := filepath.Join(writeTree(t, time.Now(), "index.yaml"), "index.yaml")
+		store := newFakeStore(map[string]fakeObject{"charts/index.yaml": {body: "index.yaml", modTime: past}})
+		if err := (S3{URL: parseURL(t, "s3://bucket/charts/"), store: store}).Uploaded(ctx, src); err == nil {
+			t.Error("expected a newer local file to count as not uploaded")
+		}
+	})
+
+	t.Run("a tree with one file missing", func(t *testing.T) {
+		src := writeTree(t, past, "a", "sub/b")
+		store := newFakeStore(map[string]fakeObject{"x/a": {body: "a", modTime: time.Now()}})
+		err := (S3{URL: parseURL(t, "s3://bucket/x/"), store: store}).Uploaded(ctx, src)
+		if err == nil || !strings.Contains(err.Error(), "sub/b") {
+			t.Errorf("error = %v, want it to name sub/b", err)
+		}
+	})
+
+	t.Run("only the upload's own filtered slice counts", func(t *testing.T) {
+		src := writeTree(t, past, "pool/a.deb", "dists/Release")
+		store := newFakeStore(map[string]fakeObject{"debs/pool/a.deb": {body: "pool/a.deb", modTime: time.Now()}})
+		packages := S3{URL: parseURL(t, "s3://bucket/debs/"), Sync: true, Exclude: []string{"dists/*"}, store: store}
+		if err := packages.Uploaded(ctx, src); err != nil {
+			t.Errorf("packages Uploaded: %v", err)
+		}
+		index := S3{URL: parseURL(t, "s3://bucket/debs/"), Sync: true, Exclude: []string{"*"}, Include: []string{"dists/*"}, store: store}
+		if err := index.Uploaded(ctx, src); err == nil || !strings.Contains(err.Error(), "dists/Release") {
+			t.Errorf("index Uploaded = %v, want it to name dists/Release", err)
+		}
+	})
+
+	t.Run("a missing source", func(t *testing.T) {
+		if err := (S3{URL: parseURL(t, "s3://bucket/x/"), store: newFakeStore(nil)}).Uploaded(ctx, filepath.Join(t.TempDir(), "nope")); err == nil {
+			t.Error("expected an error")
+		}
+	})
+}
