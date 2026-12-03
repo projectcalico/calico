@@ -1348,8 +1348,8 @@ func (c *nodeComponent) flexVolumeDriverLocation() (hostPath *corev1.HostPathVol
 	return &corev1.HostPathVolumeSource{Path: filepath.Clean(path), Type: &hostPathType}, flexVolumeDriverDir
 }
 
-// flexVolumeContainer creates the init container that removes the FlexVolume driver from the host. The driver is no
-// longer shipped; pods get the Policy Sync API socket from the CSI driver.
+// flexVolumeContainer creates the init container that removes the deprecated FlexVolume driver from the host, or
+// updates it while pods still mount it.
 func (c *nodeComponent) flexVolumeContainer() corev1.Container {
 	_, driverDirInVolume := c.flexVolumeDriverLocation()
 	return corev1.Container{
