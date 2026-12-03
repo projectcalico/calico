@@ -18,7 +18,7 @@ import (
 	"github.com/projectcalico/calico/lib/std/chanutil"
 )
 
-// Command represents a command to run asynchronously. It allows for providing paramters to be passed to whatever is
+// Command represents a command to run asynchronously. It allows for providing parameters to be passed to whatever is
 // executing the command and has a channel to wait for the result on.
 type Command[P any, R any] struct {
 	params     P

@@ -88,7 +88,7 @@ func TestCountsPodPodXNode(t *testing.T) {
 
 		dumpCTMap(ctMap)
 
-		// Now check the the second program did not change the values - accounted for just once!
+		// Now check the second program did not change the values - accounted for just once!
 		ct, err = conntrack.LoadMapMem(ctMap)
 		Expect(err).NotTo(HaveOccurred())
 		v = ct[k]
@@ -139,7 +139,7 @@ func TestCountsPodPodXNode(t *testing.T) {
 
 		dumpCTMap(ctMap)
 
-		// Now check the the second program did not change the values - accounted for just once!
+		// Now check the second program did not change the values - accounted for just once!
 		ct, err = conntrack.LoadMapMem(ctMap)
 		Expect(err).NotTo(HaveOccurred())
 		v = ct[k]
@@ -221,7 +221,7 @@ func TestCountsPodPodSameNode(t *testing.T) {
 
 		dumpCTMap(ctMap)
 
-		// Now check the the second program did not change the values - accounted for just once!
+		// Now check the second program did not change the values - accounted for just once!
 		ct, err = conntrack.LoadMapMem(ctMap)
 		Expect(err).NotTo(HaveOccurred())
 		v = ct[k]
@@ -272,7 +272,7 @@ func TestCountsPodPodSameNode(t *testing.T) {
 
 		dumpCTMap(ctMap)
 
-		// Now check the the second program did not change the values - accounted for just once!
+		// Now check the second program did not change the values - accounted for just once!
 		ct, err = conntrack.LoadMapMem(ctMap)
 		Expect(err).NotTo(HaveOccurred())
 		v = ct[k]
