@@ -42,6 +42,12 @@ blocks:
           - cat ${GOOGLE_APPLICATION_CREDENTIALS} | docker login -u _json_key --password-stdin https://us.gcr.io
           # The upload limit is daemon-wide and shared by every concurrent image push; the default of 5 serialises them.
           - ./hack/set-docker-max-concurrent-uploads.sh 20
+          # The root disk is too small for a multi-arch build's Go caches; the docker disk has room.
+          - sudo mkdir -p /var/lib/docker/go-scratch /mnt/go-scratch
+          - sudo mount --bind /var/lib/docker/go-scratch /mnt/go-scratch
+          - sudo chown "$(id -u):$(id -g)" /mnt/go-scratch
+          - export GOPATH=/mnt/go-scratch/go
+          - export LOCAL_GO_PKG_CACHE=/mnt/go-scratch/go-build
       jobs:
         - name: "Release on Semaphore VM"
           execution_time_limit:
