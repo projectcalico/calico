@@ -737,17 +737,19 @@ func TestBuildNodes(t *testing.T) {
 		})
 	}
 
-	t.Run("e2e binaries ship only with a hashrelease", func(t *testing.T) {
+	t.Run("e2e binaries ship only with a hashrelease that asks for them", func(t *testing.T) {
 		for _, tc := range []struct {
 			hashrelease bool
+			e2eBinaries bool
 			want        bool
 		}{
-			{hashrelease: true, want: true},
-			{hashrelease: false},
+			{hashrelease: true, e2eBinaries: true, want: true},
+			{hashrelease: true},
+			{e2eBinaries: true},
 		} {
-			r := &CalicoManager{isHashRelease: tc.hashrelease, e2eBinaries: true}
+			r := &CalicoManager{isHashRelease: tc.hashrelease, e2eBinaries: tc.e2eBinaries}
 			if got := on(r, binaries.E2EStep); got != tc.want {
-				t.Errorf("hashrelease=%v: e2e binaries on = %v, want %v", tc.hashrelease, got, tc.want)
+				t.Errorf("hashrelease=%v e2eBinaries=%v: e2e binaries on = %v, want %v", tc.hashrelease, tc.e2eBinaries, got, tc.want)
 			}
 		}
 	})
@@ -868,59 +870,36 @@ func TestBuildBinaries(t *testing.T) {
 	}
 }
 
-type e2eConfigCase struct {
-	name          string
-	isHashRelease bool
-	e2eBinaries   bool
-	wantArchive   bool
-}
-
-// Scheduled lanes read configs from the same upload as the e2e binary, so a
-// hashrelease that builds the binary must also publish the config archive.
 func TestBuildE2EBinaries(t *testing.T) {
-	for _, tc := range []e2eConfigCase{
-		{"hashrelease with e2e binaries", true, true, true},
-		{"hashrelease without e2e binaries", true, false, false},
-		{"release with e2e binaries", false, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeRunner()
-			mgr, root := imageManager(t, f, "")
-			mgr.isHashRelease = tc.isHashRelease
-			mgr.e2eBinaries = tc.e2eBinaries
-			mgr.binaries = false
-			bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
-			cfg := filepath.Join(root, binaries.E2EComponent, "config", "iptables")
-			for path, content := range map[string]string{
-				filepath.Join(bin, "e2e-linux-amd64.test"): "x",
-				filepath.Join(bin, "e2e-linux-arm64.test"): "x",
-				filepath.Join(cfg, "xtables.yaml"):         "y",
-			} {
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
+	t.Run("publishes the config archive with the binaries", func(t *testing.T) {
+		f := newFakeRunner()
+		mgr, root := imageManager(t, f, "")
+		mgr.binaries = false
+		bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
+		cfg := filepath.Join(root, binaries.E2EComponent, "config", "iptables")
+		for path, content := range map[string]string{
+			filepath.Join(bin, "e2e-linux-amd64.test"): "x",
+			filepath.Join(bin, "e2e-linux-arm64.test"): "x",
+			filepath.Join(cfg, "xtables.yaml"):         "y",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			if err := mgr.buildE2EBinaries(); err != nil {
-				t.Fatalf("buildE2EBinaries: %v", err)
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
 			}
-			_, err := os.Stat(binaries.E2EConfigPath(mgr.uploadDir()))
-			if tc.wantArchive && err != nil {
-				t.Errorf("config archive not published: %v", err)
-			}
-			if !tc.wantArchive && err == nil {
-				t.Error("published a config archive without the e2e binaries")
-			}
-		})
-	}
+		}
+		if err := mgr.buildE2EBinaries(); err != nil {
+			t.Fatalf("buildE2EBinaries: %v", err)
+		}
+		if _, err := os.Stat(binaries.E2EConfigPath(mgr.uploadDir())); err != nil {
+			t.Errorf("config archive not published: %v", err)
+		}
+	})
 
 	t.Run("fails when the configs are missing", func(t *testing.T) {
 		f := newFakeRunner()
 		m, root := imageManager(t, f, "")
-		m.isHashRelease = true
-		m.e2eBinaries = true
 		m.binaries = false
 		bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
 		if err := os.MkdirAll(bin, 0o755); err != nil {

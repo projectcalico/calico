@@ -139,10 +139,8 @@ func Built(repoRoot string, arches []string) error {
 			errs = append(errs, fmt.Errorf("%s: %w", src.Name(), err))
 		}
 	}
-	for _, arch := range arches {
-		for _, path := range archBinaries(repoRoot, arch) {
-			errs = append(errs, fsutil.FilePresent(path))
-		}
+	for _, path := range archBinaries(repoRoot, arches) {
+		errs = append(errs, fsutil.FilePresent(path))
 	}
 	return errors.Join(errs...)
 }
