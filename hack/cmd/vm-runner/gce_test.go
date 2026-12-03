@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,9 @@ type fakeGCE struct {
 	// listErrs are statuses the next aggregated lists fail with, in order.
 	listErrs     []int
 	unreachables []string
+	// pageSize, if set, splits a list into pages of this many VMs.
+	pageSize  int
+	listCalls int
 	// deleteErrs maps a VM name to the statuses its next deletes fail with.
 	deleteErrs map[string][]int
 	deleted    []string
@@ -126,17 +130,37 @@ func (f *fakeGCE) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"code":`+fmt.Sprint(status)+`,"message":"list failed"}}`, status)
 			return
 		}
+		// Without partial success, GCE fails the whole list for one unreachable zone.
+		if len(f.unreachables) > 0 && r.URL.Query().Get("returnPartialSuccess") != "true" {
+			http.Error(w, `{"error":{"code":503,"message":"zone unavailable"}}`, http.StatusServiceUnavailable)
+			return
+		}
+		f.listCalls++
 		re := filterRegexp(r.URL.Query().Get("filter"))
-		items := map[string]compute.InstancesScopedList{}
+		var matched []*compute.Instance
 		for _, inst := range f.insts {
 			if re.MatchString(inst.Name) {
-				z := "zones/" + inst.Zone[strings.LastIndex(inst.Zone, "/")+1:]
-				l := items[z]
-				l.Instances = append(l.Instances, inst)
-				items[z] = l
+				matched = append(matched, inst)
 			}
 		}
-		serveJSON(w, &compute.InstanceAggregatedList{Items: items, Unreachables: f.unreachables})
+		slices.SortFunc(matched, func(a, b *compute.Instance) int { return strings.Compare(a.Name, b.Name) })
+		next := ""
+		if f.pageSize > 0 {
+			start, _ := strconv.Atoi(r.URL.Query().Get("pageToken"))
+			matched = matched[start:]
+			if len(matched) > f.pageSize {
+				matched = matched[:f.pageSize]
+				next = strconv.Itoa(start + f.pageSize)
+			}
+		}
+		items := map[string]compute.InstancesScopedList{}
+		for _, inst := range matched {
+			z := "zones/" + inst.Zone[strings.LastIndex(inst.Zone, "/")+1:]
+			l := items[z]
+			l.Instances = append(l.Instances, inst)
+			items[z] = l
+		}
+		serveJSON(w, &compute.InstanceAggregatedList{Items: items, Unreachables: f.unreachables, NextPageToken: next})
 	case len(p) >= 4 && p[0] == "zones" && p[2] == "instances":
 		f.serveInstance(w, r, p[1], p[3], p[4:])
 	case r.Method == http.MethodGet && len(p) == 3 && p[0] == "zones" && p[2] == "operations":
@@ -471,6 +495,19 @@ func TestGet(t *testing.T) {
 		if got, err := g.Get(context.Background(), tc.vm); err != nil || got != tc.want {
 			t.Errorf("%s: got %v, %v; want %v", tc.vm.Name, got, err, tc.want)
 		}
+	}
+}
+
+func TestListReadsEveryPage(t *testing.T) {
+	f, g := newFakeGCE(t)
+	f.pageSize = 1
+	f.unreachables = []string{"zones/us-east1-b"}
+	for i, n := range []string{"fv-1-1", "fv-1-2", "fv-1-3"} {
+		f.addInstance("us-central1-a", n, uint64(i+1), "RUNNING", "")
+	}
+	vms, err := g.ListPool(context.Background(), "fv-1")
+	if !errors.Is(err, errUnreachable) || len(vms) != 3 || f.listCalls != 3 {
+		t.Errorf("got %d VMs in %d calls, %v", len(vms), f.listCalls, err)
 	}
 }
 

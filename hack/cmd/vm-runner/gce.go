@@ -337,20 +337,30 @@ var errUnreachable = errors.New("zones unreachable")
 func (g *gceCloud) list(ctx context.Context, filter string) ([]VM, error) {
 	var vms []VM
 	var unreachable []string
-	err := g.svc.Instances.AggregatedList(g.project).Filter(filter).ReturnPartialSuccess(true).Context(ctx).
-		Pages(ctx, func(l *compute.InstanceAggregatedList) error {
-			unreachable = append(unreachable, l.Unreachables...)
-			for _, scoped := range l.Items {
-				for _, inst := range scoped.Instances {
-					vms = append(vms, vmFromInstance(inst))
-				}
+	call := g.svc.Instances.AggregatedList(g.project).Filter(filter).Context(ctx)
+	// The generated client has no setter for this, yet without it one
+	// unreachable zone fails the whole list.
+	partial := googleapi.QueryParameter("returnPartialSuccess", "true")
+	for {
+		l, err := call.Do(partial)
+		if err != nil {
+			return vms, err
+		}
+		unreachable = append(unreachable, l.Unreachables...)
+		for _, scoped := range l.Items {
+			for _, inst := range scoped.Instances {
+				vms = append(vms, vmFromInstance(inst))
 			}
-			return nil
-		})
-	if err == nil && len(unreachable) > 0 {
-		err = fmt.Errorf("%w: %v", errUnreachable, unreachable)
+		}
+		if l.NextPageToken == "" {
+			break
+		}
+		call.PageToken(l.NextPageToken)
 	}
-	return vms, err
+	if len(unreachable) > 0 {
+		return vms, fmt.Errorf("%w: %v", errUnreachable, unreachable)
+	}
+	return vms, nil
 }
 
 func vmFromInstance(inst *compute.Instance) VM {
