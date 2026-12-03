@@ -29,8 +29,9 @@ import (
 )
 
 // sshOptions trust only known host keys: the setup script adds each VM's to
-// known_hosts.
+// known_hosts.  The VMs run PR code, so the caller's agent never goes to them.
 var sshOptions = []string{
+	"-o", "ForwardAgent=no",
 	"-o", "ServerAliveInterval=10",
 	"-o", "StrictHostKeyChecking=yes",
 	"-o", "BatchMode=yes",

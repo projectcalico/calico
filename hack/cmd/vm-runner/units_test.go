@@ -666,3 +666,11 @@ func TestArtifactCLIAsFunctionOrBinary(t *testing.T) {
 		})
 	}
 }
+
+// The VMs run PR code, so no ssh config of the caller's may hand them its agent.
+func TestSSHNeverForwardsTheAgent(t *testing.T) {
+	opts := strings.Join(sshRemote{identity: "/k"}.options(), " ")
+	if !strings.Contains(opts, "-o ForwardAgent=no") {
+		t.Errorf("ssh options %q let a ForwardAgent in the caller's config through", opts)
+	}
+}

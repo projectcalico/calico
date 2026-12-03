@@ -277,6 +277,7 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 		id := ar.run.Job.ID
 		_ = os.RemoveAll(r.layout.jobDir(id))
 		msg := fmt.Sprintf("Job %s exited %d; its reports could not be fetched: %v", id, rc, err)
+		r.logf("%s WARNING: %s", ar.prefix, msg)
 		if werr := writeSyntheticJUnit(r.layout.reportDir(id), id, "unfetched", msg, rc != 0, r.now().Sub(ar.att.Start)); werr != nil {
 			r.logf("%s WARNING: %v", ar.prefix, werr)
 		}

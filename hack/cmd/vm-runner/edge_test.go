@@ -187,6 +187,8 @@ func TestVMCreatedForAJobGoesToIt(t *testing.T) {
 
 func TestUnfetchedOutputsKeepTheExitCode(t *testing.T) {
 	h := newHarness(t, 1)
+	var out lockedBuffer
+	h.cfg.Out = &out
 	h.results.plan = func(vm VM, run JobRun) fakeJob {
 		j := passJob()
 		j.fetchFail = true
@@ -204,6 +206,11 @@ func TestUnfetchedOutputsKeepTheExitCode(t *testing.T) {
 	}
 	if !exists(filepath.Join(h.cfg.Artifacts, "2", "report", "vm-runner_unfetched_002.xml")) {
 		t.Error("no JUnit for the unfetched pass")
+	}
+	// A pass's JUnit carries no message, so the step log is the only place
+	// the cause shows.
+	if !strings.Contains(out.String(), "Job 2 exited 0; its reports could not be fetched: "+errSSHRefused.Error()) {
+		t.Errorf("the fetch error isn't logged:\n%s", out.String())
 	}
 }
 
