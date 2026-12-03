@@ -971,6 +971,65 @@ func TestVariantArches(t *testing.T) {
 	})
 }
 
+func TestBuilt(t *testing.T) {
+	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+	for _, tc := range []struct {
+		name    string
+		arches  []string
+		absent  string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:   "checks every variant's per-arch and bare tags",
+			arches: []string{"amd64", "arm64"},
+			want: []string{
+				"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
+				"quay.io/a/operator:v1.44.0", "quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
+			},
+		},
+		{
+			name:   "skips the bare tag without amd64",
+			arches: []string{"arm64"},
+			want:   []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+		},
+		{
+			name:    "names a missing image",
+			arches:  []string{"arm64"},
+			absent:  "quay.io/a/operator-alt:v1.44.0-arm64",
+			want:    []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+			wantErr: "not built: quay.io/a/operator-alt:v1.44.0-arm64",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if c.Args[len(c.Args)-1] == tc.absent {
+					return "", errors.New("no such image")
+				}
+				return "", nil
+			}}
+			err := Built(oneRegistryOperator(), variants, WithRunner(f), WithArches(tc.arches...))
+			var got []string
+			for _, c := range f.Calls() {
+				got = append(got, c.Args[len(c.Args)-1])
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inspected (-want +got):\n%s", diff)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestPublishBranchTag(t *testing.T) {
 	t.Run("retags at the branch", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1115,4 +1174,30 @@ func TestMetadata(t *testing.T) {
 			t.Errorf("err = %v, want the operator to be unpublished", err)
 		}
 	})
+}
+
+func TestCanPublish(t *testing.T) {
+	o := oneRegistryOperator()
+	for _, tc := range []struct {
+		name    string
+		label   string
+		err     error
+		wantErr bool
+	}{
+		{name: "the image reports the published version", label: "'" + o.Version + "'"},
+		{name: "the image reports another version", label: "'v1.41.0'", wantErr: true},
+		{name: "the image is missing", err: errors.New("no such image"), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &command.Recorder{Reply: func(command.Call) (string, error) { return tc.label, tc.err }}
+			if err := CanPublish(o, WithRunner(f)); (err != nil) != tc.wantErr {
+				t.Errorf("CanPublish() = %v, want error %v", err, tc.wantErr)
+			}
+			calls := f.Calls()
+			want := Registry(o) + "/" + o.Image + ":" + o.Version
+			if len(calls) != 1 || calls[0].Name != "docker" || calls[0].Args[len(calls[0].Args)-1] != want {
+				t.Errorf("calls = %v, want one docker inspect of %s", calls, want)
+			}
+		})
+	}
 }

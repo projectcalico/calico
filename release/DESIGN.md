@@ -226,7 +226,7 @@ changing the steps.
 - Do put new behaviour in a step package. Don't add it to the manager when it
   could be a step verb.
 - Do give every plan node that has a `Do` a read-only `Done` that checks the
-  node's own output. Some older nodes predate this rule and have none.
+  node's own output.
 - Do name in `Requires` every node whose output a node reads, so a skipped
   producer is checked before anything runs.
 - Do check flags and destinations in the node's own `Validate`, or in a

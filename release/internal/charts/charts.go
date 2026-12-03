@@ -18,6 +18,7 @@ package charts
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -177,12 +178,14 @@ type IndexOptions struct {
 func IndexUpload(o IndexOptions) distribution.Upload {
 	h := o.Handler.At(DirName, "") // empty element to ensure trailing slash
 	h.CachePolicy = distribution.MutableCachePolicy
+	src := IndexFilePath(IndexDir(o.OutputDir))
 	return distribution.Upload{
 		Name:     IndexStep,
-		Source:   IndexFilePath(IndexDir(o.OutputDir)),
+		Source:   src,
 		Skip:     o.Skip,
 		Requires: []string{images.Step, github.ReleaseStep},
 		Handler:  h,
+		Done:     func() error { return h.Uploaded(context.Background(), src) },
 	}
 }
 
