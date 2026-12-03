@@ -7,7 +7,7 @@ defaults:
 
 steps:
   - name: typha-ci
-    depends: [build-calico-image, check-go]
+    depends: [build-calico-image]
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
     checkout: true
@@ -37,7 +37,7 @@ steps:
   # `clean` discards the cached image anyway.
   - name: typha-fv-ubi
     tiers: []
-    depends: [build-calico-image, check-go]
+    depends: [build-calico-image]
     env:
       - name: USE_UBI_AS_CALICO_BASE
         value: "1"

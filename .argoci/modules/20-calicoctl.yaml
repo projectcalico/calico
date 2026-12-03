@@ -11,7 +11,6 @@ steps:
     env:
       - name: BUILD_CACHE_GROUP
         value: calico
-    depends: [check-go]
     requests: {cpu: 3000m, memory: 3.5Gi}
     commands: |
       cd calicoctl

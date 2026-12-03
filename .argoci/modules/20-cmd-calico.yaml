@@ -8,7 +8,6 @@ defaults:
 
 steps:
   - name: cmd-calico-ut
-    depends: [check-go]
     requests: {cpu: 7250m, memory: 3.5Gi}
     goCache: read
     commands: |
