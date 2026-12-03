@@ -697,12 +697,65 @@ func TestAssertReleaseNotesPresent(t *testing.T) {
 			}
 		})
 	}
-	t.Run("build validation fails without notes", func(t *testing.T) {
+}
+
+func TestPreHashreleaseValidate(t *testing.T) {
+	for branch, wantErr := range map[string]bool{
+		"master":                 false,
+		"release-v3.30":          false,
+		"release-v3.30-1":        false,
+		"release-v3.30.2":        false,
+		"release-v3.30-hotfix.1": false,
+		"build-v3.30.0":          true,
+		"feature-foo":            true,
+	} {
+		t.Run(branch, func(t *testing.T) {
+			f := newFakeRunner()
+			f.responses["git rev-parse --abbrev-ref HEAD"] = fakeResult{stdout: branch}
+			r := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: true}
+			err := r.PreHashreleaseValidate()
+			if got := err != nil && strings.Contains(err.Error(), "not on a release branch"); got != wantErr {
+				t.Errorf("PreHashreleaseValidate() = %v, want branch error %v", err, wantErr)
+			}
+		})
+	}
+}
+
+func TestPreReleaseValidate(t *testing.T) {
+	const ver = "v3.99.0"
+	t.Run("fails without release notes", func(t *testing.T) {
 		r := &CalicoManager{repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver)}
 		if err := r.PreReleaseValidate(); err == nil || !strings.Contains(err.Error(), "release notes") {
 			t.Errorf("PreReleaseValidate() = %v, want a release notes error", err)
 		}
 	})
+
+	for branch, wantErr := range map[string]bool{
+		"release-v3.99":   false,
+		"release-v3.99-1": false,
+		"build-v3.99.0":   false,
+		"master":          true,
+		"build-v3.99":     true,
+		"feature-foo":     true,
+	} {
+		t.Run(branch, func(t *testing.T) {
+			root := t.TempDir()
+			path := outputs.ReleaseNoteFilePath(root, ver)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("notes"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f := newFakeRunner()
+			f.responses["git rev-parse --abbrev-ref HEAD"] = fakeResult{stdout: branch}
+			r := &CalicoManager{runner: f, repoRoot: root, calicoVersion: testVersion(t, ver), releaseBranchPrefix: "release", validateBranch: true}
+			err := r.PreReleaseValidate()
+			if got := err != nil && strings.Contains(err.Error(), "is not a release branch"); got != wantErr {
+				t.Errorf("PreReleaseValidate() = %v, want branch error %v", err, wantErr)
+			}
+		})
+	}
 }
 
 func TestBuildNodes(t *testing.T) {
