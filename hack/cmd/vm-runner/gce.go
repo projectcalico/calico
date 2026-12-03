@@ -49,13 +49,15 @@ var (
 
 // gceSpec is what every VM of a lane is created with.
 type gceSpec struct {
-	Profile        Profile
-	ServiceAccount string
-	DiskSizeGB     int64
-	MaxRunDuration time.Duration
-	Labels         map[string]string
-	SSHPublicKey   string
-	StartupScript  string
+	Profile Profile
+	// ServiceAccount empty creates a VM that holds no GCE credentials.
+	ServiceAccount       string
+	NestedVirtualization bool
+	DiskSizeGB           int64
+	MaxRunDuration       time.Duration
+	Labels               map[string]string
+	SSHPublicKey         string
+	StartupScript        string
 }
 
 type gceCloud struct {
@@ -164,7 +166,7 @@ func (g *gceCloud) instanceProperties(req CreateReq) *compute.InstanceProperties
 		sched.AutomaticRestart = &f
 		sched.OnHostMaintenance = "TERMINATE"
 	}
-	return &compute.InstanceProperties{
+	props := &compute.InstanceProperties{
 		MachineType: req.Type,
 		Labels:      labels,
 		Scheduling:  sched,
@@ -184,10 +186,6 @@ func (g *gceCloud) instanceProperties(req CreateReq) *compute.InstanceProperties
 			Network:       "global/networks/default",
 			AccessConfigs: []*compute.AccessConfig{{Type: "ONE_TO_ONE_NAT", Name: "External NAT"}},
 		}},
-		ServiceAccounts: []*compute.ServiceAccount{{
-			Email:  s.ServiceAccount,
-			Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
-		}},
 		Metadata: &compute.Metadata{Items: []*compute.MetadataItems{
 			{Key: "startup-script", Value: &s.StartupScript},
 			{Key: "block-project-ssh-keys", Value: strPtr("TRUE")},
@@ -195,6 +193,17 @@ func (g *gceCloud) instanceProperties(req CreateReq) *compute.InstanceProperties
 			{Key: "enable-guest-attributes", Value: strPtr("TRUE")},
 		}},
 	}
+	// An entry with an empty email would get the project's default account.
+	if s.ServiceAccount != "" {
+		props.ServiceAccounts = []*compute.ServiceAccount{{
+			Email:  s.ServiceAccount,
+			Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
+		}}
+	}
+	if s.NestedVirtualization {
+		props.AdvancedMachineFeatures = &compute.AdvancedMachineFeatures{EnableNestedVirtualization: true}
+	}
+	return props
 }
 
 func strPtr(s string) *string { return &s }

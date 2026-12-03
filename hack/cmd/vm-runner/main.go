@@ -309,7 +309,8 @@ func runCmd(args []string) (int, error) {
 	artifacts := fs.String("artifacts", "artifacts", "output directory")
 	labels := fs.String("labels", "", "VM labels, k=v,k=v")
 	sshKey := fs.String("ssh-key", filepath.Join(os.Getenv("HOME"), ".ssh", "id_rsa"), "private key (or its .pub) the VMs accept; the setup and clean scripts' ssh must offer it too")
-	serviceAccount := fs.String("service-account", "semaphore-v2-gcr@unique-caldron-775.iam.gserviceaccount.com", "VM service account")
+	serviceAccount := fs.String("service-account", "semaphore-v2-gcr@unique-caldron-775.iam.gserviceaccount.com", "VM service account; empty for none, so the VMs hold no GCE credentials")
+	nestedVirt := fs.Bool("nested-virtualization", false, "let the VMs run KVM guests; GCE allows it only on some machine types")
 	project := fs.String("project", envOr("GOOGLE_PROJECT", "unique-caldron-775"), "GCP project")
 	diskGB := fs.Int64("disk-size-gb", 20, "boot disk size")
 	maxRun := fs.Duration("max-run-duration", 4*time.Hour, "GCE deletes a VM after this, so a dead runner can't leak it")
@@ -332,7 +333,7 @@ func runCmd(args []string) (int, error) {
 		prefix: *prefix, vms: *vms, profile: *profileName, arch: *arch, imageProject: *imageProject,
 		imageFamily: *imageFamily, spotTypes: *spotTypes, odTypes: *odTypes, startupScript: *startupScript,
 		setup: *setup, regions: *regions, odCap: *odCap, totalCap: *totalCap, deadline: *deadline,
-		artifacts: *artifacts, labels: *labels, sshKey: *sshKey, serviceAccount: *serviceAccount,
+		artifacts: *artifacts, labels: *labels, sshKey: *sshKey, serviceAccount: *serviceAccount, nestedVirt: *nestedVirt,
 		diskGB: *diskGB, maxRun: *maxRun, scores: *scores, simulate: *simulate, runID: *runID, laneID: *laneID,
 		model: Model(envOr("VM_PROVISIONING_MODEL", string(Spot))),
 	})
@@ -395,6 +396,7 @@ type runFlags struct {
 	diskGB                                                               int64
 	maxRun                                                               time.Duration
 	model                                                                Model
+	nestedVirt                                                           bool
 }
 
 // buildConfig checks the flags and the profile; any error here is exit 2,
@@ -453,7 +455,7 @@ func buildConfig(f runFlags) (Config, gceSpec, error) {
 	}
 
 	spec := gceSpec{
-		Profile: p, ServiceAccount: f.serviceAccount, DiskSizeGB: f.diskGB, MaxRunDuration: f.maxRun,
+		Profile: p, ServiceAccount: f.serviceAccount, NestedVirtualization: f.nestedVirt, DiskSizeGB: f.diskGB, MaxRunDuration: f.maxRun,
 		Labels: map[string]string{},
 	}
 	for _, kv := range strings.Split(f.labels, ",") {

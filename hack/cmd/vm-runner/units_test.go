@@ -549,6 +549,14 @@ func TestBuildConfig(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Regions, []string{"us-central1", "us-east1"}) || spec.Labels["c"] != "d" || spec.Labels["ci-profile"] != "ubuntu-24-04" {
 		t.Errorf("cfg %+v spec %+v", cfg, spec)
 	}
+	if spec.NestedVirtualization {
+		t.Error("nested virtualization on by default")
+	}
+	nested := ok
+	nested.nestedVirt = true
+	if _, spec, err := buildConfig(nested); err != nil || !spec.NestedVirtualization {
+		t.Errorf("--nested-virtualization: spec %+v, %v", spec, err)
+	}
 	for name, mod := range map[string]func(*runFlags){
 		"arm type on amd64": func(f *runFlags) { f.spotTypes = "t2a-standard-4" },
 		"no deadline":       func(f *runFlags) { f.deadline = "" },

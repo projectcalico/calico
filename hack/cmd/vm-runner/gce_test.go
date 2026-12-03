@@ -225,6 +225,10 @@ func TestBulkCreateSendsTheLaneSpec(t *testing.T) {
 		t.Errorf("labels %v", props.Labels)
 	case disk.Labels["ci-provisioning"] != "spot" || disk.SourceImage != "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64":
 		t.Errorf("disk %+v", disk)
+	case len(props.ServiceAccounts) != 1 || props.ServiceAccounts[0].Email != "sa@p.iam.gserviceaccount.com":
+		t.Errorf("service accounts %+v", props.ServiceAccounts)
+	case props.AdvancedMachineFeatures != nil:
+		t.Errorf("machine features %+v", props.AdvancedMachineFeatures)
 	}
 	meta := map[string]string{}
 	for _, it := range props.Metadata.Items {
@@ -232,6 +236,22 @@ func TestBulkCreateSendsTheLaneSpec(t *testing.T) {
 	}
 	if meta["ssh-keys"] != "ubuntu:ssh-ed25519 AAAA k" || meta["block-project-ssh-keys"] != "TRUE" || meta["startup-script"] == "" {
 		t.Errorf("metadata %v", meta)
+	}
+}
+
+func TestNestedVirtHostWithNoCredentials(t *testing.T) {
+	f, g := newFakeGCE(t)
+	g.spec.ServiceAccount = ""
+	g.spec.NestedVirtualization = true
+	if _, err := g.BulkCreate(context.Background(), spotReq("fv-1-1")); err != nil {
+		t.Fatal(err)
+	}
+	props := f.bulkBodies[0].InstanceProperties
+	if props.AdvancedMachineFeatures == nil || !props.AdvancedMachineFeatures.EnableNestedVirtualization {
+		t.Errorf("machine features %+v", props.AdvancedMachineFeatures)
+	}
+	if props.ServiceAccounts != nil {
+		t.Errorf("service accounts %+v", props.ServiceAccounts)
 	}
 }
 
