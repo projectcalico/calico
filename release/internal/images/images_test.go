@@ -124,7 +124,7 @@ func sharedTargetVariants() []Variant {
 const (
 	testRepoRoot = "/repo"
 	testVersion  = "v3.30.0"
-	testRegistry = "quay.io/tigera"
+	testRegistry = "quay.io/calico"
 )
 
 // The options every test step needs: a fake runner and a registry to name
