@@ -624,26 +624,14 @@ func (r *CalicoManager) getRegistryFromManifests() (string, error) {
 	return manifests.Registry(root)
 }
 
-// Release branch and version patterns. A fork with its own branch or version
-// scheme overrides them from an init function.
-var (
-	// releaseBranchTail matches what follows "<prefix>-" on a release branch.
-	releaseBranchTail = `v\d+\.\d+(?:-\d+)?`
-
-	// releaseVersionRe and operatorReleaseVersionRe match the versions a release may carry.
-	releaseVersionRe         = regexp.MustCompile(`^v\d+\.\d+\.\d+(-\d+\.\d+)?$`)
-	operatorReleaseVersionRe = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-)
-
 func (r *CalicoManager) PreHashreleaseValidate() error {
 	var errStack error
 	if err := r.checkBranch(func() error {
-		branch, err := command.Git(r.runner).In(r.repoRoot).Branch()
+		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
 		if err != nil {
 			return fmt.Errorf("failed to determine branch: %s", err)
 		}
-		match := fmt.Sprintf(`^(%s|%s-%s)$`, defaults.Branch, r.releaseBranchPrefix, releaseBranchTail)
-		if !regexp.MustCompile(match).MatchString(branch) {
+		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && name != defaults.Branch {
 			return fmt.Errorf("calico checkout is not on a release branch")
 		}
 		return nil
@@ -676,14 +664,12 @@ func (r *CalicoManager) PreReleaseValidate() error {
 
 	// Check that we are on a release branch
 	if err := r.checkBranch(func() error {
-		branch, err := command.Git(r.runner).In(r.repoRoot).Branch()
+		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
 		if err != nil {
 			return fmt.Errorf("failed to determine branch: %s", err)
 		}
-		// releases can only be cut from a release branch (i.e release-vX.Y) or build version branch (i.e. build-vX.Y.Z)
-		match := fmt.Sprintf(`^(%s-%s|build-v\d+\.\d+\.\d+)$`, r.releaseBranchPrefix, releaseBranchTail)
-		if !regexp.MustCompile(match).MatchString(branch) {
-			return fmt.Errorf("current branch (%s) is not a release branch", branch)
+		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && !branch.IsBuildBranch(name) {
+			return fmt.Errorf("current branch (%s) is not a release branch", name)
 		}
 		return nil
 	}); err != nil {
@@ -798,7 +784,7 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 			Notes: github.ReleaseNotes{
 				Link: github.Link{
 					Text: "on GitHub",
-					URL:  r.repo.BlobURL(version.NewReleaseBranch(r.releaseBranchPrefix, r.calicoVersion).String(), outputs.ReleaseNoteFilePath("", ver)),
+					URL:  r.repo.BlobURL(branch.ReleaseBranch(r.releaseBranchPrefix, r.calicoVersion), outputs.ReleaseNoteFilePath("", ver)),
 				},
 				File: outputs.ReleaseNoteFilePath(r.repoRoot, ver),
 				Artifacts: []github.ReleaseArtifact{
@@ -1417,12 +1403,11 @@ func (r *CalicoManager) releaseBranch() (string, error) {
 			return "", fmt.Errorf("no %s trailer on %s", branch.ReleaseBranchTrailer, r.prepBranchName())
 		}
 	}
-	rb, ok := version.ParseReleaseBranch(r.releaseBranchPrefix, name)
-	if !ok {
-		logrus.WithField("branch", name).Info("Not on a release branch, skipping branch tag publish")
+	if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok {
+		logrus.WithField("branch", name).Info("Skipping tag publish, not on a release branch")
 		return "", nil
 	}
-	return rb.String(), nil
+	return name, nil
 }
 
 func (r *CalicoManager) publishOperatorBranchTag(branch string) error {
@@ -1620,7 +1605,7 @@ func (r *CalicoManager) cutPlan() (*branch.CutPlan, error) {
 	}
 	nextBranch := cur.NextBranchVersion()
 	return &branch.CutPlan{
-		Derived: version.NewReleaseBranch(r.releaseBranchPrefix, cur).String(),
+		Derived: branch.ReleaseBranch(r.releaseBranchPrefix, cur),
 		Source:  r.mainBranch,
 		Remote:  r.repo.Remote,
 		TagTargets: []branch.TagTarget{
@@ -1641,11 +1626,11 @@ func derivedBranchEdits(derived, stream string) []branch.Edit {
 // prepareDerived is the PrepareDerived hook: on a fresh branch it applies the
 // edits, rewrites helm values, and runs code generation, returning changed files.
 func (r *CalicoManager) prepareDerived(derived string) ([]string, error) {
-	rb, ok := version.ParseReleaseBranch(r.releaseBranchPrefix, derived)
+	stream, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, derived)
 	if !ok {
 		return nil, fmt.Errorf("%s is not a %s release branch", derived, r.releaseBranchPrefix)
 	}
-	written, _, err := branch.ApplyEdits(r.repoRoot, derivedBranchEdits(derived, rb.Stream))
+	written, _, err := branch.ApplyEdits(r.repoRoot, derivedBranchEdits(derived, stream))
 	if err != nil {
 		return nil, err
 	}
@@ -1698,7 +1683,7 @@ func (r *CalicoManager) PrepareRelease() (string, error) {
 	baseBranch, err := r.determineBranch()
 	if err != nil {
 		logrus.WithError(err).Error("Failed to determine current branch, will use default branch for release preparation")
-		baseBranch = version.NewReleaseBranch(r.releaseBranchPrefix, ver).String()
+		baseBranch = branch.ReleaseBranch(r.releaseBranchPrefix, ver)
 		logrus.WithField("baseBranch", baseBranch).Info("Using default branch for release preparation")
 	}
 	prepBranch := r.prepBranchName()
@@ -1872,10 +1857,10 @@ func (r *CalicoManager) prepPrereqs() error {
 	}
 
 	// Check that the versions are release version.
-	if !operatorReleaseVersionRe.MatchString(r.operatorVersion) {
+	if !version.IsOperatorRelease(r.operatorVersion) {
 		return fmt.Errorf("operator version (%s) is not a release version", r.operatorVersion)
 	}
-	if !releaseVersionRe.MatchString(r.calicoVersion.String()) {
+	if !r.calicoVersion.IsRelease() {
 		return fmt.Errorf("version (%s) is not a release version", r.calicoVersion.String())
 	}
 
