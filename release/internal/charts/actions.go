@@ -199,6 +199,7 @@ func (s settings) build() error {
 	}
 	vars := []string{
 		env.Var(env.GitVersion, s.Version()),
+		env.Var(env.ChartAppVersion, s.ProductVersion),
 		env.Var(env.ChartDestination, s.BaseDir),
 	}
 	vars = append(vars, s.env...)
