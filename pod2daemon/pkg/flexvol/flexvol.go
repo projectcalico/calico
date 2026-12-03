@@ -22,6 +22,7 @@
 package flexvol
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,10 +35,11 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/projectcalico/calico/pkg/buildinfo"
-	creds "github.com/projectcalico/calico/pod2daemon/flexvol/creds"
+	creds "github.com/projectcalico/calico/pod2daemon/csidriver/creds"
 )
 
 // Response is the output of Flex volume driver to the kubelet.
@@ -205,30 +207,25 @@ func NewCommand() *cobra.Command {
 		},
 	}
 
-	var installTarget string
-	var installIfPresent bool
-	installCmd := &cobra.Command{
-		Use:   "install",
-		Short: "Install the flex volume driver onto the host filesystem.",
-		Long: "Install copies the running binary to --target with mode 0550. " +
-			"The basename must be 'uds' since kubelet calls the driver as " +
-			"<plugin-dir>/uds and the argv[0] dispatch only matches that name. " +
-			"Must run as root - the target dir is typically owned by root.",
+	var target, mountInfo string
+	uninstallCmd := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Remove the flex volume driver from the host filesystem.",
+		Long: "Uninstall removes the nodeagent~uds driver directory given by --target. " +
+			"While a pod on the host still has one of its volumes mounted, kubelet needs the " +
+			"driver to unmount it, so the driver is replaced with the running binary instead.",
 		RunE: func(c *cobra.Command, args []string) error {
-			if installIfPresent {
-				return installDriverIfPresent(installTarget)
-			}
-			return installDriver(installTarget)
+			return uninstallDriver(target, mountInfo)
 		},
 	}
-	installCmd.Flags().StringVar(&installTarget, "target", "", "Path on the host where the driver binary is installed (e.g. /host/driver/uds).")
-	installCmd.Flags().BoolVar(&installIfPresent, "if-present", false, "Only replace a driver that is already installed.")
+	uninstallCmd.Flags().StringVar(&target, "target", "", "Path to the driver directory on the host (e.g. /host/driver/nodeagent~uds).")
+	uninstallCmd.Flags().StringVar(&mountInfo, "mountinfo", "", "Path to the host's mountinfo file (e.g. /nodeproc/1/mountinfo).")
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(initCmd)
 	rootCmd.AddCommand(mountCmd)
 	rootCmd.AddCommand(unmountCmd)
-	rootCmd.AddCommand(installCmd)
+	rootCmd.AddCommand(uninstallCmd)
 
 	return rootCmd
 }
@@ -293,13 +290,115 @@ func installDriver(target string) error {
 	return nil
 }
 
-func installDriverIfPresent(target string) error {
-	if _, err := os.Lstat(target); errors.Is(err, fs.ErrNotExist) {
+const (
+	// driverDirName is kubelet's on-disk name for the nodeagent/uds driver,
+	// both in its plugin directory and in each pod's volumes directory.
+	driverDirName   = "nodeagent~uds"
+	driverBinary    = "uds"
+	tmpBinaryPrefix = ".uds."
+)
+
+func uninstallDriver(target, mountInfoPath string) error {
+	if target == "" {
+		return fmt.Errorf("target is required")
+	}
+	if mountInfoPath == "" {
+		return fmt.Errorf("mountinfo is required")
+	}
+	if base := filepath.Base(target); base != driverDirName {
+		return fmt.Errorf("target basename must be %q, got %q", driverDirName, base)
+	}
+
+	info, err := os.Lstat(target)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	return installDriver(target)
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", target)
+	}
+
+	inUse, err := mountedDriverVolumes(mountInfoPath)
+	if err != nil {
+		return fmt.Errorf("checking for mounted FlexVolume volumes: %w", err)
+	}
+	if len(inUse) > 0 {
+		logrus.WithField("mounts", inUse).Warn(
+			"Pods on this node still mount the deprecated FlexVolume driver, so it was updated instead of removed. " +
+				"Migrate those pods to the csi.tigera.io CSI driver; the driver is removed the next time calico-node starts without them.")
+		return installDriver(filepath.Join(target, driverBinary))
+	}
+
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != driverBinary && !strings.HasPrefix(e.Name(), tmpBinaryPrefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(target, e.Name())); err != nil {
+			return err
+		}
+	}
+
+	// Anything else in the directory was not put there by Calico, so the
+	// directory is only removed if it is now empty.
+	if err := os.Remove(target); err != nil {
+		if remaining, readErr := os.ReadDir(target); readErr == nil && len(remaining) > 0 {
+			logrus.WithField("dir", target).Warn("Removed the FlexVolume driver but left its directory, which holds other files.")
+			return nil
+		}
+		return err
+	}
+	logrus.WithField("dir", target).Info("Removed the FlexVolume driver.")
+	return nil
+}
+
+// mountedDriverVolumes returns the mount points of nodeagent/uds volumes
+// listed in the given mountinfo file.
+func mountedDriverVolumes(mountInfoPath string) ([]string, error) {
+	f, err := os.Open(mountInfoPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return parseDriverMounts(f)
+}
+
+func parseDriverMounts(r io.Reader) ([]string, error) {
+	// Kubelet mounts a pod's volume at <root>/pods/<uid>/volumes/<driver>/<name>.
+	marker := "/volumes/" + driverDirName + "/"
+
+	var mounts []string
+	seen := map[string]bool{}
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		// The mount point is the fifth field of a mountinfo line.
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 5 {
+			continue
+		}
+		idx := strings.Index(fields[4], marker)
+		if idx < 0 {
+			continue
+		}
+		// The driver bind-mounts a subdirectory inside each volume; report
+		// the volume once.
+		volume := fields[4]
+		if end := strings.Index(volume[idx+len(marker):], "/"); end >= 0 {
+			volume = volume[:idx+len(marker)+end]
+		}
+		if !seen[volume] {
+			seen[volume] = true
+			mounts = append(mounts, volume)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return mounts, nil
 }
 
 // initCommand handles the init command for the driver.
