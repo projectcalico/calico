@@ -35,6 +35,7 @@ func TestLog(t *testing.T) {
 	defer resetBPFMaps()
 	bpfIfaceName = "LOG"
 	defer func() { bpfIfaceName = "" }()
+	skbMark = 0
 
 	hostIP = node1ip
 
