@@ -150,6 +150,42 @@ func TestReconcile_NearlyFullWaitsForANewCIDROverlap(t *testing.T) {
 	}
 }
 
+// A disabled pool nested in an enabled one can't allocate, so the enabled pool is judged on both busy blocks. The
+// controller never marks a disabled pool CIDROverlap, so only the tracker's ranking keeps the blocks off it.
+func TestReconcile_NearlyFullCreditsBlocksPastADisabledNestedPool(t *testing.T) {
+	wide := testPool("wide", "10.0.0.0/25")
+	wide.Status = &v3.IPPoolStatus{Conditions: []metav1.Condition{{
+		Type: v3.IPPoolConditionAllocatable, Status: metav1.ConditionTrue, Reason: v3.IPPoolReasonOK,
+	}}}
+	narrow := testPool("narrow", "10.0.0.0/26")
+	narrow.Spec.Disabled = true
+	cli := fake.NewClientset(wide, narrow)
+	c, _ := newTestController(cli, wide, narrow)
+	c.tracker.AddBlocks(allocatedBlock(t, "10.0.0.0/26", 52), allocatedBlock(t, "10.0.0.64/26", 52))
+
+	if err := c.reconcile(); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	// Both blocks count against wide: 104 of 128 is nearly full.
+	gotWide, err := cli.ProjectcalicoV3().IPPools().Get(c.ctx, wide.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !hasCondition(gotWide, v3.IPPoolConditionAddressSpaceNearlyFull, metav1.ConditionTrue) {
+		t.Errorf("expected AddressSpaceNearlyFull on wide, credited with both blocks, got %+v", gotWide.Status)
+	}
+
+	// Narrow would be 52 of 64 if it kept the block it sits over, so no condition shows it was passed over.
+	gotNarrow, err := cli.ProjectcalicoV3().IPPools().Get(c.ctx, narrow.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if hasCondition(gotNarrow, v3.IPPoolConditionAddressSpaceNearlyFull, metav1.ConditionTrue) {
+		t.Errorf("expected no AddressSpaceNearlyFull on the disabled narrow pool, which owns no blocks, got %+v", gotNarrow.Status)
+	}
+}
+
 func TestReconcileNearlyFull_SetsAndClears(t *testing.T) {
 	pool := testPool("pool-1", "10.0.0.0/26")
 	cli := fake.NewClientset(pool)
