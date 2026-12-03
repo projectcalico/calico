@@ -1874,14 +1874,91 @@ var _ = Describe("Node rendering tests", func() {
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(expected))
 			})
 
+			Context("metrics Service", func() {
+				// renderMetricsService returns the rendered Service, or nil, and whether the
+				// component queued one for deletion.
+				renderMetricsService := func() (*corev1.Service, bool) {
+					component := render.Node(&cfg)
+					Expect(component.ResolveImages(nil)).To(BeNil())
+					resources, toDelete := component.Objects()
+					created := rtest.GetResource(resources, "calico-node-metrics", "calico-system", "", "v1", "Service")
+					deleted := rtest.GetResource(toDelete, "calico-node-metrics", "calico-system", "", "v1", "Service")
+					if created == nil {
+						return nil, deleted != nil
+					}
+					svc, ok := created.(*corev1.Service)
+					Expect(ok).To(BeTrue())
+					return svc, deleted != nil
+				}
+
+				felixPortOnly := func(port int) []corev1.ServicePort {
+					return []corev1.ServicePort{{
+						Name:       "felix-metrics-port",
+						Port:       int32(port),
+						TargetPort: intstr.FromInt32(int32(port)),
+						Protocol:   corev1.ProtocolTCP,
+					}}
+				}
+
+				BeforeEach(func() {
+					defaultInstance.NodeMetricsPort = nil
+				})
+
+				It("should render only Felix's port, from FelixConfiguration, when metrics are on", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(deleted).To(BeFalse())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(9092)))
+					Expect(svc.Spec.ClusterIP).To(Equal("None"))
+					Expect(svc.Spec.Selector).To(Equal(map[string]string{"k8s-app": "calico-node"}))
+				})
+
+				It("should use the default Felix port when FelixConfiguration enables metrics without one", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
+
+					svc, _ := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(render.DefaultFelixMetricsPort)))
+				})
+
+				It("should let NodeMetricsPort turn metrics on and win over FelixConfiguration's port", func() {
+					defaultInstance.NodeMetricsPort = ptr.To(int32(1234))
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(deleted).To(BeFalse())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(1234)))
+				})
+
+				It("should delete the Service when Felix metrics are off", func() {
+					svc, deleted := renderMetricsService()
+					Expect(svc).To(BeNil())
+					Expect(deleted).To(BeTrue())
+				})
+
+				It("should delete the Service when FelixConfiguration disables metrics explicitly", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(false)
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).To(BeNil())
+					Expect(deleted).To(BeTrue())
+				})
+			})
+
 			It("should set FELIX_PROMETHEUSMETRICSPORT with a custom value if NodeMetricsPort is set", func() {
 				var nodeMetricsPort int32 = 1234
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = &nodeMetricsPort
 				component := render.Node(&cfg)
 				Expect(component.ResolveImages(nil)).To(BeNil())
 				resources, _ := component.Objects()
-				Expect(len(resources)).To(Equal(defaultNumExpectedResources))
+
+				// NodeMetricsPort turns Felix metrics on, which adds the metrics Service.
+				Expect(len(resources)).To(Equal(defaultNumExpectedResources + 1))
 
 				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
 				Expect(dsResource).ToNot(BeNil())

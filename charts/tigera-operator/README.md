@@ -216,6 +216,9 @@ tolerations:
 - key: node.cloudprovider.kubernetes.io/uninitialized
   operator: Exists
   effect: NoSchedule
+- key: kubernetes.io/arch
+  operator: Exists
+  effect: NoSchedule
 
 # NodeSelector for the tigera/operator pod itself.
 nodeSelector:

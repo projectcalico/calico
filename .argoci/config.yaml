@@ -17,7 +17,7 @@ goBuildCheckoutDir: /go/src/github.com/projectcalico/calico
 
 # What createVM/runOnVM steps run. It must drive the machine as the node's own
 # account, the one that can attach the cache disk.
-vmToolImage: calico/scratch-utils:v0.8
+vmToolImage: calico/scratch-utils:v0.10
 
 # New PRs start on `basic-ci`, which skips the costly VM suites. The label holds
 # a pending status, so removing it to run the full suite is what unblocks merge.

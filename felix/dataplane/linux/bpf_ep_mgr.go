@@ -93,6 +93,10 @@ import (
 const (
 	bpfEPManagerHealthName = "BPFEndpointManager"
 	bpfHostIPHealthName    = "BPFHostIP"
+
+	// bpfKernelRequirement states the documented kernel floor and the versions with full feature support.
+	bpfKernelRequirement = "Calico eBPF dataplane requires kernel 5.17+ (RHEL: 5.14+); " +
+		"all features are supported only on 6.6+, and netkit on 6.7+."
 )
 
 var (
@@ -2162,7 +2166,7 @@ func (m *bpfEndpointManager) CompleteDeferredWork() error {
 					m.permanentBPFErr = fmt.Errorf("%w: %w", hook.ErrPermanentLoadFailure, err)
 					logrus.WithError(err).Error(
 						"Failed to load default BPF policies (kernel BPF verifier rejected the program). " +
-							"Calico eBPF dataplane requires kernel 5.10+.")
+							bpfKernelRequirement)
 					break
 				}
 				logrus.WithError(err).Warn("Failed to load default policies, some programs may default to DENY.")
@@ -2238,7 +2242,7 @@ func (m *bpfEndpointManager) CompleteDeferredWork() error {
 	} else if m.permanentBPFErr != nil {
 		m.reportHealth(false,
 			"BPF program load failed: program rejected by kernel BPF verifier. "+
-				"Calico eBPF dataplane requires kernel 5.10+. See Felix logs for details.")
+				bpfKernelRequirement+" See Felix logs for details.")
 	} else if names := m.failedOptionalProgFeatureNames(); len(names) > 0 {
 		m.reportHealth(false,
 			fmt.Sprintf("Optional BPF program(s) failed to load: %s. "+
@@ -2615,7 +2619,7 @@ func (m *bpfEndpointManager) applyProgramsToDirtyDataInterfaces() {
 			if errors.Is(err, hook.ErrPermanentLoadFailure) {
 				logrus.WithField("iface", iface).WithError(err).Error(
 					"BPF program load failed permanently (kernel BPF verifier rejected the program). " +
-						"Calico eBPF dataplane requires kernel 5.10+. See logs above for verifier output.")
+						bpfKernelRequirement + " See logs above for verifier output.")
 				m.permanentBPFErr = err
 				m.dirtyIfaceNames.Discard(iface)
 			} else if errors.Is(err, errIPIPDeviceNotL3) {
@@ -2710,7 +2714,7 @@ func (m *bpfEndpointManager) updateWEPsInDataplane() {
 			if errors.Is(err, hook.ErrPermanentLoadFailure) {
 				logrus.WithField("wep", wlID).WithError(err).Error(
 					"BPF program load failed permanently (kernel BPF verifier rejected the program). " +
-						"Calico eBPF dataplane requires kernel 5.10+. See logs above for verifier output.")
+						bpfKernelRequirement + " See logs above for verifier output.")
 				m.permanentBPFErr = err
 				m.dirtyIfaceNames.Discard(ifaceName)
 			} else if isLinkNotFoundError(err) {
