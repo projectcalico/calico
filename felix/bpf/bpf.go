@@ -207,6 +207,7 @@ type BPFDataplane interface {
 	GetXDPObjTag(objPath string) (string, error)
 	GetXDPObjTagAuto() (string, error)
 	GetXDPTag(ifName string) (string, error)
+	IsCalicoXDP(ifName string) (bool, error)
 	IsValidMap(ifName string, family IPFamily) (bool, error)
 	ListCIDRMaps(family IPFamily) ([]string, error)
 	LoadXDP(objPath, ifName string, mode XDPMode) error
@@ -1249,6 +1250,34 @@ func (b *BPFLib) GetXDPIfaces() ([]string, error) {
 	}
 
 	return xdpIfaces, nil
+}
+
+// bpfModeXDPProgName is the name of the XDP program that the BPF dataplane attaches, as the
+// kernel reports it: truncated to 15 characters.
+const bpfModeXDPProgName = "cali_xdp_preamb"
+
+// IsCalicoXDP reports whether the XDP program attached to the interface is Calico's. An
+// interface holds a single XDP program, so the one found there may belong to another tool.
+func (b *BPFLib) IsCalicoXDP(ifName string) (bool, error) {
+	// A program loaded by this library is pinned under the interface's name.
+	_, err := os.Stat(filepath.Join(b.xdpDir, getProgName(ifName)))
+	if err == nil {
+		return true, nil
+	}
+	if !os.IsNotExist(err) {
+		return false, err
+	}
+
+	// The BPF dataplane's program has no such pin, and outlives BPF mode being turned off.
+	id, err := b.GetXDPID(ifName)
+	if err != nil {
+		return false, err
+	}
+	prog, err := GetProgByID(id)
+	if err != nil {
+		return false, err
+	}
+	return strings.HasPrefix(prog.Name, bpfModeXDPProgName), nil
 }
 
 // failsafeToHex takes a protocol and port number and outputs a string slice
