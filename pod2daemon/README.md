@@ -15,8 +15,8 @@ identity, so that the daemon can tell which pod is on the other end.
   each workload's socket, attaching the workload's identity to every call.
 - `workloadapi/`, `nodeagent/`: an example service and daemon built on the
   binder.
-- `pkg/flexvol/`: removes the `nodeagent/uds` FlexVolume driver that earlier
-  releases installed on the host. That driver is no longer shipped.
+- `pkg/flexvol/`: the deprecated `nodeagent/uds` FlexVolume driver. It is no longer
+  installed on new nodes, and is removed from a node once no pod there uses it.
 
 ## How to set up a workload
 
