@@ -77,6 +77,8 @@ steps:
     changes:
       in:
         - ^\.argoci/scripts/vm-go-cache$
+        - ^\.argoci/scripts/go-cache-build$
+        - ^\.argoci/scripts/test-go-cache-build\.sh$
         - ^\.argoci/modules/10-prerequisites\.yaml$
     goCache: write
     commands: |
@@ -85,17 +87,19 @@ steps:
       if [ "$PWD" != /go/src/github.com/projectcalico/calico ]; then
         echo "go-cache: checked out at $PWD, not the go-build path; readers will miss its build cache" >&2
       fi
+      .argoci/scripts/test-go-cache-build.sh
       s=$(date +%s)
+      # exit, not errexit: errexit is off inside a function called as a condition.
+      download_all() (
+        for mod in $(git ls-files '*go.mod' | grep -v -e '^third_party/' -e '/vendor/'); do
+          echo "go-cache: go mod download in $(dirname "$mod")"
+          ( cd "$(dirname "$mod")" && go mod download ) || exit 1
+        done
+      )
       # Alongside the compile, which fetches what it needs itself: the other
       # modules are for the steps that build in them. go locks each module it
       # downloads.
-      (
-        set -e
-        for mod in $(git ls-files '*go.mod' | grep -v -e '^third_party/' -e '/vendor/'); do
-          echo "go-cache: go mod download in $(dirname "$mod")"
-          ( cd "$(dirname "$mod")" && go mod download )
-        done
-      ) &
+      download_all &
       downloads=$!
       # The package build prints nothing, so a count of what it has compiled.
       while sleep 30; do
@@ -106,9 +110,11 @@ steps:
       # usually gone by now.
       trap 'kill "$progress" 2>/dev/null || true' EXIT
       # Through make, so the settings are the ones the readers build with.
-      make go-compile-all
+      .argoci/scripts/go-cache-build /cache/go make go-compile-all
       echo "go-cache: compiled in $(( $(date +%s) - s ))s"
-      if ! wait "$downloads"; then
+      # Once more in turn: a disk the build filled, and then emptied, may have
+      # failed a download meanwhile.
+      if ! wait "$downloads" && ! download_all; then
         echo "go-cache: a module download failed; readers would find modules missing" >&2
         exit 1
       fi
@@ -270,6 +276,25 @@ steps:
     commands: |
       make check-thirdparty-dep-patches
       make check-dirty
+
+  # The VM pool runner the felix-fv and node-kind lanes drive their VMs with.
+  - name: build-vm-runner
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
+    jobSize: small
+    requests: {cpu: 2000m, memory: 2Gi}
+    goCache: read
+    changes:
+      in:
+        - ^hack/cmd/vm-runner/
+        - ^go\.mod$
+        - ^go\.sum$
+        - ^\.argoci/modules/10-prerequisites\.yaml$
+    commands: |
+      CGO_ENABLED=0 go build -o vm-runner ./hack/cmd/vm-runner
+      artifact push workflow vm-runner
 
   # The calico binary, and the cgo and race builds and libbpf the Felix lanes
   # take. It stages the image's build context rather than building the image:
