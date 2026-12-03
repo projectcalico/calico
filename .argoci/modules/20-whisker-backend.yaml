@@ -8,7 +8,6 @@ defaults:
 
 steps:
   - name: whisker-backend-ci
-    depends: [check-go]
     requests: {cpu: 3250m, memory: 1.5Gi}
     goCache: read
     commands: |

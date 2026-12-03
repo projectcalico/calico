@@ -8,7 +8,6 @@ defaults:
 
 steps:
   - name: webhooks-ci
-    depends: [check-go]
     requests: {cpu: 5500m, memory: 1.75Gi}
     goCache: read
     commands: |

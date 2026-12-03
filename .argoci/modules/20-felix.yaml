@@ -65,7 +65,7 @@ steps:
       - name: FELIX_TEST_IMAGE_TAR
         value: /cache/felix-test-image/felix-test.tar
     useGoBuild: true
-    depends: [build-calico-image, build-felix-test-image, check-go, felix-fv-plan]
+    depends: [build-calico-image, build-felix-test-image, felix-fv-plan]
     timeout: 40m
     jobSize: large
     requests: {cpu: 7000m, memory: 10Gi}
@@ -105,7 +105,7 @@ steps:
       - name: NATIVE_GO_BUILD
         value: "true"
     useGoBuild: true
-    depends: [build-calico-binary, check-go]
+    depends: [build-calico-binary]
     timeout: 30m
     requests: {cpu: 4000m, memory: 6Gi}
     goCache: read
@@ -120,7 +120,7 @@ steps:
   # root. The volume and HOME match the image's non-root user, since OpenSSH
   # reads the home from passwd rather than the environment.
   - name: felix-ut
-    depends: [build-calico-image, check-go]
+    depends: [build-calico-image]
     timeout: 45m
     runAsNonRoot: true
     scratchVolumes: [/home/ci]
@@ -161,7 +161,7 @@ steps:
   # On a VM because the suite loads ip6_tables, which a pod cannot.
   - name: felix-k8sfv
     tiers: []
-    depends: [build-calico-image, check-go]
+    depends: [build-calico-image]
     timeout: 45m
     cache:
       - {name: calico-build, mode: read, path: /cache/calico-build}

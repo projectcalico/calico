@@ -7,7 +7,7 @@ defaults:
 
 steps:
   - name: cni-plugin-ci
-    depends: [build-calico-image, check-go]
+    depends: [build-calico-image]
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
     checkout: true

@@ -7,7 +7,6 @@ defaults:
 
 steps:
   - name: release-ci
-    depends: [check-go]
     requests: {cpu: 4000m, memory: 2Gi}
     image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
     services:
@@ -24,7 +23,6 @@ steps:
     env:
       - name: NATIVE_GO_BUILD
         value: "true"
-    depends: [check-go]
     requests: {cpu: 2750m, memory: 2Gi}
     goCache: read
     commands: |
@@ -35,7 +33,7 @@ steps:
       artifact cache store "release-${CI_GIT_SHA}" bin
 
   - name: release-st
-    depends: [check-go, release-build]
+    depends: [release-build]
     timeout: 2h
     requests: {cpu: 3500m, memory: 8Gi}
     image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
