@@ -44,6 +44,29 @@ func Build(o Operator, variants []Variant, hashrelease bool, opts ...BuildOption
 	})
 }
 
+func Built(o Operator, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, o, validateBuild(false), opts)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, v := range variants {
+		for _, t := range s.tags(v) {
+			// Only an amd64 build gets the bare version tag.
+			if t.tag == s.Version && len(s.arches) > 0 && !slices.Contains(s.arches, "amd64") {
+				continue
+			}
+			if _, err := s.Runner().Run("docker", []string{"image", "inspect", "--format", "{{.Id}}", t.ref()}); err != nil {
+				missing = append(missing, t.ref())
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not built: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func Publish(o Operator, variants []Variant, recordsDir string, hashrelease bool, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {
