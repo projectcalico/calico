@@ -22,7 +22,9 @@ dependencies: .argoci/depstree.yaml
 # never gain a second writer, a retry, or a `when`.
 cache:
   strategy: shared
-  size: 32Gi
+  # A cold build is about 17G, and a persisted cache shrinks only after a passing
+  # run, so a change that recompiles most packages lands on top of the old outputs.
+  size: 64Gi
   storageClass: premium-rwo
   # A PR's next run starts go-cache from what its last one built. Go's caches are
   # content-addressed, so what is stale goes unused rather than wrong.
