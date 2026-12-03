@@ -689,6 +689,7 @@ var _ = Describe("ifacemonitor", func() {
 		// is no address callback.
 		nl.changeLinkState("eth0", "up")
 		dp.expectLinkStateCb("eth0", ifacemonitor.StateUp, idx1)
+		dp.notExpectAddrStateCb()
 
 		// Now, we get an out-of-order add for a link with the same name, but a new ifindex.
 		// In the test stub, addLink overwrites eth0 with a new index, so LinkList will
