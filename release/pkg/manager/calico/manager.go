@@ -1174,10 +1174,6 @@ func (r *CalicoManager) binariesBuilt() error {
 }
 
 func (r *CalicoManager) buildBinaries() error {
-	if !r.binaries {
-		logrus.Info("Skip building binaries")
-		return nil
-	}
 	if err := binaries.Build(
 		r.repoRoot, r.calicoVersion.String(),
 		binaries.Release(r.uploadDir(), r.architectures...),
@@ -1189,14 +1185,9 @@ func (r *CalicoManager) buildBinaries() error {
 	return nil
 }
 
-// The scheduled lanes that fetch the e2e binaries run against a hashrelease.
 func (r *CalicoManager) shipE2EBinaries() bool { return r.e2eBinaries && r.isHashRelease }
 
 func (r *CalicoManager) buildE2EBinaries() error {
-	if !r.shipE2EBinaries() {
-		logrus.Info("Skip building e2e binaries")
-		return nil
-	}
 	if err := binaries.BuildE2E(
 		r.repoRoot, r.calicoVersion.String(), r.architectures, r.uploadDir(),
 		binaries.WithRunner(r.runner),
