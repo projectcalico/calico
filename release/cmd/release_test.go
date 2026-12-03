@@ -43,22 +43,25 @@ func TestBuildStepFlags(t *testing.T) {
 
 func TestOperatorSteps(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		args   []string
-		wantOn bool
+		name      string
+		args      []string
+		wantOn    bool
+		wantCheck bool
 	}{
-		{name: "the operator on gives its steps and its done check", wantOn: true},
+		{name: "the operator on gives its steps and its checks", wantOn: true, wantCheck: true},
 		{name: "the operator off gives none of them", args: []string{"--no-operator"}},
+		{name: "validation off drops the publish check", args: []string{"--no-validation"}, wantOn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var build, publish, published func() error
+			var build, publish, published, canPublish func() error
 			c := &cli.Command{
 				Name:  "build",
-				Flags: []cli.Flag{operatorFlag()},
+				Flags: append([]cli.Flag{operatorFlag()}, freshFlags([]cli.Flag{validationFlag})...),
 				Action: func(_ context.Context, c *cli.Command) error {
 					build = operatorBuild(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
 					publish = operatorPublish(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
 					published = operatorPublished(c, operator.Operator{}, operatorVariants(c), t.TempDir())
+					canPublish = operatorCanPublish(c, operator.Operator{})
 					return nil
 				},
 			}
@@ -73,6 +76,9 @@ func TestOperatorSteps(t *testing.T) {
 			}
 			if (published != nil) != tc.wantOn {
 				t.Errorf("done check on = %v, want %v", published != nil, tc.wantOn)
+			}
+			if (canPublish != nil) != tc.wantCheck {
+				t.Errorf("publish check on = %v, want %v", canPublish != nil, tc.wantCheck)
 			}
 		})
 	}

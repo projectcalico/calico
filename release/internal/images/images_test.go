@@ -124,7 +124,7 @@ func sharedTargetVariants() []Variant {
 const (
 	testRepoRoot = "/repo"
 	testVersion  = "v3.30.0"
-	testRegistry = "quay.io/tigera"
+	testRegistry = "quay.io/calico"
 )
 
 // The options every test step needs: a fake runner and a registry to name
@@ -340,6 +340,72 @@ func TestBuild(t *testing.T) {
 		}
 		if pruned(f) {
 			t.Error("build cache was pruned after a failed build")
+		}
+	})
+}
+
+func TestBuilt(t *testing.T) {
+	// absent lists the refs docker reports as not in the local store.
+	runner := func(absent ...string) *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			switch {
+			case slices.Contains(c.Args, "build-images"):
+				return "node node-windows", nil
+			case c.Name == "docker" && slices.Contains(absent, c.Args[len(c.Args)-1]):
+				return "", errors.New("no such image")
+			}
+			return "", nil
+		}}
+	}
+	inspected := func(r *command.Recorder) []string {
+		var out []string
+		for _, c := range r.Calls() {
+			if c.Name == "docker" {
+				out = append(out, c.Args[len(c.Args)-1])
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	variants := []Variant{
+		{Name: StandardVariant, Target: "release-build", ReleaseDirs: []string{"node"}},
+		{Name: WindowsVariant, Target: "image-windows", ReleaseDirs: []string{"node"}},
+	}
+
+	t.Run("checks every standard per-arch tag and the bare tag", func(t *testing.T) {
+		r := runner()
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("amd64", "arm64"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		want := []string{
+			testRegistry + "/node:" + testVersion,
+			testRegistry + "/node:" + testVersion + "-amd64",
+			testRegistry + "/node:" + testVersion + "-arm64",
+		}
+		if diff := cmp.Diff(want, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("skips the bare tag without amd64", func(t *testing.T) {
+		r := runner()
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("arm64"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		if diff := cmp.Diff([]string{testRegistry + "/node:" + testVersion + "-arm64"}, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("names every missing image", func(t *testing.T) {
+		missing := []string{testRegistry + "/node:" + testVersion + "-arm64"}
+		err := Built(testRepoRoot, testVersion, variants, buildOpts(runner(missing...), WithArches("amd64", "arm64"))...)
+		got, ok := OnlyMissing(err)
+		if !ok {
+			t.Fatalf("Built: %v, want only missing images", err)
+		}
+		if diff := cmp.Diff(missing, got); diff != "" {
+			t.Errorf("missing (-want +got):\n%s", diff)
 		}
 	})
 }
@@ -1559,6 +1625,106 @@ func TestReleaseImages(t *testing.T) {
 			if c.Name != "make" || !strings.HasPrefix(c.Dir, "/repo/") {
 				t.Errorf("unexpected call %s in %q", c.Name, c.Dir)
 			}
+		}
+	})
+}
+
+func TestPublished(t *testing.T) {
+	opts := func(f *fakeRunner) []PublishOption {
+		return []PublishOption{WithRunner(f), WithRegistries("quay.io/calico")}
+	}
+
+	t.Run("passes when the registry serves the recorded digest", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err != nil {
+			t.Fatalf("Published: %v", err)
+		}
+		if slices.Contains(f.targetsFor("whisker"), "release-publish") {
+			t.Error("Published ran the publish target")
+		}
+	})
+
+	t.Run("fails with no record", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err == nil || !strings.Contains(err.Error(), "whisker") {
+			t.Fatalf("expected the unrecorded unit to be named, got %v", err)
+		}
+	})
+
+	t.Run("fails when the registry serves another digest", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), alwaysResolves("sha256:bbb"), opts(f)...)
+		if err == nil {
+			t.Fatal("expected a digest mismatch to fail")
+		}
+	})
+
+	t.Run("fails with no registries", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t), alwaysResolves("sha256:aaa"), WithRunner(f))
+		if err == nil {
+			t.Fatal("expected no registries to fail")
+		}
+	})
+}
+
+func TestResolved(t *testing.T) {
+	records := func(t *testing.T, refs ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		w, err := outputs.NewRefsWriter(dir, ResolveStep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Add(refs...); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	opts := func(f *fakeRunner) []ResolveOption {
+		return []ResolveOption{
+			WithRunner(f),
+			WithRegistries("quay.io/calico", "docker.io/calico"),
+			WithArches("amd64", "arm64"),
+		}
+	}
+
+	t.Run("needs only the first registry's release tag", func(t *testing.T) {
+		f := imageNameRunner{images: "node"}.runner()
+		resolve := func(image string) (string, bool, error) {
+			if image != "quay.io/calico/node:"+testVersion {
+				return "", false, nil
+			}
+			return "sha256:aaa", true, nil
+		}
+		err := Resolved(testRepoRoot, testVersion, oneStandardVariant("node"),
+			records(t, "quay.io/calico/node:"+testVersion+"@sha256:aaa"), resolve, opts(f)...)
+		if err != nil {
+			t.Fatalf("Resolved: %v", err)
+		}
+	})
+
+	t.Run("fails when the record lacks a unit", func(t *testing.T) {
+		f := imageNameRunner{images: "node"}.runner()
+		err := Resolved(testRepoRoot, testVersion, oneStandardVariant("node"),
+			records(t, "quay.io/calico/typha:"+testVersion+"@sha256:aaa"), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err == nil || !strings.Contains(err.Error(), "node") {
+			t.Fatalf("expected the unrecorded unit to be named, got %v", err)
+		}
+	})
+
+	t.Run("reads the resolve record, not the publish one", func(t *testing.T) {
+		f := imageNameRunner{images: "node"}.runner()
+		err := Resolved(testRepoRoot, testVersion, oneStandardVariant("node"),
+			recordsWith(t, "quay.io/calico/node:"+testVersion+"@sha256:aaa"), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err == nil {
+			t.Fatal("expected a publish record not to count")
 		}
 	})
 }

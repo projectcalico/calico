@@ -53,6 +53,47 @@ func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 	return nil
 }
 
+// Built skips Windows images: their tars are named by git describe, which a
+// later tag changes.
+func Built(repoRoot, version string, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, repoRoot, version, StandardVariants(variants), opts)
+	if err != nil {
+		return err
+	}
+	_, err = steps.Go(s.units(s.env()), s.unitBuilt)
+	return err
+}
+
+func (s settings) unitBuilt(u unit) (unitDone, error) {
+	names, err := s.imageNames(u)
+	if err != nil {
+		return unitDone{}, err
+	}
+	tags, err := s.unitTags(u)
+	if err != nil {
+		return unitDone{}, err
+	}
+	if len(s.Arches) > 0 && !slices.Contains(s.Arches, "amd64") {
+		// Only an amd64 build gets the bare version tag, which unitTags lists first.
+		tags = tags[1:]
+	}
+	var missing []string
+	for _, reg := range s.Registries {
+		for _, name := range names {
+			for _, tag := range tags {
+				ref := fmt.Sprintf("%s/%s:%s", reg, name, tag)
+				if _, err := s.docker([]string{"image", "inspect", "--format", "{{.Id}}", ref}); err != nil {
+					missing = append(missing, ref)
+				}
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return unitDone{}, s.Errorf("%w", &MissingError{Images: missing})
+	}
+	return unitDone{}, nil
+}
+
 // Archive returns a contributor per image directory, so the release archive
 // can drop one directory's tars before saving the next. It validates when
 // called, so a bad version fails before any build rather than at staging.
@@ -197,6 +238,44 @@ func Publish(repoRoot, version string, variants []Variant, recordsDir string, co
 	return nil
 }
 
+// Published is read-only: it checks the registries against what Publish
+// recorded, so a tag pushed by another run does not count.
+func Published(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, repoRoot, version, variants, opts)
+	if err != nil {
+		return err
+	}
+	return s.recorded(PublishStep, recordsDir, resolve, s.units(publishEnv(s)))
+}
+
+func (s settings) recorded(step, recordsDir string, resolve registry.DigestResolver, units []unit) error {
+	if len(s.Registries) == 0 {
+		return s.Errorf("no registries to check")
+	}
+	if resolve == nil {
+		return s.Errorf("no digest resolver given")
+	}
+	s.resolve = resolve
+	var err error
+	if s.recordedRefs, err = outputs.ReadRefs(recordsDir, step); err != nil {
+		return s.Errorf("read recorded image refs: %w", err)
+	}
+	done, err := steps.Go(units, s.unitStateAgainst(registry.DigestsByRepo(s.recordedRefs)))
+	if err != nil {
+		return s.Errorf("%w", err)
+	}
+	var missing []string
+	for i, u := range units {
+		if !done[i] {
+			missing = append(missing, u.variant+"/"+u.dir)
+		}
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not recorded: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // A wrapping step's own recorder wins: it records under that step's name.
 func (s *settings) useRecordsDir(recordsDir, step string) error {
 	if s.refs != nil || recordsDir == "" {
@@ -260,6 +339,21 @@ func Resolve(repoRoot, version string, variants []Variant, recordsDir string, re
 
 	sendImagesToISS(s, unscanned)
 	return nil
+}
+
+// Resolved is read-only. Like Resolve, it needs only the first registry's
+// release tag.
+func Resolved(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...ResolveOption) error {
+	s, err := newSettings(ResolveStep, repoRoot, version, variants, opts)
+	if err != nil {
+		return err
+	}
+	units := s.units(s.env())
+	if len(s.Registries) > 0 {
+		s.Registries = s.Registries[:1]
+	}
+	s.Arches = nil
+	return s.recorded(ResolveStep, recordsDir, resolve, units)
 }
 
 func (s settings) runDependencies() (unscanned []string, err error) {
