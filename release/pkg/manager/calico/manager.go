@@ -56,8 +56,7 @@ const (
 )
 
 const (
-	prepBuildStep = "prep-build"
-
+	prepBuildStep   = "prep-build"
 	prepPublishStep = "prep-publish"
 )
 
@@ -301,9 +300,6 @@ func (r *CalicoManager) canBuildValidation() error {
 	if (r.images || r.archiveImages) && len(r.imageRegistries) == 0 {
 		errStack = errors.Join(errStack, fmt.Errorf("no image registries specified"))
 	}
-	if r.isHashRelease && r.ocpBundle && !r.manifests {
-		errStack = errors.Join(errStack, fmt.Errorf("cannot build OCP bundle without manifests; set --manifests to 'true'"))
-	}
 	if errStack != nil {
 		return errStack
 	}
@@ -441,6 +437,12 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 			When: func() bool {
 				return (r.isHashRelease && r.manifests) || r.ocpBundle
 			},
+			Validate: func() error {
+				if r.validate && r.isHashRelease && r.ocpBundle && !r.manifests {
+					return fmt.Errorf("cannot build OCP bundle without manifests; set --manifests to 'true'")
+				}
+				return nil
+			},
 			Do:   r.buildManifests,
 			Done: func() error { return manifests.Built(r.manifestsRoot(), r.uploadDir(), r.ocpBundle) },
 		},
@@ -467,7 +469,8 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 
 func (r *CalicoManager) createTagNode() plan.Node {
 	return plan.Node{
-		Name: branch.CreateTagStep,
+		Name:     branch.CreateTagStep,
+		Validate: r.checkCreateTag,
 		Do: func() error {
 			ver := r.calicoVersion.String()
 			return branch.CreateTag(command.Git(r.runner).In(r.repoRoot), ver, branch.TagMessage("Release "+ver))
@@ -678,15 +681,8 @@ func (r *CalicoManager) PreReleaseValidate() error {
 	}); err != nil {
 		return err
 	}
-	// Check that we're not already on a git tag.
-	out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD")
-	if err == nil {
-		// On a current tag.
-		return fmt.Errorf("already on a tag (%s), refusing to create release", out)
-	}
-
 	// Check that the repository is not a shallow clone. We need correct history.
-	out, err = r.git("rev-parse", "--is-shallow-repository")
+	out, err := r.git("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return fmt.Errorf("rev-parse failed: %s", err)
 	}
@@ -827,8 +823,17 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 		{Name: prepPublishStep, Validate: r.publishPrereqs},
 		op,
 	}
+	checks := map[string]func() error{
+		branch.PushTagStep:                  r.checkTagAtHEAD,
+		distribution.HashreleasePublishStep: r.checkHashreleaseServer,
+	}
 	for _, u := range r.uploads() {
-		nodes = append(nodes, distribution.Node(u, distribution.WithRunner(r.runner)))
+		n := distribution.Node(u, distribution.WithRunner(r.runner))
+		if check, ok := checks[n.Name]; ok {
+			own := n.Validate
+			n.Validate = func() error { return errors.Join(own(), check()) }
+		}
+		nodes = append(nodes, n)
 	}
 	return nodes
 }
@@ -918,12 +923,25 @@ func (r *CalicoManager) releasePrereqs() error {
 	} else if branch == defaultBranch {
 		return fmt.Errorf("cannot cut release from branch: %s", branch)
 	}
-
-	if _, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String()); err != nil {
-		return err
-	}
-
 	return nil
+}
+
+func (r *CalicoManager) checkCreateTag() error {
+	if !r.validate {
+		return nil
+	}
+	if out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil {
+		return fmt.Errorf("already on a tag (%s), refusing to create release", out)
+	}
+	return r.checkTagAtHEAD()
+}
+
+func (r *CalicoManager) checkTagAtHEAD() error {
+	if !r.validate {
+		return nil
+	}
+	_, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String())
+	return err
 }
 
 func (r *CalicoManager) componentImages() map[string]string {
@@ -952,8 +970,8 @@ func (r *CalicoManager) releasedComponents() map[string]registry.Component {
 }
 
 // Check that the environment has the necessary prereqs for publishing hashrelease
-func (r *CalicoManager) hashreleasePrereqs() error {
-	if r.publishHashrelease && !r.hashreleaseConfig.Valid() {
+func (r *CalicoManager) checkHashreleaseServer() error {
+	if r.validate && !r.hashreleaseConfig.Valid() {
 		return fmt.Errorf("missing hashrelease server configuration")
 	}
 	return nil
@@ -1048,7 +1066,7 @@ func (r *CalicoManager) publishPrereqs() error {
 	logrus.WithField("version", r.calicoVersion.String()).Info("Using product version")
 	logrus.WithField("registries", r.imageRegistries).Info("Using image registries for publishing")
 	if r.isHashRelease {
-		return r.hashreleasePrereqs()
+		return nil
 	}
 	// TODO: Verify all required artifacts are present.
 	return r.releasePrereqs()
