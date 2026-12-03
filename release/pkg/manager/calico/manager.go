@@ -56,8 +56,7 @@ const (
 )
 
 const (
-	prepBuildStep = "prep-build"
-
+	prepBuildStep   = "prep-build"
 	prepPublishStep = "prep-publish"
 )
 
@@ -301,9 +300,6 @@ func (r *CalicoManager) canBuildValidation() error {
 	if (r.images || r.archiveImages) && len(r.imageRegistries) == 0 {
 		errStack = errors.Join(errStack, fmt.Errorf("no image registries specified"))
 	}
-	if r.isHashRelease && r.ocpBundle && !r.manifests {
-		errStack = errors.Join(errStack, fmt.Errorf("cannot build OCP bundle without manifests; set --manifests to 'true'"))
-	}
 	if errStack != nil {
 		return errStack
 	}
@@ -394,6 +390,20 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				return r.canBuildValidation()
 			},
 			Do: r.createDirs,
+			Done: func() error {
+				var errs []error
+				for _, dir := range []string{r.uploadDir(), r.tmpDir} {
+					if dir == "" {
+						continue
+					}
+					if ok, err := fsutil.DirExists(dir); err != nil {
+						errs = append(errs, err)
+					} else if !ok {
+						errs = append(errs, fmt.Errorf("%s is not a directory", dir))
+					}
+				}
+				return errors.Join(errs...)
+			},
 		},
 	}
 	if r.isHashRelease {
@@ -404,6 +414,13 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				return r.releaseNotes && r.repo.Is(calicoRepo)
 			},
 			Do: r.buildReleaseNotes,
+			Done: func() error {
+				ver, err := version.DetermineReleaseVersion(r.calicoVersion, r.devTagIdentifier)
+				if err != nil {
+					return fmt.Errorf("determine release version: %w", err)
+				}
+				return fsutil.FilePresent(outputs.ReleaseNoteFilePath(r.outputDir, ver.String()))
+			},
 		})
 	} else {
 		nodes = append(nodes, r.createTagNode())
@@ -411,7 +428,20 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 	nodes = append(
 		nodes,
 		r.operatorNode(),
-		plan.Node{Name: images.Step, When: func() bool { return r.images }, Do: r.buildContainerImages},
+		plan.Node{
+			Name: images.Step,
+			When: func() bool { return r.images },
+			Do:   r.buildContainerImages,
+			Done: func() error {
+				return images.Built(
+					r.repoRoot, r.calicoVersion.String(),
+					r.buildVariants(),
+					images.WithRunner(r.runner),
+					images.WithRegistries(r.imageRegistries...),
+					images.WithArches(r.architectures...),
+				)
+			},
+		},
 		plan.Node{
 			Name: binaries.Step,
 			When: func() bool { return r.binaries },
@@ -434,6 +464,12 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 			Name: manifests.Step,
 			When: func() bool {
 				return (r.isHashRelease && r.manifests) || r.ocpBundle
+			},
+			Validate: func() error {
+				if r.validate && r.isHashRelease && r.ocpBundle && !r.manifests {
+					return fmt.Errorf("cannot build OCP bundle without manifests; set --manifests to 'true'")
+				}
+				return nil
 			},
 			Do:   r.buildManifests,
 			Done: func() error { return manifests.Built(r.manifestsRoot(), r.uploadDir(), r.ocpBundle) },
@@ -462,9 +498,26 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 func (r *CalicoManager) createTagNode() plan.Node {
 	return plan.Node{
 		Name: branch.CreateTagStep,
+		Validate: func() error {
+			if !r.validate {
+				return nil
+			}
+			if out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil {
+				return fmt.Errorf("already on a tag (%s), refusing to create release", out)
+			}
+			return r.checkTagAtHEAD()
+		},
 		Do: func() error {
 			ver := r.calicoVersion.String()
 			return branch.CreateTag(command.Git(r.runner).In(r.repoRoot), ver, branch.TagMessage("Release "+ver))
+		},
+		Done: func() error {
+			ver := r.calicoVersion.String()
+			ok, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), ver)
+			if err == nil && !ok {
+				err = fmt.Errorf("tag %s is not at HEAD", ver)
+			}
+			return err
 		},
 		Rollback: func() error {
 			return branch.DeleteTag(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String())
@@ -474,10 +527,11 @@ func (r *CalicoManager) createTagNode() plan.Node {
 
 func (r *CalicoManager) operatorNode() plan.Node {
 	return plan.Node{
-		Name: operator.Step,
-		Do:   func() error { return r.operator.Do() },
-		When: func() bool { return r.operator.Do != nil },
-		Done: r.operator.Done,
+		Name:     operator.Step,
+		Validate: r.operator.Validate,
+		Do:       func() error { return r.operator.Do() },
+		When:     func() bool { return r.operator.Do != nil },
+		Done:     r.operator.Done,
 	}
 }
 
@@ -655,10 +709,6 @@ func (r *CalicoManager) checkBranch(check func() error) error {
 }
 
 func (r *CalicoManager) PreReleaseValidate() error {
-	if err := r.assertReleaseNotesPresent(r.calicoVersion.String()); err != nil {
-		return err
-	}
-
 	// Check that we are on a release branch
 	if err := r.checkBranch(func() error {
 		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
@@ -672,15 +722,8 @@ func (r *CalicoManager) PreReleaseValidate() error {
 	}); err != nil {
 		return err
 	}
-	// Check that we're not already on a git tag.
-	out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD")
-	if err == nil {
-		// On a current tag.
-		return fmt.Errorf("already on a tag (%s), refusing to create release", out)
-	}
-
 	// Check that the repository is not a shallow clone. We need correct history.
-	out, err = r.git("rev-parse", "--is-shallow-repository")
+	out, err := r.git("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return fmt.Errorf("rev-parse failed: %s", err)
 	}
@@ -746,6 +789,13 @@ func (r *CalicoManager) hashreleaseUpload() distribution.Upload {
 			Config:      &r.hashreleaseConfig,
 			ProductCode: r.productCode,
 			DryRun:      r.planOptions.Local,
+		},
+		Done: func() error {
+			ok, err := hashreleaseserver.HasHashrelease(r.hashrelease.Hash, &r.hashreleaseConfig)
+			if err == nil && !ok {
+				err = fmt.Errorf("hashrelease %s is not on the server", r.hashrelease.Hash)
+			}
+			return err
 		},
 	}
 }
@@ -819,10 +869,32 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 		{Name: prepPublishStep, Validate: r.publishPrereqs},
 		r.operatorNode(),
 	}
+	checks := map[string]func() error{
+		branch.PushTagStep: r.checkTagAtHEAD,
+		github.ReleaseStep: func() error {
+			if !r.validate {
+				return nil
+			}
+			return r.assertReleaseNotesPresent(r.calicoVersion.String())
+		},
+		distribution.HashreleasePublishStep: r.checkHashreleaseServer,
+	}
 	for _, u := range r.uploads() {
-		nodes = append(nodes, distribution.Node(u, distribution.WithRunner(r.runner)))
+		n := distribution.Node(u, distribution.WithRunner(r.runner))
+		if check, ok := checks[n.Name]; ok {
+			own := n.Validate
+			n.Validate = func() error { return errors.Join(own(), check()) }
+		}
+		nodes = append(nodes, n)
 	}
 	return nodes
+}
+
+func (r *CalicoManager) checkHashreleaseServer() error {
+	if r.validate && !r.hashreleaseConfig.Valid() {
+		return fmt.Errorf("missing hashrelease server configuration")
+	}
+	return nil
 }
 
 func (r *CalicoManager) uploads() []distribution.Upload {
@@ -830,12 +902,39 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 	uploads := []distribution.Upload{
 		// images are never off: a skip resolves the earlier run's digests from the registry instead.
 		{
-			Handler:  distribution.Publisher{Kind: images.Step, Action: r.imagesAction()},
+			Handler: distribution.Publisher{Kind: images.Step, Action: r.imagesAction(), Check: func() error {
+				if len(r.imageRegistries) == 0 {
+					return fmt.Errorf("no image registries specified")
+				}
+				if !r.validate {
+					return nil
+				}
+				if !r.isHashRelease && r.repo.Is(calicoRepo) && !reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
+					return fmt.Errorf("image registries cannot be different from default registries for a release")
+				}
+				if r.isHashRelease && !r.images {
+					return nil
+				}
+				return r.assertImageVersions()
+			}},
 			Requires: r.beforeImagesPublish(),
+			Done: func() error {
+				if r.images {
+					return images.Published(r.repoRoot, r.calicoVersion.String(), r.publishVariants(), r.recordsDir, r.digestResolver(),
+						images.WithRunner(r.runner), images.WithRegistries(r.imageRegistries...), images.WithArches(r.architectures...))
+				}
+				return images.Resolved(r.repoRoot, r.calicoVersion.String(), r.publishVariants(), r.recordsDir, r.digestResolver(),
+					images.WithRunner(r.runner), images.WithRegistries(r.imageRegistries...), images.WithArches(r.architectures...))
+			},
 		},
 		{
-			Handler: distribution.Publisher{Kind: charts.Step, Action: r.publishHelmCharts},
-			Skip:    !r.helmCharts,
+			Handler: distribution.Publisher{Kind: charts.Step, Action: r.publishHelmCharts, Check: func() error {
+				if len(r.helmRegistries) == 0 {
+					return fmt.Errorf("no helm chart registries specified")
+				}
+				return nil
+			}},
+			Skip: !r.helmCharts,
 			Done: func() error {
 				return charts.Pushed(r.chart(), r.helmRegistries, r.recordsDir,
 					charts.WithRunner(r.runner), charts.WithResolver(r.digestResolver()))
@@ -880,19 +979,15 @@ func (r *CalicoManager) releasePrereqs() error {
 	} else if branch == defaultBranch {
 		return fmt.Errorf("cannot cut release from branch: %s", branch)
 	}
-
-	// If we are releasing to projectcalico/calico, make sure we are releasing to the default registries.
-	if r.repo.Is(calicoRepo) {
-		if !reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
-			return fmt.Errorf("image registries cannot be different from default registries for a release")
-		}
-	}
-
-	if _, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String()); err != nil {
-		return err
-	}
-
 	return nil
+}
+
+func (r *CalicoManager) checkTagAtHEAD() error {
+	if !r.validate {
+		return nil
+	}
+	_, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String())
+	return err
 }
 
 func (r *CalicoManager) componentImages() map[string]string {
@@ -918,17 +1013,6 @@ func (r *CalicoManager) releasedComponents() map[string]registry.Component {
 		released[name] = component
 	}
 	return released
-}
-
-// Check that the environment has the necessary prereqs for publishing hashrelease
-func (r *CalicoManager) hashreleasePrereqs() error {
-	if r.publishHashrelease && !r.hashreleaseConfig.Valid() {
-		return fmt.Errorf("missing hashrelease server configuration")
-	}
-	if !r.images {
-		return nil
-	}
-	return r.assertImageVersions()
 }
 
 // Check that the images exists with the correct version.
@@ -978,20 +1062,6 @@ func (r *CalicoManager) assertImageVersions() error {
 			return fmt.Errorf("unknown image: %s, update assertion to include validating image", img)
 		}
 	}
-	return r.assertOperatorImageVersion()
-}
-
-// assertOperatorImageVersion checks the operator image reports the version it was published at.
-// The operator publishes to registries of its own, so it is absent from the release images.
-func (r *CalicoManager) assertOperatorImageVersion() error {
-	img := fmt.Sprintf("%s/%s:%s", r.operatorRegistry, r.operatorImage, r.operatorVersion)
-	out, err := r.docker("inspect", `--format='{{ index .Config.Labels "org.opencontainers.image.version" }}'`, img)
-	if err != nil {
-		return fmt.Errorf("failed to get version from operator image %s: %w", img, err)
-	}
-	if !strings.Contains(out, r.operatorVersion) {
-		return fmt.Errorf("version does not match for image %s", img)
-	}
 	return nil
 }
 
@@ -1008,17 +1078,6 @@ func (r *CalicoManager) publishPrereqs() error {
 	if r.calicoVersion.String() == "" {
 		errStack = errors.Join(errStack, fmt.Errorf("no calico version specified"))
 	}
-	if r.images && len(r.imageRegistries) == 0 {
-		errStack = errors.Join(errStack, fmt.Errorf("no image registries specified"))
-	}
-	if r.helmCharts {
-		if len(r.helmRegistries) == 0 {
-			errStack = errors.Join(errStack, fmt.Errorf("no helm chart registries specified"))
-		}
-		if !r.isHashRelease && r.s3Bucket == "" {
-			errStack = errors.Join(errStack, fmt.Errorf("no S3 bucket specified for pushing helm index"))
-		}
-	}
 	if dirty, err := command.Git(r.runner).In(r.repoRoot).Dirty(); dirty || err != nil {
 		errStack = errors.Join(errStack, fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before publishing the release"))
 	}
@@ -1028,13 +1087,10 @@ func (r *CalicoManager) publishPrereqs() error {
 	logrus.WithField("version", r.calicoVersion.String()).Info("Using product version")
 	logrus.WithField("registries", r.imageRegistries).Info("Using image registries for publishing")
 	if r.isHashRelease {
-		return r.hashreleasePrereqs()
+		return nil
 	}
 	// TODO: Verify all required artifacts are present.
-	if err := r.releasePrereqs(); err != nil {
-		return err
-	}
-	return r.assertImageVersions()
+	return r.releasePrereqs()
 }
 
 func (r *CalicoManager) mustPublishValidation() error {
@@ -1184,10 +1240,14 @@ func (r *CalicoManager) e2eBinariesBuilt() error {
 	return binaries.E2EShipped(r.architectures, r.uploadDir())
 }
 
+func (r *CalicoManager) buildVariants() []images.Variant {
+	return images.NarrowVariants(images.BuildVariants, r.imageReleaseDirs)
+}
+
 func (r *CalicoManager) buildContainerImages() error {
 	err := images.Build(
 		r.repoRoot, r.calicoVersion.String(),
-		images.NarrowVariants(images.BuildVariants, r.imageReleaseDirs),
+		r.buildVariants(),
 		images.WithRunner(r.runner),
 		images.WithRegistries(r.imageRegistries...),
 		images.WithArches(r.architectures...),
@@ -1198,6 +1258,10 @@ func (r *CalicoManager) buildContainerImages() error {
 		return fmt.Errorf("build images: %w", err)
 	}
 	return nil
+}
+
+func (r *CalicoManager) publishVariants() []images.Variant {
+	return images.NarrowVariants(images.PublishVariants, r.imageReleaseDirs)
 }
 
 func (r *CalicoManager) publishContainerImages() error {
@@ -1216,7 +1280,7 @@ func (r *CalicoManager) publishContainerImages() error {
 	}
 	if err := images.Publish(
 		r.repoRoot, r.calicoVersion.String(),
-		images.NarrowVariants(images.PublishVariants, r.imageReleaseDirs),
+		r.publishVariants(),
 		r.recordsDir, !r.planOptions.Local, r.digestResolver(), opts...,
 	); err != nil {
 		return fmt.Errorf("publish images: %w", err)
@@ -1284,7 +1348,7 @@ func (r *CalicoManager) resolveContainerImages() error {
 	}
 	err := images.Resolve(
 		r.repoRoot, r.calicoVersion.String(),
-		images.NarrowVariants(images.PublishVariants, r.imageReleaseDirs),
+		r.publishVariants(),
 		r.recordsDir, r.digestResolver(),
 		opts...,
 	)
@@ -1445,7 +1509,8 @@ func (r *CalicoManager) operatorConfig() operator.Operator {
 }
 
 func (r *CalicoManager) publishHelmCharts() error {
-	return charts.Publish(r.chart(), r.helmRegistries, r.recordsDir, !r.planOptions.Local,
+	return charts.Publish(
+		r.chart(), r.helmRegistries, r.recordsDir, !r.planOptions.Local,
 		charts.WithRunner(r.runner),
 		charts.WithLogsDir(r.logsDir),
 		charts.WithResolver(r.digestResolver()),
