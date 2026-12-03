@@ -1166,6 +1166,15 @@ func TestIndexUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("is not done without a built index", func(t *testing.T) {
+		if u.Done == nil {
+			t.Fatal("no Done")
+		}
+		if err := u.Done(); err == nil {
+			t.Error("Done passed with no index to compare")
+		}
+	})
+
 	t.Run("skips when asked", func(t *testing.T) {
 		if !IndexUpload(IndexOptions{Skip: true}).Skip {
 			t.Error("Skip = false, want true")
