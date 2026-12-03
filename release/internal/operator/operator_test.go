@@ -47,8 +47,6 @@ func targets(f *command.Recorder) []string {
 	return out
 }
 
-// Variants() is overridable, so a verb test using it would assert the
-// product's list rather than the verb.
 func oneVariant() []Variant {
 	return []Variant{{Name: standardVariant}}
 }
@@ -1071,7 +1069,7 @@ func verbs() []struct {
 
 func TestMetadata(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
-	op := registry.Component{Registry: "quay.io/tigera", Image: "operator", Version: "v1.38.0"}
+	op := registry.Component{Registry: "quay.io/calico", Image: "operator", Version: "v1.38.0"}
 	mustNotResolve := outputs.Digests{Resolve: func(string) (string, bool, error) {
 		return "", false, errors.New("must not resolve")
 	}}
@@ -1083,14 +1081,14 @@ func TestMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := w.Add("quay.io/tigera/operator:v1.38.0@" + digest); err != nil {
+			if err := w.Add("quay.io/calico/operator:v1.38.0@" + digest); err != nil {
 				t.Fatal(err)
 			}
 			got, err := Metadata(dir, op, mustNotResolve)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/tigera/operator:v1.38.0", Digest: digest}
+			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/calico/operator:v1.38.0", Digest: digest}
 			if got != want {
 				t.Errorf("operator = %+v, want %+v", got, want)
 			}
@@ -1113,7 +1111,7 @@ func TestMetadata(t *testing.T) {
 		_, err := Metadata(t.TempDir(), op, outputs.Digests{Require: true, Resolve: func(string) (string, bool, error) {
 			return "", false, nil
 		}})
-		if err == nil || !strings.Contains(err.Error(), "quay.io/tigera/operator:v1.38.0 is not published") {
+		if err == nil || !strings.Contains(err.Error(), "quay.io/calico/operator:v1.38.0 is not published") {
 			t.Errorf("err = %v, want the operator to be unpublished", err)
 		}
 	})
