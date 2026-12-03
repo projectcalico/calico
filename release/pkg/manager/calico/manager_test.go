@@ -435,6 +435,45 @@ func TestUploads(t *testing.T) {
 	})
 }
 
+func TestCheckReleaseRegistries(t *testing.T) {
+	other := github.Repo{Owner: "example", Name: "fork"}
+	for _, tc := range []struct {
+		name        string
+		repo        github.Repo
+		registries  []string
+		hashrelease bool
+		validate    bool
+		wantErr     bool
+	}{
+		{name: "projectcalico/calico release with other registries", repo: calicoRepo, registries: []string{"example.test/calico"}, validate: true, wantErr: true},
+		{name: "projectcalico/calico release with the defaults", repo: calicoRepo, registries: defaultRegistries, validate: true},
+		{name: "hashrelease with other registries", repo: calicoRepo, registries: []string{"example.test/calico"}, hashrelease: true, validate: true},
+		{name: "another repo with other registries", repo: other, registries: []string{"example.test/calico"}, validate: true},
+		{name: "validation off", repo: calicoRepo, registries: []string{"example.test/calico"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &CalicoManager{repo: tc.repo, imageRegistries: tc.registries, isHashRelease: tc.hashrelease, validate: tc.validate}
+			if err := r.checkReleaseRegistries(); (err != nil) != tc.wantErr {
+				t.Errorf("checkReleaseRegistries() = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("the images build node runs it", func(t *testing.T) {
+		r := &CalicoManager{repo: calicoRepo, imageRegistries: []string{"example.test/calico"}, validate: true}
+		for _, n := range r.buildPlan() {
+			if n.Name != images.Step {
+				continue
+			}
+			if n.Validate == nil || n.Validate() == nil {
+				t.Error("images build node Validate passed a non-default registry")
+			}
+			return
+		}
+		t.Fatal("no images build node")
+	})
+}
+
 func TestCreateTagNode(t *testing.T) {
 	const ver = "v3.30.0"
 	onTag := newFakeRunner().on("git describe", ver, nil)
