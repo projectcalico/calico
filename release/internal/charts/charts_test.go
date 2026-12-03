@@ -1001,6 +1001,9 @@ func TestBuildWithAChartVersionSuffix(t *testing.T) {
 	if want := c.Version(); gitVersion != want {
 		t.Errorf("GIT_VERSION = %q, want %q", gitVersion, want)
 	}
+	if !hasEnv(f.callsTo("make")[0].Env, "CHART_APP_VERSION="+c.ProductVersion) {
+		t.Errorf("expected CHART_APP_VERSION=%s in the build environment", c.ProductVersion)
+	}
 }
 
 // An edit naming From replaces that value rather than the whole line: a file

@@ -53,6 +53,7 @@ const (
 	OperatorImageRegistry = "OPERATOR_IMAGE_REGISTRY"
 	OperatorImagePath     = "OPERATOR_IMAGE_PATH"
 
+	ChartAppVersion  = "CHART_APP_VERSION"
 	ChartDestination = "CHART_DESTINATION"
 	TZ               = "TZ" // TZ fixes the timezone helm stamps index entries with.
 )
