@@ -5267,8 +5267,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							return true
 						}, 5*time.Second).Should(BeTrue())
 
-						// Sync with policy
+						// Sync with policy. The workload-to-workload port unreachable
+						// tests send a single probe from w[1][1] that is never retried,
+						// so prove its cross-node path works first.
 						cc.ExpectSome(w[1][0], w[0][0])
+						cc.ExpectSome(w[1][1], w[0][0])
 						cc.CheckConnectivity()
 					})
 
