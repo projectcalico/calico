@@ -429,9 +429,10 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 		nodes,
 		r.operatorNode(),
 		plan.Node{
-			Name: images.Step,
-			When: func() bool { return r.images },
-			Do:   r.buildContainerImages,
+			Name:     images.Step,
+			When:     func() bool { return r.images },
+			Validate: r.checkReleaseRegistries,
+			Do:       r.buildContainerImages,
 			Done: func() error {
 				return images.Built(
 					r.repoRoot, r.calicoVersion.String(),
@@ -909,8 +910,8 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 				if !r.validate {
 					return nil
 				}
-				if !r.isHashRelease && r.repo.Is(calicoRepo) && !reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
-					return fmt.Errorf("image registries cannot be different from default registries for a release")
+				if err := r.checkReleaseRegistries(); err != nil {
+					return err
 				}
 				if r.isHashRelease && !r.images {
 					return nil
@@ -957,6 +958,13 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 		Handler:   distribution.S3Handler(r.awsProfile, r.s3Bucket, r.planOptions.Local),
 		Skip:      !r.helmCharts || !r.helmIndex,
 	}))
+}
+
+func (r *CalicoManager) checkReleaseRegistries() error {
+	if !r.validate || r.isHashRelease || !r.repo.Is(calicoRepo) || reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
+		return nil
+	}
+	return fmt.Errorf("image registries cannot be different from default registries for a release")
 }
 
 // The images scan sends the operator to ISS, so it must be published first.
