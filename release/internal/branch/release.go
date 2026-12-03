@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Tigera, Inc. All rights reserved.
+
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package branch
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
+)
+
+var (
+	streamRe      = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
+	buildBranchRe = regexp.MustCompile(`^build-v\d+\.\d+\.\d+$`)
+)
+
+func ReleaseBranch(prefix string, v version.Version) string {
+	return prefix + "-" + v.Stream()
+}
+
+// ParseReleaseBranch returns the stream of a "<prefix>-vX.Y..." branch, and
+// false for the default branch and any other branch.
+func ParseReleaseBranch(prefix, branch string) (string, bool) {
+	stream, ok := strings.CutPrefix(branch, prefix+"-")
+	if !ok || !streamRe.MatchString(stream) {
+		return "", false
+	}
+	return stream, true
+}
+
+// IsBuildBranch reports whether branch is a "build-vX.Y.Z" branch, which a
+// release may be cut from.
+func IsBuildBranch(branch string) bool {
+	return buildBranchRe.MatchString(branch)
+}
+
+// branchStream returns the stream a branch publishes to when the branch, not
+// the version, decides it.
+var branchStream = func(branch string) (string, bool) { return "", false }
+
+// PublishStream returns the stream a build of v on branch publishes to.
+func PublishStream(branch string, v version.Version) string {
+	if branch == defaults.Branch {
+		return branch
+	}
+	if stream, ok := branchStream(branch); ok {
+		return stream
+	}
+	return v.Stream()
+}

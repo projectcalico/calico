@@ -53,6 +53,47 @@ func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 	return nil
 }
 
+// Built skips Windows images: their tars are named by git describe, which a
+// later tag changes.
+func Built(repoRoot, version string, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, repoRoot, version, StandardVariants(variants), opts)
+	if err != nil {
+		return err
+	}
+	_, err = steps.Go(s.units(s.env()), s.unitBuilt)
+	return err
+}
+
+func (s settings) unitBuilt(u unit) (unitDone, error) {
+	names, err := s.imageNames(u)
+	if err != nil {
+		return unitDone{}, err
+	}
+	tags, err := s.unitTags(u)
+	if err != nil {
+		return unitDone{}, err
+	}
+	if len(s.Arches) > 0 && !slices.Contains(s.Arches, "amd64") {
+		// Only an amd64 build gets the bare version tag, which unitTags lists first.
+		tags = tags[1:]
+	}
+	var missing []string
+	for _, reg := range s.Registries {
+		for _, name := range names {
+			for _, tag := range tags {
+				ref := fmt.Sprintf("%s/%s:%s", reg, name, tag)
+				if _, err := s.docker([]string{"image", "inspect", "--format", "{{.Id}}", ref}); err != nil {
+					missing = append(missing, ref)
+				}
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return unitDone{}, s.Errorf("%w", &MissingError{Images: missing})
+	}
+	return unitDone{}, nil
+}
+
 // Archive returns a contributor per image directory, so the release archive
 // can drop one directory's tars before saving the next. It validates when
 // called, so a bad version fails before any build rather than at staging.
