@@ -359,6 +359,10 @@ func (r *CalicoManager) mustBuildValidation() error {
 		errs = append(errs, fmt.Errorf("determine git version: %w", err))
 		return errors.Join(errs...)
 	}
+	// A re-run after the tag step finds this release's own tag at HEAD.
+	if strings.TrimSpace(out) == r.calicoVersion.String() {
+		return errors.Join(errs...)
+	}
 	gitVer, err := version.New(strings.TrimSpace(out))
 	if err != nil {
 		errs = append(errs, fmt.Errorf("determine git version: %w", err))
@@ -503,7 +507,8 @@ func (r *CalicoManager) createTagNode() plan.Node {
 			if !r.validate {
 				return nil
 			}
-			if out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil {
+			// This release's own tag at HEAD is a re-run, which CreateTag skips.
+			if out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil && strings.TrimSpace(out) != r.calicoVersion.String() {
 				return fmt.Errorf("already on a tag (%s), refusing to create release", out)
 			}
 			return r.checkTagAtHEAD()
