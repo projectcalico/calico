@@ -25,6 +25,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -109,13 +110,7 @@ func verifyOperatorImages(ctx context.Context, e *upgrade.Env) error {
 		if err != nil {
 			return err
 		}
-		for _, p := range pods.Items {
-			for _, c := range append(p.Spec.InitContainers, p.Spec.Containers...) {
-				if !imageRE.MatchString(c.Image) || strings.Contains(c.Image, "tigera/operator") {
-					errs = append(errs, fmt.Errorf("pod %s/%s container %s runs %s", ns, p.Name, c.Name, c.Image))
-				}
-			}
-		}
+		errs = append(errs, podsOnWrongImage(ns, pods.Items, imageRE)...)
 	}
 
 	ginkgo.By("Checking no tigera/operator ReplicaSet is still scaled up")
@@ -187,6 +182,24 @@ func verifyOperatorImages(ctx context.Context, e *upgrade.Env) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// podsOnWrongImage skips finished pods: they run nothing, and recreating a
+// Job orphans the old Job's finished pod (CORE-14077), which keeps the
+// pre-upgrade image.
+func podsOnWrongImage(ns string, pods []corev1.Pod, imageRE *regexp.Regexp) []error {
+	var errs []error
+	for _, p := range pods {
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for _, c := range append(p.Spec.InitContainers, p.Spec.Containers...) {
+			if !imageRE.MatchString(c.Image) || strings.Contains(c.Image, "tigera/operator") {
+				errs = append(errs, fmt.Errorf("pod %s/%s container %s runs %s", ns, p.Name, c.Name, c.Image))
+			}
+		}
+	}
+	return errs
 }
 
 // expectedImageRE builds the pattern every Calico image must match from the
