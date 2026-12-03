@@ -24,6 +24,7 @@ import (
 	"github.com/projectcalico/calico/felix/collector/utils"
 	"github.com/projectcalico/calico/lib/std/uniquelabels"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
+	"github.com/projectcalico/calico/libcalico-go/lib/names"
 )
 
 type subnetType string
@@ -83,17 +84,11 @@ func GetMetadata(ed calc.EndpointData, ip [16]byte) (Metadata, error) {
 		if err != nil {
 			return Metadata{}, err
 		}
-		var aggName string
-		gn := ed.GenerateName()
-		if gn != "" {
-			aggName = gn + "*"
-		} else {
-			aggName = name
-		}
+		_, isJobPod := ed.Labels().GetString(names.JobNameLabel)
 		em = Metadata{
 			Type:           Wep,
 			Name:           name,
-			AggregatedName: aggName,
+			AggregatedName: names.AggregatedPodName(name, ed.GenerateName(), isJobPod),
 			Namespace:      ns,
 		}
 	case model.HostEndpointKey:
