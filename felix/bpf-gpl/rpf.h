@@ -95,7 +95,11 @@ static CALI_BPF_INLINE int hep_rpf_check(struct cali_tc_ctx *ctx, __u32 *rev_ifi
 	 * zeroed properly
 	 */
 #ifdef IPVER6
-	ipv6_addr_t_to_be32_4_ip(fib_params.ipv6_src, &ctx->state->ip_dst);
+	ipv6_addr_t rev_src = ctx->state->ip_dst;
+	if (ip_multicast(rev_src)) {
+		ip_set_void(rev_src);
+	}
+	ipv6_addr_t_to_be32_4_ip(fib_params.ipv6_src, &rev_src);
 	ipv6_addr_t_to_be32_4_ip(fib_params.ipv6_dst, &ctx->state->ip_src);
 #else
 	fib_params.ipv4_src = ctx->state->ip_dst;
@@ -141,7 +145,7 @@ static CALI_BPF_INLINE int hep_rpf_check(struct cali_tc_ctx *ctx, __u32 *rev_ifi
 		case BPF_FIB_LKUP_RET_NOT_FWDED:
 			if (ip_link_local(ctx->state->ip_src)) {
 #ifdef IPVER6
-				if (ip_link_local(ctx->state->ip_dst)){
+				if (bpf_htonl(ctx->state->ip_dst.a) >= 0xfe800000) {
 #else
 				if (ip_equal(ctx->state->ip_dst, HOST_IP)) {
 #endif
