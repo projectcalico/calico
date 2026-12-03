@@ -20,8 +20,10 @@
 #             replacement.
 #   cancel    2 on-demand VMs, SIGTERM mid-job: jobs end not-run, the process
 #             exits inside a 30 s grace period.
+#   nested    1 spot VM with nested virtualization and no service account: its
+#             job needs /dev/kvm and must be refused a metadata-server token.
 #
-# Both run at once and take about 20 minutes and a few cents of VM time. Every
+# All three run at once and take about 20 minutes and a few cents of VM time. Every
 # VM is checked gone at the end, and the coverage of these runs is merged with
 # the unit tests'.
 #
@@ -60,13 +62,14 @@ trap forget_host_keys EXIT
 
 echo "Work dir $work, VM prefix $prefix, project $PROJECT."
 
-# job <id> <sleep seconds> <rc> <timeout minutes> <failing report: 0|1>
+# job <id> <sleep seconds> <rc> <timeout minutes> <failing report: 0|1> [precheck]
+# A failing precheck fails the job with no report.
 job() {
-  local id=$1 secs=$2 rc=$3 timeout=$4 failures=$5
+  local id=$1 secs=$2 rc=$3 timeout=$4 failures=$5 precheck=${6:-true}
   local tc='<testcase name="t"/>'
   [ "$failures" = 1 ] && tc='<testcase name="t"><failure message="x"/></testcase>'
   local xml="<testsuites><testsuite name=\"$id\" tests=\"1\" failures=\"$failures\">$tc</testsuite></testsuites>"
-  local script="mkdir -p out-$id/report; echo start $id; sleep $secs; printf '%s' '$xml' > out-$id/report/$id.xml; echo end $id; exit $rc"
+  local script="mkdir -p out-$id/report; echo start $id; { $precheck; } || exit 1; sleep $secs; printf '%s' '$xml' > out-$id/report/$id.xml; echo end $id; exit $rc"
   jq -n --arg id "$id" --arg s "$script" --argjson t "$timeout" \
     '{id: $id, command: ["bash", "-c", $s], timeoutMinutes: $t, outputs: ["out-" + $id]}'
 }
@@ -77,6 +80,10 @@ job() {
   job timeout 900 0 2 0; job a 240 0 15 0; job b 240 0 15 0
 } | jq -s . > "$work/jobs-outcomes.json"
 { job c1 900 0 20 0; job c2 900 0 20 0; } | jq -s . > "$work/jobs-cancel.json"
+# A VM with no service account gets a 404 from the token endpoint.
+kvm_check='test -e /dev/kvm || { echo no /dev/kvm; exit 1; }
+! curl -sf -m 10 -H Metadata-Flavor:Google http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token || { echo VM holds credentials; exit 1; }'
+job kvm 1 0 15 0 "$kvm_check" | jq -s . > "$work/jobs-nested.json"
 
 echo "Building vm-runner with coverage..."
 export GOCOVERDIR=$work/cov/real
@@ -93,11 +100,16 @@ common=(
   --ssh-key "$SSH_KEY" --vms 2
 )
 
-echo "Starting both scenarios; logs in $work/outcomes.log and $work/cancel.log."
+echo "Starting the scenarios; logs in $work/{outcomes,cancel,nested}.log."
 # Created up front: the wait below may read the log before the background
 # redirect has made it.
 : > "$work/outcomes.log"
 : > "$work/cancel.log"
+"$work/vm-runner" run "${common[@]}" --jobs "$work/jobs-nested.json" --prefix "$prefix-n" --vms 1 \
+  --nested-virtualization --service-account= \
+  --deadline "$(deadline)" --artifacts "$work/nested" --run-id realtest-n \
+  > "$work/nested.log" 2>&1 &
+nested_pid=$!
 "$work/vm-runner" run "${common[@]}" --jobs "$work/jobs-outcomes.json" --prefix "$prefix-o" \
   --deadline "$(deadline)" --artifacts "$work/outcomes" --simulate-preempt preempt --run-id realtest-o \
   >> "$work/outcomes.log" 2>&1 &
@@ -117,6 +129,8 @@ cancel_secs=$(($(date +%s) - term_at))
 echo "Cancel scenario exited $cancel_rc, ${cancel_secs}s after SIGTERM; waiting for the outcomes scenario..."
 outcomes_rc=0
 wait "$outcomes_pid" || outcomes_rc=$?
+nested_rc=0
+wait "$nested_pid" || nested_rc=$?
 
 failures=0
 # check <description> <command...>
@@ -147,6 +161,7 @@ check "outcomes: the pool replaced a lost or retired VM" [ "$(grep -c "^Created 
 check "cancel: VMs are on demand" grep -q "^Created .* on-demand " "$work/cancel.log"
 check "cancel: jobs end not-run" [ "$(rec cancel c1 .outcome) $(rec cancel c2 .outcome)" = "not-run not-run" ]
 check "cancel: exits within 30s of SIGTERM (${cancel_secs}s)" [ "$cancel_secs" -le 30 ]
+check "nested: VM has /dev/kvm and no credentials" [ "$nested_rc $(rec nested kvm .outcome)" = "0 pass" ]
 
 echo "Waiting for GCE to finish deleting the VMs..."
 left=""

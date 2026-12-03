@@ -552,6 +552,14 @@ func TestBuildConfig(t *testing.T) {
 	if spec.NestedVirtualization {
 		t.Error("nested virtualization on by default")
 	}
+	if spec.ServiceAccount != "" {
+		t.Errorf("--service-account= became %q", spec.ServiceAccount)
+	}
+	withSA := ok
+	withSA.serviceAccount = "sa@p.iam.gserviceaccount.com"
+	if _, spec, err := buildConfig(withSA); err != nil || spec.ServiceAccount != withSA.serviceAccount {
+		t.Errorf("--service-account: spec %+v, %v", spec, err)
+	}
 	nested := ok
 	nested.nestedVirt = true
 	if _, spec, err := buildConfig(nested); err != nil || !spec.NestedVirtualization {
