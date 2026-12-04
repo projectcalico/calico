@@ -1,15 +1,14 @@
 # Builds and publishes the OpenStack packages: debs to a Launchpad PPA, and RPMs
 # to binaries-projectcalico-org.
 #
-# Publishing is automatic only for merges to master.  For other branches, and
-# for PRs, it is available but not automatic: a developer can build and publish
-# release-branch or pre-merge packages with the "openstack-packages" promotion
-# button on a run.  Packages built from master go to the "master" PPA, from a
-# release branch like release-v3.32 to the "release-3.32" PPA (and "release-332"
-# Artifact Registry repo), and from a PR to the "pr-<number>" PPA; the release
-# and PR PPAs (and Artifact Registry repo) must have been created by hand
-# first.  A PR that needs packaging must use a branch on
-# github.com/projectcalico/calico rather than a fork, because packaging needs
+# Publishing is automatic only for merges.  For PRs it is available but not
+# automatic: a developer can build and publish pre-merge packages with the
+# "openstack-packages" promotion button.  Packages built from master go to the
+# "master" PPA, from a release branch like release-v3.32 to the "release-3.32"
+# PPA (and "release-332" Artifact Registry repo), and from a PR to the
+# "pr-<number>" PPA; the release and PR PPAs (and Artifact Registry repo) must
+# have been created by hand first.  A PR that needs packaging must use a branch
+# on github.com/projectcalico/calico rather than a fork, because packaging needs
 # secrets that we do not (and should not!) expose to fork PRs.
 version: condensed
 generateName: openstack-packages-
@@ -48,11 +47,6 @@ steps:
       - name: HOST
         value: ubuntu@binaries-projectcalico-org
     commands: |
-      # Only master's merges publish by themselves; the promotion is for any ref.
-      if [ -z "${CI_PROMOTION:-}" ] && [ "${CI_GIT_BRANCH}" != master ]; then
-        echo "[INFO] not publishing a merge to ${CI_GIT_BRANCH}"
-        exit 0
-      fi
       apt-get update -y && apt-get install -y --no-install-recommends devscripts moreutils patchelf jq rpm
       git config --global user.email marvin@tigera.io
       git config --global user.name Marvin
