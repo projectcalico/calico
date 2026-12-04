@@ -1943,7 +1943,7 @@ var _ = Describe("Node rendering tests", func() {
 					Expect(fv.Command).To(Equal([]string{
 						components.CalicoBinaryPath, "component", "flexvol", "uninstall",
 						"--target", target,
-						"--mountinfo", "/nodeproc/1/mountinfo",
+						"--host-proc", "/nodeproc",
 					}))
 					Expect(fv.VolumeMounts).To(Equal([]corev1.VolumeMount{
 						{MountPath: "/host/driver", Name: "flexvol-driver-host"},
@@ -1963,6 +1963,8 @@ var _ = Describe("Node rendering tests", func() {
 				Entry("None, RKE2", operatorv1.ProviderRKE2, "None", "/var/lib/kubelet", corev1.HostPathDirectory, "/host/driver/volumeplugins/nodeagent~uds"),
 				Entry("provider default path", operatorv1.ProviderGKE, "/home/kubernetes/flexvolume/", "/home/kubernetes", corev1.HostPathDirectory, "/host/driver/flexvolume/nodeagent~uds"),
 				Entry("custom path", operatorv1.ProviderNone, "/opt/custom/plugins/", "/opt/custom/plugins", corev1.HostPathDirectoryOrCreate, "/host/driver/nodeagent~uds"),
+				Entry("migrated default driver dir", operatorv1.ProviderNone, "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/usr", corev1.HostPathDirectory, "/host/driver/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds"),
+				Entry("migrated custom driver dir", operatorv1.ProviderNone, "/opt/custom/plugins/nodeagent~uds", "/opt/custom/plugins", corev1.HostPathDirectoryOrCreate, "/host/driver/nodeagent~uds"),
 			)
 
 			It("should omit the cni-plugins init container when CNI.InstallMode is CalicoOnly", func() {
