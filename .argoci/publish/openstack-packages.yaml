@@ -48,11 +48,6 @@ steps:
       - name: HOST
         value: ubuntu@binaries-projectcalico-org
     commands: |
-      # Only master's merges publish by themselves; the promotion is for any ref.
-      if [ -z "${CI_PROMOTION:-}" ] && [ "${CI_GIT_BRANCH}" != master ]; then
-        echo "[INFO] not publishing a merge to ${CI_GIT_BRANCH}"
-        exit 0
-      fi
       apt-get update -y && apt-get install -y --no-install-recommends devscripts moreutils patchelf jq rpm
       git config --global user.email marvin@tigera.io
       git config --global user.name Marvin

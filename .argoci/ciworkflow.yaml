@@ -52,7 +52,7 @@ promotions:
           - istio
           - envoy
 
-  # Runs by itself on merge; the button is for packaging a branch or PR.
+  # Runs by itself on merge; the button is for packaging a PR.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
     description: Build and publish the OpenStack packages for this ref
