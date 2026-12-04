@@ -15,6 +15,8 @@ steps:
         value: /cache/calico-image/calico.tar
       - name: WHISKER_IMAGE_TAR
         value: /cache/whisker-image/whisker.tar
+      - name: NODE_IMAGE_TAR
+        value: /cache/node-image/node.tar
       - name: CALICO_BUILD_DIR
         value: /cache/calico-build
       - name: BUILD_CACHE_GROUP
@@ -31,6 +33,7 @@ steps:
       - {name: calico-build, mode: read, path: /cache/calico-build}
       - {name: calico-image, mode: read, path: /cache/calico-image}
       - {name: whisker-image, mode: read, path: /cache/whisker-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     commands: |
       # Marker files come with them, so make treats the images as already built.
       .argoci/scripts/load-cached-images calico node whisker
