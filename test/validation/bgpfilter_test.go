@@ -248,7 +248,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{CIDR: "10.0.0.0/24", Action: "InvalidAction"},
 				}},
 			},
-			wantErr:   "spec.exportV4[0].action",
+			wantErr: "spec.exportV4[0].action",
 		},
 		{
 			name: "invalid BGPFilter with bad CIDR",
@@ -258,7 +258,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{CIDR: "invalid-cidr", Action: v3.Accept},
 				}},
 			},
-			wantErr:   "spec.importV4[0].cidr",
+			wantErr: "spec.importV4[0].cidr",
 		},
 		{
 			name: "invalid BGPFilter with matchOperator",
@@ -268,7 +268,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{CIDR: "fd00:1234:abcd::/64", MatchOperator: "InvalidOperator", Action: v3.Reject},
 				}},
 			},
-			wantErr:   "spec.exportV6[0].matchOperator",
+			wantErr: "spec.exportV6[0].matchOperator",
 		},
 
 		// --- CEL: operations only with Accept ---
@@ -299,7 +299,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "operations may only be used with action Accept",
+			wantErr: "operations may only be used with action Accept",
 		},
 		{
 			name: "invalid operations with Reject action (V6)",
@@ -314,7 +314,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "operations may only be used with action Accept",
+			wantErr: "operations may only be used with action Accept",
 		},
 
 		// --- CEL: exactly one operation field per entry ---
@@ -348,7 +348,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "must have at most 1",
+			wantErr: "must have at most 1",
 		},
 		{
 			name: "invalid operation with all three fields set",
@@ -367,7 +367,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "must have at most 1",
+			wantErr: "must have at most 1",
 		},
 
 		// --- CEL: source not allowed on import rules ---
@@ -416,7 +416,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community with bad format",
@@ -429,7 +429,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 
 		// --- AddCommunity value format validation ---
@@ -474,7 +474,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid AddCommunity with bad format",
@@ -489,7 +489,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 
 		// --- Comprehensive community value pattern boundary tests ---
@@ -557,7 +557,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"65536:0"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid standard community 0:65536 (second component over 16-bit)",
@@ -567,7 +567,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"0:65536"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid standard community 99999:0 (5-digit over range)",
@@ -577,7 +577,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"99999:0"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid standard community 100000:0 (6 digits)",
@@ -587,7 +587,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"100000:0"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid standard community with leading zero 01:02",
@@ -597,7 +597,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"01:02"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 
 		// Large community: 32-bit boundary values
@@ -645,7 +645,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"4294967296:0:0"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid large community 0:4294967296:0 (second component over 32-bit)",
@@ -655,7 +655,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"0:4294967296:0"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid large community 0:0:4294967296 (third component over 32-bit)",
@@ -665,7 +665,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"0:0:4294967296"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid large community with leading zero 01:02:03",
@@ -675,7 +675,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"01:02:03"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 
 		// Malformed community strings
@@ -687,7 +687,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{""}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community: single number",
@@ -697,7 +697,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"12345"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community: four colons",
@@ -707,7 +707,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"1:2:3:4"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community: non-numeric",
@@ -717,7 +717,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"abc:def"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community: negative number",
@@ -727,7 +727,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"-1:100"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community: spaces",
@@ -737,7 +737,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"100 : 200"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid community: trailing colon",
@@ -747,7 +747,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					{Action: v3.Accept, Communities: &v3.BGPFilterCommunityMatch{Values: []v3.BGPCommunityValue{"100:200:"}}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 
 		// AddCommunity also uses BGPCommunityValue — spot-check boundaries
@@ -783,7 +783,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid AddCommunity 4294967296:0:0 (over 32-bit)",
@@ -795,7 +795,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 		{
 			name: "invalid AddCommunity with leading zero",
@@ -807,7 +807,7 @@ func TestBGPFilter_RuleValidation(t *testing.T) {
 					}},
 				}},
 			},
-			wantErr:   "Invalid value",
+			wantErr: "Invalid value",
 		},
 	}
 
