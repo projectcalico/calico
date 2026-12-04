@@ -5,15 +5,27 @@ defaults:
   timeout: 30m
 
 steps:
+  # On a VM because its unit tests run against a kind cluster.
   - name: api-ci
     depends: [check-manifests]
-    requests: {cpu: 2750m, memory: 2.25Gi}
-    services:
-      - docker
-    commands: |
-      cd api
-      make ci
+    checkout: true
+    goCache: read
     reports: [api/report:test-results]
+    runOnVM:
+      createVM:
+        # The cache disk's project and zone: a disk attaches only to a machine
+        # in both. A stockout there falls back across families.
+        machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
+        project: tigera-cc-dev
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+      project: tigera-cc-dev
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache api-ci) || exit 1
+        eval "$go_env"
+        cd api
+        make ci
 
   # The CRD validation tests run against envtest's binaries, so a pod will do.
   - name: api-validation
