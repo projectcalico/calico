@@ -107,7 +107,9 @@ type targetRouteTestParams struct {
 	// remote /32 present alongside the local route) was never observed. Real
 	// KubeVirt holds the stale route for the ~9s virt-launcher teardown so
 	// the window is reliably observable; MockVirt does not model that delay,
-	// so its variant only logs.
+	// so its variant only logs. It also gates the at-rest check that the local
+	// route is best: MockVirt can leave the source running, and its /32 then
+	// rightly outranks the reverted local route.
 	contestGuardHard bool
 	// requireZeroSeqGaps additionally asserts countSequenceGaps == 0 over the
 	// raw stream. Only for tcp-server "seq=N" streams: TCP retransmits
@@ -315,10 +317,14 @@ func runTargetRouteMigrationTest(ctx context.Context, f *framework.Framework, cl
 				local = &routes[i]
 			}
 		}
-		g.Expect(local).NotTo(BeNil())
-		g.Expect(local.Best).To(BeTrue(), "local route should remain best at rest")
+		g.Expect(local).NotTo(BeNil(), "no local device route for the VM in the target's BIRD RIB (routes: %+v)", routes)
 		g.Expect(local.Preference).To(Equal(kernelDefaultRoutePreference),
 			"the preference raise must be a no-op once the metric reverts")
+		if p.contestGuardHard {
+			g.Expect(local.Best).To(BeTrue(), "local route should be best at rest once the source is gone (routes: %+v)", routes)
+		} else if !local.Best {
+			logrus.Infof("target-route test: at rest a remote route for %s still beats the local route; the migration source has not torn down yet (routes: %+v)", vmIP, routes)
+		}
 	}, 15*time.Second, 1*time.Second).Should(Succeed())
 
 	By("Verifying both probes kept delivering and recovered quickly")
