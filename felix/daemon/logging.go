@@ -16,6 +16,7 @@ package daemon
 
 import (
 	"os"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	log "github.com/sirupsen/logrus"
@@ -43,6 +44,10 @@ func init() {
 }
 
 const logQueueSize = 100
+
+// logFlushTimeout bounds the wait for queued logs at exit, so that a stuck
+// log destination can't stop Felix from exiting.
+const logFlushTimeout = 5 * time.Second
 
 // ConfigureLogging uses the resolved configuration to complete the logging
 // configuration.  It creates hooks for the relevant logging targets and
@@ -97,6 +102,9 @@ func ConfigureLogging(configParams *config.Config) {
 	)
 	hook.Start()
 	log.AddHook(hook)
+	// Felix exits through logrus, which runs this handler first, so the logs
+	// still queued for any destination are written before the process ends.
+	log.RegisterExitHandler(func() { hook.Flush(logFlushTimeout) })
 
 	// Disable logrus' default output, which only supports a single destination.  We use the
 	// hook above to fan out logs to multiple destinations.
