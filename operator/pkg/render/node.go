@@ -1337,33 +1337,41 @@ func flexVolumeRoot(provider operatorv1.Provider) (string, string) {
 // so that mounting it never creates it.
 func (c *nodeComponent) flexVolumeDriverLocation() (hostPath *corev1.HostPathVolumeSource, driverDirInVolume string) {
 	root, pluginDir := flexVolumeRoot(c.cfg.Installation.KubernetesProvider)
-	path := c.cfg.Installation.FlexVolumePath
-	if path == "" || path == "None" || filepath.Clean(path) == filepath.Join(root, pluginDir) {
+	path := filepath.Clean(c.cfg.Installation.FlexVolumePath)
+	// An install migrated from manifests records the driver directory itself, not the plugin dir.
+	if filepath.Base(path) == flexVolumeDriverDir {
+		path = filepath.Dir(path)
+	}
+	if path == "." || path == "None" || path == filepath.Join(root, pluginDir) {
 		hostPathType := corev1.HostPathDirectory
 		return &corev1.HostPathVolumeSource{Path: root, Type: &hostPathType}, filepath.Join(pluginDir, flexVolumeDriverDir)
 	}
 	// Nothing guarantees that a user-supplied plugin dir exists on every node, and a missing hostPath of type
 	// Directory would stop calico-node from starting.
 	hostPathType := corev1.HostPathDirectoryOrCreate
-	return &corev1.HostPathVolumeSource{Path: filepath.Clean(path), Type: &hostPathType}, flexVolumeDriverDir
+	return &corev1.HostPathVolumeSource{Path: path, Type: &hostPathType}, flexVolumeDriverDir
 }
 
 // flexVolumeContainer creates the init container that removes the deprecated FlexVolume driver from the host, or
 // updates it while pods still mount it.
 func (c *nodeComponent) flexVolumeContainer() corev1.Container {
 	_, driverDirInVolume := c.flexVolumeDriverLocation()
+	kubeletDir := c.cfg.Installation.KubeletVolumePluginPath
+	if kubeletDir == "" || kubeletDir == "None" {
+		kubeletDir = "/var/lib/kubelet"
+	}
 	return corev1.Container{
 		Name:  "flexvol-driver",
 		Image: c.calicoImage,
 		Command: []string{
 			components.CalicoBinaryPath, "component", "flexvol", "uninstall",
 			"--target", filepath.Join("/host/driver", driverDirInVolume),
-			"--mountinfo", "/nodeproc/1/mountinfo",
+			"--pods-dir", filepath.Join("/nodeproc/1/root", kubeletDir, "pods"),
 		},
 		SecurityContext: securitycontext.NewRootContext(true),
 		VolumeMounts: []corev1.VolumeMount{
 			{MountPath: "/host/driver", Name: "flexvol-driver-host"},
-			// The host's mount table shows whether any pod still has a FlexVolume volume mounted.
+			// Gives access to kubelet's pods directory, which shows whether any pod still has a FlexVolume volume.
 			{MountPath: "/nodeproc", Name: "nodeproc", ReadOnly: true},
 		},
 	}
