@@ -149,40 +149,35 @@ var _ = describe.CalicoDescribe(
 			// The policy name may only contain lowercase alphanumeric and dashes
 			hepPolicyName = strings.ToLower(strings.ReplaceAll(pod.Spec.NodeName, ".", "-"))
 
-			// In calicoctl mode every delete is a kubectl exec into a host-networked
-			// pod. If that pod is on the HEP node, removing either allow while the HEP
-			// exists strands the HEP behind its own deny, so the allows only go once
-			// the HEP is gone. Registered before any create so a partial BeforeEach,
-			// including a HEP create that committed but returned an error, is cleaned up.
-			var defaultAllowCreated, allowLogCollectionCreated bool
+			// Deletes may be a kubectl exec into a host-networked pod. If that pod is
+			// on the HEP node, removing either allow while the HEP exists strands the
+			// HEP behind its own deny, so the allows only go once the HEP is confirmed
+			// gone. Registered before any create so a partial BeforeEach, including a
+			// create that committed but returned an error, is still cleaned up.
 			DeferCleanup(func() {
-				hepKey := types.NamespacedName{Name: hepPolicyName}
 				err := cli.Delete(context.Background(), &v3.HostEndpoint{ObjectMeta: metav1.ObjectMeta{Name: hepPolicyName}})
-				// The calicoctl client doesn't map "does not exist" to NotFound, so
-				// check whether the HEP is really still there before keeping the allows.
-				if err != nil && !errors.IsNotFound(err) && cli.Get(context.Background(), hepKey, v3.NewHostEndpoint()) == nil {
-					Fail(fmt.Sprintf("failed to delete HostEndpoint %s, keeping its allow policies: %v", hepPolicyName, err))
-				}
-				for obj, created := range map[ctrlclient.Object]bool{defaultAllow: defaultAllowCreated, allowLogCollection: allowLogCollectionCreated} {
-					if !created {
-						continue
-					}
-					err := cli.Delete(context.Background(), obj)
-					if err != nil && !errors.IsNotFound(err) {
-						Expect(err).NotTo(HaveOccurred(), "failed to delete GlobalNetworkPolicy %s", obj.GetName())
+				if err != nil && !isNotFound(err) {
+					getErr := cli.Get(context.Background(), types.NamespacedName{Name: hepPolicyName}, v3.NewHostEndpoint())
+					if getErr == nil || !isNotFound(getErr) {
+						Fail(fmt.Sprintf("HostEndpoint %s may still exist, keeping its allow policies: delete: %v, get: %v", hepPolicyName, err, getErr))
 					}
 				}
+				var errs []string
+				for _, gnp := range []*v3.GlobalNetworkPolicy{defaultAllow, allowLogCollection} {
+					if err := cli.Delete(context.Background(), gnp); err != nil && !isNotFound(err) {
+						errs = append(errs, fmt.Sprintf("%s: %v", gnp.Name, err))
+					}
+				}
+				Expect(errs).To(BeEmpty(), "failed to delete GlobalNetworkPolicies")
 			})
 
 			// Create our defaultAllow policy so we don't lock up the node.
 			err = cli.Create(context.Background(), defaultAllow)
 			Expect(err).NotTo(HaveOccurred())
-			defaultAllowCreated = true
 
 			// Create policy to allow log collection.
 			err = cli.Create(context.Background(), allowLogCollection)
 			Expect(err).NotTo(HaveOccurred())
-			allowLogCollectionCreated = true
 
 			// Create our hostEndpoint - it is created with the same name as the GNP.
 			createHostEndpoint(cli, hepPolicyName, hepNodeName, hepPort1, pod.Status.HostIP)
@@ -505,4 +500,9 @@ func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName strin
 	err := cli.Create(context.Background(), hep)
 	Expect(err).NotTo(HaveOccurred())
 	return hep
+}
+
+// isNotFound also matches the plain-text error calicoctl returns, which carries no API status.
+func isNotFound(err error) bool {
+	return errors.IsNotFound(err) || strings.Contains(err.Error(), "does not exist")
 }
