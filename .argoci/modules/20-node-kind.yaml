@@ -3,7 +3,7 @@ version: condensed-module
 
 defaults:
   tiers: []
-  timeout: 2h30m
+  timeout: 2h55m
 
 steps:
   - name: node-kind-cluster-tests
@@ -42,9 +42,10 @@ steps:
         value: "1"
       # vm-runner starts the 110-minute job only while the deadline, 15
       # minutes short of this, still leaves room for it and its collection;
-      # 145 gives VM creation and image loading 15 minutes.
+      # 170 gives VM creation and setup 40 minutes, enough for a failed setup
+      # and its replacement.
       - name: FV_STEP_TIMEOUT_MINUTES
-        value: "145"
+        value: "170"
     commands: |
       source .argoci/scripts/vm-fleet-setup.sh
       export REGION="${ARGOCI_GCP_REGION}"
