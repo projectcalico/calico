@@ -7,9 +7,7 @@
 # "master" PPA, from a release branch like release-v3.32 to the "release-3.32"
 # PPA (and "release-332" Artifact Registry repo), and from a PR to the
 # "pr-<number>" PPA; the release and PR PPAs (and Artifact Registry repo) must
-# have been created by hand first.  A PR that needs packaging must use a branch
-# on github.com/projectcalico/calico rather than a fork, because packaging needs
-# secrets that we do not (and should not!) expose to fork PRs.
+# have been created by hand first.
 version: condensed
 generateName: openstack-packages-
 timeout: 1h
