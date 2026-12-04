@@ -323,7 +323,7 @@ func runTargetRouteMigrationTest(ctx context.Context, f *framework.Framework, cl
 		if p.contestGuardHard {
 			g.Expect(local.Best).To(BeTrue(), "local route should be best at rest once the source is gone (routes: %+v)", routes)
 		} else if !local.Best {
-			logrus.Infof("target-route test: at rest a remote route for %s still beats the local route; the migration source has not torn down yet (routes: %+v)", vmIP, routes)
+			logrus.Infof("target-route test: at rest a remote route for %s still beats the local route because the migration source is still advertising it (routes: %+v)", vmIP, routes)
 		}
 	}, 15*time.Second, 1*time.Second).Should(Succeed())
 
