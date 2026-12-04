@@ -150,17 +150,28 @@ var _ = describe.CalicoDescribe(
 			hepPolicyName = strings.ToLower(strings.ReplaceAll(pod.Spec.NodeName, ".", "-"))
 
 			// Deletes may be a kubectl exec into a host-networked pod. If that pod is
-			// on the HEP node, removing either allow while the HEP exists strands the
-			// HEP behind its own deny, so the allows only go once the HEP is confirmed
-			// gone. Registered before any create so a partial BeforeEach, including a
-			// create that committed but returned an error, is still cleaned up.
+			// on a HEP node, removing either allow while any test HEP exists strands
+			// that HEP behind its own deny, so the shared allows only go once no test
+			// HEP is left, including one an earlier spec failed to delete. Registered
+			// before any create so a partial BeforeEach, including a create that
+			// committed but returned an error, is still cleaned up.
 			DeferCleanup(func() {
 				err := cli.Delete(context.Background(), &v3.HostEndpoint{ObjectMeta: metav1.ObjectMeta{Name: hepPolicyName}})
-				if err != nil && !isNotFound(err) {
-					getErr := cli.Get(context.Background(), types.NamespacedName{Name: hepPolicyName}, v3.NewHostEndpoint())
-					if getErr == nil || !isNotFound(getErr) {
-						Fail(fmt.Sprintf("HostEndpoint %s may still exist, keeping its allow policies: delete: %v, get: %v", hepPolicyName, err, getErr))
+				if err != nil && isNotFound(err) {
+					err = nil
+				}
+				heps := &v3.HostEndpointList{}
+				if listErr := cli.List(context.Background(), heps); listErr != nil {
+					Fail(fmt.Sprintf("can't confirm test HostEndpoints are gone, keeping allow policies: delete: %v, list: %v", err, listErr))
+				}
+				var remaining []string
+				for _, h := range heps.Items {
+					if h.Labels["heptest"] == "heptest" {
+						remaining = append(remaining, h.Name)
 					}
+				}
+				if len(remaining) > 0 {
+					Fail(fmt.Sprintf("test HostEndpoints %v still exist, keeping allow policies: delete: %v", remaining, err))
 				}
 				var errs []string
 				for _, gnp := range []*v3.GlobalNetworkPolicy{defaultAllow, allowLogCollection} {
