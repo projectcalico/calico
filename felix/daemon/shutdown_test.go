@@ -88,6 +88,36 @@ var _ = Describe("manageShutdown", func() {
 		Entry("by SIGINT", syscall.SIGINT),
 	)
 
+	It("stops the components and the driver before it exits with status 0", func() {
+		driver := exec.Command("sleep", "60")
+		Expect(driver.Start()).To(Succeed())
+		DeferCleanup(func() { _ = driver.Process.Kill() })
+
+		// The component holds the shutdown until the spec releases it.
+		stopChan := make(chan *sync.WaitGroup, 1)
+		stopping := make(chan struct{})
+		release := make(chan struct{})
+		go func() {
+			wg := <-stopChan
+			close(stopping)
+			<-release
+			wg.Done()
+		}()
+
+		signalChan := make(chan os.Signal, 1)
+		signalChan <- syscall.SIGTERM
+		startShutdown(signalChan, make(chan string), driver, []chan<- *sync.WaitGroup{stopChan}, 0)
+
+		Eventually(stopping, "5s").Should(BeClosed())
+		Consistently(exitCodes, "200ms").ShouldNot(Receive())
+		close(release)
+
+		Expect(firstExit()).To(Equal(0))
+		// The exit follows the driver's exit, so its state is safe to read.
+		status := driver.ProcessState.Sys().(syscall.WaitStatus)
+		Expect(status.Signal()).To(Equal(syscall.SIGTERM))
+	})
+
 	It("exits with status 1 on a fatal error", func() {
 		failureReportChan := make(chan string, 1)
 		failureReportChan <- reasonFatalError
