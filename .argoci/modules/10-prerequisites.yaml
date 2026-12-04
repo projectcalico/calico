@@ -392,20 +392,57 @@ steps:
       zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/node-image.tar
       artifact push workflow /tmp/node-image.tar.zst
 
-  # TypeScript, so there is no Go import graph to gate on.
-  - name: build-whisker-image
-    services: [docker]
+  # TypeScript, so there is no Go import graph to gate on. The bundle is built
+  # in the image the Makefile builds it in, and staged with what the
+  # Dockerfile copies for buildkit to build from.
+  - name: build-whisker-bundle
+    image: node:22.23
+    useGoBuild: false
+    # The node image has none of the CI scripts, `checkout` among them.
+    checkout: false
     timeout: 1h
-    requests: {cpu: 2000m, memory: 1.75Gi}
-    changes:
+    requests: {cpu: 2000m, memory: 4Gi}
+    changes: &whisker-image-changes
       in:
         - '^whisker/'
         - '^\.argoci/modules/10-prerequisites\.yaml$'
+    cache:
+      - {name: whisker-build, mode: write, path: /cache/whisker-build}
+    env:
+      - name: NODE_OPTIONS
+        value: --max_old_space_size=8192
     commands: |
-      make -C whisker image
-      docker save calico/whisker:latest-amd64 -o /tmp/whisker-image.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/whisker-image.tar
-      artifact push workflow /tmp/whisker-image.tar.zst
+      # Over https, as the repo is public and the image has no SSH setup.
+      url="https://github.com/${CI_GIT_URL#git@github.com:}"
+      git clone -q --filter=blob:none "$url" "${CI_GIT_DIR}"
+      cd "${CI_GIT_DIR}"
+      git fetch -q origin "${CI_GIT_SHA}"
+      git -c advice.detachedHead=false checkout -q "${CI_GIT_SHA}"
+      cd whisker
+      make -s --no-print-directory bin/LICENSE \
+        --eval='print-build-args: ; @echo CALICO_BASE=$(CALICO_BASE); echo GIT_VERSION=$(GIT_VERSION)' \
+        print-build-args >/tmp/build-args
+      echo BIN_DIR=bin >>/tmp/build-args
+      yarn install
+      CNX_APP_VERSION="$(sed -n 's/^GIT_VERSION=//p' /tmp/build-args)" yarn build
+      ctx=/cache/whisker-build/ctx
+      mkdir -p "$ctx"
+      cp -r dist bin docker-image "$ctx/"
+      cp /tmp/build-args "$ctx/build-args"
+      cat "$ctx/build-args"
+
+  - name: build-whisker-image
+    depends: [build-whisker-bundle]
+    changes: *whisker-image-changes
+    cache:
+      - {name: whisker-build, mode: read, path: /cache/whisker-build}
+      - {name: whisker-image, mode: write, path: /cache/whisker-image}
+    buildkit:
+      context: /cache/whisker-build/ctx
+      dockerfile: docker-image/Dockerfile
+      buildArgsFile: build-args
+      tag: calico/whisker:latest-amd64
+      tar: /cache/whisker-image/whisker.tar
 
   # The operator binary twice, once per set of image refs compiled into it: the
   # kind lanes install localhost:5000/calico/<name>:test-build, Windows FV the
