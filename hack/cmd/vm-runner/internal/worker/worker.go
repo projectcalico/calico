@@ -212,14 +212,7 @@ func (w *Worker) execute(ctx context.Context, ar *attemptRun) (job.Outcome, stri
 	defer ar.endStream()
 	w.follow(ar)
 	if ar.a.SimulatePreempt {
-		if vm.Model == cloud.Spot {
-			w.logf("%s asking GCE to preempt spot VM %s.", ar.prefix, vm.Name)
-			if err := w.cloud.SimulatePreemption(ctx, vm); err != nil {
-				w.logf("%s could not ask GCE to preempt %s: %v", ar.prefix, vm.Name, err)
-			}
-		} else {
-			w.logf("%s WARNING: not simulating a preemption: %s is on demand.", ar.prefix, vm.Name)
-		}
+		w.simulatePreempt(ctx, ar)
 	}
 
 	deadline := ar.att.Start.Add(run.Job.Timeout())
@@ -263,17 +256,34 @@ func (w *Worker) execute(ctx context.Context, ar *attemptRun) (job.Outcome, stri
 			}
 		}
 		if w.now().After(deadline) {
-			w.logf("%s timed out after %v on %s.", ar.prefix, run.Job.Timeout(), vm.Name)
-			// Before the kill, while the hang is still there to see.
-			w.snapshot(ctx, ar)
-			w.stopJob(ctx, ar)
-			w.awaitStopped(ctx, ar)
-			w.captureSerial(ctx, ar)
-			// Whatever reports exist show where it hung.
-			_ = w.fetch(ctx, ar)
-			return job.OutcomeTimeout, fmt.Sprintf("no result after %v", run.Job.Timeout()), true
+			return w.timedOut(ctx, ar)
 		}
 	}
+}
+
+func (w *Worker) simulatePreempt(ctx context.Context, ar *attemptRun) {
+	vm := ar.vm
+	if vm.Model != cloud.Spot {
+		w.logf("%s WARNING: not simulating a preemption: %s is on demand.", ar.prefix, vm.Name)
+		return
+	}
+	w.logf("%s asking GCE to preempt spot VM %s.", ar.prefix, vm.Name)
+	if err := w.cloud.SimulatePreemption(ctx, vm); err != nil {
+		w.logf("%s could not ask GCE to preempt %s: %v", ar.prefix, vm.Name, err)
+	}
+}
+
+func (w *Worker) timedOut(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
+	timeout := ar.run.Job.Timeout()
+	w.logf("%s timed out after %v on %s.", ar.prefix, timeout, ar.vm.Name)
+	// Before the kill, while the hang is still there to see.
+	w.snapshot(ctx, ar)
+	w.stopJob(ctx, ar)
+	w.awaitStopped(ctx, ar)
+	w.captureSerial(ctx, ar)
+	// Whatever reports exist show where it hung.
+	_ = w.fetch(ctx, ar)
+	return job.OutcomeTimeout, fmt.Sprintf("no result after %v", timeout), true
 }
 
 // stopped winds an attempt down after the runner was cancelled. CI kills a
