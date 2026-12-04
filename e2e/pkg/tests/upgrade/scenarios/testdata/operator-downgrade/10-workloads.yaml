@@ -1,0 +1,55 @@
+# Two servers on different nodes behind a Service, and a client the probers
+# copy. Bare pods, so a probe can target one server's IP.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: srv-a
+  labels: {app: srv}
+spec:
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector: {matchLabels: {app: srv}}
+        topologyKey: kubernetes.io/hostname
+  containers:
+  - name: srv
+    image: registry.k8s.io/e2e-test-images/agnhost:2.47
+    args: [netexec, --http-port=80]
+    ports:
+    - {name: http, containerPort: 80}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: srv-b
+  labels: {app: srv}
+spec:
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector: {matchLabels: {app: srv}}
+        topologyKey: kubernetes.io/hostname
+  containers:
+  - name: srv
+    image: registry.k8s.io/e2e-test-images/agnhost:2.47
+    args: [netexec, --http-port=80]
+    ports:
+    - {name: http, containerPort: 80}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: srv
+spec:
+  selector: {app: srv}
+  ports:
+  - {name: http, port: 80, targetPort: 80}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cli
+  labels: {app: cli}
+spec:
+  containers:
+  - {name: cli, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
