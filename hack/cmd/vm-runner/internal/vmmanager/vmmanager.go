@@ -77,6 +77,11 @@ type Lease struct {
 	v  *vmState
 }
 
+// Context ends when the VM is retired.
+func (l Lease) Context() context.Context {
+	return l.v.ctx
+}
+
 // Request is a pending ask for a VM.
 type Request struct {
 	m        *VMManager
@@ -310,8 +315,8 @@ func (m *VMManager) Idle() bool {
 	return m.creating == 0 && len(m.vms) == 0
 }
 
-// Shutdown stops creating and retires idle and setting-up VMs; repeat calls
-// are no-ops.
+// Shutdown stops creating; Step then retires idle VMs, and setups end with the
+// context Step is given.  Repeat calls are no-ops.
 func (m *VMManager) Shutdown() {
 	m.stopping = true
 }

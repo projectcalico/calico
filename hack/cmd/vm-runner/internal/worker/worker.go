@@ -122,10 +122,15 @@ func (w *Worker) Run(ctx context.Context, vm cloud.VM, a Assignment, report func
 	report(Result{Attempt: ar.att, Retire: retire})
 	if retire {
 		w.captureLateSerial(ctx, ar)
-		return
 	}
+}
+
+// Forget removes an attempt's files from a VM that will be reused.  ctx
+// should end when the VM is retired, so a VM that stopped answering after its
+// job isn't kept alive by it.
+func (w *Worker) Forget(ctx context.Context, vm cloud.VM, a Assignment) {
 	if ctx.Err() == nil {
-		_ = w.results.Forget(ctx, vm, ar.run)
+		_ = w.results.Forget(ctx, vm, job.Run{Job: a.Job, Attempt: a.Attempt})
 	}
 }
 

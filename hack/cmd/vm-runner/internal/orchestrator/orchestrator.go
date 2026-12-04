@@ -248,12 +248,17 @@ func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
 	ctx, idle := o.attemptCtx, make(chan struct{})
 	o.loop.Go(func() {
 		defer close(idle)
-		o.worker.Run(ctx, l.VM, a, func(res worker.Result) {
+		var res worker.Result
+		o.worker.Run(ctx, l.VM, a, func(r worker.Result) {
+			res = r
 			o.loop.Post(func() {
-				o.vms.Release(l, res.Retire, idle)
-				o.onJobDone(js, res.Attempt, res.Unrun)
+				o.vms.Release(l, r.Retire, idle)
+				o.onJobDone(js, r.Attempt, r.Unrun)
 			})
 		})
+		if !res.Retire && !res.Unrun {
+			o.worker.Forget(l.Context(), l.VM, a)
+		}
 	})
 }
 

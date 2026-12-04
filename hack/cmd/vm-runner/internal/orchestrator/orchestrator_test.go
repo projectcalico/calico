@@ -631,3 +631,12 @@ func TestCancelEndsQueuedJobsNotRun(t *testing.T) {
 		t.Error("the running job was not killed")
 	}
 }
+
+func TestRetiringAVMCutsShortForgettingItsLastJob(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.ForgetHangs = true
+	recs := h.run(fvJobs(1))
+	if r := recs[0]; r.Outcome != job.OutcomePass {
+		t.Errorf("job %s: %s, want pass", r.ID, r.Outcome)
+	}
+}

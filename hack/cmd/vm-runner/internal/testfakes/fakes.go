@@ -223,6 +223,9 @@ type Results struct {
 	Starts  []StartRec
 	Kills   int
 	Follows int
+	// ForgetHangs makes Forget wait for its context, as on a VM that stopped
+	// answering after its job.
+	ForgetHangs bool
 }
 
 func NewResults(c *Cloud, plan func(cloud.VM, job.Run) Job) *Results {
@@ -375,7 +378,16 @@ func (f *Results) Kill(_ context.Context, vm cloud.VM, run job.Run) error {
 	return nil
 }
 
-func (f *Results) Forget(context.Context, cloud.VM, job.Run) error { return nil }
+func (f *Results) Forget(ctx context.Context, _ cloud.VM, _ job.Run) error {
+	f.Mu.Lock()
+	hangs := f.ForgetHangs
+	f.Mu.Unlock()
+	if hangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
 
 type Hooks struct {
 	Mu        sync.Mutex
