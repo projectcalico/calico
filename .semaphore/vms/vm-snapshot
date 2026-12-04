@@ -97,7 +97,7 @@ if [ -f "$HOME/test.pid" ]; then
       head=${queue[0]}
       queue=("${queue[@]:1}")
       # shellcheck disable=SC2207
-      kids=( $(ps --ppid "$head" -o pid= 2>/dev/null) )
+      kids=( $(timeout 2 ps --ppid "$head" -o pid= 2>/dev/null) )
       for k in "${kids[@]}"; do
         pids+=("$k")
         queue+=("$k")
@@ -106,7 +106,7 @@ if [ -f "$HOME/test.pid" ]; then
 
     for pid in "${pids[@]}"; do
       [ -d "/proc/$pid" ] || continue
-      cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+      cmd=$(timeout 2 tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
       state=$(awk '/^State:/{print $2,$3}' "/proc/$pid/status" 2>/dev/null)
       wchan=$(cat "/proc/$pid/wchan" 2>/dev/null)
       echo
