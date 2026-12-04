@@ -20,8 +20,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -91,17 +89,6 @@ func TestInstallDriverOverwritesExistingFile(t *testing.T) {
 	}
 }
 
-const (
-	idleMountInfo = `22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
-300 22 0:50 / /var/lib/kubelet/pods/11111111-2222-3333-4444-555555555555/volumes/kubernetes.io~projected/kube-api-access rw,relatime shared:90 - tmpfs tmpfs rw
-301 22 0:51 / /var/lib/kubelet/pods/11111111-2222-3333-4444-555555555555/volumes/kubernetes.io~csi/policysync/mount rw,relatime shared:91 - tmpfs tmpfs rw
-`
-	inUseMountInfo = idleMountInfo +
-		`310 22 0:60 / /var/lib/kubelet/pods/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/volumes/nodeagent~uds/policysync rw,relatime shared:95 - tmpfs tmpfs rw,size=8k
-311 310 0:25 /nodeagent/mount/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee /var/lib/kubelet/pods/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/volumes/nodeagent~uds/policysync/nodeagent rw,nosuid shared:5 - tmpfs tmpfs rw
-`
-)
-
 // installedDriver creates a plugin directory holding the driver as an earlier
 // release would have left it, and returns the driver directory.
 func installedDriver(t *testing.T) string {
@@ -118,19 +105,39 @@ func installedDriver(t *testing.T) string {
 	return dir
 }
 
-func writeMountInfo(t *testing.T, content string) string {
+const defaultKubeletDir = "/var/lib/kubelet"
+
+// hostProcDir creates a host /proc mount for a node whose kubelet runs in
+// kubeletDir. Its only pod has a nodeagent/uds volume directory if inUse is
+// set, which is not mounted, as after a node reboot.
+func hostProcDir(t *testing.T, kubeletDir string, inUse bool) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "mountinfo")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	hostProc := t.TempDir()
+	hostRoot := filepath.Join(hostProc, "1", "root")
+	podDir := filepath.Join(kubeletDir, "pods", testUID)
+	tokenVolume := filepath.Join(podDir, "volumes", "kubernetes.io~projected", "kube-api-access")
+
+	volumeDirs := []string{tokenVolume}
+	if inUse {
+		volumeDirs = append(volumeDirs, filepath.Join(podDir, "volumes", driverDirName, "policysync"))
+	}
+	for _, volumeDir := range volumeDirs {
+		if err := os.MkdirAll(filepath.Join(hostRoot, volumeDir), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	mountInfo := "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n" +
+		"300 22 0:50 / " + tokenVolume + " rw,relatime shared:90 - tmpfs tmpfs rw\n"
+	if err := os.WriteFile(filepath.Join(hostProc, "1", "mountinfo"), []byte(mountInfo), 0o644); err != nil {
 		t.Fatalf("write mountinfo: %v", err)
 	}
-	return path
+	return hostProc
 }
 
 func TestUninstallDriverRemovesDriverDir(t *testing.T) {
 	dir := installedDriver(t)
 
-	if err := uninstallDriver(dir, writeMountInfo(t, idleMountInfo)); err != nil {
+	if err := uninstallDriver(dir, hostProcDir(t, defaultKubeletDir, false)); err != nil {
 		t.Fatalf("uninstallDriver: %v", err)
 	}
 	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
@@ -138,10 +145,10 @@ func TestUninstallDriverRemovesDriverDir(t *testing.T) {
 	}
 }
 
-func TestUninstallDriverReplacesDriverWhileMounted(t *testing.T) {
+func TestUninstallDriverReplacesDriverWhileInUse(t *testing.T) {
 	dir := installedDriver(t)
 
-	if err := uninstallDriver(dir, writeMountInfo(t, inUseMountInfo)); err != nil {
+	if err := uninstallDriver(dir, hostProcDir(t, defaultKubeletDir, true)); err != nil {
 		t.Fatalf("uninstallDriver: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, driverBinary))
@@ -153,10 +160,47 @@ func TestUninstallDriverReplacesDriverWhileMounted(t *testing.T) {
 	}
 }
 
+// Kubelet can mount a volume after the driver was found unused; the driver
+// must then be put back, or the volume could never be unmounted.
+func TestUninstallDriverRestoresDriverMountedDuringRemoval(t *testing.T) {
+	dir := installedDriver(t)
+	hostProc := hostProcDir(t, defaultKubeletDir, false)
+	afterDriverRemoved = func() {
+		volumeDir := filepath.Join(hostProc, "1", "root", defaultKubeletDir, "pods", testUID, "volumes", driverDirName, "policysync")
+		if err := os.MkdirAll(volumeDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	t.Cleanup(func() { afterDriverRemoved = func() {} })
+
+	if err := uninstallDriver(dir, hostProc); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, driverBinary)); err != nil {
+		t.Fatalf("driver was not restored: %v", err)
+	}
+}
+
+// A node whose driver directory holds no driver must not get one, even with a
+// pod that declares the volume.
+func TestUninstallDriverNeverInstallsMissingBinary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), driverDirName)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := uninstallDriver(dir, hostProcDir(t, defaultKubeletDir, true)); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, driverBinary)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("driver was installed, lstat err = %v", err)
+	}
+}
+
 func TestUninstallDriverMissingDriverIsNoOp(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), driverDirName)
 
-	if err := uninstallDriver(dir, writeMountInfo(t, idleMountInfo)); err != nil {
+	if err := uninstallDriver(dir, hostProcDir(t, defaultKubeletDir, false)); err != nil {
 		t.Fatalf("uninstallDriver: %v", err)
 	}
 }
@@ -168,7 +212,7 @@ func TestUninstallDriverKeepsForeignFiles(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	if err := uninstallDriver(dir, writeMountInfo(t, idleMountInfo)); err != nil {
+	if err := uninstallDriver(dir, hostProcDir(t, defaultKubeletDir, false)); err != nil {
 		t.Fatalf("uninstallDriver: %v", err)
 	}
 	if _, err := os.Stat(foreign); err != nil {
@@ -180,14 +224,14 @@ func TestUninstallDriverKeepsForeignFiles(t *testing.T) {
 }
 
 func TestUninstallDriverRejectsBadArguments(t *testing.T) {
-	mountInfo := writeMountInfo(t, idleMountInfo)
-	for name, tc := range map[string]struct{ target, mountInfo string }{
-		"empty target":        {"", mountInfo},
-		"empty mountinfo":     {filepath.Join(t.TempDir(), driverDirName), ""},
-		"unexpected basename": {t.TempDir(), mountInfo},
+	hostProc := hostProcDir(t, defaultKubeletDir, false)
+	for name, tc := range map[string]struct{ target, hostProc string }{
+		"empty target":        {"", hostProc},
+		"empty host proc":     {filepath.Join(t.TempDir(), driverDirName), ""},
+		"unexpected basename": {t.TempDir(), hostProc},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := uninstallDriver(tc.target, tc.mountInfo); err == nil {
+			if err := uninstallDriver(tc.target, tc.hostProc); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
@@ -205,7 +249,7 @@ func TestUninstallDriverRefusesSymlink(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	if err := uninstallDriver(link, writeMountInfo(t, idleMountInfo)); err == nil {
+	if err := uninstallDriver(link, hostProcDir(t, defaultKubeletDir, false)); err == nil {
 		t.Fatal("expected an error for a symlinked driver dir")
 	}
 	if _, err := os.Stat(victim); err != nil {
@@ -213,35 +257,50 @@ func TestUninstallDriverRefusesSymlink(t *testing.T) {
 	}
 }
 
-// Without a readable mount table there is no way to tell whether the driver is
-// in use, so it must be left alone.
-func TestUninstallDriverUnreadableMountInfoKeepsDriver(t *testing.T) {
-	dir := installedDriver(t)
+// The driver must be kept whenever it cannot be shown to be unused.
+func TestUninstallDriverKeepsDriverWhenUseIsUnknown(t *testing.T) {
+	for name, hostProc := range map[string]func(t *testing.T) string{
+		"host proc is missing": func(t *testing.T) string {
+			return filepath.Join(t.TempDir(), "missing")
+		},
+		"no pod volume is mounted": func(t *testing.T) string {
+			hostProc := hostProcDir(t, defaultKubeletDir, false)
+			if err := os.WriteFile(filepath.Join(hostProc, "1", "mountinfo"), nil, 0o644); err != nil {
+				t.Fatalf("write mountinfo: %v", err)
+			}
+			return hostProc
+		},
+		"kubelet runs in another directory": func(t *testing.T) string {
+			hostProc := hostProcDir(t, "/var/lib/k0s/kubelet", true)
+			unusedPodsDir := filepath.Join(hostProc, "1", "root", defaultKubeletDir, "pods")
+			if err := os.MkdirAll(unusedPodsDir, 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			return hostProc
+		},
+		"a pod's volumes cannot be read": func(t *testing.T) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read any directory")
+			}
+			hostProc := hostProcDir(t, defaultKubeletDir, true)
+			driverVolumes := filepath.Join(hostProc, "1", "root", defaultKubeletDir, "pods", testUID, "volumes", driverDirName)
+			if err := os.Chmod(driverVolumes, 0); err != nil {
+				t.Fatalf("chmod: %v", err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(driverVolumes, 0o755) })
+			return hostProc
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := installedDriver(t)
 
-	if err := uninstallDriver(dir, filepath.Join(t.TempDir(), "missing")); err == nil {
-		t.Fatal("expected an error when mountinfo cannot be read")
-	}
-	if _, err := os.Stat(filepath.Join(dir, driverBinary)); err != nil {
-		t.Fatalf("driver was removed without a mount check: %v", err)
-	}
-}
-
-func TestParseDriverMounts(t *testing.T) {
-	got, err := parseDriverMounts(strings.NewReader(inUseMountInfo))
-	if err != nil {
-		t.Fatalf("parseDriverMounts: %v", err)
-	}
-	want := []string{"/var/lib/kubelet/pods/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/volumes/nodeagent~uds/policysync"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("mounts = %v, want %v", got, want)
-	}
-
-	got, err = parseDriverMounts(strings.NewReader(idleMountInfo))
-	if err != nil {
-		t.Fatalf("parseDriverMounts: %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("mounts = %v, want none", got)
+			if err := uninstallDriver(dir, hostProc(t)); err != nil {
+				t.Fatalf("uninstallDriver: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, driverBinary)); err != nil {
+				t.Fatalf("driver was removed without knowing whether it is in use: %v", err)
+			}
+		})
 	}
 }
 
