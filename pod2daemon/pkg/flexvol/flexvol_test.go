@@ -16,6 +16,8 @@ package flexvol
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,34 +89,133 @@ func TestInstallDriverOverwritesExistingFile(t *testing.T) {
 	}
 }
 
-func TestInstallDriverIfPresentSkipsMissingDriver(t *testing.T) {
-	root := t.TempDir()
-	if err := installDriverIfPresent(filepath.Join(root, "nodeagent~uds", "uds")); err != nil {
-		t.Fatalf("installDriverIfPresent: %v", err)
+// installedDriver creates a plugin directory holding the driver as an earlier
+// release would have left it, and returns the driver directory.
+func installedDriver(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), driverDirName)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{driverBinary, tmpBinaryPrefix + "123456"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("driver"), 0o550); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
 	}
-	if len(entries) != 0 {
-		t.Fatalf("expected nothing created, got %v", entries)
+	return dir
+}
+
+// kubeletPodsDir creates a kubelet pods directory, with a pod that has a
+// nodeagent/uds volume if inUse is set.
+func kubeletPodsDir(t *testing.T, inUse bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	volumes := filepath.Join(dir, testUID, "volumes", "kubernetes.io~projected", "kube-api-access")
+	if inUse {
+		volumes = filepath.Join(dir, testUID, "volumes", driverDirName, "policysync")
+	}
+	if err := os.MkdirAll(volumes, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	return dir
+}
+
+func TestUninstallDriverRemovesDriverDir(t *testing.T) {
+	dir := installedDriver(t)
+
+	if err := uninstallDriver(dir, kubeletPodsDir(t, false)); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("driver dir still present, lstat err = %v", err)
 	}
 }
 
-func TestInstallDriverIfPresentReplacesInstalledDriver(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "uds")
-	if err := os.WriteFile(dst, []byte("old"), 0o550); err != nil {
-		t.Fatal(err)
+func TestUninstallDriverReplacesDriverWhileInUse(t *testing.T) {
+	dir := installedDriver(t)
+
+	if err := uninstallDriver(dir, kubeletPodsDir(t, true)); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
 	}
-	if err := installDriverIfPresent(dst); err != nil {
-		t.Fatalf("installDriverIfPresent: %v", err)
-	}
-	got, err := os.ReadFile(dst)
+	got, err := os.ReadFile(filepath.Join(dir, driverBinary))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("driver was removed while a pod still mounts it: %v", err)
 	}
-	if bytes.Equal(got, []byte("old")) {
-		t.Fatal("installed driver was not replaced")
+	if bytes.Equal(got, []byte("driver")) {
+		t.Fatal("in-use driver was not replaced with the running binary")
+	}
+}
+
+func TestUninstallDriverMissingDriverIsNoOp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), driverDirName)
+
+	if err := uninstallDriver(dir, kubeletPodsDir(t, false)); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+}
+
+func TestUninstallDriverKeepsForeignFiles(t *testing.T) {
+	dir := installedDriver(t)
+	foreign := filepath.Join(dir, "other")
+	if err := os.WriteFile(foreign, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err := uninstallDriver(dir, kubeletPodsDir(t, false)); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("foreign file was removed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, driverBinary)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("driver still present, lstat err = %v", err)
+	}
+}
+
+func TestUninstallDriverRejectsBadArguments(t *testing.T) {
+	podsDir := kubeletPodsDir(t, false)
+	for name, tc := range map[string]struct{ target, podsDir string }{
+		"empty target":        {"", podsDir},
+		"empty pods dir":      {filepath.Join(t.TempDir(), driverDirName), ""},
+		"unexpected basename": {t.TempDir(), podsDir},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := uninstallDriver(tc.target, tc.podsDir); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
+func TestUninstallDriverRefusesSymlink(t *testing.T) {
+	real := t.TempDir()
+	victim := filepath.Join(real, driverBinary)
+	if err := os.WriteFile(victim, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), driverDirName)
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := uninstallDriver(link, kubeletPodsDir(t, false)); err == nil {
+		t.Fatal("expected an error for a symlinked driver dir")
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("file behind the symlink was removed: %v", err)
+	}
+}
+
+// Without kubelet's pods directory there is no way to tell whether the driver
+// is in use, so it must be kept.
+func TestUninstallDriverMissingPodsDirKeepsDriver(t *testing.T) {
+	dir := installedDriver(t)
+
+	if err := uninstallDriver(dir, filepath.Join(t.TempDir(), "missing")); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, driverBinary)); err != nil {
+		t.Fatalf("driver was removed without knowing whether it is in use: %v", err)
 	}
 }
 
