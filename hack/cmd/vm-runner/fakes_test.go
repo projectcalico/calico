@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ type fakeCloud struct {
 	created   []VM
 	deleted   []string
 	listed    []string
+	// serials is when each serial console was read, in real time.
+	serials   []time.Time
 	simulated []string
 	create    func(req CreateReq) (n int, err error)
 	// preemptLag is how many lookups miss a preemption before GCE lists it.
@@ -109,7 +112,16 @@ func (c *fakeCloud) ListPool(_ context.Context, prefix string) ([]VM, error) {
 }
 
 func (c *fakeCloud) SerialOutput(context.Context, VM) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.serials = append(c.serials, time.Now())
 	return []byte("serial console\n"), nil
+}
+
+func (c *fakeCloud) serialReads() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.serials)
 }
 
 func (c *fakeCloud) Preempted(_ context.Context, vm VM, since time.Time) (time.Time, bool, error) {

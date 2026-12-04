@@ -55,8 +55,11 @@ type Config struct {
 	// CapacityScores is the lane's recorded spot capacity scores, if any.
 	CapacityScores string
 
-	PollInterval         time.Duration
-	PollRetryWindow      time.Duration
+	PollInterval    time.Duration
+	PollRetryWindow time.Duration
+	// LateSerialAfter is how long after a VM stops answering its console is
+	// saved again; a hung task is reported 2-4 minutes after it blocks.
+	LateSerialAfter      time.Duration
 	CollectMargin        time.Duration
 	CreateRetryInterval  time.Duration
 	PreemptCheckRetries  int
@@ -71,6 +74,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.PollRetryWindow == 0 {
 		c.PollRetryWindow = 2 * time.Minute
+	}
+	if c.LateSerialAfter == 0 {
+		c.LateSerialAfter = 4*time.Minute + 30*time.Second
 	}
 	if c.CollectMargin == 0 {
 		c.CollectMargin = 5 * time.Minute
@@ -217,6 +223,8 @@ type evJobDone struct {
 	attempt Attempt
 	// unrun is an assignment the worker gave back unstarted.
 	unrun bool
+	// retire says the worker will exit rather than clean the VM.
+	retire bool
 }
 
 type evWorkerExit struct {
@@ -455,7 +463,11 @@ func (r *Runner) onSetup(ev evSetup) {
 func (r *Runner) onJobDone(ev evJobDone) {
 	if v := r.vms[ev.vm]; v != nil {
 		v.job = nil
-		if v.phase == phaseBusy {
+		if v.phase == phaseBusy && ev.retire {
+			// Not cleaning, so running out of work must not cancel it: it may
+			// still be saving the VM's console.
+			v.phase = phaseRetiring
+		} else if v.phase == phaseBusy {
 			v.phase = phaseSetup // Cleaning; the worker reports ready or exits.
 		}
 	}

@@ -103,6 +103,33 @@ func shq(s string) string {
 // cmd, pid, log, and rc written last.
 type sshResults struct {
 	remote Remote
+	// diag, if set, has each job's wrapper dump the VM's network state once
+	// the job ends, until the attempt is forgotten.
+	diag *diagLoop
+}
+
+// diagLoop is for VMs that lose SSH as their job ends: the serial console,
+// which needs no network, then shows what sshd and the network looked like.
+// A VM that stays reachable is forgotten before the first dump.
+type diagLoop struct {
+	every time.Duration
+	times int
+	// sink is a shell command that reads the dump on stdin.
+	sink string
+}
+
+var consoleDiag = &diagLoop{every: 30 * time.Second, times: 10, sink: "sudo -n tee -a /dev/ttyS0 > /dev/null"}
+
+// script runs in the job's wrapper after rc, so a wrapper killed with its
+// job dumps nothing.
+func (l *diagLoop) script(run JobRun, dir string) string {
+	dump := `echo "== job $job attempt $attempt ended; dump $i of $n, every $every"; ` +
+		`echo "ssh: $(systemctl is-active ssh 2>&1)"; ss -tn state established '( sport = :22 )'; ss -tln; ` +
+		`ip -br link; ip -br addr; echo routes:; ip route; ` +
+		`dev=$(ip route show default | awk '{print $5; exit}'); ` +
+		`if [ -n "$dev" ]; then tc filter show dev "$dev" ingress; tc filter show dev "$dev" egress; fi`
+	return fmt.Sprintf(`job=%s attempt=%d n=%d every=%s; for i in $(seq %[3]d); do sleep %[5]g; [ -d %[6]s ] || exit 0; { %[7]s; } 2>&1 | sed 's/^/vm-runner-diag: /' | %[8]s; done`,
+		shq(run.Job.ID), run.Attempt, l.times, shq(l.every.String()), l.every.Seconds(), dir, dump, l.sink)
 }
 
 func attemptDir(run JobRun) string {
@@ -132,6 +159,9 @@ func (s sshResults) Start(ctx context.Context, vm VM, run JobRun) error {
 	// The wrapper traps TERM rather than ignoring it, which the job would
 	// inherit; so a killed job still gets an rc once its own traps have run.
 	inner := fmt.Sprintf("trap : TERM; echo $$ > %[1]s/pid.tmp; mv %[1]s/pid.tmp %[1]s/pid; bash %[1]s/cmd > %[1]s/log 2>&1; echo $? > %[1]s/rc.tmp; mv %[1]s/rc.tmp %[1]s/rc", d)
+	if s.diag != nil {
+		inner += "; " + s.diag.script(run, shq(d))
+	}
 	fmt.Fprintf(&b, "setsid nohup bash -c %s < /dev/null > /dev/null 2>&1 &", shq(inner))
 	_, err := s.remote.Run(ctx, vm, b.String())
 	return err

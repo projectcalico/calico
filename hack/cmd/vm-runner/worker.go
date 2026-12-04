@@ -66,8 +66,11 @@ func (r *Runner) worker(ctx context.Context, vm VM) {
 		if a == nil {
 			return
 		}
-		att, retire := r.runAttempt(ctx, vm, a)
-		r.events <- evJobDone{vm: vm.Name, job: a.job.ID, attempt: att}
+		ar, retire := r.runAttempt(ctx, vm, a)
+		r.events <- evJobDone{vm: vm.Name, job: a.job.ID, attempt: ar.att, retire: retire}
+		if retire {
+			r.captureLateSerial(ctx, ar)
+		}
 		if retire || ctx.Err() != nil {
 			return
 		}
@@ -104,10 +107,14 @@ type attemptRun struct {
 	// the step soon after; a finished job otherwise gets the full timeout.
 	fetchBy time.Time
 	prefix  string
+	// lastOK is when the VM last answered a poll.
+	lastOK time.Time
+	// serialCaptured is set once the serial console has been saved.
+	serialCaptured bool
 }
 
 // runAttempt runs one attempt and says whether its VM must be retired.
-func (r *Runner) runAttempt(ctx context.Context, vm VM, a *assignment) (Attempt, bool) {
+func (r *Runner) runAttempt(ctx context.Context, vm VM, a *assignment) (*attemptRun, bool) {
 	ar := &attemptRun{
 		vm:      vm,
 		a:       a,
@@ -132,7 +139,7 @@ func (r *Runner) runAttempt(ctx context.Context, vm VM, a *assignment) (Attempt,
 	}
 	r.logf("%s attempt %d on %s: %s%s", ar.prefix, a.attempt, vm.Name, strings.ToUpper(string(outcome)),
 		map[bool]string{true: " (" + reason + ")", false: ""}[reason != ""])
-	return ar.att, retire
+	return ar, retire
 }
 
 func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, bool) {
@@ -161,7 +168,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 	}
 
 	deadline := ar.att.Start.Add(run.Job.Timeout())
-	lastOK := r.now()
+	ar.lastOK = r.now()
 	lossChecked := time.Time{}
 	for {
 		if !sleepCtx(ctx, r.cfg.PollInterval) {
@@ -169,7 +176,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		}
 		st, err := r.results.Status(ctx, vm, run)
 		if err == nil {
-			lastOK = r.now()
+			ar.lastOK = r.now()
 			if st.State == Running {
 				r.follow(ar)
 			}
@@ -194,7 +201,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 				r.captureSerial(ctx, ar)
 				return OutcomeFail, "exited without rc", true
 			}
-		} else if r.now().Sub(lastOK) >= r.cfg.PollRetryWindow && r.now().Sub(lossChecked) >= r.cfg.PollRetryWindow {
+		} else if r.now().Sub(ar.lastOK) >= r.cfg.PollRetryWindow && r.now().Sub(lossChecked) >= r.cfg.PollRetryWindow {
 			lossChecked = r.now()
 			if o, reason, decided := r.checkLoss(ctx, ar, true); decided {
 				return o, reason, true
@@ -535,6 +542,30 @@ func (r *Runner) captureSerial(ctx context.Context, ar *attemptRun) {
 		return
 	}
 	_ = os.WriteFile(r.layout.serialLogPath(ar.run.Job.ID, ar.a.attempt), out, 0o644)
+	ar.serialCaptured = true
+}
+
+// captureLateSerial saves a retired VM's console again once the kernel has had
+// time to report a hung task, which it does only minutes after the task
+// blocks.  The job's verdict is already in; only the VM's delete waits.
+func (r *Runner) captureLateSerial(ctx context.Context, ar *attemptRun) {
+	if !ar.serialCaptured || r.now().Sub(ar.lastOK) < r.cfg.PollRetryWindow {
+		return
+	}
+	at := ar.lastOK.Add(r.cfg.LateSerialAfter)
+	for r.now().Before(at) {
+		if !sleepCtx(ctx, r.cfg.PollInterval) {
+			return
+		}
+	}
+	sctx, cancel := graceCtx(ctx, time.Minute)
+	defer cancel()
+	out, err := r.cloud.SerialOutput(sctx, ar.vm)
+	if err != nil {
+		r.logf("%s could not capture the serial console of %s again: %v", ar.prefix, ar.vm.Name, err)
+		return
+	}
+	_ = os.WriteFile(r.layout.lateSerialLogPath(ar.run.Job.ID, ar.a.attempt), out, 0o644)
 }
 
 // remember stores a passed job's reports under its memo key, in the layout

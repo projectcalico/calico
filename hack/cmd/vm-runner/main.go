@@ -370,7 +370,7 @@ func runCmd(args []string) (int, error) {
 	}
 	remote := sshRemote{runTimeout: 2 * time.Minute, identity: strings.TrimSuffix(*sshKey, ".pub")}
 	hooks := scriptHooks{setup: *setup, clean: *clean, setupTimeout: 20 * time.Minute, cleanTimeout: 5 * time.Minute}
-	r := NewRunner(cfg, cloud, sshResults{remote: remote}, hooks, artifactMemo{})
+	r := NewRunner(cfg, cloud, sshResults{remote: remote, diag: consoleDiag}, hooks, artifactMemo{})
 
 	start := time.Now()
 	recs, err := r.Run(ctx, jobs)

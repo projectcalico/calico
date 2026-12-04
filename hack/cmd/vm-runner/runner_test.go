@@ -338,6 +338,48 @@ func TestWedgedVMAfterPassTakesVerdictFromLog(t *testing.T) {
 	}
 }
 
+// A kernel reports a hung task only minutes after it blocks, so the first
+// capture of a wedged VM can predate the stacks that explain it.
+func TestWedgedVMIsCapturedAgainLater(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		return fakeJob{wedge: true, log: "DONE 812 tests in 1020.4s\n"}
+	}
+	jobs := []Job{{ID: "ut", Command: []string{"make", "ut"}, TimeoutMinutes: 55}}
+	recs := byID(h.run(jobs))
+
+	if ut := recs["ut"]; ut.Outcome != OutcomePass {
+		t.Fatalf("ut: %s (%s), want pass from the log", ut.Outcome, ut.Reason)
+	}
+	reads := h.cloud.serialReads()
+	if len(reads) != 2 {
+		t.Fatalf("read the serial console %d times, want 2", len(reads))
+	}
+	// The VM stops answering at least one retry window before the first read.
+	gap := reads[1].Sub(reads[0]) * timeScale
+	if want := 4*time.Minute - 2*time.Minute; gap < want {
+		t.Errorf("second read %v after the first, want at least %v", gap, want)
+	}
+	for _, f := range []string{"vm-serial-ut-1.log", "vm-serial-ut-1-late.log"} {
+		if !exists(filepath.Join(h.cfg.Artifacts, f)) {
+			t.Errorf("no %s", f)
+		}
+	}
+}
+
+// A VM that still answers when its job times out has nothing more to say.
+func TestAnsweringVMIsCapturedOnce(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob { return fakeJob{hang: true} }
+	jobs := fvJobs(1)
+	jobs[0].TimeoutMinutes = 1
+	h.run(jobs)
+
+	if n := len(h.cloud.serialReads()); n != 1 {
+		t.Errorf("read the serial console %d times, want 1", n)
+	}
+}
+
 // A VM can wedge seconds after its job prints the summary line, before any
 // later poll can read it.
 func TestSummaryWrittenAsVMWedgesIsRead(t *testing.T) {

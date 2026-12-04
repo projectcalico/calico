@@ -266,6 +266,58 @@ func TestSSHResultsProtocol(t *testing.T) {
 	}
 }
 
+// The VMs that wedge lose SSH as their job ends, so the job's wrapper is the
+// only thing left to say what the network looked like.
+func TestSSHResultsDumpStateUntilForgotten(t *testing.T) {
+	home := t.TempDir()
+	s := sshResults{remote: localRemote{home: home},
+		diag: &diagLoop{every: 50 * time.Millisecond, times: 3, sink: "cat >> diag.out"}}
+	ctx := context.Background()
+	vm := VM{Name: "v"}
+	run := JobRun{Job: Job{ID: "1", Command: []string{"true"}}, Attempt: 1}
+	if err := s.Start(ctx, vm, run); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, s, vm, run)
+	out := waitForFile(t, filepath.Join(home, "diag.out"), "dump 3 of 3")
+	for _, want := range []string{"vm-runner-diag: == job 1 attempt 1 ended; dump 1 of 3, every 50ms", "vm-runner-diag: ssh:", "vm-runner-diag: routes:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dump lacks %q:\n%s", want, out)
+		}
+	}
+
+	run.Attempt = 2
+	if err := os.Remove(filepath.Join(home, "diag.out")); err != nil {
+		t.Fatal(err)
+	}
+	s.diag.every = 300 * time.Millisecond
+	if err := s.Start(ctx, vm, run); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, s, vm, run)
+	if err := s.Forget(ctx, vm, run); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if exists(filepath.Join(home, "diag.out")) {
+		t.Error("a forgotten attempt still dumped state")
+	}
+}
+
+func waitForFile(t *testing.T, path, want string) string {
+	t.Helper()
+	var b []byte
+	for range 100 {
+		b, _ = os.ReadFile(path)
+		if strings.Contains(string(b), want) {
+			return string(b)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s never contained %q:\n%s", path, want, b)
+	return ""
+}
+
 func TestSSHResultsFollow(t *testing.T) {
 	home := t.TempDir()
 	s := sshResults{remote: localRemote{home: home}}
