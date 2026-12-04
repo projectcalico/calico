@@ -16,7 +16,9 @@ package daemon
 
 import (
 	"os"
+	"os/exec"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,32 +31,58 @@ var _ = Describe("manageShutdown", func() {
 	var exitCodes chan int
 
 	BeforeEach(func() {
-		// Both stubs end the calling goroutine, as a real exit would end
-		// the process, so nothing after the exit call runs.
+		// The stub ends the calling goroutine, as a real exit would end the
+		// process, so nothing after the exit call runs.
 		exitCodes = make(chan int, 1)
-		recordExit := func(rc int) {
+		logger := log.StandardLogger()
+		oldExit := logger.ExitFunc
+		logger.ExitFunc = func(rc int) {
 			exitCodes <- rc
 			runtime.Goexit()
 		}
-
-		oldExit := osExit
-		osExit = recordExit
-		DeferCleanup(func() { osExit = oldExit })
-
-		// Fatal logs exit through logrus rather than through osExit.
-		logger := log.StandardLogger()
-		oldLogExit := logger.ExitFunc
-		logger.ExitFunc = recordExit
-		DeferCleanup(func() { logger.ExitFunc = oldLogExit })
+		DeferCleanup(func() { logger.ExitFunc = oldExit })
 	})
+
+	// firstExit returns the first exit code.  Receive with a matcher would
+	// skip a wrong code and pass on a later one.
+	firstExit := func() int {
+		var rc int
+		Eventually(exitCodes, "5s").Should(Receive(&rc))
+		return rc
+	}
+
+	// startShutdown runs manageShutdown until it exits.  Its cleanup runs
+	// before the real exit function is put back, so a late exit can't end
+	// the test binary.
+	startShutdown := func(
+		signalChan chan os.Signal,
+		failureReportChan chan string,
+		driverCmd *exec.Cmd,
+		stopSignalChans []chan<- *sync.WaitGroup,
+		restartDelay time.Duration,
+	) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			manageShutdown(signalChan, failureReportChan, driverCmd, stopSignalChans, restartDelay)
+		}()
+		DeferCleanup(func() {
+			// A shutdown that never finishes is blocked on these channels.
+			// Closing them would wake it, so close them only after it has
+			// exited.
+			Eventually(done, "5s").Should(BeClosed())
+			close(signalChan)
+			close(failureReportChan)
+		})
+	}
 
 	DescribeTable("exits with status 0 when asked to stop",
 		func(sig os.Signal) {
 			signalChan := make(chan os.Signal, 1)
 			signalChan <- sig
-			go manageShutdown(signalChan, make(chan string), nil, nil)
+			startShutdown(signalChan, make(chan string), nil, nil, 0)
 
-			Eventually(exitCodes, "5s").Should(Receive(Equal(0)))
+			Expect(firstExit()).To(Equal(0))
 		},
 		Entry("by SIGTERM", syscall.SIGTERM),
 		Entry("by SIGINT", syscall.SIGINT),
@@ -63,21 +91,21 @@ var _ = Describe("manageShutdown", func() {
 	It("exits with status 1 on a fatal error", func() {
 		failureReportChan := make(chan string, 1)
 		failureReportChan <- reasonFatalError
-		go manageShutdown(make(chan os.Signal), failureReportChan, nil, nil)
+		startShutdown(make(chan os.Signal), failureReportChan, nil, nil, 0)
 
-		Eventually(exitCodes, "10s").Should(Receive(Equal(1)))
+		Expect(firstExit()).To(Equal(1))
 	})
+
+	// In the specs below, the long restart delay keeps the shutdown waiting
+	// so that the stop signal arrives before the delayed exit.
 
 	It("exits with status 0 when SIGTERM arrives during a config-change shutdown", func() {
 		signalChan := make(chan os.Signal, 2)
 		signalChan <- syscall.SIGHUP
 		signalChan <- syscall.SIGTERM
-		go manageShutdown(signalChan, make(chan string), nil, nil)
+		startShutdown(signalChan, make(chan string), nil, nil, time.Hour)
 
-		Eventually(exitCodes, "5s").Should(Receive(Equal(0)))
-		// The delayed config-change exit still fires.  Wait for it so that
-		// it can't reach the real exit function after this spec.
-		Eventually(exitCodes, "10s").Should(Receive(Equal(configChangedRC)))
+		Expect(firstExit()).To(Equal(0))
 	})
 
 	It("still fails when SIGTERM arrives during a fatal-error shutdown", func() {
@@ -85,21 +113,19 @@ var _ = Describe("manageShutdown", func() {
 		// and the signal can't be picked up as the reason for it.
 		failureReportChan := make(chan string)
 		signalChan := make(chan os.Signal, 1)
-		go manageShutdown(signalChan, failureReportChan, nil, nil)
+		startShutdown(signalChan, failureReportChan, nil, nil, time.Hour)
 		failureReportChan <- reasonFatalError
 		signalChan <- syscall.SIGTERM
 
-		Eventually(exitCodes, "5s").Should(Receive(Equal(1)))
-		// As above, wait out the delayed exit.
-		Eventually(exitCodes, "10s").Should(Receive(Equal(1)))
+		Expect(firstExit()).To(Equal(1))
 	})
 
 	It("exits with the config-change code on SIGHUP", func() {
 		signalChan := make(chan os.Signal, 1)
 		signalChan <- syscall.SIGHUP
-		go manageShutdown(signalChan, make(chan string), nil, nil)
+		startShutdown(signalChan, make(chan string), nil, nil, 0)
 
-		Eventually(exitCodes, "10s").Should(Receive(Equal(configChangedRC)))
+		Expect(firstExit()).To(Equal(configChangedRC))
 	})
 })
 
