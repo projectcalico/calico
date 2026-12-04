@@ -88,7 +88,7 @@ job kvm 1 0 15 0 "$kvm_check" | jq -s . > "$work/jobs-nested.json"
 echo "Building vm-runner with coverage..."
 export GOCOVERDIR=$work/cov/real
 mkdir -p "$GOCOVERDIR"
-go build -C "$repo" -cover -coverpkg=./hack/cmd/vm-runner -o "$work/vm-runner" ./hack/cmd/vm-runner
+go build -C "$repo" -cover -coverpkg=./hack/cmd/vm-runner/... -o "$work/vm-runner" ./hack/cmd/vm-runner
 
 deadline() { date -u -d '+50 min' +%Y-%m-%dT%H:%M:%SZ; }
 common=(
@@ -194,7 +194,7 @@ if [ "${COVERAGE:-1}" = 1 ]; then
   echo
   echo "Coverage (unit tests, these runs, both):"
   mkdir -p "$work/cov/unit"
-  (cd "$repo" && go test -count=1 -cover ./hack/cmd/vm-runner -args -test.gocoverdir="$work/cov/unit" >/dev/null)
+  (cd "$repo" && go test -count=1 -cover -coverpkg=./hack/cmd/vm-runner/... ./hack/cmd/vm-runner/... -args -test.gocoverdir="$work/cov/unit" >/dev/null)
   for set in unit real both; do
     case $set in
       both) dirs=$work/cov/unit,$work/cov/real ;;
