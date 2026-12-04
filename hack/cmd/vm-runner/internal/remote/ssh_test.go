@@ -16,6 +16,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -398,8 +399,21 @@ func TestCancellingACommandEndsItsChildrenToo(t *testing.T) {
 	start := time.Now()
 	// The forked sleep holds the output pipe open after bash is killed.
 	_, _ = command(ctx, "bash", "-c", "sleep 30 & wait").CombinedOutput()
-	if d := time.Since(start); d > 10*time.Second {
+	// Under the WaitDelay backstop, so only killing the group passes.
+	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("a cancelled command took %v to return", d)
+	}
+}
+
+func TestCancellingAFinishedCommandIsNotAnError(t *testing.T) {
+	c := command(context.Background(), "true")
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	// Wait treats ErrProcessDone from Cancel as no error; a raw ESRCH fails
+	// a command that succeeded just before its context ended.
+	if err := c.Cancel(); !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("cancelling a finished command returned %v, want os.ErrProcessDone", err)
 	}
 }
 
