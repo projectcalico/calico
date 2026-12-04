@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -323,7 +324,16 @@ func runTargetRouteMigrationTest(ctx context.Context, f *framework.Framework, cl
 		if p.contestGuardHard {
 			g.Expect(local.Best).To(BeTrue(), "local route should be best at rest once the source is gone (routes: %+v)", routes)
 		} else if !local.Best {
-			logrus.Infof("target-route test: at rest a remote route for %s still beats the local route because the migration source is still advertising it (routes: %+v)", vmIP, routes)
+			// Only a node still running a virt-launcher for the VM may hold a
+			// competing /32; from anywhere else it is a genuine stale route.
+			for _, r := range routes {
+				if !r.Best {
+					continue
+				}
+				node, err := nodeWithRunningLauncher(ctx, f, ns, p.vmName, r.NextHop)
+				g.Expect(err).NotTo(HaveOccurred(), "at rest a remote route beats the local route (routes: %+v)", routes)
+				logrus.Infof("target-route test: at rest a remote route for %s still beats the local route because %s still runs a virt-launcher for the VM (routes: %+v)", vmIP, node, routes)
+			}
 		}
 	}, 15*time.Second, 1*time.Second).Should(Succeed())
 
@@ -436,6 +446,39 @@ func setupNodePinnedPod(ctx context.Context, f *framework.Framework, name, node 
 
 // queryWorkerBIRDRoute returns the parsed BIRD RIB entries for the VM's /32
 // on a worker node.
+// nodeWithRunningLauncher returns the node whose InternalIP is nextHop, if a
+// virt-launcher for vmName is still running there.
+func nodeWithRunningLauncher(ctx context.Context, f *framework.Framework, ns, vmName, nextHop string) (string, error) {
+	nodes, err := f.ClientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("listing nodes: %w", err)
+	}
+	var node string
+	for _, n := range nodes.Items {
+		for _, a := range n.Status.Addresses {
+			if a.Type == corev1.NodeInternalIP && a.Address == nextHop {
+				node = n.Name
+			}
+		}
+	}
+	if node == "" {
+		return "", fmt.Errorf("next hop %s is not a node's InternalIP", nextHop)
+	}
+	pods, err := f.ClientSet.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
+		LabelSelector: "kubevirt.io=virt-launcher,vm.kubevirt.io/name=" + vmName,
+		FieldSelector: "spec.nodeName=" + node,
+	})
+	if err != nil {
+		return "", fmt.Errorf("listing virt-launcher pods on %s: %w", node, err)
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase == corev1.PodRunning {
+			return node, nil
+		}
+	}
+	return "", fmt.Errorf("next hop %s is node %s, which runs no virt-launcher for VM %s", nextHop, node, vmName)
+}
+
 func queryWorkerBIRDRoute(f *framework.Framework, nodeName, vmIP string) ([]bgp.BIRDRoute, error) {
 	return queryWorkerBIRDPrefix(f, nodeName, strings.Split(vmIP, "/")[0]+"/32")
 }
