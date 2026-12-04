@@ -61,6 +61,11 @@ case "$1" in
       fi
     done ;;
   network) ;;
+  images) echo felix-test:latest-amd64 ;;
+  run) echo "docker $*" >>"$STUB_LOG" ;;
+  stop)
+    echo "docker $*" >>"$STUB_LOG"
+    [ "${STUB_STOP:-}" != fails ] ;;
   *) echo "unexpected: docker $*" >&2; exit 1 ;;
 esac
 STUB
@@ -86,12 +91,12 @@ chmod +x "$work/bin/"* "$work/.semaphore/vms/on-test-vm" "$work/felix/.semaphore
 
 # clean <containers> [drops|revives]: runs clean-fv-vm, with docker restarts
 # doing what the second argument says to ghosts, and leaves its exit code in
-# rc, its stderr in err and the systemctl calls in log.
+# rc, its stderr in err and the systemctl and probe calls in log.
 clean() {
   printf '%s' "$1" >"$work/containers"
   : >"$work/log"
   (cd "$work" && env -u CALICO_DIR_NAME PATH="$work/bin:$PATH" STUB_CONTAINERS="$work/containers" \
-    STUB_LOG="$work/log" STUB_RESTART="${2:-}" \
+    STUB_LOG="$work/log" STUB_RESTART="${2:-}" STUB_STOP="${STUB_STOP:-}" \
     felix/.semaphore/clean-fv-vm vm-1 2>"$work/err")
   rc=$?
   err="$(cat "$work/err")"
@@ -100,16 +105,21 @@ clean() {
 
 clean ""
 check "no containers: clean succeeds" [ "$rc" -eq 0 ]
-check "no containers: docker is not restarted" [ -z "$log" ]
+check "no containers: docker is not restarted" bash -c '! grep -q systemctl <<<"$1"' _ "$log"
+check "no containers: docker is probed with a stop" grep -q "^docker stop -t0 clean-fv-vm-probe$" <<<"$log"
+
+STUB_STOP=fails clean ""
+check "docker can't stop the probe: clean fails" [ "$rc" -ne 0 ]
+check "docker can't stop the probe: it says so" grep -q "could not stop a probe" <<<"$err"
 
 clean $'a live\nb live\n'
 check "removable containers: clean succeeds" [ "$rc" -eq 0 ]
 check "removable containers: all removed" [ ! -s "$work/containers" ]
-check "removable containers: docker is not restarted" [ -z "$log" ]
+check "removable containers: docker is not restarted" bash -c '! grep -q systemctl <<<"$1"' _ "$log"
 
 clean $'a live\ng1 ghost\ng2 ghost\n' drops
 check "ghosts a restart drops: clean succeeds" [ "$rc" -eq 0 ]
-check "ghosts a restart drops: docker is restarted" [ "$log" = "systemctl restart docker" ]
+check "ghosts a restart drops: docker is restarted" grep -q "^systemctl restart docker$" <<<"$log"
 
 clean $'a live\ng1 ghost\n' revives
 check "ghosts a restart revives: clean succeeds" [ "$rc" -eq 0 ]

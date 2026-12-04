@@ -39,6 +39,10 @@ remove_containers
 # Docker 20.10 can go on listing containers that rm reports as missing; a
 # daemon restart either drops them or reloads them as removable.
 if [ -n "$(docker ps -aq)" ]; then
+  echo "clean-fv-vm: containers listed after docker rm:"
+  docker ps -a --no-trunc --format "{{.ID}} {{.Status}} {{.Names}}" 2>&1 | head -50
+  echo "clean-fv-vm: dockerd log:"
+  sudo journalctl -u docker --no-pager --since "-15min" 2>&1 | tail -100
   sudo systemctl restart docker
   remove_containers
 fi
@@ -51,6 +55,15 @@ left="$(docker ps -a --format "{{.ID}} {{.Status}} {{.Names}}")"
 if [ -n "$left" ]; then
   echo "clean-fv-vm: containers survived docker rm and a docker restart:" >&2
   echo "$left" >&2
+  exit 1
+fi
+# A daemon that lists cleanly can still fail to stop a container, which fails
+# the next batch in its teardown.
+image="$(docker images --format "{{.Repository}}:{{.Tag}}" felix-test | head -1)"
+docker run -d --rm --name clean-fv-vm-probe --entrypoint sleep "$image" 300 >/dev/null
+if ! timeout 20 docker stop -t0 clean-fv-vm-probe >/dev/null; then
+  echo "clean-fv-vm: docker could not stop a probe container" >&2
+  sudo journalctl -u docker --no-pager --since "-5min" 2>&1 | tail -50 >&2
   exit 1
 fi'
 "$repo_dir/.semaphore/vms/on-test-vm" "bash -c $(printf %q "$remote") _ $(printf %q "${CALICO_DIR_NAME:-calico}")"
