@@ -557,6 +557,10 @@ var ErrUseNotAllowed = errors.New("IP pool does not allow the requested use")
 // nothing does.
 var ErrAffinityMismatch = errors.New("block affinity does not allow assignment on this host")
 
+// ErrIPReserved is wrapped by the error AssignIP returns when the requested IP
+// is covered by an IPReservation.
+var ErrIPReserved = errors.New("IP address is reserved")
+
 // ErrInsufficientIPsByHandle is returned when a handle has some IPs allocated but not enough yet.
 // This indicates a concurrent operation is in progress and the caller should retry.
 type ErrInsufficientIPsByHandle struct {
@@ -837,8 +841,8 @@ doneLookingForIPs:
 // AssignIP assigns the provided IP address to the provided host.  The IP address
 // must fall within a configured pool.  AssignIP will claim block affinity as needed
 // in order to satisfy the assignment.  An error will be returned if the IP address
-// is already assigned, or if StrictAffinity is enabled and the address is within
-// a block that does not have affinity for the given host.
+// is already assigned, is covered by an IPReservation, or if StrictAffinity is enabled
+// and the address is within a block that does not have affinity for the given host.
 func (c ipamClient) AssignIP(ctx context.Context, args AssignIPArgs) error {
 	hostname, err := decideHostname(args.Hostname)
 	if err != nil {
@@ -865,6 +869,20 @@ func (c ipamClient) AssignIP(ctx context.Context, args AssignIPArgs) error {
 
 	if err := qualifyPoolForIP(args.IP, *pool, args.IntendedUse); err != nil {
 		return err
+	}
+
+	reservations, err := c.getReservedIPs(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to look up reserved IPs: %w", err)
+	}
+	if reservations.MatchesIP(args.IP) {
+		if args.HandleID != nil && args.MaxAllocToHandlePerIPVersion > 0 {
+			if existingAttr, attrErr := c.GetAssignmentAttributes(ctx, args.IP); attrErr == nil && existingAttr != nil && existingAttr.HandleID != nil && *existingAttr.HandleID == *args.HandleID {
+				log.Infof("IP %s already assigned to handle %s, treating as idempotent success despite reservation", args.IP, *args.HandleID)
+				return nil
+			}
+		}
+		return fmt.Errorf("IP address %s is reserved by an IPReservation: %w", args.IP, ErrIPReserved)
 	}
 
 	cfg, err := c.GetIPAMConfig(ctx)

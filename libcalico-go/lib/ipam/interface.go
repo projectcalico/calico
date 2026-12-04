@@ -26,8 +26,8 @@ type Interface interface {
 	// AssignIP assigns the provided IP address to the provided host.  The IP address
 	// must fall within a configured pool.  AssignIP will claim block affinity as needed
 	// in order to satisfy the assignment.  An error will be returned if the IP address
-	// is already assigned, or if StrictAffinity is enabled and the address is within
-	// a block that does not have affinity for the given host.
+	// is already assigned, is covered by an IPReservation, or if StrictAffinity is enabled
+	// and the address is within a block that does not have affinity for the given host.
 	AssignIP(ctx context.Context, args AssignIPArgs) error
 
 	// AutoAssign automatically assigns one or more IP addresses as specified by the

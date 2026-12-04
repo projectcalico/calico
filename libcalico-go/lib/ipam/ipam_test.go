@@ -858,6 +858,38 @@ var _ = testutils.E2eDatastoreDescribe("IPAM tests", testutils.DatastoreAll, fun
 				Expect(err).NotTo(HaveOccurred())
 				Expect(v4.IPs).To(HaveLen(64 - 4 /*windows*/ - 5 /*IPReservation less 1 overlap*/))
 			})
+
+			It("should block AssignIP for reserved IPs in Manual pools", func() {
+				ipPools.Pools["10.0.0.0/26"] = ipamtestutils.Pool{
+					CIDR:           "10.0.0.0/26",
+					BlockSize:      26,
+					Enabled:        true,
+					NodeSelector:   "all()",
+					AssignmentMode: v3.Manual,
+					AllowedUses:    []v3.IPPoolAllowedUse{v3.IPPoolAllowedUseLoadBalancer},
+				}
+
+				err := ic.AssignIP(context.Background(), AssignIPArgs{
+					IP:          cnet.IP{IP: net.ParseIP("10.0.0.1")},
+					Hostname:    hostname,
+					IntendedUse: v3.IPPoolAllowedUseLoadBalancer,
+				})
+				Expect(errors.Is(err, ErrIPReserved)).To(BeTrue(), "expected ErrIPReserved, got: %v", err)
+
+				err = ic.AssignIP(context.Background(), AssignIPArgs{
+					IP:          cnet.IP{IP: net.ParseIP("10.0.0.33")},
+					Hostname:    hostname,
+					IntendedUse: v3.IPPoolAllowedUseLoadBalancer,
+				})
+				Expect(errors.Is(err, ErrIPReserved)).To(BeTrue(), "expected ErrIPReserved for CIDR reservation, got: %v", err)
+
+				err = ic.AssignIP(context.Background(), AssignIPArgs{
+					IP:          cnet.IP{IP: net.ParseIP("10.0.0.2")},
+					Hostname:    hostname,
+					IntendedUse: v3.IPPoolAllowedUseLoadBalancer,
+				})
+				Expect(err).NotTo(HaveOccurred())
+			})
 		})
 	})
 
