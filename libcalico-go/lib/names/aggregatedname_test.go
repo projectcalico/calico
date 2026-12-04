@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Tigera, Inc. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package names_test
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/projectcalico/calico/libcalico-go/lib/names"
+)
+
+var _ = DescribeTable("AggregatedPodName",
+	func(name, generateName string, isJobPod bool, expected string) {
+		Expect(names.AggregatedPodName(name, generateName, isJobPod)).To(Equal(expected))
+	},
+	Entry("cronjob pod drops the per-run job suffix", "report-sync-29935418-x7k2p", "report-sync-29935418-", true, "report-sync-*"),
+	Entry("job with a short number in its name is unchanged", "backup-2024-abcde", "backup-2024-", true, "backup-2024-*"),
+	Entry("non-job pod with a long number in its name is unchanged", "web-12345678-abcde", "web-12345678-", false, "web-12345678-*"),
+	Entry("deployment pod is unchanged", "web-7d9f8b6c5d-abcde", "web-7d9f8b6c5d-", false, "web-7d9f8b6c5d-*"),
+	Entry("pod without generateName uses its name", "standalone", "", false, "standalone"),
+)
