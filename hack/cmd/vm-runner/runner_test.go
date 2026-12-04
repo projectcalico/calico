@@ -572,6 +572,19 @@ func TestFailedCleanRetiresTheVM(t *testing.T) {
 	}
 }
 
+func TestJobThatDirtiesItsVMIsNotFollowedOnIt(t *testing.T) {
+	h := newHarness(t, 1)
+	jobs := fvJobs(2)
+	jobs[0].DirtiesVM = true
+	recs := byID(h.run(jobs))
+	if n := len(h.cloud.createdVMs()); n != 2 {
+		t.Errorf("created %d VMs, want a fresh one for the job after the dirtying one", n)
+	}
+	if a, b := recs["1"].Attempts[0].VM, recs["2"].Attempts[0].VM; a == b {
+		t.Errorf("both jobs ran on %s", a)
+	}
+}
+
 func TestNoCapacityEndsNotRunAtTheDeadline(t *testing.T) {
 	h := newHarness(t, 2)
 	h.cfg.Deadline = virtualDeadline(40 * time.Minute)

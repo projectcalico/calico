@@ -139,7 +139,7 @@ func (r *Runner) runAttempt(ctx context.Context, vm VM, a *assignment) (*attempt
 	}
 	r.logf("%s attempt %d on %s: %s%s", ar.prefix, a.attempt, vm.Name, strings.ToUpper(string(outcome)),
 		map[bool]string{true: " (" + reason + ")", false: ""}[reason != ""])
-	return ar, retire
+	return ar, retire || a.job.DirtiesVM
 }
 
 func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, bool) {

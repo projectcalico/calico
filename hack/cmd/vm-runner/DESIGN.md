@@ -46,8 +46,8 @@ a drop-in for the bash fleet `run-tests-on-vms`; a lane picks it with
   on an on-demand VM, idle or created for it within the on-demand cap; a
   third loss ends it `lost`.
 - **Reuse is safe only while the clean script says so.** Anything that leaves
-  a VM's state in doubt — a timeout, a lost poll, a failed clean — retires it
-  instead of reusing it.
+  a VM's state in doubt — a timeout, a lost poll, a failed clean, or a job
+  marked as dirtying its VM — retires it instead of reusing it.
 - **VMs never outlive the lane.** Names are `<prefix>-<n>` and never reused;
   the run starts by deleting every `<prefix>-*` VM (a retried step) and ends
   by sweeping the prefix again, SIGTERM included, and every VM carries a GCE

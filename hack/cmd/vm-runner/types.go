@@ -40,6 +40,9 @@ type Job struct {
 	// LogSummaries is how many end-of-run summary lines a finished run
 	// prints, one per test suite it runs; default 1.
 	LogSummaries int `json:"logSummaries,omitempty"`
+	// DirtiesVM says the job leaves host state the clean script can't undo,
+	// so its VM is retired rather than reused.
+	DirtiesVM bool `json:"dirtiesVM,omitempty"`
 }
 
 func (j Job) Timeout() time.Duration {

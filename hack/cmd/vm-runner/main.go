@@ -164,6 +164,8 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 			MemoLogVerdict: true,
 			// bpf.test then bpf_ut.test, each under gotestsum.
 			LogSummaries: 2,
+			// bpf.test runs in the host netns and leaves interfaces behind.
+			DirtiesVM: true,
 		})
 	}
 	for b := 1; b <= batches; b++ {
