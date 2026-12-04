@@ -238,29 +238,29 @@ func (o *Orchestrator) request(js *jobState, first bool) {
 }
 
 func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
+	a := o.dequeue(js)
+	ctx := o.attemptCtx
+	o.loop.Go(func() {
+		defer l.Done()
+		o.worker.Run(ctx, l.Context(), l.VM, a, func(r worker.Result) {
+			o.loop.Post(func() {
+				o.vms.Release(l, r.Retire)
+				o.onAttemptDone(js, r.Attempt, r.Unrun)
+			})
+		})
+	})
+}
+
+// dequeue takes a job off the queue for its next attempt.
+func (o *Orchestrator) dequeue(js *jobState) worker.Assignment {
 	o.queue = slices.DeleteFunc(o.queue, func(q *jobState) bool { return q == js })
 	js.req = nil
-	a := worker.Assignment{
+	return worker.Assignment{
 		Job:             js.job,
 		Attempt:         len(js.attempts) + 1,
 		Losses:          js.losses,
 		SimulatePreempt: len(js.attempts) == 0 && slices.Contains(o.cfg.SimulatePreempt, js.job.ID),
 	}
-	ctx, idle := o.attemptCtx, make(chan struct{})
-	o.loop.Go(func() {
-		defer close(idle)
-		var res worker.Result
-		o.worker.Run(ctx, l.VM, a, func(r worker.Result) {
-			res = r
-			o.loop.Post(func() {
-				o.vms.Release(l, r.Retire, idle)
-				o.onAttemptDone(js, r.Attempt, r.Unrun)
-			})
-		})
-		if !res.Retire && !res.Unrun {
-			o.worker.Forget(l.Context(), l.VM, a)
-		}
-	})
 }
 
 // onAttemptDone records an attempt.  unrun is an assignment the worker gave back

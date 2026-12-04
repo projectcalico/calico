@@ -71,10 +71,18 @@ type Spec struct {
 	First bool
 }
 
-// Lease is a VM handed to a request, until Release.
+// Lease is a VM handed to a request.  Release gives it back once the job's
+// outcome is known, and Done once nothing more runs on it.
 type Lease struct {
-	VM cloud.VM
-	v  *vmState
+	VM   cloud.VM
+	v    *vmState
+	done chan struct{}
+}
+
+// Done says the holder has finished with the VM, so it may be cleaned or
+// deleted.  Call it exactly once, from any goroutine.
+func (l Lease) Done() {
+	close(l.done)
 }
 
 // Context ends when the VM is retired or the run stops.
@@ -261,10 +269,10 @@ func (r *Request) Cancel() {
 	r.m.pending = slices.DeleteFunc(r.m.pending, func(q *Request) bool { return q == r })
 }
 
-// Release hands a leased VM back once its job's outcome is known, so it stops
-// counting as busy at once.  Its clean, or its delete when retire is set,
-// waits for idle to close: the job's worker may still be saving the console.
-func (m *VMManager) Release(l Lease, retire bool, idle <-chan struct{}) {
+// Release hands a leased VM back as soon as its job's outcome is known, so it
+// stops counting as busy; the clean or delete waits for Done, since the holder
+// may still be saving the VM's console.
+func (m *VMManager) Release(l Lease, retire bool) {
 	v := l.v
 	if v.released {
 		panic("vmmanager: VM " + v.vm.Name + " released twice")
@@ -275,14 +283,14 @@ func (m *VMManager) Release(l Lease, retire bool, idle <-chan struct{}) {
 		// while the worker may still be saving its console.
 		v.phase = phaseRetiring
 		m.loop.Go(func() {
-			<-idle
+			<-l.done
 			m.loop.Post(func() { m.exit(v.vm.Name) })
 		})
 		return
 	}
 	v.phase = phasePreparing
 	m.loop.Go(func() {
-		<-idle
+		<-l.done
 		ctx := v.ctx
 		if ctx.Err() != nil {
 			m.loop.Post(func() { m.exit(v.vm.Name) })
@@ -360,7 +368,7 @@ func (m *VMManager) Step() {
 			r.gone = true
 			v.phase = phaseBusy
 			v.released = false
-			r.cb(Lease{VM: v.vm, v: v})
+			r.cb(Lease{VM: v.vm, v: v, done: make(chan struct{})})
 			break
 		}
 	}

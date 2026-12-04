@@ -111,13 +111,12 @@ func TestSecondReleasePanics(t *testing.T) {
 	var lease Lease
 	m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { lease = l })
 	m.Step()
-	idle := make(chan struct{})
-	close(idle)
-	m.Release(lease, true, idle)
+	lease.Done()
+	m.Release(lease, true)
 	defer func() {
 		if recover() == nil {
 			t.Error("a second Release didn't panic")
 		}
 	}()
-	m.Release(lease, true, idle)
+	m.Release(lease, true)
 }

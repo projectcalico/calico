@@ -113,8 +113,11 @@ func New(cfg Config, c cloud.Cloud, r ResultSource, s Snapshotter, m Memo, layou
 }
 
 // Run is one attempt on vm.  It calls report exactly once, as soon as the
-// outcome is known, then keeps saving diagnostics before it returns.
-func (w *Worker) Run(ctx context.Context, vm cloud.VM, a Assignment, report func(Result)) {
+// outcome is known, then either saves diagnostics from a VM in doubt or clears
+// the attempt off a VM that will be reused.  vmCtx ends when the VM is
+// retired, so a VM that stopped answering after its job isn't kept alive by
+// the clearing.
+func (w *Worker) Run(ctx, vmCtx context.Context, vm cloud.VM, a Assignment, report func(Result)) {
 	if ctx.Err() != nil {
 		report(Result{Unrun: true})
 		return
@@ -123,15 +126,10 @@ func (w *Worker) Run(ctx context.Context, vm cloud.VM, a Assignment, report func
 	report(Result{Attempt: ar.att, Retire: retire})
 	if retire {
 		w.captureLateSerial(ctx, ar)
+		return
 	}
-}
-
-// Forget removes an attempt's files from a VM that will be reused.  ctx
-// should end when the VM is retired, so a VM that stopped answering after its
-// job isn't kept alive by it.
-func (w *Worker) Forget(ctx context.Context, vm cloud.VM, a Assignment) {
-	if ctx.Err() == nil {
-		_ = w.results.Forget(ctx, vm, job.Run{Job: a.Job, Attempt: a.Attempt})
+	if vmCtx.Err() == nil {
+		_ = w.results.Forget(vmCtx, vm, ar.run)
 	}
 }
 
