@@ -62,8 +62,8 @@
 .argoci/cron/e2e-iptables.yaml | distro-support [rhel-10-gcp-kubeadm] | cron/e2e-iptables/distro-support-rhel-10-gcp-kubeadm | 211
 .argoci/cron/e2e-iptables.yaml | distro-support [rhel-9-gcp-kubeadm] | cron/e2e-iptables/distro-support-rhel-9-gcp-kubeadm | 211
 .argoci/cron/e2e-iptables.yaml | distro-support [rocky-linux-8-gcp-kubeadm] | cron/e2e-iptables/distro-support-rocky-linux-8-gcp-kubeadm | 211
-.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2204-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 211
-.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2404-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 211
+.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2204-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 207
+.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2404-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 207
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-etcd | cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 207
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-kdd [calico-typha-yaml] | cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-typha-yaml | 211
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-kdd [calico-yaml] | cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-yaml | 211
@@ -93,7 +93,7 @@
 .argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-true] | cron/e2e-iptables/wireguard-k8s-e2e-stable-true | 216
 .argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | cron/e2e-iptables/wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | 206
 .argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-new [stable] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-new-stable | 212
-.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-3] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-3 | 208
+.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-1] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-1 | 208
 .argoci/cron/e2e-iptables.yaml | wireguard-vxlan-k8s-e2e [beta-or-stable] | cron/e2e-iptables/wireguard-vxlan-k8s-e2e-beta-or-stable | 216
 .argoci/cron/e2e-nftables.yaml | kubevirt-e2e-tests | cron/e2e-nftables/kubevirt-e2e-tests | 10
 .argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-rocky-linux-9-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 227
