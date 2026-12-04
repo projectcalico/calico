@@ -42,6 +42,10 @@ type QueuedLog struct {
 	// NumSkippedLogs contains the number of logs that were skipped before this log (due to the
 	// queue being blocked).
 	NumSkippedLogs uint
+
+	// flushOnly marks an entry that carries no log, only a WaitGroup to
+	// release once the logs queued ahead of it are written.
+	flushOnly bool
 }
 
 func (ql QueuedLog) OnLogDone() {
@@ -144,12 +148,30 @@ func (d *Destination) Send(ql QueuedLog) (ok bool) {
 // the channel.
 func (d *Destination) LoopWritingLogs() {
 	for ql := range d.Channel {
-		err := d.writeLog(ql)
-		if err != nil {
-			// Increment the number of errors while trying to write to log
-			d.counter.Inc()
+		if !ql.flushOnly {
+			err := d.writeLog(ql)
+			if err != nil {
+				// Increment the number of errors while trying to write to log
+				d.counter.Inc()
+			}
 		}
 		ql.OnLogDone()
+	}
+}
+
+// sendFlush queues a flush marker.  Like Send, it gives up rather than block
+// on a full queue, but it doesn't count as a dropped log.
+func (d *Destination) sendFlush(wg *sync.WaitGroup) (ok bool) {
+	ql := QueuedLog{WaitGroup: wg, flushOnly: true}
+	if d.disableLogDropping {
+		d.Channel <- ql
+		return true
+	}
+	select {
+	case d.Channel <- ql:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -309,6 +331,23 @@ func (h *BackgroundHook) Start() {
 	for _, d := range h.destinations {
 		go d.LoopWritingLogs()
 	}
+}
+
+// Flush blocks until every destination has written the logs queued so far.
+// It skips a destination whose queue is full.
+//
+// A log with the force-flush field only waits for the destinations that
+// accept its level.  Flush waits for all of them, so it suits an exit
+// handler, where the queued logs may be at any level.
+func (h *BackgroundHook) Flush() {
+	var wg sync.WaitGroup
+	for _, d := range h.destinations {
+		wg.Add(1)
+		if !d.sendFlush(&wg) {
+			wg.Done()
+		}
+	}
+	wg.Wait()
 }
 
 // SafeParseLogLevel parses a string version of a logrus log level, defaulting to logrus.PanicLevel on failure.
