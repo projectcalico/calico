@@ -409,6 +409,7 @@ includes:
       in:
         - ^whisker/
         - ^\.semaphore/vms/
+        - ^hack/cmd/vm-runner/
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/modules/20-node-kind\.yaml$
 
@@ -456,6 +457,7 @@ includes:
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/scripts/felix-fv-plan$
         - ^hack/cmd/felix-fv-memo/
+        - ^hack/cmd/vm-runner/
         - ^process/testing/aso/
         - ^process/testing/util/
         - ^process/testing/winfv-felix/
