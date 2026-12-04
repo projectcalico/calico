@@ -16,32 +16,27 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/grace"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/loop"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/vmmanager"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/worker"
 )
 
 // maxAttempts bounds the attempts of a job that keeps losing its VM; the
 // second loss moves it to on demand.
 const (
-	maxAttempts           = 3
-	lossesBeforeOnDemand  = 2
-	setupFailuresToShrink = 2
-	setupFailuresToGiveUp = 6
+	maxAttempts          = 3
+	lossesBeforeOnDemand = 2
 )
 
 // Config is one lane's pool and timing settings.
@@ -111,42 +106,22 @@ func (c *Config) setDefaults() {
 	}
 }
 
-// Runner owns one lane's queue and pool.  Only the loop goroutine touches the
-// fields below the divider; workers and GCE operations post to it.
+// Runner owns one lane's queue.  Only the loop goroutine touches the fields
+// below the divider; attempts post their results to it.
 type Runner struct {
-	cfg     Config
-	cloud   cloud.Cloud
-	hooks   Hooks
-	worker  *worker.Worker
-	layout  job.Layout
-	now     func() time.Time
-	nameSeq atomic.Int64
-	log     *log.Logger
-	loop    *loop.Loop
-	deletes sync.WaitGroup
-	// deleting holds the VMs this run asked GCE to delete.
-	deleting sync.Map
+	cfg    Config
+	vms    *vmmanager.VMManager
+	worker *worker.Worker
+	layout job.Layout
+	now    func() time.Time
+	log    *log.Logger
+	loop   *loop.Loop
 
 	// Scheduler state.
-	start        time.Time
-	jobs         []*jobState
-	queue        []*jobState
-	vms          map[string]*vmState
-	pendingTotal int
-	// setupFailsInARow counts failed setups since the last that worked.
-	setupFailsInARow int
-	setupEverOK      bool
-	firstSetupFailAt time.Time
-	pendingForJobs   int
-	pendingOnDemand  int
-	creating         int
-	target           int
-	setupFailStreak  int
-	createBlockedTil time.Time
-	capacityFailed   bool
-	createRejected   error
-	createdAny       bool
-	stopping         bool
+	start    time.Time
+	jobs     []*jobState
+	queue    []*jobState
+	stopping bool
 }
 
 type jobState struct {
@@ -154,62 +129,31 @@ type jobState struct {
 	attempts      []job.Attempt
 	losses        int
 	needsOnDemand bool
-	running       bool
 	done          bool
 	outcome       job.Outcome
 	reason        string
-	// createPending is set while a create for this job alone runs;
-	// typesFailed once one has found none of its machine types anywhere.
-	createPending    bool
-	typesFailed      bool
-	retryCreateAfter time.Time
-}
-
-type vmPhase int
-
-const (
-	phaseSetup vmPhase = iota
-	phaseIdle
-	phaseBusy
-	phaseRetiring
-)
-
-type vmState struct {
-	vm    cloud.VM
-	phase vmPhase
-	reply chan *worker.Assignment
-	// forJob is the job this VM was created for, if any.
-	forJob *jobState
-	// job is the job assigned to this VM until its result comes back.
-	job *jobState
-	// cancel stops the VM's worker, abandoning its setup or clean.
-	cancel context.CancelFunc
-}
-
-type createRequest struct {
-	count        int
-	onDemandOnly bool
-	types        []string
-	odAllowance  int
-	forJob       *jobState
+	// req is the job's pending ask for a VM while it is queued.
+	req *vmmanager.Request
 }
 
 func NewRunner(cfg Config, c cloud.Cloud, results worker.ResultSource, hooks Hooks, memo worker.Memo) *Runner {
 	cfg.setDefaults()
 	r := &Runner{
 		cfg:    cfg,
-		cloud:  c,
-		hooks:  hooks,
 		layout: job.Layout{Dir: cfg.Artifacts},
 		now:    time.Now,
 		log:    log.New(cfg.Out, "", 0),
 		loop:   loop.New(),
-		vms:    map[string]*vmState{},
 	}
+	now := func() time.Time { return r.now() }
+	r.vms = vmmanager.New(vmmanager.Config{
+		Profile: cfg.Profile, Regions: cfg.Regions, Prefix: cfg.Prefix, VMs: cfg.VMs,
+		OnDemandCap: cfg.OnDemandCap, TotalCap: cfg.TotalCap, CreateRetryInterval: cfg.CreateRetryInterval, Now: now,
+	}, c, hooks, r.layout, r.loop, r.log)
 	r.worker = worker.New(worker.Config{
 		PollInterval: cfg.PollInterval, PollRetryWindow: cfg.PollRetryWindow, LateSerialAfter: cfg.LateSerialAfter,
 		PreemptCheckRetries: cfg.PreemptCheckRetries, PreemptCheckInterval: cfg.PreemptCheckInterval,
-		FetchTimeout: cfg.FetchTimeout, Now: func() time.Time { return r.now() },
+		FetchTimeout: cfg.FetchTimeout, Now: now,
 	}, c, results, hooks, memo, r.layout, r.log)
 	return r
 }
@@ -226,59 +170,31 @@ func (r *Runner) Run(ctx context.Context, jobs []job.Job) ([]job.Record, error) 
 		return nil, err
 	}
 	r.start = r.now()
-	r.target = r.cfg.VMs
+	if err := r.vms.Start(ctx); err != nil {
+		return nil, err
+	}
 	for _, j := range jobs {
 		js := &jobState{job: j}
 		r.jobs = append(r.jobs, js)
 		r.queue = append(r.queue, js)
 	}
-
-	// A retried CI step finds the previous attempt's VMs under the same names.
-	stale, err := r.cloud.ListPool(ctx, r.cfg.Prefix)
-	unreachable := errors.Is(err, cloud.ErrPartialList)
-	if unreachable {
-		r.logf("WARNING: %v; stale VMs there are left to the final sweep.", err)
-		err = nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("listing VMs named %s-<n>: %w", r.cfg.Prefix, err)
-	}
-	for _, vm := range stale {
-		var n int64
-		if _, err := fmt.Sscanf(vm.Name[len(r.cfg.Prefix)+1:], "%d", &n); err == nil && n > r.nameSeq.Load() {
-			// GCE holds a name until its delete finishes, which isn't awaited.
-			r.nameSeq.Store(n)
-		}
-	}
-	if unreachable {
-		// Unseen stale VMs may hold any number a long run reached, failed
-		// creates included; skip well past them.
-		r.nameSeq.Add(1_000_000)
-	}
-	if len(stale) > 0 {
-		r.logf("Deleting %d VMs left by an earlier attempt of this step.", len(stale))
-		for _, vm := range stale {
-			if err := r.cloud.Delete(ctx, vm); err != nil {
-				r.logf("WARNING: could not delete %s: %v", vm.Name, err)
-				continue
-			}
-			r.deleting.Store(vm.ID, true)
-		}
-	}
-
 	r.schedule(ctx)
-	r.sweep()
+	r.vms.Sweep()
 	return r.records(), nil
 }
 
 func (r *Runner) schedule(ctx context.Context) {
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
+	for _, js := range r.queue {
+		r.request(workerCtx, js, false)
+	}
 	step := func() {
 		if ctx.Err() != nil && !r.stopping {
 			r.logf("Runner stopping: %v", ctx.Err())
 			r.stopping = true
 			cancelWorkers()
+			r.vms.Shutdown()
 		}
 		r.dispatch(workerCtx)
 	}
@@ -288,7 +204,7 @@ func (r *Runner) schedule(ctx context.Context) {
 // finished is true once no job can still run and every VM and create has
 // wound down.
 func (r *Runner) finished() bool {
-	if r.creating > 0 || len(r.vms) > 0 {
+	if !r.vms.Idle() {
 		return false
 	}
 	for _, js := range r.jobs {
@@ -299,123 +215,41 @@ func (r *Runner) finished() bool {
 	return true
 }
 
-// onReady gives the scheduler a worker's reply channel, unless its VM is
-// already on its way out.
-func (r *Runner) onReady(vm string, reply chan *worker.Assignment) {
-	if v := r.vms[vm]; v != nil && v.phase != phaseRetiring {
-		v.phase = phaseIdle
-		v.reply = reply
+// request asks for a VM for a queued job; first puts it ahead of the others.
+func (r *Runner) request(ctx context.Context, js *jobState, first bool) {
+	s := vmmanager.Spec{Key: js.job.ID, Types: js.job.MachineTypes, First: first}
+	cb := func(l vmmanager.Lease) { r.assign(ctx, js, l) }
+	if js.needsOnDemand {
+		js.req = r.vms.GetOnDemandVM(s, cb)
 	} else {
-		close(reply)
+		js.req = r.vms.GetBestEffortVM(s, cb)
 	}
 }
 
-// onCreated takes a create's VMs; rejected is set when every step refused it
-// for a reason other than capacity, such as a bad image or service account.
-func (r *Runner) onCreated(ctx context.Context, req createRequest, vms []cloud.VM, rejected error) {
-	r.creating--
-	r.pendingTotal -= req.count
-	if req.forJob != nil {
-		r.pendingForJobs -= req.count
+func (r *Runner) assign(ctx context.Context, js *jobState, l vmmanager.Lease) {
+	r.queue = slices.DeleteFunc(r.queue, func(q *jobState) bool { return q == js })
+	js.req = nil
+	a := worker.Assignment{
+		Job:             js.job,
+		Attempt:         len(js.attempts) + 1,
+		Losses:          js.losses,
+		SimulatePreempt: len(js.attempts) == 0 && slices.Contains(r.cfg.SimulatePreempt, js.job.ID),
 	}
-	r.pendingOnDemand -= req.odAllowance
-	if len(vms) > 0 {
-		r.createdAny = true
-	}
-	// Once creates have worked, a rejection is no proof they never will; the
-	// general back-off below covers it.
-	if rejected != nil && r.createRejected == nil && req.forJob == nil && !r.createdAny {
-		r.logf("GCE rejected every create, not for capacity; creating no more VMs: %v", rejected)
-		r.createRejected = rejected
-	}
-	if js := req.forJob; js != nil {
-		js.createPending = false
-		if len(vms) == 0 {
-			// Only a walk that could reach on demand proves the types can't be had.
-			triedAll := req.odAllowance > 0 || rejected != nil
-			if len(req.types) > 0 && triedAll {
-				r.logf("No VM of %s could be created for job %s; it will take any VM.", strings.Join(req.types, " or "), js.job.ID)
-				js.typesFailed = true
-			} else {
-				js.retryCreateAfter = r.now().Add(r.cfg.CreateRetryInterval)
-			}
-		}
-	}
-	if req.forJob == nil {
-		r.capacityFailed = len(vms) < req.count
-		if r.capacityFailed {
-			// Back off general creates; every step of the order came up short.
-			r.createBlockedTil = r.now().Add(r.cfg.CreateRetryInterval)
-		}
-	}
-	warm := r.anyRunning() && !r.anySpare()
-	for _, vm := range vms {
-		if r.stopping || (len(r.queue) == 0 && !warm) {
-			r.deleteVM(vm)
-			continue
-		}
-		warm = false
-		vctx, cancel := context.WithCancel(ctx)
-		v := &vmState{vm: vm, phase: phaseSetup, forJob: req.forJob, cancel: cancel}
-		r.vms[vm.Name] = v
-		r.loop.Go(func() { r.vmLoop(vctx, vm) })
-	}
-}
-
-func (r *Runner) onSetup(vm cloud.VM, ok bool) {
-	if v := r.vms[vm.Name]; v != nil && v.phase == phaseRetiring {
-		return
-	}
-	if ok {
-		r.setupFailStreak = 0
-		r.setupFailsInARow = 0
-		r.setupEverOK = true
-		// Failures are often passing (preempted while booting, a short outage).
-		if r.target < r.cfg.VMs {
-			r.target++
-		}
-		return
-	}
-	// The general target's shrink below doesn't bound a job's own creates.
-	if v := r.vms[vm.Name]; v != nil && v.forJob != nil {
-		v.forJob.retryCreateAfter = r.now().Add(r.cfg.CreateRetryInterval)
-	}
-	r.setupFailStreak++
-	if r.setupFailsInARow == 0 {
-		r.firstSetupFailAt = r.now()
-	}
-	r.setupFailsInARow++
-	// Without a pause an always-failing setup would churn VMs until the deadline.
-	if r.setupFailsInARow >= setupFailuresToShrink {
-		r.createBlockedTil = r.now().Add(r.cfg.CreateRetryInterval)
-	}
-	if !r.setupEverOK && r.setupFailsInARow >= setupFailuresToGiveUp && r.createRejected == nil &&
-		r.now().Sub(r.firstSetupFailAt) >= 2*r.cfg.CreateRetryInterval {
-		r.createRejected = fmt.Errorf("the first %d VM setups all failed; see the setup logs", r.setupFailsInARow)
-		r.logf("%v.", r.createRejected)
-	}
-	if r.setupFailStreak >= setupFailuresToShrink && r.target > 0 {
-		r.target--
-		r.setupFailStreak = 0
-		r.logf("Two VM setups in a row failed; the pool's target size is now %d.", r.target)
-	}
+	idle := make(chan struct{})
+	r.loop.Go(func() {
+		defer close(idle)
+		r.worker.Run(ctx, l.VM, a, func(res worker.Result) {
+			r.loop.Post(func() {
+				r.vms.Release(l, res.Retire, idle)
+				r.onJobDone(ctx, js, res.Attempt, res.Unrun)
+			})
+		})
+	})
 }
 
 // onJobDone records an attempt.  unrun is an assignment the worker gave back
-// unstarted; retire says the worker will exit rather than clean the VM.
-func (r *Runner) onJobDone(vm, jobID string, a job.Attempt, unrun, retire bool) {
-	if v := r.vms[vm]; v != nil {
-		v.job = nil
-		if v.phase == phaseBusy && retire {
-			// Not cleaning, so running out of work must not cancel it: it may
-			// still be saving the VM's console.
-			v.phase = phaseRetiring
-		} else if v.phase == phaseBusy {
-			v.phase = phaseSetup // Cleaning; the worker reports ready or exits.
-		}
-	}
-	js := r.jobByID(jobID)
-	js.running = false
+// unstarted.
+func (r *Runner) onJobDone(ctx context.Context, js *jobState, a job.Attempt, unrun bool) {
 	if unrun {
 		r.finish(js, job.OutcomeNotRun, "runner stopped")
 		return
@@ -440,33 +274,15 @@ func (r *Runner) onJobDone(vm, jobID string, a job.Attempt, unrun, retire bool) 
 	r.logf("Job %s: attempt %d %s on %s (%s); requeued%s.", js.job.ID, len(js.attempts), a.Outcome, a.VM, a.Reason,
 		map[bool]string{true: " for an on-demand VM", false: ""}[js.needsOnDemand])
 	r.queue = append([]*jobState{js}, r.queue...)
-}
-
-func (r *Runner) onWorkerExit(vm string) {
-	v := r.vms[vm]
-	if v == nil {
-		return
-	}
-	delete(r.vms, vm)
-	v.cancel()
-	r.deleteVM(v.vm)
-	if js := v.job; js != nil && !js.done {
-		js.running = false
-		r.finish(js, job.OutcomeNotRun, "runner stopped")
-	}
-}
-
-func (r *Runner) jobByID(id string) *jobState {
-	for _, js := range r.jobs {
-		if js.job.ID == id {
-			return js
-		}
-	}
-	panic("unknown job " + id)
+	r.request(ctx, js, true)
 }
 
 // finish records a job's final outcome and writes what consumers expect of it.
 func (r *Runner) finish(js *jobState, outcome job.Outcome, reason string) {
+	if js.req != nil {
+		js.req.Cancel()
+		js.req = nil
+	}
 	js.done = true
 	js.outcome = outcome
 	js.reason = reason
@@ -496,29 +312,9 @@ func (r *Runner) jobElapsed(js *jobState) time.Duration {
 	return d
 }
 
-// eligible says whether vm may run js now.
-func eligible(js *jobState, vm cloud.VM) bool {
-	if js.needsOnDemand && vm.Model != cloud.Standard {
-		return false
-	}
-	if len(js.job.MachineTypes) > 0 && !js.typesFailed && !slices.Contains(js.job.MachineTypes, vm.Type) {
-		return false
-	}
-	return true
-}
-
 // fits says whether js can still start and be collected before the deadline.
 func (r *Runner) fits(js *jobState, now time.Time) bool {
 	return r.cfg.Deadline.IsZero() || r.cfg.Deadline.Sub(now) >= js.job.Timeout()+r.cfg.CollectMargin
-}
-
-func (r *Runner) sortedVMs() []*vmState {
-	vs := make([]*vmState, 0, len(r.vms))
-	for _, v := range r.vms {
-		vs = append(vs, v)
-	}
-	sort.Slice(vs, func(i, j int) bool { return vs[i].vm.Name < vs[j].vm.Name })
-	return vs
 }
 
 // dispatch runs after every posted closure, so a decision never waits for a
@@ -533,13 +329,13 @@ func (r *Runner) dispatch(ctx context.Context) {
 			r.finish(js, job.OutcomeNotRun, "runner stopped")
 			continue
 		}
-		if r.createRejected != nil && len(r.vms) == 0 && r.creating == 0 {
-			r.finish(js, job.OutcomeNotRun, job.ReasonRejected+r.createRejected.Error())
+		if err := r.vms.Rejected(); err != nil {
+			r.finish(js, job.OutcomeNotRun, job.ReasonRejected+err.Error())
 			continue
 		}
 		if !r.fits(js, now) {
 			reason := "lane deadline"
-			if len(r.vms) == 0 && r.capacityFailed {
+			if r.vms.ShortOfCapacity() {
 				reason = job.ReasonNoCapacity
 			}
 			r.finish(js, job.OutcomeNotRun, reason)
@@ -549,306 +345,7 @@ func (r *Runner) dispatch(ctx context.Context) {
 	}
 	r.queue = kept
 
-	blocked := r.blockedByCap()
-	for _, v := range r.sortedVMs() {
-		// Once stopping, a ready worker may already have gone.
-		if v.phase != phaseIdle || r.stopping || ctx.Err() != nil {
-			continue
-		}
-		order := r.queue
-		if r.reservedFor(v) {
-			// Its job paid for it; a blocked job waits for the next free VM.
-			order = append([]*jobState{v.forJob}, r.queue...)
-		} else if i := slices.IndexFunc(blocked, func(js *jobState) bool { return eligible(js, v.vm) }); i >= 0 {
-			order = append([]*jobState{blocked[i]}, order...)
-			blocked = slices.Delete(blocked, i, i+1)
-		} else if len(blocked) > 0 {
-			// Handing this VM on would keep the pool at the cap for good.
-			blocked = blocked[1:]
-			continue
-		}
-		for _, js := range order {
-			if !eligible(js, v.vm) {
-				continue
-			}
-			r.queue = slices.DeleteFunc(r.queue, func(q *jobState) bool { return q == js })
-			js.running = true
-			v.phase = phaseBusy
-			v.job = js
-			a := &worker.Assignment{
-				Job:             js.job,
-				Attempt:         len(js.attempts) + 1,
-				Losses:          js.losses,
-				SimulatePreempt: len(js.attempts) == 0 && slices.Contains(r.cfg.SimulatePreempt, js.job.ID),
-			}
-			v.reply <- a
-			v.reply = nil
-			break
-		}
-	}
-
-	if !r.stopping && r.createRejected == nil {
-		r.provision(ctx)
-	}
-	r.retireIdle()
-}
-
-func (r *Runner) counts() (live, liveOnDemand, idleOrBooting int) {
-	for _, v := range r.vms {
-		if v.phase == phaseRetiring {
-			continue
-		}
-		live++
-		if v.vm.Model == cloud.Standard {
-			liveOnDemand++
-		}
-		if (v.phase == phaseIdle || v.phase == phaseSetup) && !r.reservedFor(v) {
-			idleOrBooting++
-		}
-	}
-	return
-}
-
-// reservedFor says v was created for a job that is still queued and can run
-// on it.
-func (r *Runner) reservedFor(v *vmState) bool {
-	fj := v.forJob
-	return fj != nil && !fj.done && slices.Contains(r.queue, fj) && eligible(fj, v.vm)
-}
-
-// onDemandCap is the cap on live on-demand VMs; STANDARD applies only the
-// total cap.
-func (r *Runner) onDemandCap() int {
-	if !r.cfg.Profile.SpotEnabled() {
-		return r.cfg.TotalCap
-	}
-	return r.cfg.OnDemandCap
-}
-
-// covered reports whether a live VM that is idle or booting could take js.
-func (r *Runner) covered(js *jobState, taken map[string]bool) bool {
-	for _, v := range r.sortedVMs() {
-		if taken[v.vm.Name] || (v.phase != phaseIdle && v.phase != phaseSetup) {
-			continue
-		}
-		if eligible(js, v.vm) {
-			taken[v.vm.Name] = true
-			return true
-		}
-	}
-	return false
-}
-
-// blockedByCap lists the queued jobs that need their own create and get none
-// only because the pool is at its total cap.
-func (r *Runner) blockedByCap() []*jobState {
-	if r.stopping || r.createRejected != nil {
-		return nil
-	}
-	live, liveOD, _ := r.counts()
-	if live+r.pendingTotal < r.cfg.TotalCap {
-		return nil
-	}
-	var out []*jobState
-	taken := map[string]bool{}
-	for _, js := range r.queue {
-		if r.wantsOwnCreate(js, taken) && (!js.needsOnDemand || liveOD+r.pendingOnDemand < r.onDemandCap()) {
-			out = append(out, js)
-		}
-	}
-	return out
-}
-
-// wantsOwnCreate is true for a job that needs an on-demand VM or particular
-// types, has no create under way, and no live VM could take it.
-func (r *Runner) wantsOwnCreate(js *jobState, taken map[string]bool) bool {
-	special := js.needsOnDemand || (len(js.job.MachineTypes) > 0 && !js.typesFailed)
-	return special && !js.createPending && !r.now().Before(js.retryCreateAfter) && !r.covered(js, taken)
-}
-
-func (r *Runner) provision(ctx context.Context) {
-	now := r.now()
-	live, liveOD, _ := r.counts()
-	taken := map[string]bool{}
-
-	for _, js := range r.queue {
-		if !r.wantsOwnCreate(js, taken) {
-			continue
-		}
-		if js.needsOnDemand && liveOD+r.pendingOnDemand >= r.onDemandCap() {
-			continue // Waits for an on-demand VM to free up.
-		}
-		if live+r.pendingTotal >= r.cfg.TotalCap {
-			if !r.retireOneIdle(func(vm cloud.VM) bool { return !eligible(js, vm) }) {
-				continue
-			}
-			live--
-		}
-		req := createRequest{count: 1, onDemandOnly: js.needsOnDemand, forJob: js}
-		if len(js.job.MachineTypes) > 0 && !js.typesFailed {
-			req.types = js.job.MachineTypes
-		}
-		if js.needsOnDemand || !r.cfg.Profile.SpotEnabled() {
-			req.odAllowance = 1
-		} else {
-			req.odAllowance = min(1, max(0, r.onDemandCap()-liveOD-r.pendingOnDemand))
-		}
-		js.createPending = true
-		r.startCreate(ctx, req)
-	}
-
-	live, liveOD, idleOrBooting := r.counts()
-
-	// General top-up toward the target.
-	if now.Before(r.createBlockedTil) {
-		return
-	}
-	if live == 0 && r.pendingTotal == 0 && r.target == 0 && len(r.queue) > 0 {
-		r.target = 1 // An empty pool still retries.
-	}
-	want := 0
-	for _, js := range r.queue {
-		if !js.needsOnDemand && (len(js.job.MachineTypes) == 0 || js.typesFailed) {
-			want++
-		}
-	}
-	want -= idleOrBooting + r.pendingTotal - r.pendingForJobs
-	room := min(r.target, r.cfg.TotalCap) - live - r.pendingTotal
-	n := min(want, room)
-	if n <= 0 {
-		return
-	}
-	od := max(0, min(n, r.onDemandCap()-liveOD-r.pendingOnDemand))
-	r.startCreate(ctx, createRequest{count: n, odAllowance: od})
-}
-
-func (r *Runner) startCreate(ctx context.Context, req createRequest) {
-	r.creating++
-	r.pendingTotal += req.count
-	if req.forJob != nil {
-		r.pendingForJobs += req.count
-	}
-	r.pendingOnDemand += req.odAllowance
-	r.loop.Go(func() {
-		vms, rejected := r.create(ctx, req)
-		r.loop.Post(func() { r.onCreated(ctx, req, vms, rejected) })
-	})
-}
-
-// retireOneIdle retires one idle VM that pick accepts, preferring spot.
-func (r *Runner) retireOneIdle(pick func(cloud.VM) bool) bool {
-	var best *vmState
-	for _, v := range r.sortedVMs() {
-		if v.phase != phaseIdle || r.reservedFor(v) || !pick(v.vm) {
-			continue
-		}
-		if best == nil || (best.vm.Model == cloud.Standard && v.vm.Model == cloud.Spot) {
-			best = v
-		}
-	}
-	if best == nil {
-		return false
-	}
-	r.retire(best)
-	return true
-}
-
-func (r *Runner) retire(v *vmState) {
-	v.phase = phaseRetiring
-	close(v.reply)
-	v.reply = nil
-}
-
-func (r *Runner) anyRunning() bool {
-	for _, js := range r.jobs {
-		if js.running {
-			return true
-		}
-	}
-	return false
-}
-
-// anySpare says whether a VM is idle or still setting up.
-func (r *Runner) anySpare() bool {
-	for _, v := range r.vms {
-		if v.phase == phaseIdle || v.phase == phaseSetup {
-			return true
-		}
-	}
-	return false
-}
-
-// retireIdle deletes idle VMs no queued job can use, keeping one warm while a
-// job still runs so a late requeue doesn't pay a cold boot.
-func (r *Runner) retireIdle() {
-	running := r.anyRunning()
-	if !running && len(r.queue) == 0 {
-		for _, v := range r.vms {
-			if v.phase == phaseSetup {
-				v.phase = phaseRetiring
-				v.cancel()
-			}
-		}
-	}
-	keptWarm := false
-	for _, v := range r.sortedVMs() {
-		if v.phase != phaseIdle {
-			continue
-		}
-		useful := false
-		for _, js := range r.queue {
-			if eligible(js, v.vm) || (len(js.job.MachineTypes) > 0 && !js.typesFailed && js.createPending) {
-				useful = true
-				break
-			}
-		}
-		if useful && !r.stopping {
-			continue
-		}
-		if running && !keptWarm && !r.stopping {
-			keptWarm = true
-			continue
-		}
-		r.retire(v)
-	}
-}
-
-func (r *Runner) deleteVM(vm cloud.VM) {
-	r.deletes.Add(1)
-	go func() {
-		defer r.deletes.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		if err := r.cloud.Delete(ctx, vm); err != nil {
-			r.logf("WARNING: could not delete VM %s: %v", vm.Name, err)
-			return
-		}
-		r.deleting.Store(vm.ID, true)
-	}()
-}
-
-// sweep waits for the deletes and removes anything left under the prefix.
-func (r *Runner) sweep() {
-	r.deletes.Wait()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	left, err := r.cloud.ListPool(ctx, r.cfg.Prefix)
-	if err != nil {
-		r.logf("WARNING: could not list every VM for the final sweep: %v", err)
-		if !errors.Is(err, cloud.ErrPartialList) {
-			return
-		}
-	}
-	// GCE is still deleting the VMs this run deleted; asking again only errors.
-	left = slices.DeleteFunc(left, func(vm cloud.VM) bool {
-		_, ok := r.deleting.Load(vm.ID)
-		return ok
-	})
-	if len(left) > 0 {
-		if err := r.cloud.Delete(ctx, left...); err != nil {
-			r.logf("WARNING: final sweep could not delete every VM: %v", err)
-		}
-	}
+	r.vms.Step(ctx)
 }
 
 func (r *Runner) records() []job.Record {
@@ -857,62 +354,4 @@ func (r *Runner) records() []job.Record {
 		recs = append(recs, job.Record{ID: js.job.ID, Outcome: js.outcome, Reason: js.reason, Attempts: js.attempts})
 	}
 	return recs
-}
-
-// newNames allocates VM names; they are never reused.
-func (r *Runner) newNames(n int) []string {
-	names := make([]string, n)
-	for i := range names {
-		names[i] = fmt.Sprintf("%s-%d", r.cfg.Prefix, r.nameSeq.Add(1))
-	}
-	return names
-}
-
-// create walks the provisioning order for req, keeping partial results.  A
-// rejection other than capacity moves on too, since it may be one region's or
-// one type's; only when every step was rejected that way is it returned.
-func (r *Runner) create(ctx context.Context, req createRequest) ([]cloud.VM, error) {
-	order := cloud.ProvisioningOrder(r.cfg.Profile, r.cfg.Regions, req.types, req.onDemandOnly)
-	var got []cloud.VM
-	var rejected error
-	sawCapacity := false
-	remaining, odLeft := req.count, req.odAllowance
-	for _, st := range order {
-		for _, t := range st.Types {
-			if remaining == 0 || ctx.Err() != nil {
-				return got, nil
-			}
-			n := remaining
-			if st.Model == cloud.Standard {
-				n = min(n, odLeft)
-			}
-			if n == 0 {
-				continue
-			}
-			vms, err := r.cloud.BulkCreate(ctx, cloud.CreateReq{Names: r.newNames(n), Region: st.Region, Model: st.Model, Type: t, MinCount: 1})
-			kind := map[cloud.Model]string{cloud.Spot: "spot", cloud.Standard: "on-demand"}[st.Model]
-			if err != nil {
-				r.logf("Create %d × %s %s in %s: %v", n, t, kind, st.Region, err)
-				if cloud.IsCapacityError(err) {
-					sawCapacity = true
-				} else {
-					rejected = err
-				}
-			} else {
-				r.logf("Created %d of %d × %s %s in %s.", len(vms), n, t, kind, st.Region)
-			}
-			got = append(got, vms...)
-			remaining -= len(vms)
-			if st.Model == cloud.Standard {
-				odLeft -= len(vms)
-			}
-		}
-	}
-	if remaining > 0 {
-		r.logf("Every step of the provisioning order fell short: %d of %d VMs created.", req.count-remaining, req.count)
-	}
-	if len(got) > 0 || sawCapacity || ctx.Err() != nil {
-		return got, nil
-	}
-	return got, rejected
 }

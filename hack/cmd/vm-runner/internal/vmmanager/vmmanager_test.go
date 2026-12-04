@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Tigera, Inc. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package vmmanager
+
+import (
+	"context"
+	"io"
+	"log"
+	"testing"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/loop"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/testfakes"
+)
+
+func newManager(t *testing.T, cfg Config) *VMManager {
+	cfg.Profile = cloud.Profile{Name: "test", Arch: "amd64", SpotTypes: []string{"c3d-standard-4"},
+		OnDemandTypes: []string{"n2-standard-4"}, Model: cloud.Spot}
+	cfg.Regions = []string{"us-central1"}
+	cfg.Prefix = "fv-1"
+	return New(cfg, testfakes.NewCloud(), &testfakes.Hooks{}, job.Layout{Dir: t.TempDir()}, loop.New(), log.New(io.Discard, "", 0))
+}
+
+// idleVM puts an idle VM in the pool, as if it had been created for key.
+func idleVM(m *VMManager, vm cloud.VM, forKey string) *vmState {
+	v := &vmState{vm: vm, phase: phaseIdle, forKey: forKey, cancel: func() {}, ctx: context.Background()}
+	m.vms[vm.Name] = v
+	return v
+}
+
+func TestPoolTargetRegrowsAfterSetupRecovers(t *testing.T) {
+	m := newManager(t, Config{VMs: 3})
+	for i := 0; i < 4; i++ {
+		m.onSetup(cloud.VM{}, false)
+	}
+	if m.target != 1 {
+		t.Fatalf("target %d after four failed setups, want 1", m.target)
+	}
+	for i := 0; i < 5; i++ {
+		m.onSetup(cloud.VM{}, true)
+	}
+	if m.target != 3 {
+		t.Errorf("target %d after setups recovered, want 3", m.target)
+	}
+}
+
+// At the total cap, a VM created for a pending request must go to it rather
+// than be retired to make room for another blocked one.
+func TestVMMadeForAPendingRequestIsNotRetiredAtTheCap(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 2, OnDemandCap: 1})
+	busy := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
+	busy.phase = phaseBusy
+	mine := idleVM(m, cloud.VM{Name: "fv-1-2", Model: cloud.Standard, Type: "n2-standard-4"}, "1")
+	var got []string
+	m.GetOnDemandVM(Spec{Key: "1"}, func(l Lease) { got = append(got, "1 on "+l.VM.Name) })
+	m.GetBestEffortVM(Spec{Key: "ut", Types: []string{"c4d-standard-4"}}, func(l Lease) { got = append(got, "ut on "+l.VM.Name) })
+
+	m.Step(context.Background())
+
+	if mine.phase == phaseRetiring {
+		t.Fatal("the VM made for request 1 was retired to make room for ut")
+	}
+	if len(got) != 1 || got[0] != "1 on fv-1-2" {
+		t.Errorf("leases %v, want [1 on fv-1-2]", got)
+	}
+}
+
+func TestCancelledRequestNeverFires(t *testing.T) {
+	m := newManager(t, Config{VMs: 1})
+	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
+	fired := false
+	m.GetBestEffortVM(Spec{Key: "1"}, func(Lease) { fired = true }).Cancel()
+	m.Step(context.Background())
+	if fired {
+		t.Error("a cancelled request got a VM")
+	}
+}
+
+func TestCancelAfterTheCallbackIsANoOp(t *testing.T) {
+	m := newManager(t, Config{VMs: 2})
+	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
+	var leases []Lease
+	first := m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { leases = append(leases, l) })
+	m.Step(context.Background())
+	if len(leases) != 1 {
+		t.Fatalf("%d leases, want 1", len(leases))
+	}
+	second := m.GetBestEffortVM(Spec{Key: "2"}, func(l Lease) { leases = append(leases, l) })
+	first.Cancel()
+	if len(m.pending) != 1 || m.pending[0] != second {
+		t.Errorf("cancelling a served request changed the pending list: %v", m.pending)
+	}
+}
+
+func TestSecondReleasePanics(t *testing.T) {
+	m := newManager(t, Config{VMs: 1})
+	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
+	var lease Lease
+	m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { lease = l })
+	m.Step(context.Background())
+	idle := make(chan struct{})
+	close(idle)
+	m.Release(lease, true, idle)
+	defer func() {
+		if recover() == nil {
+			t.Error("a second Release didn't panic")
+		}
+	}()
+	m.Release(lease, true, idle)
+}

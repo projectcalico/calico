@@ -15,10 +15,8 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +29,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/testfakes"
-	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/worker"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/vmmanager"
 )
 
 func TestRejectedCreatesFailFast(t *testing.T) {
@@ -173,23 +171,6 @@ func TestUnfetchedOutputsKeepTheExitCode(t *testing.T) {
 	}
 }
 
-func TestPoolTargetRegrowsAfterSetupRecovers(t *testing.T) {
-	r := NewRunner(Config{VMs: 3, Out: io.Discard}, nil, nil, nil, nil)
-	r.target = 3
-	for i := 0; i < 4; i++ {
-		r.onSetup(cloud.VM{}, false)
-	}
-	if r.target != 1 {
-		t.Fatalf("target %d after four failed setups, want 1", r.target)
-	}
-	for i := 0; i < 5; i++ {
-		r.onSetup(cloud.VM{}, true)
-	}
-	if r.target != 3 {
-		t.Errorf("target %d after setups recovered, want 3", r.target)
-	}
-}
-
 func TestJobKilledByPreemptionShutdownIsRequeued(t *testing.T) {
 	h := newHarness(t, 1)
 	h.results.Plan = func(vm cloud.VM, run job.Run) testfakes.Job {
@@ -277,37 +258,6 @@ func TestSpecialJobIsNotStarvedAtTheCap(t *testing.T) {
 	}
 }
 
-// At the total cap, a VM created for a queued job must go to that job rather
-// than be retired to make room for another blocked one.
-func TestVMMadeForAQueuedJobIsNotRetiredAtTheCap(t *testing.T) {
-	h := newHarness(t, 2)
-	h.cfg.TotalCap, h.cfg.OnDemandCap = 2, 1
-	r := NewRunner(h.cfg, h.cloud, h.results, h.hooks, h.memo)
-	a := &jobState{job: fvJobs(1)[0], needsOnDemand: true}
-	ut := &jobState{job: job.Job{ID: "ut", TimeoutMinutes: 55, MachineTypes: []string{"c4d-standard-4"}}}
-	busy := &vmState{vm: cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, phase: phaseBusy}
-	reply := make(chan *worker.Assignment, 1)
-	mine := &vmState{vm: cloud.VM{Name: "fv-1-2", Model: cloud.Standard, Type: "n2-standard-4"}, phase: phaseIdle,
-		forJob: a, reply: reply}
-	r.vms = map[string]*vmState{busy.vm.Name: busy, mine.vm.Name: mine}
-	r.jobs = []*jobState{a, ut}
-	r.queue = []*jobState{a, ut}
-
-	r.dispatch(context.Background())
-
-	if mine.phase == phaseRetiring {
-		t.Fatal("the VM made for job 1 was retired to make room for ut")
-	}
-	select {
-	case as := <-reply:
-		if as.Job.ID != "1" {
-			t.Errorf("VM made for job 1 got job %s", as.Job.ID)
-		}
-	default:
-		t.Error("the VM made for job 1 was left idle")
-	}
-}
-
 func TestSetupNobodyNeedsDoesNotHoldTheRunOpen(t *testing.T) {
 	h := newHarness(t, 2)
 	h.hooks.SetupHang = func(vm cloud.VM) bool { return vm.Name != "fv-1-1" }
@@ -347,7 +297,7 @@ func TestSetupThatAlwaysFailsGivesUp(t *testing.T) {
 			t.Errorf("job %s: %s (%s)", r.ID, r.Outcome, r.Reason)
 		}
 	}
-	if h.hooks.Setups > setupFailuresToGiveUp+2 {
+	if h.hooks.Setups > vmmanager.SetupFailuresToGiveUp+2 {
 		t.Errorf("%d setups: kept creating VMs", h.hooks.Setups)
 	}
 	if time.Since(start) > 5*time.Second {
