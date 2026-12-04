@@ -398,6 +398,8 @@ type Hooks struct {
 	Setups    int
 	Cleans    int
 	Snapshots []string
+	// OnSnapshot, if set, runs as each snapshot is taken.
+	OnSnapshot func(vm cloud.VM)
 }
 
 func (h *Hooks) Setup(ctx context.Context, vm cloud.VM, logPath string) error {
@@ -428,7 +430,11 @@ func (h *Hooks) Clean(_ context.Context, vm cloud.VM, _ string) error {
 func (h *Hooks) Snapshot(_ context.Context, vm cloud.VM, logPath string) error {
 	h.Mu.Lock()
 	h.Snapshots = append(h.Snapshots, vm.Name)
+	on := h.OnSnapshot
 	h.Mu.Unlock()
+	if on != nil {
+		on(vm)
+	}
 	return job.AppendFile(logPath, []byte("snapshot "+vm.Name+"\n"))
 }
 

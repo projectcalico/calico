@@ -164,6 +164,12 @@ func TestTimedOutJobIsKilledAndItsVMRetired(t *testing.T) {
 		}
 		return testfakes.PassJob()
 	}
+	killedBeforeSnapshot := false
+	h.hooks.OnSnapshot = func(cloud.VM) {
+		h.results.Mu.Lock()
+		killedBeforeSnapshot = h.results.Kills > 0
+		h.results.Mu.Unlock()
+	}
 	jobs := fvJobs(2)
 	jobs[0].TimeoutMinutes = 1
 	recs := byID(h.run(jobs))
@@ -173,6 +179,12 @@ func TestTimedOutJobIsKilledAndItsVMRetired(t *testing.T) {
 	}
 	if h.results.Kills == 0 {
 		t.Error("the hung job was not killed")
+	}
+	if n := h.hooks.SnapshotCount(); n != 1 {
+		t.Errorf("took %d snapshots of the hung VM, want 1", n)
+	}
+	if killedBeforeSnapshot {
+		t.Error("the snapshot was taken after the kill, when the hang is gone")
 	}
 	if recs["2"].Outcome != job.OutcomePass {
 		t.Errorf("job 2: %s", recs["2"].Outcome)
