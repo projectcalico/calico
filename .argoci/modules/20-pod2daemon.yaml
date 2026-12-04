@@ -1,4 +1,5 @@
-# pod2daemon `make ci`.
+# pod2daemon `make ci`. Through docker, not natively in go-build: the CSI
+# driver tests mount filesystems, which needs a privileged container.
 version: condensed-module
 
 defaults:
@@ -16,7 +17,4 @@ steps:
     commands: |
       cd pod2daemon
       make ci
-    epilogue: |
-      # Epilogues don't inherit the commands' `cd` or exports.
-      cd "${CI_HOME}/${CI_GIT_DIR}/pod2daemon"
-      artifact push job report --destination test-results || true
+    reports: [pod2daemon/report:test-results]

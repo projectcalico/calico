@@ -32,6 +32,14 @@ cd ../..
 
 fetch_image() {
   local img=$1
+  # ArgoCI keeps the calico and whisker images on cache disks rather than in
+  # the artifact store, as <COMPONENT>_IMAGE_TAR.
+  local tar_var
+  tar_var="$(tr '[:lower:]' '[:upper:]' <<<"${img%%-image.tar.zst}")_IMAGE_TAR"
+  if [ -n "${!tar_var:-}" ]; then
+    zstd -3 -T0 -f -o "/tmp/${img}" "${!tar_var}"
+    return
+  fi
   if [ -n "${CI_ARTIFACT_STORAGE:-}" ]; then
     ( cd /tmp && artifact pull workflow "${img}" ) 2>/dev/null
     return
