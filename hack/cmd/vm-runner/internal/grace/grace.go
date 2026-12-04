@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// stopBudget fits inside Kubernetes' default 30 s termination grace period,
+// Budget fits inside Kubernetes' default 30 s termination grace period,
 // leaving the rest for deleting the VMs.
 const Budget = 15 * time.Second
 
@@ -32,7 +32,7 @@ type stopClock struct {
 	at     atomic.Pointer[time.Time]
 }
 
-// withStopClock makes ctx the runner's: once it is cancelled, the grace
+// WithStopClock makes ctx the runner's: once it is cancelled, the grace
 // contexts under it all end budget after that moment, however late each is
 // made.
 func WithStopClock(ctx context.Context, budget time.Duration) context.Context {
@@ -47,7 +47,7 @@ func (c *stopClock) stoppedAt() time.Time {
 	return *c.at.Load()
 }
 
-// stopDeadline is when work that outlives ctx's cancellation must end.  A
+// Deadline is when work that outlives ctx's cancellation must end.  A
 // worker's own cancellation, with the runner still going, gets a full budget.
 func Deadline(ctx context.Context) time.Time {
 	c, ok := ctx.Value(stopClockKey{}).(*stopClock)
@@ -60,8 +60,8 @@ func Deadline(ctx context.Context) time.Time {
 	return time.Now().Add(c.budget)
 }
 
-// graceCtx outlives ctx's cancellation, but only until its stop deadline: VMs
-// are deleted only once every worker is back.
+// Ctx outlives ctx's cancellation, but only until its stop deadline: the
+// final sweep waits for the work it bounds.
 func Ctx(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	stop := context.AfterFunc(ctx, func() { time.AfterFunc(time.Until(Deadline(ctx)), cancel) })

@@ -44,7 +44,7 @@ var sshOptions = []string{
 	"-o", "ConnectTimeout=20",
 }
 
-// sshRemote forks ssh and scp, so the setup and clean scripts share its keys and known_hosts.
+// SSH forks ssh and scp, so the setup and clean scripts share its keys and known_hosts.
 type SSH struct {
 	RunTimeout time.Duration
 	// identity is the private key whose public half is on the VMs.
@@ -293,7 +293,7 @@ func (s Results) Forget(ctx context.Context, vm cloud.VM, run job.Run) error {
 	return err
 }
 
-// scriptHooks runs the profile's setup and clean scripts in the pod.
+// Scripts runs the profile's setup, clean and snapshot scripts in the pod.
 type Scripts struct {
 	SetupScript, CleanScript, SnapshotScript string
 	SetupTimeout                             time.Duration
@@ -338,14 +338,14 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm clo
 	return nil
 }
 
-// artifactCommand runs the CI artifact CLI through bash: CI may export it as
+// ArtifactCommand runs the CI artifact CLI through bash: CI may export it as
 // a shell function that adds the credentials, and exec'ing the bare script
 // then reaches the store anonymously.
 func ArtifactCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return command(ctx, "bash", append([]string{"-c", `artifact "$@"`, "artifact"}, args...)...)
 }
 
-// artifactMemo stores through the CI artifact cache CLI that restores the memo.
+// ArtifactMemo stores through the CI artifact cache CLI that restores the memo.
 type ArtifactMemo struct{}
 
 func (ArtifactMemo) Store(ctx context.Context, key, dir string, paths []string) error {

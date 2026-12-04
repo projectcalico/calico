@@ -105,7 +105,7 @@ const (
 	OutcomeNotRun    Outcome = "not-run"
 )
 
-// isLoss is true for an attempt that moves its job to the next attempt.
+// IsLoss is true for an attempt that moves its job to the next attempt.
 func (o Outcome) IsLoss() bool {
 	return o == OutcomePreempted || o == OutcomeVMLost
 }

@@ -50,7 +50,7 @@ var (
 	gcePollInterval = 5 * time.Second
 )
 
-// gceSpec is what every VM of a lane is created with.
+// GCESpec is what every VM of a lane is created with.
 type GCESpec struct {
 	Profile Profile
 	// ServiceAccount empty creates a VM that holds no GCE credentials.

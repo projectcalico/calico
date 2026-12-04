@@ -32,7 +32,7 @@ type Profile struct {
 	Model Model
 }
 
-// spotEnabled is false for STANDARD or an empty spot list.
+// SpotEnabled is false for STANDARD or an empty spot list.
 func (p Profile) SpotEnabled() bool {
 	return p.Model == Spot && len(p.SpotTypes) > 0
 }
@@ -68,7 +68,7 @@ func archOf(machineType string) string {
 	return "amd64"
 }
 
-// checkTypes refuses a type of the wrong arch or with no known boot disk.
+// CheckTypes refuses a type of the wrong arch or with no known boot disk.
 func CheckTypes(arch string, types ...string) error {
 	for _, t := range types {
 		if !slices.Contains(knownFamilies, family(t)) {
@@ -88,7 +88,7 @@ type Step struct {
 	Types  []string
 }
 
-// provisioningOrder is spot in the home region, spot in each fallback region,
+// ProvisioningOrder is spot in the home region, spot in each fallback region,
 // then on demand in the same order.  onlyTypes, when set, replaces both type
 // lists; onDemandOnly skips the spot steps.
 func ProvisioningOrder(p Profile, regions, onlyTypes []string, onDemandOnly bool) []Step {

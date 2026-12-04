@@ -72,8 +72,7 @@ func preemptLines(run, lane string, jobs []job.Record) []string {
 	return lines
 }
 
-// notRunOutcome uses the FV-PREEMPT vocabulary that log mining already reads
-// from run-tests-on-vms lanes.
+// notRunOutcome uses the FV-PREEMPT vocabulary, which log mining reads.
 func notRunOutcome(reason string) string {
 	if reason == job.ReasonNoCapacity || strings.HasPrefix(reason, job.ReasonRejected) {
 		return "no-capacity"

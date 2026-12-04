@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-// artifactsLayout's names and layout are a contract with the consumers of
+// Layout's names and layout are a contract with the consumers of
 // the artifacts directory; don't rename them.
 type Layout struct {
 	Dir string
@@ -37,7 +37,7 @@ func (a Layout) FailedLogPath(id string) string {
 	return filepath.Join(a.Dir, "test-"+LogID(id)+"-FAILED.log")
 }
 
-// lostLogPath is the k-th lost attempt's log: -PREEMPTED, then -PREEMPTED-2...
+// LostLogPath is the k-th lost attempt's log: -PREEMPTED, then -PREEMPTED-2...
 func (a Layout) LostLogPath(id string, k int) string {
 	suffix := "-PREEMPTED"
 	if k > 1 {
@@ -78,7 +78,7 @@ func vmSuffix(name string) string {
 	return name[strings.LastIndex(name, "-")+1:]
 }
 
-// writeSyntheticJUnit reports a job's final outcome when it has no real report.
+// WriteSyntheticJUnit reports a job's final outcome when it has no real report.
 func WriteSyntheticJUnit(dir string, job Job, outcome, message string, failed bool, elapsed time.Duration) error {
 	id := job.ID
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -124,7 +124,7 @@ func WriteSyntheticJUnit(dir string, job Job, outcome, message string, failed bo
 	return os.WriteFile(filepath.Join(dir, name), append([]byte(xml.Header), append(out, '\n')...), 0o644)
 }
 
-// hasFailingReport says whether a JUnit report in dir already records a
+// HasFailingReport says whether a JUnit report in dir already records a
 // failure; partial reports from a hung or killed job may show only passes.
 func HasFailingReport(dir string) bool {
 	matches, _ := filepath.Glob(filepath.Join(dir, "*.xml"))

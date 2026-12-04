@@ -327,7 +327,7 @@ func (m *VMManager) Shutdown() {
 func (m *VMManager) Step(ctx context.Context) {
 	blocked := m.blockedByCap()
 	for _, v := range m.sortedVMs() {
-		// Once stopping, a VM's goroutine may already have gone.
+		// Once stopping, no request may be served.
 		if v.phase != phaseIdle || m.stopping || ctx.Err() != nil {
 			continue
 		}

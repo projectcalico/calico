@@ -279,8 +279,8 @@ func (w *Worker) execute(ctx context.Context, ar *attemptRun) (job.Outcome, stri
 }
 
 // stopped winds an attempt down after the runner was cancelled. CI kills a
-// cancelled step soon after, and VMs are deleted only once every worker is
-// back, so it is kept short.
+// cancelled step soon after, and the final sweep waits for every attempt, so
+// it is kept short.
 func (w *Worker) stopped(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
 	end := grace.Deadline(ctx)
 	sctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
