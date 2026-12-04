@@ -127,6 +127,14 @@ local:hack/cmd/format-go-file
 local:hack/cmd/gomodder
 local:hack/cmd/ipam-hammer
 local:hack/cmd/vm-runner
+local:hack/cmd/vm-runner/internal/cloud
+local:hack/cmd/vm-runner/internal/grace
+local:hack/cmd/vm-runner/internal/job
+local:hack/cmd/vm-runner/internal/loop
+local:hack/cmd/vm-runner/internal/orchestrator
+local:hack/cmd/vm-runner/internal/remote
+local:hack/cmd/vm-runner/internal/vmmanager
+local:hack/cmd/vm-runner/internal/worker
 local:hack/perf/cmd/send-perf-results
 local:hack/test/spider
 local:lib/logrusr
