@@ -272,6 +272,8 @@ steps:
       make check-dirty
 
   # The VM pool runner the felix-fv and node-kind lanes drive their VMs with.
+  # Ungated: a workflow artifact doesn't carry over between workflows, so it
+  # must build whenever any lane that pulls it runs.
   - name: build-vm-runner
     env:
       - name: NATIVE_GO_BUILD
@@ -280,12 +282,6 @@ steps:
     jobSize: small
     requests: {cpu: 2000m, memory: 2Gi}
     goCache: read
-    changes:
-      in:
-        - ^hack/cmd/vm-runner/
-        - ^go\.mod$
-        - ^go\.sum$
-        - ^\.argoci/modules/10-prerequisites\.yaml$
     commands: |
       CGO_ENABLED=0 go build -o vm-runner ./hack/cmd/vm-runner
       artifact push workflow vm-runner
