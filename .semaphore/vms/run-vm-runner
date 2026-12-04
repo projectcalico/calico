@@ -123,6 +123,11 @@ else
   trap - TERM
 fi
 
+if [ -n "${GCS_WORKFLOW_DIR:-}" ] && compgen -G "$artifacts_dir/test-*-FAILED.log" >/dev/null; then
+  gcloud storage cp "$artifacts_dir"/test-*-FAILED.log \
+    "${GCS_WORKFLOW_DIR}/${COMPONENT}/failed-fv-logs${JOB_TAG:+/$JOB_TAG}/" || true
+fi
+
 if [ -n "${BATCH_MEMO_LANE:-}" ]; then
   mapfile -t BATCH_MEMO_CACHED <"$cached_file"
   # A *vm-runner_*.xml stands in for reports that never came back, so the
