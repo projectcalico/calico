@@ -314,6 +314,37 @@ func TestSpecialJobIsNotStarvedAtTheCap(t *testing.T) {
 	}
 }
 
+// At the total cap, a VM created for a queued job must go to that job rather
+// than be retired to make room for another blocked one.
+func TestVMMadeForAQueuedJobIsNotRetiredAtTheCap(t *testing.T) {
+	h := newHarness(t, 2)
+	h.cfg.TotalCap, h.cfg.OnDemandCap = 2, 1
+	r := NewRunner(h.cfg, h.cloud, h.results, h.hooks, h.memo)
+	a := &jobState{job: fvJobs(1)[0], needsOnDemand: true}
+	ut := &jobState{job: Job{ID: "ut", TimeoutMinutes: 55, MachineTypes: []string{"c4d-standard-4"}}}
+	busy := &vmState{vm: VM{Name: "fv-1-1", Model: Spot, Type: "c3d-standard-4"}, phase: phaseBusy}
+	reply := make(chan *assignment, 1)
+	mine := &vmState{vm: VM{Name: "fv-1-2", Model: Standard, Type: "n2-standard-4"}, phase: phaseIdle,
+		forJob: a, reply: reply}
+	r.vms = map[string]*vmState{busy.vm.Name: busy, mine.vm.Name: mine}
+	r.jobs = []*jobState{a, ut}
+	r.queue = []*jobState{a, ut}
+
+	r.dispatch(context.Background())
+
+	if mine.phase == phaseRetiring {
+		t.Fatal("the VM made for job 1 was retired to make room for ut")
+	}
+	select {
+	case as := <-reply:
+		if as.job.ID != "1" {
+			t.Errorf("VM made for job 1 got job %s", as.job.ID)
+		}
+	default:
+		t.Error("the VM made for job 1 was left idle")
+	}
+}
+
 func TestSetupNobodyNeedsDoesNotHoldTheRunOpen(t *testing.T) {
 	h := newHarness(t, 2)
 	h.hooks.setupHang = func(vm VM) bool { return vm.Name != "fv-1-1" }

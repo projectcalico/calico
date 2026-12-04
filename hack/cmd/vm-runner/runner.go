@@ -613,10 +613,10 @@ func (r *Runner) dispatch(ctx context.Context) {
 			continue
 		}
 		order := r.queue
-		if fj := v.forJob; fj != nil && slices.Contains(r.queue, fj) && eligible(fj, v.vm) {
-			order = append([]*jobState{fj}, r.queue...)
-		}
-		if i := slices.IndexFunc(blocked, func(js *jobState) bool { return eligible(js, v.vm) }); i >= 0 {
+		if r.reservedFor(v) {
+			// Its job paid for it; a blocked job waits for the next free VM.
+			order = append([]*jobState{v.forJob}, r.queue...)
+		} else if i := slices.IndexFunc(blocked, func(js *jobState) bool { return eligible(js, v.vm) }); i >= 0 {
 			order = append([]*jobState{blocked[i]}, order...)
 			blocked = slices.Delete(blocked, i, i+1)
 		} else if len(blocked) > 0 {
@@ -659,12 +659,18 @@ func (r *Runner) counts() (live, liveOnDemand, idleOrBooting int) {
 		if v.vm.Model == Standard {
 			liveOnDemand++
 		}
-		reserved := v.forJob != nil && !v.forJob.done && slices.Contains(r.queue, v.forJob)
-		if (v.phase == phaseIdle || v.phase == phaseSetup) && !reserved {
+		if (v.phase == phaseIdle || v.phase == phaseSetup) && !r.reservedFor(v) {
 			idleOrBooting++
 		}
 	}
 	return
+}
+
+// reservedFor says v was created for a job that is still queued and can run
+// on it.
+func (r *Runner) reservedFor(v *vmState) bool {
+	fj := v.forJob
+	return fj != nil && !fj.done && slices.Contains(r.queue, fj) && eligible(fj, v.vm)
 }
 
 // onDemandCap is the cap on live on-demand VMs; STANDARD applies only the
@@ -790,7 +796,7 @@ func (r *Runner) startCreate(ctx context.Context, req createRequest) {
 func (r *Runner) retireOneIdle(pick func(VM) bool) bool {
 	var best *vmState
 	for _, v := range r.sortedVMs() {
-		if v.phase != phaseIdle || !pick(v.vm) {
+		if v.phase != phaseIdle || r.reservedFor(v) || !pick(v.vm) {
 			continue
 		}
 		if best == nil || (best.vm.Model == Standard && v.vm.Model == Spot) {
