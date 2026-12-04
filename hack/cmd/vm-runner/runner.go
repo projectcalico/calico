@@ -272,7 +272,7 @@ func (r *Runner) Run(ctx context.Context, jobs []Job) ([]JobRecord, error) {
 
 	// A retried CI step finds the previous attempt's VMs under the same names.
 	stale, err := r.cloud.ListPool(ctx, r.cfg.Prefix)
-	unreachable := errors.Is(err, errUnreachable)
+	unreachable := errors.Is(err, errPartialList)
 	if unreachable {
 		r.logf("WARNING: %v; stale VMs there are left to the final sweep.", err)
 		err = nil
@@ -899,7 +899,7 @@ func (r *Runner) sweep() {
 	left, err := r.cloud.ListPool(ctx, r.cfg.Prefix)
 	if err != nil {
 		r.logf("WARNING: could not list every VM for the final sweep: %v", err)
-		if !errors.Is(err, errUnreachable) {
+		if !errors.Is(err, errPartialList) {
 			return
 		}
 	}

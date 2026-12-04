@@ -498,7 +498,7 @@ func (l *lockedBuffer) String() string {
 
 func TestUnreachableZoneSkipsNames(t *testing.T) {
 	h := newHarness(t, 1)
-	h.cloud.listErr = fmt.Errorf("%w: zones/us-central1-b", errUnreachable)
+	h.cloud.listErr = fmt.Errorf("%w: zones/us-central1-b", errPartialList)
 	h.run(fvJobs(1))
 	for _, vm := range h.cloud.created {
 		var n int

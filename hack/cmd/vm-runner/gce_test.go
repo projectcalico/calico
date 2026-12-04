@@ -424,7 +424,7 @@ func TestUnreachableZones(t *testing.T) {
 	f.addInstance("us-central1-a", "fv-1-1", 1, "RUNNING", "10.0.0.1")
 	f.unreachables = []string{"zones/us-east1-b"}
 	vms, err := g.ListPool(context.Background(), "fv-1")
-	if !errors.Is(err, errUnreachable) || len(vms) != 1 {
+	if !errors.Is(err, errPartialList) || len(vms) != 1 {
 		t.Errorf("pool listing: got %v, %v; want the reachable VMs and the error", vms, err)
 	}
 }
@@ -506,7 +506,7 @@ func TestListReadsEveryPage(t *testing.T) {
 		f.addInstance("us-central1-a", n, uint64(i+1), "RUNNING", "")
 	}
 	vms, err := g.ListPool(context.Background(), "fv-1")
-	if !errors.Is(err, errUnreachable) || len(vms) != 3 || f.listCalls != 3 {
+	if !errors.Is(err, errPartialList) || len(vms) != 3 || f.listCalls != 3 {
 		t.Errorf("got %d VMs in %d calls, %v", len(vms), f.listCalls, err)
 	}
 }

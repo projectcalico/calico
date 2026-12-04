@@ -280,7 +280,7 @@ func (g *gceCloud) findByNames(ctx context.Context, region string, names []strin
 		vms, err = g.list(ctx, fmt.Sprintf(`name eq "%s"`, strings.Join(quoted, "|")))
 		return err
 	})
-	if errors.Is(err, errUnreachable) && !strings.Contains(err.Error(), "zones/"+region+"-") {
+	if errors.Is(err, errPartialList) && !strings.Contains(err.Error(), "zones/"+region+"-") {
 		err = nil
 	}
 	if err != nil {
@@ -331,9 +331,9 @@ func (g *gceCloud) deleteByName(ctx context.Context, region string, names []stri
 	return g.Delete(ctx, vms...)
 }
 
-// errUnreachable means a listing is missing the zones GCE couldn't reach; the
+// errPartialList means a listing is missing the zones GCE couldn't reach; the
 // VMs it did list are still returned.
-var errUnreachable = errors.New("zones unreachable")
+var errPartialList = errors.New("listing incomplete: zones unreachable")
 
 func (g *gceCloud) list(ctx context.Context, filter string) ([]VM, error) {
 	var vms []VM
@@ -359,7 +359,7 @@ func (g *gceCloud) list(ctx context.Context, filter string) ([]VM, error) {
 		call.PageToken(l.NextPageToken)
 	}
 	if len(unreachable) > 0 {
-		return vms, fmt.Errorf("%w: %v", errUnreachable, unreachable)
+		return vms, fmt.Errorf("%w: %v", errPartialList, unreachable)
 	}
 	return vms, nil
 }
