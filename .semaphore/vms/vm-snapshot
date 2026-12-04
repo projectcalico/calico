@@ -39,17 +39,33 @@ df -h
 section "mount | grep -E 'bpf|cgroup'"
 mount | grep -E 'bpf|cgroup' || true
 
+# A process stuck in the kernel can't be killed, so it shows why a container
+# won't stop.  This and dmesg come before the docker calls, which hang on the
+# same wedged daemon they would help explain.
+section "processes in uninterruptible sleep (D state)"
+for status in /proc/[0-9]*/status; do
+  pid_dir="${status%/status}"
+  grep -q '^State:[[:space:]]*D' "$status" 2>/dev/null || continue
+  echo
+  echo "--- pid=${pid_dir#/proc/} wchan=$(cat "$pid_dir/wchan" 2>/dev/null)"
+  echo "    cmd: $(timeout 2 tr '\0' ' ' <"$pid_dir/cmdline" 2>/dev/null)"
+  sudo cat "$pid_dir/stack" 2>/dev/null | head -30
+done
+
+section "dmesg | tail -500"
+sudo dmesg --ctime 2>/dev/null | tail -500 || sudo dmesg | tail -500 || true
+
 section "docker ps -a"
-sudo docker ps -a 2>&1 || true
+sudo timeout 10 docker ps -a 2>&1 || true
 
 section "dockerd log (last 15 minutes)"
 sudo journalctl -u docker --no-pager --since "-15min" 2>&1 | tail -200 || true
 
 section "docker info (container-runtime state)"
-sudo docker info 2>&1 | head -80 || true
+sudo timeout 10 docker info 2>&1 | head -80 || true
 
 section "ps auxfww"
-ps auxfww
+timeout 10 ps auxfww
 
 section "find /sys/fs/bpf (depth<=3)"
 sudo find /sys/fs/bpf -mindepth 1 -maxdepth 3 -printf '%y %p\n' 2>/dev/null | head -300 || true
@@ -104,21 +120,6 @@ if [ -f "$HOME/test.pid" ]; then
 else
   section "no \$HOME/test.pid - cannot identify wrapper pid"
 fi
-
-# A process stuck in the kernel can't be killed, so it shows why a container
-# won't stop.
-section "processes in uninterruptible sleep (D state)"
-for status in /proc/[0-9]*/status; do
-  pid_dir="${status%/status}"
-  grep -q '^State:[[:space:]]*D' "$status" 2>/dev/null || continue
-  echo
-  echo "--- pid=${pid_dir#/proc/} wchan=$(cat "$pid_dir/wchan" 2>/dev/null)"
-  echo "    cmd: $(tr '\0' ' ' <"$pid_dir/cmdline" 2>/dev/null)"
-  sudo cat "$pid_dir/stack" 2>/dev/null | head -30
-done
-
-section "dmesg | tail -500"
-sudo dmesg --ctime 2>/dev/null | tail -500 || sudo dmesg | tail -500 || true
 
 section "tail -n 200 \$HOME/test.log"
 tail -n 200 "$HOME/test.log" 2>/dev/null || echo "(no test.log)"

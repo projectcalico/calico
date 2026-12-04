@@ -61,9 +61,9 @@ Components: stable
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 
-# Pinned so a docker release can't change the test environment under a PR.
+# The engine is pinned so a docker release can't change the test environment
+# under a PR.
 docker_version=""
-buildx_version=""
 if [ "$ubuntu_codename" = "jammy" ]; then
   docker_version="=5:27.5.1-1~ubuntu.22.04~jammy"
 elif [ "$ubuntu_codename" = "noble" ]; then
@@ -73,7 +73,7 @@ elif [ "$ubuntu_codename" = "plucky" ]; then
 fi
 
 retry apt-get update -y
-retry apt-get install -y --no-install-recommends git docker-ce"${docker_version}" docker-ce-cli"${docker_version}" docker-buildx-plugin"${buildx_version}" containerd.io make iproute2 wireguard-tools zstd
+retry apt-get install -y --no-install-recommends git docker-ce"${docker_version}" docker-ce-cli"${docker_version}" docker-buildx-plugin containerd.io make iproute2 wireguard-tools zstd
 usermod -a -G docker ubuntu
 
 # The IPIP module is loaded on demand, but pre-loading it prevents flakes in
