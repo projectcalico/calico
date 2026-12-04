@@ -97,6 +97,9 @@ func ConfigureLogging(configParams *config.Config) {
 	)
 	hook.Start()
 	log.AddHook(hook)
+	// Felix exits through logrus, which runs this handler first, so the logs
+	// still queued for any destination are written before the process ends.
+	log.RegisterExitHandler(hook.Flush)
 
 	// Disable logrus' default output, which only supports a single destination.  We use the
 	// hook above to fan out logs to multiple destinations.
