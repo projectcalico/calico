@@ -1,18 +1,11 @@
-# envoy-gateway CI and cross-architecture builds.
+# envoy-gateway cross-architecture builds. The amd64 image, all its CI does, is
+# built with the prerequisites.
 version: condensed-module
 
 defaults:
   timeout: 30m
 
 steps:
-  - name: envoy-gateway-ci
-    requests: {cpu: 3750m, memory: 3.5Gi}
-    services:
-      - docker
-    commands: |
-      cd third_party/envoy-gateway
-      make ci
-
   # Cross-compiles only, so it needs no daemon.
   - name: envoy-gateway-build
     requests: {cpu: 5250m, memory: 4.5Gi}

@@ -1,18 +1,37 @@
-# Mock node test tool `make ci`.
+# Mock node test tool: `make ci`, with its image built by buildkit from what
+# the first step stages.
 version: condensed-module
 
 defaults:
   timeout: 1h
-  services:
-    - docker
 
 steps:
   - name: mock-node-ci
+    useGoBuild: true
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
-    depends: [check-go]
+      - name: NATIVE_GO_BUILD
+        value: "true"
     requests: {cpu: 4000m, memory: 2Gi}
+    goCache: read
+    cache:
+      - {name: mock-node-build, mode: write, path: /cache/mock-node-build}
     commands: |
       cd test-tools/mocknode
-      make ci
+      make build test static-checks
+      ctx=/cache/mock-node-build/ctx
+      mkdir -p "$ctx/bin/test-tools"
+      cp Dockerfile "$ctx/"
+      cp bin/test-tools/mocknode-amd64 "$ctx/bin/test-tools/"
+      make -s --no-print-directory \
+        --eval='print-build-args: ; @echo CALICO_BASE=$(CALICO_BASE); echo GIT_VERSION=$(GIT_VERSION)' \
+        print-build-args >"$ctx/build-args"
+
+  - name: mock-node-image
+    depends: [mock-node-ci]
+    cache:
+      - {name: mock-node-build, mode: read, path: /cache/mock-node-build}
+    buildkit:
+      context: /cache/mock-node-build/ctx
+      buildArgsFile: build-args
+      tag: calico/mock-node:latest-amd64
+      tar: /tmp/image.tar
