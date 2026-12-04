@@ -1,20 +1,13 @@
 # libcalico-go `make ci`, once per API group: a change can work through one and
-# break the other.
+# break the other. On VMs because the FVs run a kind control plane.
 version: condensed-module
 
 defaults:
   timeout: 1h
-  services:
-    - docker
 
 steps:
   - name: libcalico-go-ci
-    env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
     depends: [check-go]
-    # A kind control plane shares this pod's cores with the tests.
-    requests: {cpu: 5000m, memory: 9.5Gi}
     matrix:
       - name: crd-v1
       - name: v3
@@ -23,12 +16,23 @@ steps:
             value: projectcalico.org/v3
           - name: GINKGO_SKIP
             value: etcdv3 backend
-    commands: |
-      cd libcalico-go
-      make ci
-    epilogue: |
-      # Epilogues don't inherit the commands' `cd` or exports.
-      cd "${CI_HOME}/${CI_GIT_DIR}/libcalico-go"
-      # Skipped specs would otherwise be reported as cases.
-      python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true
-      artifact push job report --destination test-results || true
+    checkout: true
+    goCache: read
+    reports: [libcalico-go/report:test-results]
+    runOnVM:
+      createVM:
+        # The cache disk's project and zone: a disk attaches only to a machine
+        # in both. A stockout there falls back across families.
+        machineTypes: [e2-standard-8, n2d-standard-8, n2-standard-8, c2d-standard-8]
+        project: tigera-cc-dev
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+      project: tigera-cc-dev
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache libcalico-go-ci) || exit 1
+        eval "$go_env"
+        cd libcalico-go
+        # Skipped specs would otherwise be reported as cases.
+        trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
+        make ci

@@ -1,19 +1,28 @@
-# calicoctl `make ci`.
+# calicoctl `make ci`. On a VM because the FVs run etcd and an API server in
+# containers.
 version: condensed-module
 
 defaults:
   timeout: 1h
-  services:
-    - docker
 
 steps:
   - name: calicoctl-ci
-    env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
     depends: [check-go]
-    requests: {cpu: 3000m, memory: 3.5Gi}
-    commands: |
-      cd calicoctl
-      make ci
+    checkout: true
+    goCache: read
     reports: [calicoctl/report:test-results]
+    runOnVM:
+      createVM:
+        # The cache disk's project and zone: a disk attaches only to a machine
+        # in both. A stockout there falls back across families.
+        machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
+        project: tigera-cc-dev
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+      project: tigera-cc-dev
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache calicoctl-ci) || exit 1
+        eval "$go_env"
+        cd calicoctl
+        make ci
