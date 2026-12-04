@@ -104,6 +104,7 @@ type Worker struct {
 	log     *log.Logger
 }
 
+// New makes the Worker that runs every attempt of a lane.
 func New(cfg Config, c cloud.Cloud, r ResultSource, s Snapshotter, m Memo, layout job.Layout, log *log.Logger) *Worker {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -194,8 +195,7 @@ func (w *Worker) runAttempt(ctx context.Context, vm cloud.VM, a Assignment) (*at
 			_ = os.Rename(ar.logPath, w.layout.LostLogPath(a.Job.ID, a.Losses+1))
 		}
 	}
-	w.logf("%s attempt %d on %s: %s%s", ar.prefix, a.Attempt, vm.Name, strings.ToUpper(string(outcome)),
-		map[bool]string{true: " (" + reason + ")", false: ""}[reason != ""])
+	w.logf("%s attempt %d on %s: %s%s", ar.prefix, a.Attempt, vm.Name, strings.ToUpper(string(outcome)), job.Parenthesised(reason))
 	return ar, retire || a.Job.DirtiesVM
 }
 

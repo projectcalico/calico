@@ -115,8 +115,8 @@ type Hooks interface {
 	worker.Snapshotter
 }
 
-// Orchestrator owns one lane's queue.  Only the loop goroutine touches the
-// fields below the divider; attempts post their results to it.
+// Orchestrator owns one lane's queue.  Only the loop goroutine touches its
+// state; attempts post their results to it.
 type Orchestrator struct {
 	cfg    Config
 	vms    *vmmanager.VMManager
@@ -125,7 +125,6 @@ type Orchestrator struct {
 	log    *log.Logger
 	loop   *loop.Loop
 
-	// Scheduler state.
 	jobs     []*jobState
 	queue    []*jobState
 	stopping bool
@@ -147,6 +146,8 @@ type jobState struct {
 	req *vmmanager.Request
 }
 
+// New wires a lane's VM manager and worker to one loop; zero settings in cfg
+// take their defaults.
 func New(cfg Config, c cloud.Cloud, results worker.ResultSource, hooks Hooks, memo worker.Memo) *Orchestrator {
 	cfg.setDefaults()
 	o := &Orchestrator{
@@ -253,7 +254,7 @@ func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
 			res = r
 			o.loop.Post(func() {
 				o.vms.Release(l, r.Retire, idle)
-				o.onJobDone(js, r.Attempt, r.Unrun)
+				o.onAttemptDone(js, r.Attempt, r.Unrun)
 			})
 		})
 		if !res.Retire && !res.Unrun {
@@ -262,9 +263,9 @@ func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
 	})
 }
 
-// onJobDone records an attempt.  unrun is an assignment the worker gave back
+// onAttemptDone records an attempt.  unrun is an assignment the worker gave back
 // unstarted.
-func (o *Orchestrator) onJobDone(js *jobState, a job.Attempt, unrun bool) {
+func (o *Orchestrator) onAttemptDone(js *jobState, a job.Attempt, unrun bool) {
 	if unrun {
 		o.finish(js, job.OutcomeNotRun, "runner stopped")
 		return
@@ -286,8 +287,11 @@ func (o *Orchestrator) onJobDone(js *jobState, a job.Attempt, unrun bool) {
 	if js.losses >= lossesBeforeOnDemand {
 		js.needsOnDemand = true
 	}
-	o.logf("Job %s: attempt %d %s on %s (%s); requeued%s.", js.job.ID, len(js.attempts), a.Outcome, a.VM, a.Reason,
-		map[bool]string{true: " for an on-demand VM", false: ""}[js.needsOnDemand])
+	onDemand := ""
+	if js.needsOnDemand {
+		onDemand = " for an on-demand VM"
+	}
+	o.logf("Job %s: attempt %d %s on %s (%s); requeued%s.", js.job.ID, len(js.attempts), a.Outcome, a.VM, a.Reason, onDemand)
 	o.queue = append([]*jobState{js}, o.queue...)
 	o.request(js, true)
 }
@@ -316,7 +320,7 @@ func (o *Orchestrator) finish(js *jobState, outcome job.Outcome, reason string) 
 			}
 		}
 	}
-	o.logf("Job %s: %s%s", id, strings.ToUpper(string(outcome)), map[bool]string{true: " (" + reason + ")", false: ""}[reason != ""])
+	o.logf("Job %s: %s%s", id, strings.ToUpper(string(outcome)), job.Parenthesised(reason))
 }
 
 func (o *Orchestrator) jobElapsed(js *jobState) time.Duration {

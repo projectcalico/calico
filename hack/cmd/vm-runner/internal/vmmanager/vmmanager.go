@@ -77,7 +77,7 @@ type Lease struct {
 	v  *vmState
 }
 
-// Context ends when the VM is retired.
+// Context ends when the VM is retired or the run stops.
 func (l Lease) Context() context.Context {
 	return l.v.ctx
 }
@@ -105,8 +105,8 @@ type keyState struct {
 type vmPhase int
 
 const (
-	// phaseSetup covers a VM's first setup and every clean after a job.
-	phaseSetup vmPhase = iota
+	// phasePreparing covers a VM's setup and every clean after a job.
+	phasePreparing vmPhase = iota
 	phaseIdle
 	phaseBusy
 	phaseRetiring
@@ -159,7 +159,7 @@ type VMManager struct {
 	pendingOnDemand  int
 	creating         int
 	target           int
-	setupFailStreak  int
+	failsSinceShrink  int
 	createBlockedTil time.Time
 	capacityFailed   bool
 	createRejected   error
@@ -167,6 +167,7 @@ type VMManager struct {
 	stopping         bool
 }
 
+// New makes an empty pool; Start runs before the first request.
 func New(cfg Config, c cloud.Cloud, h Hooks, layout job.Layout, l *loop.Loop, log *log.Logger) *VMManager {
 	if cfg.TotalCap == 0 {
 		cfg.TotalCap = cfg.VMs
@@ -263,8 +264,8 @@ func (m *VMManager) Release(l Lease, retire bool, idle <-chan struct{}) {
 	}
 	v.released = true
 	if retire || m.stopping {
-		// Not cleaning, so running out of work must not cancel it: it may
-		// still be saving the VM's console.
+		// Retiring, not preparing, so running out of work can't cancel it
+		// while the worker may still be saving its console.
 		v.phase = phaseRetiring
 		m.loop.Go(func() {
 			<-idle
@@ -272,7 +273,7 @@ func (m *VMManager) Release(l Lease, retire bool, idle <-chan struct{}) {
 		})
 		return
 	}
-	v.phase = phaseSetup
+	v.phase = phasePreparing
 	m.loop.Go(func() {
 		<-idle
 		ctx := v.ctx
@@ -286,7 +287,7 @@ func (m *VMManager) Release(l Lease, retire bool, idle <-chan struct{}) {
 		}
 		ok := err == nil && ctx.Err() == nil
 		m.loop.Post(func() {
-			if ok && v.phase == phaseSetup {
+			if ok && v.phase == phasePreparing {
 				v.phase = phaseIdle
 				return
 			}
@@ -399,7 +400,7 @@ func (m *VMManager) counts() (live, liveOnDemand, idleOrBooting int) {
 		if v.vm.Model == cloud.Standard {
 			liveOnDemand++
 		}
-		if (v.phase == phaseIdle || v.phase == phaseSetup) && m.reservedFor(v) == nil {
+		if (v.phase == phaseIdle || v.phase == phasePreparing) && m.reservedFor(v) == nil {
 			idleOrBooting++
 		}
 	}
@@ -431,7 +432,7 @@ func (m *VMManager) onDemandCap() int {
 // covered reports whether a live VM that is idle or booting could serve r.
 func (m *VMManager) covered(r *Request, taken map[string]bool) bool {
 	for _, v := range m.sortedVMs() {
-		if taken[v.vm.Name] || (v.phase != phaseIdle && v.phase != phaseSetup) {
+		if taken[v.vm.Name] || (v.phase != phaseIdle && v.phase != phasePreparing) {
 			continue
 		}
 		if m.eligible(r, v.vm) {
@@ -587,7 +588,7 @@ func (m *VMManager) onCreated(ctx context.Context, req createRequest, vms []clou
 		}
 		warm = false
 		vctx, cancel := context.WithCancel(ctx)
-		v := &vmState{vm: vm, phase: phaseSetup, forKey: req.forKey, cancel: cancel, ctx: vctx}
+		v := &vmState{vm: vm, phase: phasePreparing, forKey: req.forKey, cancel: cancel, ctx: vctx}
 		m.vms[vm.Name] = v
 		m.loop.Go(func() { m.setup(v) })
 	}
@@ -610,7 +611,7 @@ func (m *VMManager) setup(v *vmState) {
 	ok := err == nil
 	m.loop.Post(func() {
 		m.onSetup(vm, ok)
-		if ok && v.phase == phaseSetup {
+		if ok && v.phase == phasePreparing {
 			v.phase = phaseIdle
 			return
 		}
@@ -623,7 +624,7 @@ func (m *VMManager) onSetup(vm cloud.VM, ok bool) {
 		return
 	}
 	if ok {
-		m.setupFailStreak = 0
+		m.failsSinceShrink = 0
 		m.setupFailsInARow = 0
 		m.setupEverOK = true
 		// Failures are often passing (preempted while booting, a short outage).
@@ -636,7 +637,7 @@ func (m *VMManager) onSetup(vm cloud.VM, ok bool) {
 	if v := m.vms[vm.Name]; v != nil && v.forKey != "" {
 		m.keys[v.forKey].retryCreateAfter = m.now().Add(m.cfg.CreateRetryInterval)
 	}
-	m.setupFailStreak++
+	m.failsSinceShrink++
 	if m.setupFailsInARow == 0 {
 		m.firstSetupFailAt = m.now()
 	}
@@ -650,9 +651,9 @@ func (m *VMManager) onSetup(vm cloud.VM, ok bool) {
 		m.createRejected = fmt.Errorf("the first %d VM setups all failed; see the setup logs", m.setupFailsInARow)
 		m.logf("%v.", m.createRejected)
 	}
-	if m.setupFailStreak >= setupFailuresToShrink && m.target > 0 {
+	if m.failsSinceShrink >= setupFailuresToShrink && m.target > 0 {
 		m.target--
-		m.setupFailStreak = 0
+		m.failsSinceShrink = 0
 		m.logf("Two VM setups in a row failed; the pool's target size is now %d.", m.target)
 	}
 }
@@ -704,7 +705,7 @@ func (m *VMManager) anyBusy() bool {
 // anySpare says whether a VM is idle or still setting up.
 func (m *VMManager) anySpare() bool {
 	for _, v := range m.vms {
-		if v.phase == phaseIdle || v.phase == phaseSetup {
+		if v.phase == phaseIdle || v.phase == phasePreparing {
 			return true
 		}
 	}
@@ -717,7 +718,7 @@ func (m *VMManager) retireIdle() {
 	running := m.anyBusy()
 	if !running && len(m.pending) == 0 {
 		for _, v := range m.vms {
-			if v.phase == phaseSetup {
+			if v.phase == phasePreparing {
 				v.phase = phaseRetiring
 				v.cancel()
 			}

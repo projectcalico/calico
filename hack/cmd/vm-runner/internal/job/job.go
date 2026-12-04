@@ -171,3 +171,11 @@ const (
 	ReasonNoCapacity = "no capacity"
 	ReasonRejected   = "VM creation rejected: "
 )
+
+// Parenthesised is " (reason)", or nothing for no reason, for log lines.
+func Parenthesised(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return " (" + reason + ")"
+}
