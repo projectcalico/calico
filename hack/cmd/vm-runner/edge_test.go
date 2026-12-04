@@ -289,6 +289,32 @@ func TestMaxRunCoversTheDeadline(t *testing.T) {
 	}
 }
 
+// A rejection after the pool has had VMs is no proof creates can't work: it
+// backs off rather than ending the queued jobs.
+func TestLateRejectedCreateIsRetried(t *testing.T) {
+	h := newHarness(t, 1)
+	var calls atomic.Int32
+	h.cloud.create = func(req CreateReq) (int, error) {
+		// The second order: its spot step, then its on-demand one.
+		if n := calls.Add(1); n == 2 || n == 3 {
+			return 0, &CreateError{Codes: []string{"REQUEST_REJECTED"}, Err: errors.New("transient")}
+		}
+		return len(req.Names), nil
+	}
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		if run.Job.ID == "1" {
+			return fakeJob{hang: true}
+		}
+		return passJob()
+	}
+	jobs := fvJobs(2)
+	jobs[0].TimeoutMinutes = 1
+	recs := byID(h.run(jobs))
+	if r := recs["2"]; r.Outcome != OutcomePass {
+		t.Errorf("job 2: %s (%s), want a pass on a VM created after the rejection", r.Outcome, r.Reason)
+	}
+}
+
 func TestSpecialJobIsNotStarvedAtTheCap(t *testing.T) {
 	h := newHarness(t, 2)
 	var failed atomic.Bool

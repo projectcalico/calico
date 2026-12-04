@@ -141,6 +141,7 @@ type Runner struct {
 	createBlockedTil time.Time
 	capacityFailed   bool
 	createRejected   error
+	createdAny       bool
 	stopping         bool
 }
 
@@ -383,7 +384,12 @@ func (r *Runner) onCreated(ctx context.Context, ev evCreated) {
 		r.pendingForJobs -= ev.req.count
 	}
 	r.pendingOnDemand -= ev.req.odAllowance
-	if ev.rejected != nil && r.createRejected == nil && ev.req.forJob == nil {
+	if len(ev.vms) > 0 {
+		r.createdAny = true
+	}
+	// Once creates have worked, a rejection is no proof they never will; the
+	// general back-off below covers it.
+	if ev.rejected != nil && r.createRejected == nil && ev.req.forJob == nil && !r.createdAny {
 		r.logf("GCE rejected every create, not for capacity; creating no more VMs: %v", ev.rejected)
 		r.createRejected = ev.rejected
 	}
