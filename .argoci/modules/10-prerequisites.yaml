@@ -388,24 +388,43 @@ steps:
       cd "${CI_HOME}/${CI_GIT_DIR}"
       artifact push job logs --destination logs || true
 
-  - name: build-node-image
-    services: [docker]
-    timeout: 1h
-    requests: {cpu: 4000m, memory: 5Gi}
-    depends: [build-nft-rpms]
-    changes:
+  # The node image's calico binary is build-calico-binary's cgo build, so this
+  # stages it with the rest of the image's inputs for buildkit to build from.
+  - name: build-node-context
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+      - name: CALICO_CGO
+        value: /cache/calico-build/calico-cgo-amd64
+    useGoBuild: true
+    jobSize: medium
+    requests: {cpu: 3500m, memory: 4Gi}
+    depends: [build-calico-binary]
+    changes: &node-image-changes
       dependsOn: [node]
       in:
         - '^node/'
+        - '^hack/rpms/nftables/'
         - '^\.argoci/modules/10-prerequisites\.yaml$'
+        - '^\.argoci/scripts/stage-node-image$'
+    goCache: read
+    cache:
+      - {name: calico-build, mode: read, path: /cache/calico-build}
+      - {name: node-build, mode: write, path: /cache/node-build}
     commands: |
-      # Resolves the Dockerfile's nft-rpms build context locally, so BuildKit
-      # does not go back to the registry for it.
-      .argoci/scripts/load-nft-rpms.sh amd64
-      make -C node image
-      docker save calico/node:latest-amd64 -o /tmp/node-image.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/node-image.tar
-      artifact push workflow /tmp/node-image.tar.zst
+      .argoci/scripts/stage-node-image /cache/node-build/ctx
+
+  - name: build-node-image
+    depends: [build-node-context]
+    changes: *node-image-changes
+    cache:
+      - {name: node-build, mode: read, path: /cache/node-build}
+      - {name: node-image, mode: write, path: /cache/node-image}
+    buildkit:
+      context: /cache/node-build/ctx
+      buildArgsFile: build-args
+      tag: calico/node:latest-amd64
+      tar: /cache/node-image/node.tar
 
   # TypeScript, so there is no Go import graph to gate on. The bundle is built
   # in the image the Makefile builds it in, and staged with what the
