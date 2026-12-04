@@ -154,6 +154,10 @@ check "node writes no memo line" lacks "FV-MEMO" "$out"
 run_lane nopool VM_POOL_SIZE=
 check "a lane without a pool size fails" [ "$rc" != 0 ]
 
+long_branch="Feature/$(printf 'x%.0s' $(seq 1 80))-"
+run_lane longbranch SEMAPHORE_GIT_BRANCH="$long_branch"
+check "a long branch's label fits GCE's 63 characters" grep -Eq -- "ci-branch=feature-x{55}(,| )" "$log"
+
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed"
   exit 1

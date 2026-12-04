@@ -18,10 +18,11 @@
 # dashes and underscores.
 vm_labels() {
   local branch_label labels
-  # Sanitize the branch name to be compatible with GCP label requirements.
-  branch_label="${SEMAPHORE_GIT_BRANCH:-unknown}"
-  branch_label="$(echo "$branch_label" | tr '[:upper:]' '[:lower:]')"
-  branch_label="${branch_label//[^a-z0-9_-]/-}"
+  # GCE rejects a create whose label values exceed 63 characters.
+  label_value() {
+    echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63 | sed 's/^[-_]*//; s/[-_]*$//'
+  }
+  branch_label="$(label_value "${SEMAPHORE_GIT_BRANCH:-unknown}")"
   labels="ci-runner=true"
   # Lets each CI system's sweeper find only its own VMs in the shared project.
   labels+=",ci-system=${CI_SYSTEM:-semaphore}"
@@ -29,7 +30,7 @@ vm_labels() {
   labels+=",ci-group=${CI_GROUP_LABEL:-unknown}"
   labels+=",ci-job=${CI_JOB_LABEL:-unknown}"
   labels+=",ci-is-rerun=${SEMAPHORE_PIPELINE_RERUN:-false}"
-  labels+=",ci-branch=${branch_label}"
+  labels+=",ci-branch=${branch_label:-unknown}"
   labels+=",ci-project=${CALICO_DIR_NAME}"
   if [ -n "${SEMAPHORE_GIT_PR_NUMBER}" ]; then
     labels+=",ci-pr-number=${SEMAPHORE_GIT_PR_NUMBER}"
@@ -49,9 +50,6 @@ vm_labels() {
   # On ArgoCI, also add the labels ArgoCI puts on its own pods and VMs, so a
   # billing report can find every machine a run paid for. The labels above stay
   # as they are because the sweepers and existing dashboards rely on them.
-  label_value() {
-    echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63 | sed 's/^[-_]*//; s/[-_]*$//'
-  }
   add_label() {
     local v
     v=$(label_value "$2")
