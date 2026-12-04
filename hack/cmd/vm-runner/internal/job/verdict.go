@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package job
 
 import (
 	"regexp"
@@ -34,7 +34,7 @@ var (
 // want of them are there; until then, and when there are none, it returns "".
 // Anchored to those end-of-run lines so a mid-run PASS can't be taken for
 // completion.
-func logVerdict(log []byte, want int) Outcome {
+func LogVerdict(log []byte, want int) Outcome {
 	if want < 1 {
 		want = 1
 	}
@@ -76,7 +76,7 @@ var monitorRE = regexp.MustCompile(strings.Join([]string{
 	`^\[error\]`, `RUNNER:`, `^FAIL!`, `^DONE [0-9]+ tests`,
 }, "|"))
 
-func isMonitored(line string) bool {
+func IsMonitored(line string) bool {
 	line = ansiRE.ReplaceAllString(line, "")
 	return monitorRE.MatchString(line) && !strings.Contains(line, "DecodeFailure")
 }

@@ -22,16 +22,19 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/grace"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 )
 
 // worker is one VM's goroutine: setup once, then run jobs until retired.
-func (r *Runner) worker(ctx context.Context, vm VM) {
+func (r *Runner) worker(ctx context.Context, vm cloud.VM) {
 	defer r.workers.Done()
 	defer func() { r.events <- evWorkerExit{vm: vm.Name} }()
 
-	setupLog := r.layout.setupLogPath(vm.Name)
+	setupLog := r.layout.SetupLogPath(vm.Name)
 	err := r.hooks.Setup(ctx, vm, setupLog)
 	if ctx.Err() != nil {
 		return
@@ -75,11 +78,11 @@ func (r *Runner) worker(ctx context.Context, vm VM) {
 		if retire || ctx.Err() != nil {
 			return
 		}
-		_ = r.results.Forget(ctx, vm, JobRun{Job: a.job, Attempt: a.attempt})
+		_ = r.results.Forget(ctx, vm, job.Run{Job: a.job, Attempt: a.attempt})
 		if ctx.Err() != nil {
 			return
 		}
-		if err := r.hooks.Clean(ctx, vm, r.layout.cleanLogPath(vm.Name)); err != nil && ctx.Err() == nil {
+		if err := r.hooks.Clean(ctx, vm, r.layout.CleanLogPath(vm.Name)); err != nil && ctx.Err() == nil {
 			r.logf("VM %s: clean FAILED, retiring it: %v", vm.Name, err)
 			return
 		}
@@ -88,10 +91,10 @@ func (r *Runner) worker(ctx context.Context, vm VM) {
 
 // attemptRun carries one attempt's state through runAttempt's helpers.
 type attemptRun struct {
-	vm      VM
+	vm      cloud.VM
 	a       *assignment
-	run     JobRun
-	att     Attempt
+	run     job.Run
+	att     job.Attempt
 	logPath string
 	// logMu guards offset, partial, following and streamErrs: the log
 	// stream and the polls both advance them.
@@ -115,27 +118,27 @@ type attemptRun struct {
 }
 
 // runAttempt runs one attempt and says whether its VM must be retired.
-func (r *Runner) runAttempt(ctx context.Context, vm VM, a *assignment) (*attemptRun, bool) {
+func (r *Runner) runAttempt(ctx context.Context, vm cloud.VM, a *assignment) (*attemptRun, bool) {
 	ar := &attemptRun{
 		vm:      vm,
 		a:       a,
-		run:     JobRun{Job: a.job, Attempt: a.attempt},
-		att:     Attempt{VM: vm.Name, Region: vm.Region, Zone: vm.Zone, Model: vm.Model, MachineType: vm.Type, Start: r.now()},
-		logPath: r.layout.logPath(a.job.ID),
+		run:     job.Run{Job: a.job, Attempt: a.attempt},
+		att:     job.Attempt{VM: vm.Name, Region: vm.Region, Zone: vm.Zone, Model: vm.Model, MachineType: vm.Type, Start: r.now()},
+		logPath: r.layout.LogPath(a.job.ID),
 		prefix:  fmt.Sprintf("[job=%s]", a.job.ID),
 	}
 	r.logf("%s attempt %d starting on %s (%s %s in %s).", ar.prefix, a.attempt, vm.Name, vm.Model, vm.Type, vm.Zone)
-	_ = appendFile(ar.logPath, fmt.Appendf(nil, "RUNNER: attempt %d of job %s on VM %s (%s %s in %s)\n",
+	_ = job.AppendFile(ar.logPath, fmt.Appendf(nil, "RUNNER: attempt %d of job %s on VM %s (%s %s in %s)\n",
 		a.attempt, a.job.ID, vm.Name, vm.Model, vm.Type, vm.Zone))
 	// The outputs of a lost attempt are incomplete; only this attempt's count.
-	_ = os.RemoveAll(r.layout.jobDir(a.job.ID))
+	_ = os.RemoveAll(r.layout.JobDir(a.job.ID))
 
 	outcome, reason, retire := r.execute(ctx, ar)
 	ar.att.Outcome, ar.att.Reason, ar.att.End = outcome, reason, r.now()
-	if outcome.isLoss() {
-		_ = os.RemoveAll(r.layout.jobDir(a.job.ID))
+	if outcome.IsLoss() {
+		_ = os.RemoveAll(r.layout.JobDir(a.job.ID))
 		if _, err := os.Stat(ar.logPath); err == nil {
-			_ = os.Rename(ar.logPath, r.layout.lostLogPath(a.job.ID, a.losses+1))
+			_ = os.Rename(ar.logPath, r.layout.LostLogPath(a.job.ID, a.losses+1))
 		}
 	}
 	r.logf("%s attempt %d on %s: %s%s", ar.prefix, a.attempt, vm.Name, strings.ToUpper(string(outcome)),
@@ -143,22 +146,22 @@ func (r *Runner) runAttempt(ctx context.Context, vm VM, a *assignment) (*attempt
 	return ar, retire || a.job.DirtiesVM
 }
 
-func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, bool) {
+func (r *Runner) execute(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
 	vm, run := ar.vm, ar.run
 	if err := r.retry(ctx, func() error { return r.results.Start(ctx, vm, run) }); err != nil {
 		if ctx.Err() != nil {
-			return OutcomeNotRun, "runner stopped", true
+			return job.OutcomeNotRun, "runner stopped", true
 		}
 		if o, reason, decided := r.checkLoss(ctx, ar, false); decided {
 			return o, reason, true
 		}
-		return OutcomeVMLost, "could not start the job: " + err.Error(), true
+		return job.OutcomeVMLost, "could not start the job: " + err.Error(), true
 	}
 	ar.streamCtx, ar.stopStream = context.WithCancel(ctx)
 	defer ar.endStream()
 	r.follow(ar)
 	if ar.a.simulate {
-		if vm.Model == Spot {
+		if vm.Model == cloud.Spot {
 			r.logf("%s asking GCE to preempt spot VM %s.", ar.prefix, vm.Name)
 			if err := r.cloud.SimulatePreemption(ctx, vm); err != nil {
 				r.logf("%s could not ask GCE to preempt %s: %v", ar.prefix, vm.Name, err)
@@ -172,35 +175,35 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 	ar.lastOK = r.now()
 	lossChecked := time.Time{}
 	for {
-		if !sleepCtx(ctx, r.cfg.PollInterval) {
+		if !grace.Sleep(ctx, r.cfg.PollInterval) {
 			return r.stopped(ctx, ar)
 		}
 		st, err := r.results.Status(ctx, vm, run)
 		if err == nil {
 			ar.lastOK = r.now()
-			if st.State == Running {
+			if st.State == job.Running {
 				r.follow(ar)
 			}
 			_ = r.pullLog(ctx, ar)
 			// A spot VM shutting down for preemption kills the job first.
-			if (st.State == Done && st.RC != 0) || st.State == Gone {
-				signalled := st.State == Gone || st.RC == 143 || st.RC == 137
+			if (st.State == job.Done && st.RC != 0) || st.State == job.Gone {
+				signalled := st.State == job.Gone || st.RC == 143 || st.RC == 137
 				if o, why, lost := r.spotLost(ctx, ar, signalled); lost {
 					return o, why, true
 				}
 			}
 			switch st.State {
-			case Unstarted:
-				return OutcomeVMLost, "the job never started", true
-			case Done:
+			case job.Unstarted:
+				return job.OutcomeVMLost, "the job never started", true
+			case job.Done:
 				// The poll's pull can miss the tail, which holds the summary.
 				for try := 0; try < 3 && r.pullLog(ctx, ar) != nil; try++ {
-					sleepCtx(ctx, time.Second)
+					grace.Sleep(ctx, time.Second)
 				}
 				return r.collect(ctx, ar, st.RC)
-			case Gone:
+			case job.Gone:
 				r.captureSerial(ctx, ar)
-				return OutcomeFail, "exited without rc", true
+				return job.OutcomeFail, "exited without rc", true
 			}
 		} else if r.now().Sub(ar.lastOK) >= r.cfg.PollRetryWindow && r.now().Sub(lossChecked) >= r.cfg.PollRetryWindow {
 			lossChecked = r.now()
@@ -217,7 +220,7 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 			r.captureSerial(ctx, ar)
 			// Whatever reports exist show where it hung.
 			_ = r.fetch(ctx, ar)
-			return OutcomeTimeout, fmt.Sprintf("no result after %v", run.Job.Timeout()), true
+			return job.OutcomeTimeout, fmt.Sprintf("no result after %v", run.Job.Timeout()), true
 		}
 	}
 }
@@ -225,71 +228,23 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 // stopped winds an attempt down after the runner was cancelled. CI kills a
 // cancelled step soon after, and VMs are deleted only once every worker is
 // back, so it is kept short.
-func (r *Runner) stopped(ctx context.Context, ar *attemptRun) (Outcome, string, bool) {
-	end := stopDeadline(ctx)
+func (r *Runner) stopped(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
+	end := grace.Deadline(ctx)
 	sctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer cancel()
 	ar.fetchBy = end
-	if st, err := r.results.Status(sctx, ar.vm, ar.run); err == nil && st.State == Done {
+	if st, err := r.results.Status(sctx, ar.vm, ar.run); err == nil && st.State == job.Done {
 		_ = r.pullLog(sctx, ar)
 		return r.collect(sctx, ar, st.RC)
 	}
 	_ = r.results.Kill(sctx, ar.vm, ar.run)
 	r.awaitStopped(sctx, ar)
 	_ = r.fetch(sctx, ar)
-	return OutcomeNotRun, "runner stopped", true
-}
-
-// stopBudget fits inside Kubernetes' default 30 s termination grace period,
-// leaving the rest for deleting the VMs.
-const stopBudget = 15 * time.Second
-
-type stopClockKey struct{}
-
-type stopClock struct {
-	root   context.Context
-	budget time.Duration
-	at     atomic.Pointer[time.Time]
-}
-
-// withStopClock makes ctx the runner's: once it is cancelled, the grace
-// contexts under it all end budget after that moment, however late each is
-// made.
-func withStopClock(ctx context.Context, budget time.Duration) context.Context {
-	c := &stopClock{root: ctx, budget: budget}
-	context.AfterFunc(ctx, func() { c.stoppedAt() })
-	return context.WithValue(ctx, stopClockKey{}, c)
-}
-
-func (c *stopClock) stoppedAt() time.Time {
-	now := time.Now()
-	c.at.CompareAndSwap(nil, &now)
-	return *c.at.Load()
-}
-
-// stopDeadline is when work that outlives ctx's cancellation must end.  A
-// worker's own cancellation, with the runner still going, gets a full budget.
-func stopDeadline(ctx context.Context) time.Time {
-	c, ok := ctx.Value(stopClockKey{}).(*stopClock)
-	if !ok {
-		return time.Now().Add(stopBudget)
-	}
-	if c.root.Err() != nil {
-		return c.stoppedAt().Add(c.budget)
-	}
-	return time.Now().Add(c.budget)
-}
-
-// graceCtx outlives ctx's cancellation, but only until its stop deadline: VMs
-// are deleted only once every worker is back.
-func graceCtx(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(time.Until(stopDeadline(ctx)), cancel) })
-	return gctx, func() { stop(); cancel() }
+	return job.OutcomeNotRun, "runner stopped", true
 }
 
 func (r *Runner) stopJob(ctx context.Context, ar *attemptRun) {
-	kctx, cancel := graceCtx(ctx, 30*time.Second)
+	kctx, cancel := grace.Ctx(ctx, 30*time.Second)
 	defer cancel()
 	_ = r.results.Kill(kctx, ar.vm, ar.run)
 }
@@ -299,21 +254,21 @@ func (r *Runner) awaitStopped(ctx context.Context, ar *attemptRun) {
 	deadline := r.now().Add(r.cfg.PollRetryWindow)
 	for r.now().Before(deadline) {
 		st, err := r.results.Status(ctx, ar.vm, ar.run)
-		if err == nil && st.State != Running {
+		if err == nil && st.State != job.Running {
 			_ = r.pullLog(ctx, ar)
 			return
 		}
-		if !sleepCtx(ctx, r.cfg.PollInterval) {
+		if !grace.Sleep(ctx, r.cfg.PollInterval) {
 			return
 		}
 	}
 }
 
 // collect fetches a finished job's outputs and records the result.
-func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, string, bool) {
-	outcome, reason := OutcomePass, ""
+func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (job.Outcome, string, bool) {
+	outcome, reason := job.OutcomePass, ""
 	if rc != 0 {
-		outcome, reason = OutcomeFail, fmt.Sprintf("exit code %d", rc)
+		outcome, reason = job.OutcomeFail, fmt.Sprintf("exit code %d", rc)
 	}
 	err := r.fetch(ctx, ar)
 	if err != nil {
@@ -323,15 +278,15 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 		// The rc is the result even when the VM is gone now; rerunning would
 		// hide a real failure.
 		id := ar.run.Job.ID
-		_ = os.RemoveAll(r.layout.jobDir(id))
+		_ = os.RemoveAll(r.layout.JobDir(id))
 		msg := fmt.Sprintf("Job %s exited %d; its reports could not be fetched: %v", id, rc, err)
 		r.logf("%s WARNING: %s", ar.prefix, msg)
-		if werr := writeSyntheticJUnit(r.layout.reportDir(id), ar.run.Job, "unfetched", msg, rc != 0, r.now().Sub(ar.att.Start)); werr != nil {
+		if werr := job.WriteSyntheticJUnit(r.layout.ReportDir(id), ar.run.Job, "unfetched", msg, rc != 0, r.now().Sub(ar.att.Start)); werr != nil {
 			r.logf("%s WARNING: %v", ar.prefix, werr)
 		}
 		return outcome, strings.TrimPrefix(reason+"; outputs not fetched", "; "), true
 	}
-	if outcome == OutcomePass {
+	if outcome == job.OutcomePass {
 		r.remember(ctx, ar, false)
 	} else if ctx.Err() == nil {
 		r.snapshot(ctx, ar)
@@ -340,7 +295,7 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 }
 
 func (r *Runner) snapshot(ctx context.Context, ar *attemptRun) {
-	if err := r.hooks.Snapshot(ctx, ar.vm, r.layout.snapshotLogPath(ar.run.Job.ID, ar.a.attempt)); err != nil {
+	if err := r.hooks.Snapshot(ctx, ar.vm, r.layout.SnapshotLogPath(ar.run.Job.ID, ar.a.attempt)); err != nil {
 		r.logf("%s could not snapshot %s: %v", ar.prefix, ar.vm.Name, err)
 	}
 }
@@ -352,18 +307,18 @@ func (r *Runner) fetch(ctx context.Context, ar *attemptRun) error {
 	if !ar.fetchBy.IsZero() {
 		timeout = min(timeout, time.Until(ar.fetchBy))
 	}
-	fctx, cancel := graceCtx(ctx, timeout)
+	fctx, cancel := grace.Ctx(ctx, timeout)
 	defer cancel()
-	return r.results.Fetch(fctx, ar.vm, ar.run, r.layout.jobDir(ar.run.Job.ID))
+	return r.results.Fetch(fctx, ar.vm, ar.run, r.layout.JobDir(ar.run.Job.ID))
 }
 
 // checkLoss runs after the VM stopped answering: was it preempted, is it gone,
 // or (with wedgeOK) is it wedged after its tests finished?  decided is false
 // for a VM still RUNNING, so the caller carries on.
-func (r *Runner) checkLoss(ctx context.Context, ar *attemptRun, wedgeOK bool) (Outcome, string, bool) {
+func (r *Runner) checkLoss(ctx context.Context, ar *attemptRun, wedgeOK bool) (job.Outcome, string, bool) {
 	vm := ar.vm
 	lost, why := false, ""
-	if vm.Model == Spot {
+	if vm.Model == cloud.Spot {
 		// On an API error the VM's state below still decides.
 		at, preempted, err := r.preempted(ctx, ar)
 		if err == nil && preempted {
@@ -373,7 +328,7 @@ func (r *Runner) checkLoss(ctx context.Context, ar *attemptRun, wedgeOK bool) (O
 	}
 	if !lost {
 		state, err := r.cloud.Get(ctx, vm)
-		if err == nil && state != StateRunning {
+		if err == nil && state != cloud.StateRunning {
 			lost, why = true, "VM "+strings.ToLower(string(state))
 		}
 	}
@@ -381,45 +336,45 @@ func (r *Runner) checkLoss(ctx context.Context, ar *attemptRun, wedgeOK bool) (O
 		return "", "", false
 	}
 	log, _ := os.ReadFile(ar.logPath)
-	verdict := logVerdict(log, ar.run.Job.LogSummaries)
+	verdict := job.LogVerdict(log, ar.run.Job.LogSummaries)
 	if verdict != "" {
 		// Any verdict decides the attempt, so the stream can end; what it
 		// had already delivered to the pipe counts.
 		ar.endStream()
 		log, _ = os.ReadFile(ar.logPath)
-		verdict = logVerdict(log, ar.run.Job.LogSummaries)
+		verdict = job.LogVerdict(log, ar.run.Job.LogSummaries)
 	}
 	// A lost VM's tests may have been interrupted, and an interrupted run
 	// prints a failing summary; only a pass is trusted then.
-	if verdict == OutcomePass || (verdict != "" && !lost) {
+	if verdict == job.OutcomePass || (verdict != "" && !lost) {
 		return r.verdictFromLog(ctx, ar, verdict, lost, why)
 	}
 	if lost {
 		if ar.att.PreemptedAt != nil {
-			return OutcomePreempted, why, true
+			return job.OutcomePreempted, why, true
 		}
-		return OutcomeVMLost, why, true
+		return job.OutcomeVMLost, why, true
 	}
 	return "", "", false
 }
 
 // verdictFromLog settles a job whose VM is lost or wedged but whose log shows
 // the end-of-run summary.
-func (r *Runner) verdictFromLog(ctx context.Context, ar *attemptRun, verdict Outcome, lost bool, why string) (Outcome, string, bool) {
+func (r *Runner) verdictFromLog(ctx context.Context, ar *attemptRun, verdict job.Outcome, lost bool, why string) (job.Outcome, string, bool) {
 	if !lost {
 		why = "VM unreachable after the tests finished"
 		r.captureSerial(ctx, ar)
 	}
 	id := ar.run.Job.ID
 	msg := fmt.Sprintf("Job %s: verdict %s read from its log; its reports could not be fetched (%s).", id, verdict, why)
-	_ = os.RemoveAll(r.layout.jobDir(id))
-	if err := writeSyntheticJUnit(r.layout.reportDir(id), ar.run.Job, "log-verdict", msg, verdict != OutcomePass, r.now().Sub(ar.att.Start)); err != nil {
+	_ = os.RemoveAll(r.layout.JobDir(id))
+	if err := job.WriteSyntheticJUnit(r.layout.ReportDir(id), ar.run.Job, "log-verdict", msg, verdict != job.OutcomePass, r.now().Sub(ar.att.Start)); err != nil {
 		r.logf("%s WARNING: %v", ar.prefix, err)
 	}
 	r.note(ar, "RUNNER: "+msg)
 	// A lost VM's pass is used but not memoised: it can't be told from an
 	// interrupted run's apart from the summary count.
-	if verdict == OutcomePass && ar.run.Job.MemoLogVerdict && !lost {
+	if verdict == job.OutcomePass && ar.run.Job.MemoLogVerdict && !lost {
 		r.remember(ctx, ar, true)
 	}
 	return verdict, "verdict from log: " + why, true
@@ -430,8 +385,8 @@ func (r *Runner) verdictFromLog(ctx context.Context, ar *attemptRun, verdict Out
 // preemption, so that case is checked a few times. A failed lookup says
 // nothing, so it earns the same few tries; the VM's state decides only
 // once the lookups are used up, as a preempted VM is gone too.
-func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (Outcome, string, bool) {
-	if ar.vm.Model != Spot {
+func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (job.Outcome, string, bool) {
+	if ar.vm.Model != cloud.Spot {
 		return "", "", false
 	}
 	tries := 1
@@ -439,13 +394,13 @@ func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (
 		tries = r.cfg.PreemptCheckRetries
 	}
 	for i := 0; i < tries; i++ {
-		if i > 0 && !sleepCtx(ctx, r.cfg.PreemptCheckInterval) {
+		if i > 0 && !grace.Sleep(ctx, r.cfg.PreemptCheckInterval) {
 			break
 		}
 		at, ok, err := r.cloud.Preempted(ctx, ar.vm, ar.vm.Created)
 		if err == nil && ok {
 			ar.att.PreemptedAt = &at
-			return OutcomePreempted, "preempted at " + at.UTC().Format(time.RFC3339), true
+			return job.OutcomePreempted, "preempted at " + at.UTC().Format(time.RFC3339), true
 		}
 		if err != nil {
 			r.logf("%s preemption check for %s failed: %v", ar.prefix, ar.vm.Name, err)
@@ -454,8 +409,8 @@ func (r *Runner) spotLost(ctx context.Context, ar *attemptRun, signalled bool) (
 				continue
 			}
 		}
-		if state, err := r.cloud.Get(ctx, ar.vm); err == nil && state != StateRunning {
-			return OutcomeVMLost, "VM " + strings.ToLower(string(state)), true
+		if state, err := r.cloud.Get(ctx, ar.vm); err == nil && state != cloud.StateRunning {
+			return job.OutcomeVMLost, "VM " + strings.ToLower(string(state)), true
 		}
 	}
 	return "", "", false
@@ -471,7 +426,7 @@ func (r *Runner) preempted(ctx context.Context, ar *attemptRun) (time.Time, bool
 		if err == nil {
 			return at, ok, nil
 		}
-		if i == r.cfg.PreemptCheckRetries-1 || !sleepCtx(ctx, r.cfg.PreemptCheckInterval) {
+		if i == r.cfg.PreemptCheckRetries-1 || !grace.Sleep(ctx, r.cfg.PreemptCheckInterval) {
 			break
 		}
 	}
@@ -545,7 +500,7 @@ func (r *Runner) note(ar *attemptRun, line string) {
 	if len(ar.partial) > 0 {
 		line = "\n" + line
 	}
-	_ = appendFile(ar.logPath, []byte(line+"\n"))
+	_ = job.AppendFile(ar.logPath, []byte(line+"\n"))
 }
 
 type logWriter struct {
@@ -572,25 +527,25 @@ func (r *Runner) ingest(ar *attemptRun, from int64, data []byte) {
 	}
 	data = data[skip:]
 	ar.offset += int64(len(data))
-	_ = appendFile(ar.logPath, data)
+	_ = job.AppendFile(ar.logPath, data)
 	lines := bytes.Split(append(ar.partial, data...), []byte("\n"))
 	ar.partial = append([]byte(nil), lines[len(lines)-1]...)
 	for _, line := range lines[:len(lines)-1] {
-		if isMonitored(string(line)) {
+		if job.IsMonitored(string(line)) {
 			r.logf("%s %s", ar.prefix, line)
 		}
 	}
 }
 
 func (r *Runner) captureSerial(ctx context.Context, ar *attemptRun) {
-	sctx, cancel := graceCtx(ctx, time.Minute)
+	sctx, cancel := grace.Ctx(ctx, time.Minute)
 	defer cancel()
 	out, err := r.cloud.SerialOutput(sctx, ar.vm)
 	if err != nil {
 		r.logf("%s could not capture the serial console of %s: %v", ar.prefix, ar.vm.Name, err)
 		return
 	}
-	_ = os.WriteFile(r.layout.serialLogPath(ar.run.Job.ID, ar.a.attempt), out, 0o644)
+	_ = os.WriteFile(r.layout.SerialLogPath(ar.run.Job.ID, ar.a.attempt), out, 0o644)
 	ar.serialCaptured = true
 }
 
@@ -603,39 +558,39 @@ func (r *Runner) captureLateSerial(ctx context.Context, ar *attemptRun) {
 	}
 	at := ar.lastOK.Add(r.cfg.LateSerialAfter)
 	for r.now().Before(at) {
-		if !sleepCtx(ctx, r.cfg.PollInterval) {
+		if !grace.Sleep(ctx, r.cfg.PollInterval) {
 			return
 		}
 	}
-	sctx, cancel := graceCtx(ctx, time.Minute)
+	sctx, cancel := grace.Ctx(ctx, time.Minute)
 	defer cancel()
 	out, err := r.cloud.SerialOutput(sctx, ar.vm)
 	if err != nil {
 		r.logf("%s could not capture the serial console of %s again: %v", ar.prefix, ar.vm.Name, err)
 		return
 	}
-	_ = os.WriteFile(r.layout.lateSerialLogPath(ar.run.Job.ID, ar.a.attempt), out, 0o644)
+	_ = os.WriteFile(r.layout.LateSerialLogPath(ar.run.Job.ID, ar.a.attempt), out, 0o644)
 }
 
 // remember stores a passed job's reports under its memo key, in the layout
 // the batch memo restores.  A failed store is only a warning.
 func (r *Runner) remember(ctx context.Context, ar *attemptRun, fromLog bool) {
-	job := ar.run.Job
-	if job.MemoKey == "" || r.memo == nil || !hasReports(r.layout.reportDir(job.ID)) {
+	j := ar.run.Job
+	if j.MemoKey == "" || r.memo == nil || !job.HasReports(r.layout.ReportDir(j.ID)) {
 		return
 	}
-	paths := []string{filepath.Join(job.ID, "report")}
+	paths := []string{filepath.Join(j.ID, "report")}
 	src := fmt.Sprintf("%s@%s\n", os.Getenv("CI_WORKFLOW_NAME"), os.Getenv("CI_GIT_SHA"))
-	if err := os.WriteFile(filepath.Join(r.layout.jobDir(job.ID), "batch-memo-source"), []byte(src), 0o644); err == nil {
-		paths = append(paths, filepath.Join(job.ID, "batch-memo-source"))
+	if err := os.WriteFile(filepath.Join(r.layout.JobDir(j.ID), "batch-memo-source"), []byte(src), 0o644); err == nil {
+		paths = append(paths, filepath.Join(j.ID, "batch-memo-source"))
 	}
 	if fromLog {
-		logCopy := filepath.Join(job.ID, filepath.Base(ar.logPath))
+		logCopy := filepath.Join(j.ID, filepath.Base(ar.logPath))
 		if data, err := os.ReadFile(ar.logPath); err == nil && os.WriteFile(filepath.Join(r.cfg.Artifacts, logCopy), data, 0o644) == nil {
 			paths = append(paths, logCopy)
 		}
 	}
-	if err := r.memo.Store(ctx, job.MemoKey, r.cfg.Artifacts, paths); err != nil {
+	if err := r.memo.Store(ctx, j.MemoKey, r.cfg.Artifacts, paths); err != nil {
 		r.logf("%s WARNING: could not memoise the pass (not fatal): %v", ar.prefix, err)
 	}
 }
@@ -648,20 +603,9 @@ func (r *Runner) retry(ctx context.Context, f func() error) error {
 		if err == nil || ctx.Err() != nil || r.now().Sub(start) >= r.cfg.PollRetryWindow {
 			return err
 		}
-		if !sleepCtx(ctx, backoff) {
+		if !grace.Sleep(ctx, backoff) {
 			return ctx.Err()
 		}
 		backoff = min(backoff*2, 30*time.Second)
-	}
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
 	}
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package remote
 
 import (
 	"bytes"
@@ -23,10 +23,14 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 )
 
 // sshOptions trust only known host keys: the setup script adds each VM's to
@@ -40,27 +44,25 @@ var sshOptions = []string{
 	"-o", "ConnectTimeout=20",
 }
 
-const sshUser = "ubuntu"
-
 // sshRemote forks ssh and scp, so the setup and clean scripts share its keys and known_hosts.
-type sshRemote struct {
-	runTimeout time.Duration
+type SSH struct {
+	RunTimeout time.Duration
 	// identity is the private key whose public half is on the VMs.
-	identity string
+	Identity string
 }
 
-func (s sshRemote) options() []string {
-	opts := slicesClone(sshOptions)
-	if s.identity != "" {
-		opts = append(opts, "-i", s.identity)
+func (s SSH) options() []string {
+	opts := slices.Clone(sshOptions)
+	if s.Identity != "" {
+		opts = append(opts, "-i", s.Identity)
 	}
 	return opts
 }
 
-func (s sshRemote) Run(ctx context.Context, vm VM, cmd string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.runTimeout)
+func (s SSH) Run(ctx context.Context, vm cloud.VM, cmd string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.RunTimeout)
 	defer cancel()
-	args := append(s.options(), "-n", sshUser+"@"+vm.IP, cmd)
+	args := append(s.options(), "-n", cloud.SSHUser+"@"+vm.IP, cmd)
 	var stderr bytes.Buffer
 	c := command(ctx, "ssh", args...)
 	c.Stderr = &stderr
@@ -71,8 +73,8 @@ func (s sshRemote) Run(ctx context.Context, vm VM, cmd string) ([]byte, error) {
 	return out, nil
 }
 
-func (s sshRemote) Stream(ctx context.Context, vm VM, cmd string, w io.Writer) error {
-	args := append(s.options(), "-n", sshUser+"@"+vm.IP, cmd)
+func (s SSH) Stream(ctx context.Context, vm cloud.VM, cmd string, w io.Writer) error {
+	args := append(s.options(), "-n", cloud.SSHUser+"@"+vm.IP, cmd)
 	var stderr bytes.Buffer
 	c := command(ctx, "ssh", args...)
 	c.Stdout, c.Stderr = w, &stderr
@@ -84,8 +86,8 @@ func (s sshRemote) Stream(ctx context.Context, vm VM, cmd string, w io.Writer) e
 	return nil
 }
 
-func (s sshRemote) CopyFrom(ctx context.Context, vm VM, remote, local string) error {
-	args := append(s.options(), "-r", "-C", sshUser+"@"+vm.IP+":"+remote, local)
+func (s SSH) CopyFrom(ctx context.Context, vm cloud.VM, remote, local string) error {
+	args := append(s.options(), "-r", "-C", cloud.SSHUser+"@"+vm.IP+":"+remote, local)
 	out, err := command(ctx, "scp", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("scp from %s: %w: %s", vm.Name, err, strings.TrimSpace(string(out)))
@@ -102,90 +104,88 @@ func command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return c
 }
 
-func slicesClone(s []string) []string { return append([]string(nil), s...) }
-
-// shq quotes s for a POSIX shell.
-func shq(s string) string {
+// Quote quotes s for a POSIX shell.
+func Quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // sshResults keeps each attempt in ~/vm-runner/<job>-<attempt>/ on the VM:
 // cmd, pid, log, and rc written last.
-type sshResults struct {
-	remote Remote
+type Results struct {
+	Remote Remote
 	// diag, if set, has each job's wrapper dump the VM's network state once
 	// the job ends, until the attempt is forgotten.
-	diag *diagLoop
+	Diag *DiagLoop
 }
 
 // diagLoop is for VMs that lose SSH as their job ends: the serial console,
 // which needs no network, then shows what sshd and the network looked like.
 // A VM that stays reachable is forgotten before the first dump.
-type diagLoop struct {
+type DiagLoop struct {
 	every time.Duration
 	times int
 	// sink is a shell command that reads the dump on stdin.
 	sink string
 }
 
-var consoleDiag = &diagLoop{every: 30 * time.Second, times: 10, sink: "sudo -n tee -a /dev/ttyS0 > /dev/null"}
+var ConsoleDiag = &DiagLoop{every: 30 * time.Second, times: 10, sink: "sudo -n tee -a /dev/ttyS0 > /dev/null"}
 
 // script runs in the job's wrapper after rc, so a wrapper killed with its
 // job dumps nothing.
-func (l *diagLoop) script(run JobRun, dir string) string {
+func (l *DiagLoop) script(run job.Run, dir string) string {
 	dump := `echo "== job $job attempt $attempt ended; dump $i of $n, every $every"; ` +
 		`echo "ssh: $(systemctl is-active ssh 2>&1)"; ss -tn state established '( sport = :22 )'; ss -tln; ` +
 		`ip -br link; ip -br addr; echo routes:; ip route; ` +
 		`dev=$(ip route show default | awk '{print $5; exit}'); ` +
 		`if [ -n "$dev" ]; then tc filter show dev "$dev" ingress; tc filter show dev "$dev" egress; fi`
 	return fmt.Sprintf(`job=%s attempt=%d n=%d every=%s; for i in $(seq %[3]d); do sleep %[5]g; [ -d %[6]s ] || exit 0; { %[7]s; } 2>&1 | sed 's/^/vm-runner-diag: /' | %[8]s; done`,
-		shq(run.Job.ID), run.Attempt, l.times, shq(l.every.String()), l.every.Seconds(), dir, dump, l.sink)
+		Quote(run.Job.ID), run.Attempt, l.times, Quote(l.every.String()), l.every.Seconds(), dir, dump, l.sink)
 }
 
-func attemptDir(run JobRun) string {
+func attemptDir(run job.Run) string {
 	return path.Join("vm-runner", fmt.Sprintf("%s-%d", run.Job.ID, run.Attempt))
 }
 
-func (s sshResults) Start(ctx context.Context, vm VM, run JobRun) error {
+func (s Results) Start(ctx context.Context, vm cloud.VM, run job.Run) error {
 	d := attemptDir(run)
 	quoted := make([]string, len(run.Job.Command))
 	for i, a := range run.Job.Command {
-		quoted[i] = shq(a)
+		quoted[i] = Quote(a)
 	}
 	var b strings.Builder
 	// Start is retried when SSH fails, which can happen after the job began
 	// or even finished; mkdir claims the attempt before anything forks, so a
 	// retry finds it taken.
-	fmt.Fprintf(&b, "mkdir -p vm-runner && { mkdir %s 2>/dev/null || exit 0; }; set -e; ", shq(d))
+	fmt.Fprintf(&b, "mkdir -p vm-runner && { mkdir %s 2>/dev/null || exit 0; }; set -e; ", Quote(d))
 	// A reused VM still holds the previous job's outputs at the same paths.
 	for _, o := range run.Job.Outputs {
-		fmt.Fprintf(&b, "rm -rf %s; ", shq(o))
+		fmt.Fprintf(&b, "rm -rf %s; ", Quote(o))
 	}
 	// exec keeps the job the wrapper's own child, so rc waits for the job's
 	// traps, not just an intermediate shell's death.
-	fmt.Fprintf(&b, "printf '%%s\\n' %s > %s/cmd; ", shq("exec "+strings.Join(quoted, " ")), shq(d))
+	fmt.Fprintf(&b, "printf '%%s\\n' %s > %s/cmd; ", Quote("exec "+strings.Join(quoted, " ")), Quote(d))
 	// setsid makes the job a process group that Kill can signal as a whole;
 	// pid and rc are renamed into place so a reader never sees half of one.
 	// The wrapper traps TERM rather than ignoring it, which the job would
 	// inherit; so a killed job still gets an rc once its own traps have run.
 	inner := fmt.Sprintf("trap : TERM; echo $$ > %[1]s/pid.tmp; mv %[1]s/pid.tmp %[1]s/pid; bash %[1]s/cmd > %[1]s/log 2>&1; echo $? > %[1]s/rc.tmp; mv %[1]s/rc.tmp %[1]s/rc", d)
-	if s.diag != nil {
-		inner += "; " + s.diag.script(run, shq(d))
+	if s.Diag != nil {
+		inner += "; " + s.Diag.script(run, Quote(d))
 	}
-	fmt.Fprintf(&b, "setsid nohup bash -c %s < /dev/null > /dev/null 2>&1 &", shq(inner))
-	_, err := s.remote.Run(ctx, vm, b.String())
+	fmt.Fprintf(&b, "setsid nohup bash -c %s < /dev/null > /dev/null 2>&1 &", Quote(inner))
+	_, err := s.Remote.Run(ctx, vm, b.String())
 	return err
 }
 
 // Status checks rc again after the pid: the job may finish between the two.
-func (s sshResults) Status(ctx context.Context, vm VM, run JobRun) (Status, error) {
-	d := shq(attemptDir(run))
+func (s Results) Status(ctx context.Context, vm cloud.VM, run job.Run) (job.Status, error) {
+	d := Quote(attemptDir(run))
 	// Each file is tested in the order the wrapper creates them, so one that
 	// appears mid-script can't be seen as missing after it was seen present.
-	out, err := s.remote.Run(ctx, vm, fmt.Sprintf(
+	out, err := s.Remote.Run(ctx, vm, fmt.Sprintf(
 		`cd %s 2>/dev/null || { echo gone; exit 0; }; if [ -f rc ]; then echo "done $(cat rc)"; elif [ ! -f pid ]; then if %s; then echo unstarted; else echo running; fi; elif kill -0 "$(cat pid)" 2>/dev/null; then echo running; elif [ -f rc ]; then echo "done $(cat rc)"; else echo gone; fi`, d, unstartedTest))
 	if err != nil {
-		return Status{}, err
+		return job.Status{}, err
 	}
 	return parseStatus(string(out))
 }
@@ -194,30 +194,30 @@ func (s sshResults) Status(ctx context.Context, vm VM, run JobRun) (Status, erro
 // long enough to start and has not; the directory's mtime is its claim.
 const unstartedTest = `[ $(( $(date +%s) - $(stat -c %Y .) )) -gt 60 ]`
 
-func parseStatus(out string) (Status, error) {
+func parseStatus(out string) (job.Status, error) {
 	fields := strings.Fields(out)
 	switch {
 	case len(fields) == 1 && fields[0] == "running":
-		return Status{State: Running}, nil
+		return job.Status{State: job.Running}, nil
 	case len(fields) == 1 && fields[0] == "gone":
-		return Status{State: Gone}, nil
+		return job.Status{State: job.Gone}, nil
 	case len(fields) == 1 && fields[0] == "unstarted":
-		return Status{State: Unstarted}, nil
+		return job.Status{State: job.Unstarted}, nil
 	case len(fields) == 2 && fields[0] == "done":
 		rc, err := strconv.Atoi(fields[1])
 		if err != nil {
-			return Status{}, fmt.Errorf("bad rc %q", fields[1])
+			return job.Status{}, fmt.Errorf("bad rc %q", fields[1])
 		}
-		return Status{State: Done, RC: rc}, nil
+		return job.Status{State: job.Done, RC: rc}, nil
 	}
-	return Status{}, fmt.Errorf("unexpected status %q", strings.TrimSpace(out))
+	return job.Status{}, fmt.Errorf("unexpected status %q", strings.TrimSpace(out))
 }
 
-func (s sshResults) Log(ctx context.Context, vm VM, run JobRun, from int64) ([]byte, error) {
-	return s.remote.Run(ctx, vm, fmt.Sprintf("tail -c +%d %s/log 2>/dev/null || true", from+1, shq(attemptDir(run))))
+func (s Results) Log(ctx context.Context, vm cloud.VM, run job.Run, from int64) ([]byte, error) {
+	return s.Remote.Run(ctx, vm, fmt.Sprintf("tail -c +%d %s/log 2>/dev/null || true", from+1, Quote(attemptDir(run))))
 }
 
-func (s sshResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w io.Writer) error {
+func (s Results) Follow(ctx context.Context, vm cloud.VM, run job.Run, from int64, w io.Writer) error {
 	// tail -f fails on a missing file, and -F prints a late one from the
 	// start, ignoring the offset; so wait for the log first, but only while
 	// the wrapper may still write it: otherwise end quietly and leave the
@@ -228,24 +228,24 @@ func (s sshResults) Follow(ctx context.Context, vm VM, run JobRun, from int64, w
 	// reused VM per attempt. Once rc is written the pid may already belong to
 	// another process; a wrapper that exits between that check and tail
 	// starting, and has its pid reused at once, still leaks one.
-	return s.remote.Stream(ctx, vm, fmt.Sprintf(`cd %s || exit 1; until [ -e log ]; do if { [ -e pid ] && ! kill -0 "$(cat pid)" 2>/dev/null; } || %s; then [ -e log ] || exit 0; fi; sleep 1; done; if [ -f rc ]; then exec tail -c +%[3]d log; fi; exec tail --pid="$(cat pid)" -c +%[3]d -f log`,
-		shq(attemptDir(run)), unstartedTest, from+1), w)
+	return s.Remote.Stream(ctx, vm, fmt.Sprintf(`cd %s || exit 1; until [ -e log ]; do if { [ -e pid ] && ! kill -0 "$(cat pid)" 2>/dev/null; } || %s; then [ -e log ] || exit 0; fi; sleep 1; done; if [ -f rc ]; then exec tail -c +%[3]d log; fi; exec tail --pid="$(cat pid)" -c +%[3]d -f log`,
+		Quote(attemptDir(run)), unstartedTest, from+1), w)
 }
 
-func (s sshResults) Fetch(ctx context.Context, vm VM, run JobRun, dir string) error {
+func (s Results) Fetch(ctx context.Context, vm cloud.VM, run job.Run, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	for _, o := range run.Job.Outputs {
 		// A job that wrote nothing there still fetches cleanly.
-		if _, err := s.remote.Run(ctx, vm, "mkdir -p "+shq(o)); err != nil {
+		if _, err := s.Remote.Run(ctx, vm, "mkdir -p "+Quote(o)); err != nil {
 			return err
 		}
 		tmp, err := os.MkdirTemp(dir, ".fetch-")
 		if err != nil {
 			return err
 		}
-		if err := s.remote.CopyFrom(ctx, vm, o, filepath.Join(tmp, "out")); err != nil {
+		if err := s.Remote.CopyFrom(ctx, vm, o, filepath.Join(tmp, "out")); err != nil {
 			_ = os.RemoveAll(tmp)
 			return err
 		}
@@ -279,45 +279,45 @@ func mergeInto(src, dst string) error {
 	return nil
 }
 
-func (s sshResults) Kill(ctx context.Context, vm VM, run JobRun) error {
-	_, err := s.remote.Run(ctx, vm, fmt.Sprintf(`kill -TERM -- "-$(cat %s/pid)" 2>/dev/null || true`, shq(attemptDir(run))))
+func (s Results) Kill(ctx context.Context, vm cloud.VM, run job.Run) error {
+	_, err := s.Remote.Run(ctx, vm, fmt.Sprintf(`kill -TERM -- "-$(cat %s/pid)" 2>/dev/null || true`, Quote(attemptDir(run))))
 	return err
 }
 
-func (s sshResults) Forget(ctx context.Context, vm VM, run JobRun) error {
-	_, err := s.remote.Run(ctx, vm, "rm -rf "+shq(attemptDir(run)))
+func (s Results) Forget(ctx context.Context, vm cloud.VM, run job.Run) error {
+	_, err := s.Remote.Run(ctx, vm, "rm -rf "+Quote(attemptDir(run)))
 	return err
 }
 
 // scriptHooks runs the profile's setup and clean scripts in the pod.
-type scriptHooks struct {
-	setup, clean, snapshot string
-	setupTimeout           time.Duration
-	cleanTimeout           time.Duration
-	snapshotTimeout        time.Duration
+type Scripts struct {
+	SetupScript, CleanScript, SnapshotScript string
+	SetupTimeout                             time.Duration
+	CleanTimeout                             time.Duration
+	SnapshotTimeout                          time.Duration
 }
 
-func (h scriptHooks) Setup(ctx context.Context, vm VM, logPath string) error {
-	return runScript(ctx, h.setup, h.setupTimeout, vm, logPath)
+func (h Scripts) Setup(ctx context.Context, vm cloud.VM, logPath string) error {
+	return runScript(ctx, h.SetupScript, h.SetupTimeout, vm, logPath)
 }
 
-func (h scriptHooks) Clean(ctx context.Context, vm VM, logPath string) error {
-	if h.clean == "" {
+func (h Scripts) Clean(ctx context.Context, vm cloud.VM, logPath string) error {
+	if h.CleanScript == "" {
 		return nil
 	}
-	return runScript(ctx, h.clean, h.cleanTimeout, vm, logPath)
+	return runScript(ctx, h.CleanScript, h.CleanTimeout, vm, logPath)
 }
 
-func (h scriptHooks) Snapshot(ctx context.Context, vm VM, logPath string) error {
-	if h.snapshot == "" {
+func (h Scripts) Snapshot(ctx context.Context, vm cloud.VM, logPath string) error {
+	if h.SnapshotScript == "" {
 		return nil
 	}
-	return runScript(ctx, h.snapshot, h.snapshotTimeout, vm, logPath)
+	return runScript(ctx, h.SnapshotScript, h.SnapshotTimeout, vm, logPath)
 }
 
 // runScript runs script with the VM's name as its argument and VM_NAME, ZONE
 // and REGION set, appending its output to logPath.
-func runScript(ctx context.Context, script string, timeout time.Duration, vm VM, logPath string) error {
+func runScript(ctx context.Context, script string, timeout time.Duration, vm cloud.VM, logPath string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -337,18 +337,26 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm VM,
 // artifactCommand runs the CI artifact CLI through bash: CI may export it as
 // a shell function that adds the credentials, and exec'ing the bare script
 // then reaches the store anonymously.
-func artifactCommand(ctx context.Context, args ...string) *exec.Cmd {
+func ArtifactCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return command(ctx, "bash", append([]string{"-c", `artifact "$@"`, "artifact"}, args...)...)
 }
 
 // artifactMemo stores through the CI artifact cache CLI that restores the memo.
-type artifactMemo struct{}
+type ArtifactMemo struct{}
 
-func (artifactMemo) Store(ctx context.Context, key, dir string, paths []string) error {
-	c := artifactCommand(ctx, append([]string{"cache", "store", key}, paths...)...)
+func (ArtifactMemo) Store(ctx context.Context, key, dir string, paths []string) error {
+	c := ArtifactCommand(ctx, append([]string{"cache", "store", key}, paths...)...)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("artifact cache store %s: %w: %s", key, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// Remote runs commands on a VM.
+type Remote interface {
+	Run(ctx context.Context, vm cloud.VM, cmd string) ([]byte, error)
+	// Stream copies cmd's output to w as it comes, until cmd exits or ctx ends.
+	Stream(ctx context.Context, vm cloud.VM, cmd string, w io.Writer) error
+	CopyFrom(ctx context.Context, vm cloud.VM, remote, local string) error
 }

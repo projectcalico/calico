@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package cloud
 
 import (
 	"context"
@@ -59,7 +59,7 @@ type fakeGCE struct {
 	bulkBodies  []*compute.BulkInsertInstanceResource
 }
 
-func newFakeGCE(t *testing.T) (*fakeGCE, *gceCloud) {
+func newFakeGCE(t *testing.T) (*fakeGCE, *GCE) {
 	t.Helper()
 	oldRetry, oldPoll := gceRetryDelay, gcePollInterval
 	gceRetryDelay, gcePollInterval = time.Millisecond, time.Millisecond
@@ -73,12 +73,12 @@ func newFakeGCE(t *testing.T) (*fakeGCE, *gceCloud) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := gceSpec{
+	spec := GCESpec{
 		Profile:        Profile{ImageProject: "ubuntu-os-cloud", ImageFamily: "ubuntu-2404-lts-amd64"},
 		ServiceAccount: "sa@p.iam.gserviceaccount.com", DiskSizeGB: 20, MaxRunDuration: 3 * time.Hour,
 		Labels: map[string]string{"lane": "x"}, SSHPublicKey: "ssh-ed25519 AAAA k\n", StartupScript: "#!/bin/bash",
 	}
-	return f, &gceCloud{svc: svc, project: "p", spec: spec}
+	return f, &GCE{svc: svc, project: "p", spec: spec}
 }
 
 func (f *fakeGCE) addInstance(zone, name string, id uint64, status, ip string) {
@@ -424,7 +424,7 @@ func TestUnreachableZones(t *testing.T) {
 	f.addInstance("us-central1-a", "fv-1-1", 1, "RUNNING", "10.0.0.1")
 	f.unreachables = []string{"zones/us-east1-b"}
 	vms, err := g.ListPool(context.Background(), "fv-1")
-	if !errors.Is(err, errPartialList) || len(vms) != 1 {
+	if !errors.Is(err, ErrPartialList) || len(vms) != 1 {
 		t.Errorf("pool listing: got %v, %v; want the reachable VMs and the error", vms, err)
 	}
 }
@@ -506,7 +506,7 @@ func TestListReadsEveryPage(t *testing.T) {
 		f.addInstance("us-central1-a", n, uint64(i+1), "RUNNING", "")
 	}
 	vms, err := g.ListPool(context.Background(), "fv-1")
-	if !errors.Is(err, errPartialList) || len(vms) != 3 || f.listCalls != 3 {
+	if !errors.Is(err, ErrPartialList) || len(vms) != 3 || f.listCalls != 3 {
 		t.Errorf("got %d VMs in %d calls, %v", len(vms), f.listCalls, err)
 	}
 }

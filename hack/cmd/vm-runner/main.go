@@ -25,11 +25,16 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/remote"
 )
 
 const (
@@ -143,8 +148,8 @@ const (
 
 // felixJobs puts the ut job first: it can't be split, so it is the lane's
 // long pole.
-func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPrefix string) []Job {
-	var jobs []Job
+func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPrefix string) []job.Job {
+	var jobs []job.Job
 	memoKey := func(id string) string {
 		if memoPrefix == "" {
 			return ""
@@ -152,7 +157,7 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 		return memoPrefix + "/batch-" + id
 	}
 	if ut {
-		jobs = append(jobs, Job{
+		jobs = append(jobs, job.Job{
 			ID:             "ut",
 			Command:        felixCommand(s, []string{"make", "--directory=" + s.CalicoDir + "/felix", "FOCUS=" + s.UTFocus, "ut-bpf-no-prereqs"}),
 			TimeoutMinutes: utTimeoutMinutes,
@@ -171,7 +176,7 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 	}
 	for b := 1; b <= batches; b++ {
 		id := strconv.Itoa(b)
-		jobs = append(jobs, Job{
+		jobs = append(jobs, job.Job{
 			ID: id,
 			Command: felixCommand(s, []string{
 				"make", "--directory=" + s.CalicoDir + "/felix",
@@ -199,17 +204,17 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 func felixCommand(s felixSettings, makeArgv []string) []string {
 	quoted := make([]string, len(makeArgv))
 	for i, a := range makeArgv {
-		quoted[i] = shq(a)
+		quoted[i] = remote.Quote(a)
 	}
 	var script strings.Builder
-	script.WriteString("rm -rf " + shq(s.CalicoDir+"/felix/report") + "; ")
+	script.WriteString("rm -rf " + remote.Quote(s.CalicoDir+"/felix/report") + "; ")
 	if s.StripBPFGPLObjects {
 		// A batch that ran with the objects in place could pass on a stale
 		// cache entry, so it must not run at all.
-		script.WriteString(shq(s.CalicoDir+"/felix/.semaphore/strip-bpf-gpl-objects") + " || exit 1; ")
+		script.WriteString(remote.Quote(s.CalicoDir+"/felix/.semaphore/strip-bpf-gpl-objects") + " || exit 1; ")
 	}
 	// A timed-out job is killed; its partial reports show where it hung.
-	script.WriteString("collect() { COMPONENT=felix " + shq(s.CalicoDir+"/.semaphore/collect-artifacts") + "; }; ")
+	script.WriteString("collect() { COMPONENT=felix " + remote.Quote(s.CalicoDir+"/.semaphore/collect-artifacts") + "; }; ")
 	script.WriteString("trap 'collect; exit 143' TERM; ")
 	script.WriteString(strings.Join(quoted, " ") + "; rc=$?; trap - TERM; collect; exit $rc")
 	return []string{"bash", "-c", script.String()}
@@ -221,7 +226,7 @@ type cacheCLI interface {
 }
 
 // skipCached restores each job the memo holds a pass for and leaves it out.
-func skipCached(jobs []Job, dir string, cache cacheCLI) (remaining []Job, cached []string) {
+func skipCached(jobs []job.Job, dir string, cache cacheCLI) (remaining []job.Job, cached []string) {
 	hit := make([]bool, len(jobs))
 	sem := make(chan struct{}, 16)
 	var wg sync.WaitGroup
@@ -237,7 +242,7 @@ func skipCached(jobs []Job, dir string, cache cacheCLI) (remaining []Job, cached
 			if !cache.HasKey(j.MemoKey) {
 				return
 			}
-			if err := restoreJob(cache, j.MemoKey, dir, j.ID); err == nil && hasReports(filepath.Join(dir, j.ID, "report")) {
+			if err := restoreJob(cache, j.MemoKey, dir, j.ID); err == nil && job.HasReports(filepath.Join(dir, j.ID, "report")) {
 				hit[i] = true
 				return
 			}
@@ -277,14 +282,14 @@ func restoreJob(cache cacheCLI, key, dir, id string) error {
 type artifactCache struct{}
 
 func (artifactCache) HasKey(key string) bool {
-	return artifactCommand(context.Background(), "cache", "has_key", key).Run() == nil
+	return remote.ArtifactCommand(context.Background(), "cache", "has_key", key).Run() == nil
 }
 
 func (artifactCache) Restore(key, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	c := artifactCommand(context.Background(), "cache", "restore", key)
+	c := remote.ArtifactCommand(context.Background(), "cache", "restore", key)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
@@ -340,7 +345,7 @@ func runCmd(args []string) (int, error) {
 		setup: *setup, regions: *regions, odCap: *odCap, totalCap: *totalCap, deadline: *deadline,
 		artifacts: *artifacts, labels: *labels, sshKey: *sshKey, serviceAccount: *serviceAccount, nestedVirt: *nestedVirt,
 		diskGB: *diskGB, maxRun: *maxRun, scores: *scores, simulate: *simulate, runID: *runID, laneID: *laneID,
-		model: Model(envOr("VM_PROVISIONING_MODEL", string(Spot))),
+		model: cloud.Model(envOr("VM_PROVISIONING_MODEL", string(cloud.Spot))),
 	})
 	if err != nil {
 		return 0, err
@@ -350,12 +355,12 @@ func runCmd(args []string) (int, error) {
 			return 0, fmt.Errorf("--%s %s is not an executable file", flag, p)
 		}
 	}
-	jobs, err := readJobs(*jobsPath)
+	jobs, err := job.Load(*jobsPath)
 	if err != nil {
 		return 0, err
 	}
 	for _, j := range jobs {
-		if err := checkTypes(cfg.Profile.Arch, j.MachineTypes...); err != nil {
+		if err := cloud.CheckTypes(cfg.Profile.Arch, j.MachineTypes...); err != nil {
 			return 0, fmt.Errorf("job %s: %w", j.ID, err)
 		}
 	}
@@ -371,14 +376,14 @@ func runCmd(args []string) (int, error) {
 	}
 
 	// Not ctx: token refresh binds to it, and deletes run after it ends.
-	cloud, err := newGCECloud(context.Background(), *project, spec)
+	gce, err := cloud.NewGCE(context.Background(), *project, spec)
 	if err != nil {
 		return 0, fmt.Errorf("GCE client: %w", err)
 	}
-	remote := sshRemote{runTimeout: 2 * time.Minute, identity: strings.TrimSuffix(*sshKey, ".pub")}
-	hooks := scriptHooks{setup: *setup, clean: *clean, snapshot: *snapshot,
-		setupTimeout: 20 * time.Minute, cleanTimeout: 5 * time.Minute, snapshotTimeout: 90 * time.Second}
-	r := NewRunner(cfg, cloud, sshResults{remote: remote, diag: consoleDiag}, hooks, artifactMemo{})
+	ssh := remote.SSH{RunTimeout: 2 * time.Minute, Identity: strings.TrimSuffix(*sshKey, ".pub")}
+	hooks := remote.Scripts{SetupScript: *setup, CleanScript: *clean, SnapshotScript: *snapshot,
+		SetupTimeout: 20 * time.Minute, CleanTimeout: 5 * time.Minute, SnapshotTimeout: 90 * time.Second}
+	r := NewRunner(cfg, gce, remote.Results{Remote: ssh, Diag: remote.ConsoleDiag}, hooks, remote.ArtifactMemo{})
 
 	start := time.Now()
 	recs, err := r.Run(ctx, jobs)
@@ -389,7 +394,7 @@ func runCmd(args []string) (int, error) {
 		return 0, err
 	}
 	for _, rec := range recs {
-		if rec.Outcome != OutcomePass {
+		if rec.Outcome != job.OutcomePass {
 			return exitFailed, nil
 		}
 	}
@@ -403,14 +408,14 @@ type runFlags struct {
 	vms, odCap, totalCap                                                 int
 	diskGB                                                               int64
 	maxRun                                                               time.Duration
-	model                                                                Model
+	model                                                                cloud.Model
 	nestedVirt                                                           bool
 }
 
 // buildConfig checks the flags and the profile; any error here is exit 2,
 // before a VM exists.
-func buildConfig(f runFlags) (Config, gceSpec, error) {
-	var zero gceSpec
+func buildConfig(f runFlags) (Config, cloud.GCESpec, error) {
+	var zero cloud.GCESpec
 	switch {
 	case f.prefix == "":
 		return Config{}, zero, errors.New("--prefix is required")
@@ -430,17 +435,17 @@ func buildConfig(f runFlags) (Config, gceSpec, error) {
 		return Config{}, zero, errors.New("--deadline is required")
 	case strings.TrimSpace(f.regions) == "":
 		return Config{}, zero, errors.New("--regions is required")
-	case f.model != Spot && f.model != Standard:
+	case f.model != cloud.Spot && f.model != cloud.Standard:
 		return Config{}, zero, fmt.Errorf("VM_PROVISIONING_MODEL=%s: want SPOT or STANDARD", f.model)
 	}
-	p := Profile{
+	p := cloud.Profile{
 		Name: f.profile, Arch: f.arch, ImageProject: f.imageProject, ImageFamily: f.imageFamily,
 		SpotTypes: strings.Fields(f.spotTypes), OnDemandTypes: strings.Fields(f.odTypes), Model: f.model,
 	}
 	if len(p.OnDemandTypes) == 0 {
 		return Config{}, zero, errors.New("--ondemand-types is required")
 	}
-	if err := checkTypes(p.Arch, append(slicesClone(p.SpotTypes), p.OnDemandTypes...)...); err != nil {
+	if err := cloud.CheckTypes(p.Arch, append(slices.Clone(p.SpotTypes), p.OnDemandTypes...)...); err != nil {
 		return Config{}, zero, err
 	}
 	cfg := Config{
@@ -462,7 +467,7 @@ func buildConfig(f runFlags) (Config, gceSpec, error) {
 		return Config{}, zero, fmt.Errorf("--total-cap %d is below --vms %d", cfg.TotalCap, cfg.VMs)
 	}
 
-	spec := gceSpec{
+	spec := cloud.GCESpec{
 		Profile: p, ServiceAccount: f.serviceAccount, NestedVirtualization: f.nestedVirt, DiskSizeGB: f.diskGB, MaxRunDuration: f.maxRun,
 		Labels: map[string]string{},
 	}
@@ -520,7 +525,7 @@ func labelValue(s string) string {
 	return out
 }
 
-func writeOutputs(cfg Config, recs []JobRecord, start, end time.Time, stdout *os.File) error {
+func writeOutputs(cfg Config, recs []job.Record, start, end time.Time, stdout *os.File) error {
 	sum := runSummary{Profile: cfg.Profile.Name, Run: cfg.RunID, Lane: cfg.LaneID, Start: start, End: end, Jobs: recs}
 	if err := writeJSON(filepath.Join(cfg.Artifacts, "vm-runner.json"), sum); err != nil {
 		return err

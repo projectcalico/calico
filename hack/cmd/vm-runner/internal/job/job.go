@@ -12,15 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package job
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"time"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 )
 
 // Job is one entry of the jobs file: what to run on a VM and what it leaves.
@@ -52,7 +53,7 @@ func (j Job) Timeout() time.Duration {
 	return time.Duration(j.TimeoutMinutes) * time.Minute
 }
 
-func readJobs(path string) ([]Job, error) {
+func Load(path string) ([]Job, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -61,12 +62,12 @@ func readJobs(path string) ([]Job, error) {
 	if err := json.Unmarshal(data, &jobs); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
-	return jobs, validateJobs(jobs)
+	return jobs, Validate(jobs)
 }
 
 var jobIDRE = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
 
-func validateJobs(jobs []Job) error {
+func Validate(jobs []Job) error {
 	seen := map[string]bool{}
 	logNames := map[string]string{}
 	for _, j := range jobs {
@@ -82,44 +83,14 @@ func validateJobs(jobs []Job) error {
 		case j.TimeoutMinutes <= 0:
 			return fmt.Errorf("job %q has no timeout", j.ID)
 		}
-		if other, ok := logNames[jobIDForLog(j.ID)]; ok {
-			return fmt.Errorf("job ids %q and %q share the log name test-%s.log", other, j.ID, jobIDForLog(j.ID))
+		if other, ok := logNames[LogID(j.ID)]; ok {
+			return fmt.Errorf("job ids %q and %q share the log name test-%s.log", other, j.ID, LogID(j.ID))
 		}
-		logNames[jobIDForLog(j.ID)] = j.ID
+		logNames[LogID(j.ID)] = j.ID
 		seen[j.ID] = true
 	}
 	return nil
 }
-
-// Model is a VM's provisioning model.
-type Model string
-
-const (
-	Spot     Model = "SPOT"
-	Standard Model = "STANDARD"
-)
-
-// VM is a created GCE instance.
-type VM struct {
-	Name   string
-	Region string
-	Zone   string
-	Model  Model
-	Type   string
-	// ID is GCE's numeric id; it tells a VM from an earlier one of the same name.
-	ID      uint64
-	IP      string
-	Created time.Time
-}
-
-// State is what GCE says about a VM.
-type State string
-
-const (
-	StateRunning  State = "RUNNING"
-	StateStopped  State = "STOPPED"
-	StateNotFound State = "NOT_FOUND"
-)
 
 // Outcome of a job attempt or a job.
 type Outcome string
@@ -135,27 +106,27 @@ const (
 )
 
 // isLoss is true for an attempt that moves its job to the next attempt.
-func (o Outcome) isLoss() bool {
+func (o Outcome) IsLoss() bool {
 	return o == OutcomePreempted || o == OutcomeVMLost
 }
 
 // Attempt records one run of a job on one VM.
 type Attempt struct {
-	VM          string    `json:"vm"`
-	Region      string    `json:"region"`
-	Zone        string    `json:"zone"`
-	Model       Model     `json:"model"`
-	MachineType string    `json:"machineType"`
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
-	Outcome     Outcome   `json:"outcome"`
-	Reason      string    `json:"reason,omitempty"`
+	VM          string      `json:"vm"`
+	Region      string      `json:"region"`
+	Zone        string      `json:"zone"`
+	Model       cloud.Model `json:"model"`
+	MachineType string      `json:"machineType"`
+	Start       time.Time   `json:"start"`
+	End         time.Time   `json:"end"`
+	Outcome     Outcome     `json:"outcome"`
+	Reason      string      `json:"reason,omitempty"`
 	// PreemptedAt is set when GCE recorded a preemption.
 	PreemptedAt *time.Time `json:"preemptedAt,omitempty"`
 }
 
 // JobRecord is a job's line in vm-runner.json.
-type JobRecord struct {
+type Record struct {
 	ID       string    `json:"id"`
 	Outcome  Outcome   `json:"outcome"`
 	Reason   string    `json:"reason,omitempty"`
@@ -164,7 +135,7 @@ type JobRecord struct {
 
 // jobIDForLog is the NNN of test-NNN.log: a zero-padded number, or the id
 // itself.
-func jobIDForLog(id string) string {
+func LogID(id string) string {
 	var n int
 	if _, err := fmt.Sscanf(id, "%d", &n); err == nil && fmt.Sprint(n) == id {
 		return fmt.Sprintf("%03d", n)
@@ -172,6 +143,31 @@ func jobIDForLog(id string) string {
 	return id
 }
 
-func containsType(types []string, t string) bool {
-	return slices.Contains(types, t)
+// JobRun identifies one attempt of a job on a VM.
+type Run struct {
+	Job     Job
+	Attempt int
 }
+
+// Status of a job attempt on its VM.
+type Status struct {
+	State StatusState
+	RC    int
+}
+
+type StatusState string
+
+const (
+	Running StatusState = "running"
+	Done    StatusState = "done"
+	// Gone means the job's process is gone without writing rc.
+	Gone StatusState = "gone"
+	// Unstarted means the attempt was claimed but the job never launched,
+	// e.g. SSH dropped mid-Start.
+	Unstarted StatusState = "unstarted"
+)
+
+const (
+	ReasonNoCapacity = "no capacity"
+	ReasonRejected   = "VM creation rejected: "
+)

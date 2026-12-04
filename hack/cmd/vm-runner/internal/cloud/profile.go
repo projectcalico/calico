@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package cloud
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -32,7 +33,7 @@ type Profile struct {
 }
 
 // spotEnabled is false for STANDARD or an empty spot list.
-func (p Profile) spotEnabled() bool {
+func (p Profile) SpotEnabled() bool {
 	return p.Model == Spot && len(p.SpotTypes) > 0
 }
 
@@ -54,23 +55,23 @@ func family(machineType string) string {
 }
 
 func bootDiskType(machineType string) string {
-	if containsType(pdFamilies, family(machineType)) {
+	if slices.Contains(pdFamilies, family(machineType)) {
 		return "pd-balanced"
 	}
 	return "hyperdisk-balanced"
 }
 
 func archOf(machineType string) string {
-	if containsType(armFamilies, family(machineType)) {
+	if slices.Contains(armFamilies, family(machineType)) {
 		return "arm64"
 	}
 	return "amd64"
 }
 
 // checkTypes refuses a type of the wrong arch or with no known boot disk.
-func checkTypes(arch string, types ...string) error {
+func CheckTypes(arch string, types ...string) error {
 	for _, t := range types {
-		if !containsType(knownFamilies, family(t)) {
+		if !slices.Contains(knownFamilies, family(t)) {
 			return fmt.Errorf("machine type %s: unknown family, so no known boot disk", t)
 		}
 		if archOf(t) != arch {
@@ -81,7 +82,7 @@ func checkTypes(arch string, types ...string) error {
 }
 
 // step is one entry of the provisioning order.
-type step struct {
+type Step struct {
 	Region string
 	Model  Model
 	Types  []string
@@ -90,19 +91,19 @@ type step struct {
 // provisioningOrder is spot in the home region, spot in each fallback region,
 // then on demand in the same order.  onlyTypes, when set, replaces both type
 // lists; onDemandOnly skips the spot steps.
-func provisioningOrder(p Profile, regions, onlyTypes []string, onDemandOnly bool) []step {
+func ProvisioningOrder(p Profile, regions, onlyTypes []string, onDemandOnly bool) []Step {
 	spotTypes, odTypes := p.SpotTypes, p.OnDemandTypes
 	if len(onlyTypes) > 0 {
 		spotTypes, odTypes = onlyTypes, onlyTypes
 	}
-	var order []step
-	if p.spotEnabled() && !onDemandOnly {
+	var order []Step
+	if p.SpotEnabled() && !onDemandOnly {
 		for _, r := range regions {
-			order = append(order, step{Region: r, Model: Spot, Types: spotTypes})
+			order = append(order, Step{Region: r, Model: Spot, Types: spotTypes})
 		}
 	}
 	for _, r := range regions {
-		order = append(order, step{Region: r, Model: Standard, Types: odTypes})
+		order = append(order, Step{Region: r, Model: Standard, Types: odTypes})
 	}
 	return order
 }

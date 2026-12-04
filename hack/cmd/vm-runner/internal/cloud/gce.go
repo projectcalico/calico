@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package cloud
 
 import (
 	"context"
@@ -21,12 +21,15 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/grace"
 )
 
 // retryableCreateCodes are worth trying again elsewhere or later: a pool can
@@ -48,7 +51,7 @@ var (
 )
 
 // gceSpec is what every VM of a lane is created with.
-type gceSpec struct {
+type GCESpec struct {
 	Profile Profile
 	// ServiceAccount empty creates a VM that holds no GCE credentials.
 	ServiceAccount       string
@@ -60,21 +63,21 @@ type gceSpec struct {
 	StartupScript        string
 }
 
-type gceCloud struct {
+type GCE struct {
 	svc     *compute.Service
 	project string
-	spec    gceSpec
+	spec    GCESpec
 }
 
-func newGCECloud(ctx context.Context, project string, spec gceSpec) (*gceCloud, error) {
+func NewGCE(ctx context.Context, project string, spec GCESpec) (*GCE, error) {
 	svc, err := compute.NewService(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &gceCloud{svc: svc, project: project, spec: spec}, nil
+	return &GCE{svc: svc, project: project, spec: spec}, nil
 }
 
-func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) {
+func (g *GCE) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) {
 	props := g.instanceProperties(req)
 	per := map[string]compute.BulkInsertInstanceResourcePerInstanceProperties{}
 	for _, n := range req.Names {
@@ -95,7 +98,7 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	if err != nil {
 		if ctx.Err() != nil {
 			// GCE may have accepted the insert before the call was abandoned.
-			dctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), stopDeadline(ctx))
+			dctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), grace.Deadline(ctx))
 			defer cancel()
 			return nil, errors.Join(ctx.Err(), err, g.deleteByName(dctx, req.Region, req.Names))
 		}
@@ -106,7 +109,7 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 		// Nobody will use them. A name GCE hasn't made yet deletes as a 404,
 		// so let the insert finish first; one made later still deletes itself
 		// at its max run duration.
-		end := stopDeadline(ctx)
+		end := grace.Deadline(ctx)
 		wctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), time.Now().Add(time.Until(end)/2))
 		defer cancel()
 		opErr = g.waitRegionOp(wctx, req.Region, op)
@@ -128,7 +131,7 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	}
 	// The wait for IPs ends early on cancellation, which is exactly when these
 	// deletes must still go out.
-	cctx, ccancel := graceCtx(ctx, 5*time.Minute)
+	cctx, ccancel := grace.Ctx(ctx, 5*time.Minute)
 	defer ccancel()
 	if len(noIP) > 0 {
 		_ = g.Delete(cctx, noIP...)
@@ -149,7 +152,7 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	return nil, &CreateError{Codes: []string{"NONE_CREATED"}, Capacity: true, Err: errors.New("bulk insert created no VMs")}
 }
 
-func (g *gceCloud) instanceProperties(req CreateReq) *compute.InstanceProperties {
+func (g *GCE) instanceProperties(req CreateReq) *compute.InstanceProperties {
 	s := g.spec
 	labels := map[string]string{}
 	for k, v := range s.Labels {
@@ -190,7 +193,7 @@ func (g *gceCloud) instanceProperties(req CreateReq) *compute.InstanceProperties
 		Metadata: &compute.Metadata{Items: []*compute.MetadataItems{
 			{Key: "startup-script", Value: &s.StartupScript},
 			{Key: "block-project-ssh-keys", Value: strPtr("TRUE")},
-			{Key: "ssh-keys", Value: strPtr(sshUser + ":" + strings.TrimSpace(s.SSHPublicKey))},
+			{Key: "ssh-keys", Value: strPtr(SSHUser + ":" + strings.TrimSpace(s.SSHPublicKey))},
 			{Key: "enable-guest-attributes", Value: strPtr("TRUE")},
 		}},
 	}
@@ -233,7 +236,7 @@ func classifyRejection(err error) error {
 }
 
 // waitRegionOp returns the operation's errors as a *CreateError.
-func (g *gceCloud) waitRegionOp(ctx context.Context, region string, op *compute.Operation) error {
+func (g *GCE) waitRegionOp(ctx context.Context, region string, op *compute.Operation) error {
 	deadline := time.Now().Add(10 * time.Minute)
 	for op.Status != "DONE" {
 		if time.Now().After(deadline) {
@@ -244,7 +247,7 @@ func (g *gceCloud) waitRegionOp(ctx context.Context, region string, op *compute.
 			if ctx.Err() != nil {
 				return &CreateError{Codes: []string{"CANCELLED"}, Err: err}
 			}
-			sleepCtx(ctx, gcePollInterval)
+			grace.Sleep(ctx, gcePollInterval)
 			continue
 		}
 		op = next
@@ -261,7 +264,7 @@ func operationError(op *compute.Operation) error {
 	for _, e := range op.Error.Errors {
 		ce.Codes = append(ce.Codes, e.Code)
 		msgs = append(msgs, e.Code+": "+e.Message)
-		if !containsType(retryableCreateCodes, e.Code) {
+		if !slices.Contains(retryableCreateCodes, e.Code) {
 			ce.Capacity = false
 		}
 	}
@@ -269,7 +272,7 @@ func operationError(op *compute.Operation) error {
 	return ce
 }
 
-func (g *gceCloud) findByNames(ctx context.Context, region string, names []string) ([]VM, error) {
+func (g *GCE) findByNames(ctx context.Context, region string, names []string) ([]VM, error) {
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = regexp.QuoteMeta(n)
@@ -280,7 +283,7 @@ func (g *gceCloud) findByNames(ctx context.Context, region string, names []strin
 		vms, err = g.list(ctx, fmt.Sprintf(`name eq "%s"`, strings.Join(quoted, "|")))
 		return err
 	})
-	if errors.Is(err, errPartialList) && !strings.Contains(err.Error(), "zones/"+region+"-") {
+	if errors.Is(err, ErrPartialList) && !strings.Contains(err.Error(), "zones/"+region+"-") {
 		err = nil
 	}
 	if err != nil {
@@ -295,7 +298,7 @@ func (g *gceCloud) findByNames(ctx context.Context, region string, names []strin
 	// A VM can report RUNNING a moment before its external IP shows.
 	for i := range out {
 		for try := 0; out[i].IP == "" && try < 36; try++ {
-			if !sleepCtx(ctx, gcePollInterval) {
+			if !grace.Sleep(ctx, gcePollInterval) {
 				break
 			}
 			inst, err := g.svc.Instances.Get(g.project, out[i].Zone, out[i].Name).Context(ctx).Do()
@@ -313,7 +316,7 @@ func (g *gceCloud) findByNames(ctx context.Context, region string, names []strin
 
 // deleteByName deletes names in every zone of region, for VMs whose zones
 // aren't known.
-func (g *gceCloud) deleteByName(ctx context.Context, region string, names []string) error {
+func (g *GCE) deleteByName(ctx context.Context, region string, names []string) error {
 	var reg *compute.Region
 	if err := retryGCE(ctx, func() error {
 		var err error
@@ -333,9 +336,9 @@ func (g *gceCloud) deleteByName(ctx context.Context, region string, names []stri
 
 // errPartialList means a listing is missing the zones GCE couldn't reach; the
 // VMs it did list are still returned.
-var errPartialList = errors.New("listing incomplete: zones unreachable")
+var ErrPartialList = errors.New("listing incomplete: zones unreachable")
 
-func (g *gceCloud) list(ctx context.Context, filter string) ([]VM, error) {
+func (g *GCE) list(ctx context.Context, filter string) ([]VM, error) {
 	var vms []VM
 	var unreachable []string
 	call := g.svc.Instances.AggregatedList(g.project).Filter(filter).Context(ctx)
@@ -359,7 +362,7 @@ func (g *gceCloud) list(ctx context.Context, filter string) ([]VM, error) {
 		call.PageToken(l.NextPageToken)
 	}
 	if len(unreachable) > 0 {
-		return vms, fmt.Errorf("%w: %v", errPartialList, unreachable)
+		return vms, fmt.Errorf("%w: %v", ErrPartialList, unreachable)
 	}
 	return vms, nil
 }
@@ -392,7 +395,7 @@ func vmFromInstance(inst *compute.Instance) VM {
 
 // Delete asks GCE to delete each VM without waiting: GCE finishes a delete
 // it has accepted even after this process is gone.
-func (g *gceCloud) Delete(ctx context.Context, vms ...VM) error {
+func (g *GCE) Delete(ctx context.Context, vms ...VM) error {
 	var mu sync.Mutex
 	var errs []error
 	var wg sync.WaitGroup
@@ -426,7 +429,7 @@ func (g *gceCloud) Delete(ctx context.Context, vms ...VM) error {
 	return errors.Join(errs...)
 }
 
-func (g *gceCloud) Get(ctx context.Context, vm VM) (State, error) {
+func (g *GCE) Get(ctx context.Context, vm VM) (State, error) {
 	var inst *compute.Instance
 	err := retryGCE(ctx, func() error {
 		var err error
@@ -449,11 +452,11 @@ func (g *gceCloud) Get(ctx context.Context, vm VM) (State, error) {
 
 // ListPool matches the whole name so that neither "fv-10-1" nor another
 // lane's "fv-1-bpf-1" counts as one of prefix "fv-1"'s VMs.
-func (g *gceCloud) ListPool(ctx context.Context, prefix string) ([]VM, error) {
+func (g *GCE) ListPool(ctx context.Context, prefix string) ([]VM, error) {
 	return g.list(ctx, fmt.Sprintf(`name eq "%s-[0-9]+"`, regexp.QuoteMeta(prefix)))
 }
 
-func (g *gceCloud) SerialOutput(ctx context.Context, vm VM) ([]byte, error) {
+func (g *GCE) SerialOutput(ctx context.Context, vm VM) ([]byte, error) {
 	out, err := g.svc.Instances.GetSerialPortOutput(g.project, vm.Zone, vm.Name).Context(ctx).Do()
 	if err != nil {
 		return nil, err
@@ -461,7 +464,7 @@ func (g *gceCloud) SerialOutput(ctx context.Context, vm VM) ([]byte, error) {
 	return []byte(out.Contents), nil
 }
 
-func (g *gceCloud) Preempted(ctx context.Context, vm VM, since time.Time) (time.Time, bool, error) {
+func (g *GCE) Preempted(ctx context.Context, vm VM, since time.Time) (time.Time, bool, error) {
 	var at time.Time
 	found := false
 	err := g.svc.ZoneOperations.List(g.project, vm.Zone).
@@ -488,7 +491,7 @@ func (g *gceCloud) Preempted(ctx context.Context, vm VM, since time.Time) (time.
 	return at.UTC(), found, nil
 }
 
-func (g *gceCloud) SimulatePreemption(ctx context.Context, vm VM) error {
+func (g *GCE) SimulatePreemption(ctx context.Context, vm VM) error {
 	_, err := g.svc.Instances.SimulateMaintenanceEvent(g.project, vm.Zone, vm.Name).Context(ctx).Do()
 	return err
 }
@@ -511,7 +514,7 @@ func retryGCE(ctx context.Context, f func() error) error {
 		if !errors.As(err, &ge) || (ge.Code != http.StatusTooManyRequests && ge.Code < 500) {
 			return err
 		}
-		if !sleepCtx(ctx, delay) {
+		if !grace.Sleep(ctx, delay) {
 			return err
 		}
 		delay *= 2
