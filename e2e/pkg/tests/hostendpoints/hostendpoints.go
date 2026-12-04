@@ -475,7 +475,7 @@ var _ = describe.CalicoDescribe(
 		})
 	})
 
-func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName string, port int, ip string) *v3.HostEndpoint {
+func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName string, port int, ip string) {
 	hep := &v3.HostEndpoint{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: policyName,
@@ -499,10 +499,13 @@ func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName strin
 
 	err := cli.Create(context.Background(), hep)
 	Expect(err).NotTo(HaveOccurred())
-	return hep
 }
 
-// isNotFound also matches the plain-text error calicoctl returns, which carries no API status.
+// isNotFound also matches calicoctl's plain-text error, which carries no API status. The
+// "resource" prefix keeps exec failures such as "pod does not exist" from passing as gone.
 func isNotFound(err error) bool {
-	return errors.IsNotFound(err) || strings.Contains(err.Error(), "does not exist")
+	if err == nil {
+		return false
+	}
+	return errors.IsNotFound(err) || strings.Contains(err.Error(), "resource does not exist")
 }
