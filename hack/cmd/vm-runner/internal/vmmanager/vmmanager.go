@@ -342,6 +342,15 @@ func (m *VMManager) Shutdown() {
 // and retires what nothing needs.  It runs after every posted closure, so a
 // decision never waits for a tick.
 func (m *VMManager) Step() {
+	m.serve()
+	if !m.stopping && m.createRejected == nil {
+		m.provision()
+	}
+	m.retireIdle()
+}
+
+// serve hands idle VMs to pending requests, in their order.
+func (m *VMManager) serve() {
 	blocked := m.blockedByCap()
 	for _, v := range m.sortedVMs() {
 		// Once stopping, no request may be served.
@@ -372,11 +381,6 @@ func (m *VMManager) Step() {
 			break
 		}
 	}
-
-	if !m.stopping && m.createRejected == nil {
-		m.provision()
-	}
-	m.retireIdle()
 }
 
 func (m *VMManager) logf(format string, args ...any) {
@@ -489,6 +493,13 @@ func (m *VMManager) wantsOwnCreate(r *Request, taken map[string]bool) bool {
 
 func (m *VMManager) provision() {
 	now := m.now()
+	m.createForRequests()
+	m.topUp(now)
+}
+
+// createForRequests starts a create for each request that needs a VM of its
+// own: on demand, or of particular types.
+func (m *VMManager) createForRequests() {
 	live, liveOD, _ := m.counts()
 	taken := map[string]bool{}
 
@@ -518,10 +529,11 @@ func (m *VMManager) provision() {
 		ks.createPending = true
 		m.startCreate(req)
 	}
+}
 
+// topUp grows the pool toward its target for the requests any VM can serve.
+func (m *VMManager) topUp(now time.Time) {
 	live, liveOD, idleOrBooting := m.counts()
-
-	// General top-up toward the target.
 	if now.Before(m.createBlockedTil) {
 		return
 	}
@@ -561,15 +573,25 @@ func (m *VMManager) startCreate(req createRequest) {
 // onCreated takes a create's VMs; rejected is set when every step refused it
 // for a reason other than capacity, such as a bad image or service account.
 func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error) {
+	m.endCreate(req, len(vms) > 0)
+	m.learnFromCreate(req, len(vms), rejected)
+	m.adopt(req.forKey, vms)
+}
+
+func (m *VMManager) endCreate(req createRequest, createdAny bool) {
 	m.creating--
 	m.pendingTotal -= req.count
 	if req.forKey != "" {
 		m.pendingForKeys -= req.count
 	}
 	m.pendingOnDemand -= req.odAllowance
-	if len(vms) > 0 {
+	if createdAny {
 		m.createdAny = true
 	}
+}
+
+// learnFromCreate adjusts later creates to how this one went.
+func (m *VMManager) learnFromCreate(req createRequest, created int, rejected error) {
 	// Once creates have worked, a rejection is no proof they never will; the
 	// general back-off below covers it.
 	if rejected != nil && m.createRejected == nil && req.forKey == "" && !m.createdAny {
@@ -579,7 +601,7 @@ func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error)
 	if req.forKey != "" {
 		ks := m.keys[req.forKey]
 		ks.createPending = false
-		if len(vms) == 0 {
+		if created == 0 {
 			// Only a walk that could reach on demand proves the types can't be had.
 			triedAll := req.odAllowance > 0 || rejected != nil
 			if len(req.types) > 0 && triedAll {
@@ -591,12 +613,16 @@ func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error)
 		}
 	}
 	if req.forKey == "" {
-		m.capacityFailed = len(vms) < req.count
+		m.capacityFailed = created < req.count
 		if m.capacityFailed {
 			// Back off general creates; every step of the order came up short.
 			m.createBlockedTil = m.now().Add(m.cfg.CreateRetryInterval)
 		}
 	}
+}
+
+// adopt sets up a create's VMs, or deletes those nothing will use.
+func (m *VMManager) adopt(forKey string, vms []cloud.VM) {
 	warm := m.anyBusy() && !m.anySpare()
 	for _, vm := range vms {
 		if m.stopping || (len(m.pending) == 0 && !warm) {
@@ -605,7 +631,7 @@ func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error)
 		}
 		warm = false
 		vctx, cancel := context.WithCancel(m.ctx)
-		v := &vmState{vm: vm, phase: phasePreparing, forKey: req.forKey, cancel: cancel, ctx: vctx}
+		v := &vmState{vm: vm, phase: phasePreparing, forKey: forKey, cancel: cancel, ctx: vctx}
 		m.vms[vm.Name] = v
 		m.loop.Go(func() { m.setup(v) })
 	}
