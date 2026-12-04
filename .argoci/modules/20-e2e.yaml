@@ -114,6 +114,8 @@ steps:
             value: e2e-test-bpf
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     checkout: true
     goCache: read
     reports: [report:test-results]
@@ -143,6 +145,8 @@ steps:
         - SANDCAT_DB_TOKEN
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
+        - /cache/node-image/node.tar:calico-build/node.tar
       source: |
         set -euo pipefail
         finish() {
@@ -167,6 +171,8 @@ steps:
         # script and the tests' connection tester call it by name.
         export PATH="$(pwd)/hack/test/kind:${PATH}"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
+        export NODE_IMAGE_TAR="$HOME/calico-build/node.tar"
         .argoci/scripts/load-cached-images calico node whisker
         .argoci/scripts/load-e2e-binaries
         export E2E_PREBUILT=true

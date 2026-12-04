@@ -16,9 +16,15 @@ steps:
             as: GCE_SERVICE_ACCOUNT_KEY
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     env:
       - name: CALICO_IMAGE_TAR
         value: /cache/calico-image/calico.tar
+      - name: WHISKER_IMAGE_TAR
+        value: /cache/whisker-image/whisker.tar
+      - name: NODE_IMAGE_TAR
+        value: /cache/node-image/node.tar
       - name: COMPONENT
         value: node
       # In priority order, falling back on a stockout or exhausted quota.  C3
