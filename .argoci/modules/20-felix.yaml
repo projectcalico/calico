@@ -343,6 +343,7 @@ steps:
         value: 1.7.28
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     checkout: true
     goCache: read
     # Skipped specs are stripped on the machine before this is pushed.
@@ -363,6 +364,7 @@ steps:
       env: [AZ_SUBSCRIPTION_ID, AZ_TENANT_ID, AZ_SP_ID, AZ_SP_PASSWORD, ARGOCI_RESOURCE_PREFIX]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/node-image/node.tar:calico-build/node.tar
       source: |
         set -euo pipefail
         repo=$PWD
@@ -407,6 +409,7 @@ steps:
         # under this same name for the rerun to collide with.
         ( cd process/testing/aso && ./vmss.sh delete )
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export NODE_IMAGE_TAR="$HOME/calico-build/node.tar"
         .argoci/scripts/load-cached-images calico node
         # Touched: make would rebuild anything older than the checkout.
         artifact pull workflow win-fv.exe --destination felix/fv/win-fv.exe
