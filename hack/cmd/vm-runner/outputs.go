@@ -195,8 +195,8 @@ const (
 	reasonRejected   = "VM creation rejected: "
 )
 
-// notRunOutcome uses the bash fleet's FV-PREEMPT vocabulary, which log
-// mining already reads.
+// notRunOutcome uses the FV-PREEMPT vocabulary that log mining already reads
+// from run-tests-on-vms lanes.
 func notRunOutcome(reason string) string {
 	if reason == reasonNoCapacity || strings.HasPrefix(reason, reasonRejected) {
 		return "no-capacity"

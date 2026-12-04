@@ -52,9 +52,10 @@ a drop-in for the bash fleet `run-tests-on-vms`; a lane picks it with
   the run starts by deleting every `<prefix>-*` VM (a retried step) and ends
   by sweeping the prefix again, SIGTERM included, and every VM carries a GCE
   max-run-duration past the deadline as the backstop for a dead runner. So a
-  prefix must be unique to the run, and no lane's prefix may extend another's
-  at a `-` (`fv` would sweep `fv-1-3`); the separator only stops `fv-1`
-  matching `fv-10`.
+  prefix must be unique to the run. vm-runner's own sweeps match
+  `<prefix>-<n>` exactly, but the CI epilogue's `clean-up-vms` matches any
+  name starting with the prefix, so no lane's prefix may extend another's
+  (`fv-1` would sweep `fv-10-3`).
 - **Cost-first provisioning.** Spot in the home region, then spot in fallback
   regions, then on demand in the same order, walked from the top for every
   create. Creates are regional and accept a partial result, so a zone

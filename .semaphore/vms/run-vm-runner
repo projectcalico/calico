@@ -90,7 +90,7 @@ if ! grep -q '"id"' "$jobs_file"; then
   echo "Every batch passed on an earlier run with the same inputs; nothing to run."
 else
   ondemand_types="${VM_MACHINE_TYPES:-n4-standard-4}"
-  # vm-runner reads an empty spot list as spot off; the bash fleet falls back.
+  # vm-runner reads an empty spot list as spot off, so fall back here.
   spot_types="${VM_SPOT_MACHINE_TYPES:-$ondemand_types}"
   scores=()
   if [ "$VM_PROVISIONING_MODEL" = SPOT ]; then
@@ -100,7 +100,7 @@ else
     scores=(--capacity-scores "$artifacts_dir/.capacity-scores")
   fi
   disk="${VM_DISK_SIZE:-20GB}"
-  # Bash's watchdog keeps the same margin for collection and the epilogue.
+  # The step's last 15 minutes are left for collection and the epilogue.
   deadline="$(date -u -d "@$((start + (${FV_STEP_TIMEOUT_MINUTES:-135} - 15) * 60))" +%Y-%m-%dT%H:%M:%SZ)"
   "$runner" run --jobs "$jobs_file" --prefix "$vm_prefix" \
     --vms "$VM_POOL_SIZE" --ondemand-cap "$(((VM_POOL_SIZE + 1) / 2))" \

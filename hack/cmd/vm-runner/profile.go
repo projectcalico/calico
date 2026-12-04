@@ -27,7 +27,6 @@ type Profile struct {
 	ImageFamily   string
 	SpotTypes     []string
 	OnDemandTypes []string
-	StartupScript string
 	// Model is SPOT (spot first) or STANDARD (on demand only).
 	Model Model
 }
