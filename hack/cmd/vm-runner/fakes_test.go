@@ -24,6 +24,7 @@ import (
 
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/orchestrator"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/testfakes"
 )
 
@@ -43,18 +44,20 @@ func newHarness(t *testing.T, vms int) *harness {
 	return &harness{
 		t: t,
 		cfg: Config{
-			Profile: cloud.Profile{Name: "test", Arch: "amd64", SpotTypes: []string{"c3d-standard-4"},
-				OnDemandTypes: []string{"n2-standard-4"}, Model: cloud.Spot},
-			Regions:   []string{"us-central1"},
-			Prefix:    "fv-1",
-			VMs:       vms,
-			Artifacts: t.TempDir(),
-			RunID:     "run", LaneID: "lane",
-			// Real-time intervals; the rest are virtual and scaled.
-			PollInterval:         time.Millisecond,
-			PreemptCheckInterval: time.Millisecond,
-			FetchTimeout:         time.Second,
-			Out:                  io.Discard,
+			Config: orchestrator.Config{
+				Profile: cloud.Profile{Name: "test", Arch: "amd64", SpotTypes: []string{"c3d-standard-4"},
+					OnDemandTypes: []string{"n2-standard-4"}, Model: cloud.Spot},
+				Regions:   []string{"us-central1"},
+				Prefix:    "fv-1",
+				VMs:       vms,
+				Artifacts: t.TempDir(),
+				// Real-time intervals; the rest are virtual and scaled.
+				PollInterval:         time.Millisecond,
+				PreemptCheckInterval: time.Millisecond,
+				FetchTimeout:         time.Second,
+				Out:                  io.Discard,
+			},
+			RunID: "run", LaneID: "lane",
 		},
 		cloud:   fc,
 		results: testfakes.NewResults(fc, nil),
@@ -70,13 +73,14 @@ func (h *harness) run(jobs []job.Job) []job.Record {
 
 func (h *harness) runCtx(ctx context.Context, jobs []job.Job) []job.Record {
 	h.t.Helper()
-	r := NewRunner(h.cfg, h.cloud, h.results, h.hooks, h.memo)
 	h.start = time.Now()
 	start := h.start
-	r.now = func() time.Time { return start.Add(time.Since(start) * testfakes.TimeScale) }
+	cfg := h.cfg.Config
+	cfg.Now = func() time.Time { return start.Add(time.Since(start) * testfakes.TimeScale) }
+	o := orchestrator.New(cfg, h.cloud, h.results, h.hooks, h.memo)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	recs, err := r.Run(ctx, jobs)
+	recs, err := o.Run(ctx, jobs)
 	if err != nil {
 		h.t.Fatalf("Run: %v", err)
 	}
@@ -87,11 +91,6 @@ func (h *harness) runCtx(ctx context.Context, jobs []job.Job) []job.Record {
 		h.t.Errorf("VMs left behind: %v", left)
 	}
 	return recs
-}
-
-// virtualDeadline is a deadline d virtual time from the run's start.
-func virtualDeadline(d time.Duration) time.Time {
-	return time.Now().Add(d)
 }
 
 func fvJobs(n int) []job.Job {

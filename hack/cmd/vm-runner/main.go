@@ -34,6 +34,7 @@ import (
 
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/orchestrator"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/remote"
 )
 
@@ -383,10 +384,10 @@ func runCmd(args []string) (int, error) {
 	ssh := remote.SSH{RunTimeout: 2 * time.Minute, Identity: strings.TrimSuffix(*sshKey, ".pub")}
 	hooks := remote.Scripts{SetupScript: *setup, CleanScript: *clean, SnapshotScript: *snapshot,
 		SetupTimeout: 20 * time.Minute, CleanTimeout: 5 * time.Minute, SnapshotTimeout: 90 * time.Second}
-	r := NewRunner(cfg, gce, remote.Results{Remote: ssh, Diag: remote.ConsoleDiag}, hooks, remote.ArtifactMemo{})
+	o := orchestrator.New(cfg.Config, gce, remote.Results{Remote: ssh, Diag: remote.ConsoleDiag}, hooks, remote.ArtifactMemo{})
 
 	start := time.Now()
-	recs, err := r.Run(ctx, jobs)
+	recs, err := o.Run(ctx, jobs)
 	if err != nil {
 		return 0, err
 	}
@@ -399,6 +400,16 @@ func runCmd(args []string) (int, error) {
 		}
 	}
 	return 0, nil
+}
+
+// Config is a lane's settings: the orchestrator's, plus what labels its
+// output files.
+type Config struct {
+	orchestrator.Config
+	RunID  string
+	LaneID string
+	// CapacityScores is the lane's recorded spot capacity scores, if any.
+	CapacityScores string
 }
 
 type runFlags struct {
@@ -449,10 +460,12 @@ func buildConfig(f runFlags) (Config, cloud.GCESpec, error) {
 		return Config{}, zero, err
 	}
 	cfg := Config{
-		Profile: p, Regions: strings.Fields(f.regions), Prefix: f.prefix, VMs: f.vms,
-		OnDemandCap: f.odCap, TotalCap: f.totalCap, Artifacts: f.artifacts,
-		SimulatePreempt: strings.FieldsFunc(f.simulate, func(r rune) bool { return r == ',' || r == ' ' }),
-		RunID:           f.runID, LaneID: f.laneID, CapacityScores: f.scores,
+		Config: orchestrator.Config{
+			Profile: p, Regions: strings.Fields(f.regions), Prefix: f.prefix, VMs: f.vms,
+			OnDemandCap: f.odCap, TotalCap: f.totalCap, Artifacts: f.artifacts,
+			SimulatePreempt: strings.FieldsFunc(f.simulate, func(r rune) bool { return r == ',' || r == ' ' }),
+		},
+		RunID: f.runID, LaneID: f.laneID, CapacityScores: f.scores,
 	}
 	t, err := time.Parse(time.RFC3339, f.deadline)
 	if err != nil {

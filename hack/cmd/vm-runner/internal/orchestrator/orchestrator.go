@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+// Package orchestrator runs a lane's jobs: it queues them, asks for a VM for
+// each, runs attempts and decides on retries.
+package orchestrator
 
 import (
 	"context"
@@ -52,10 +54,6 @@ type Config struct {
 	// SimulatePreempt lists job ids whose first attempt, on a spot VM, GCE is
 	// asked to preempt.
 	SimulatePreempt []string
-	RunID           string
-	LaneID          string
-	// CapacityScores is the lane's recorded spot capacity scores, if any.
-	CapacityScores string
 
 	PollInterval    time.Duration
 	PollRetryWindow time.Duration
@@ -68,6 +66,8 @@ type Config struct {
 	PreemptCheckInterval time.Duration
 	FetchTimeout         time.Duration
 	Out                  io.Writer
+	// Now is the clock; tests run it faster than real time.
+	Now func() time.Time
 }
 
 func (c *Config) setDefaults() {
@@ -98,6 +98,9 @@ func (c *Config) setDefaults() {
 	if c.Out == nil {
 		c.Out = os.Stdout
 	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
 	if c.TotalCap == 0 {
 		c.TotalCap = c.VMs
 	}
@@ -106,22 +109,30 @@ func (c *Config) setDefaults() {
 	}
 }
 
-// Runner owns one lane's queue.  Only the loop goroutine touches the fields
-// below the divider; attempts post their results to it.
-type Runner struct {
+// Hooks are the profile's setup, clean and snapshot scripts.
+type Hooks interface {
+	vmmanager.Hooks
+	worker.Snapshotter
+}
+
+// Orchestrator owns one lane's queue.  Only the loop goroutine touches the
+// fields below the divider; attempts post their results to it.
+type Orchestrator struct {
 	cfg    Config
 	vms    *vmmanager.VMManager
 	worker *worker.Worker
 	layout job.Layout
-	now    func() time.Time
 	log    *log.Logger
 	loop   *loop.Loop
 
 	// Scheduler state.
-	start    time.Time
 	jobs     []*jobState
 	queue    []*jobState
 	stopping bool
+	// attemptCtx is what attempts, setups and cleans run under; it ends as
+	// soon as the run starts stopping.
+	attemptCtx   context.Context
+	stopAttempts context.CancelFunc
 }
 
 type jobState struct {
@@ -136,78 +147,77 @@ type jobState struct {
 	req *vmmanager.Request
 }
 
-func NewRunner(cfg Config, c cloud.Cloud, results worker.ResultSource, hooks Hooks, memo worker.Memo) *Runner {
+func New(cfg Config, c cloud.Cloud, results worker.ResultSource, hooks Hooks, memo worker.Memo) *Orchestrator {
 	cfg.setDefaults()
-	r := &Runner{
+	o := &Orchestrator{
 		cfg:    cfg,
 		layout: job.Layout{Dir: cfg.Artifacts},
-		now:    time.Now,
 		log:    log.New(cfg.Out, "", 0),
 		loop:   loop.New(),
 	}
-	now := func() time.Time { return r.now() }
-	r.vms = vmmanager.New(vmmanager.Config{
+	o.vms = vmmanager.New(vmmanager.Config{
 		Profile: cfg.Profile, Regions: cfg.Regions, Prefix: cfg.Prefix, VMs: cfg.VMs,
-		OnDemandCap: cfg.OnDemandCap, TotalCap: cfg.TotalCap, CreateRetryInterval: cfg.CreateRetryInterval, Now: now,
-	}, c, hooks, r.layout, r.loop, r.log)
-	r.worker = worker.New(worker.Config{
+		OnDemandCap: cfg.OnDemandCap, TotalCap: cfg.TotalCap, CreateRetryInterval: cfg.CreateRetryInterval, Now: cfg.Now,
+	}, c, hooks, o.layout, o.loop, o.log)
+	o.worker = worker.New(worker.Config{
 		PollInterval: cfg.PollInterval, PollRetryWindow: cfg.PollRetryWindow, LateSerialAfter: cfg.LateSerialAfter,
 		PreemptCheckRetries: cfg.PreemptCheckRetries, PreemptCheckInterval: cfg.PreemptCheckInterval,
-		FetchTimeout: cfg.FetchTimeout, Now: now,
-	}, c, results, hooks, memo, r.layout, r.log)
-	return r
+		FetchTimeout: cfg.FetchTimeout, Now: cfg.Now,
+	}, c, results, hooks, memo, o.layout, o.log)
+	return o
 }
 
-func (r *Runner) logf(format string, args ...any) {
-	r.log.Printf(format, args...)
+func (o *Orchestrator) logf(format string, args ...any) {
+	o.log.Printf(format, args...)
 }
 
 // Run runs every job and returns their records.  It returns an error only
 // when the runner itself fails before any job starts.
-func (r *Runner) Run(ctx context.Context, jobs []job.Job) ([]job.Record, error) {
+func (o *Orchestrator) Run(ctx context.Context, jobs []job.Job) ([]job.Record, error) {
 	ctx = grace.WithStopClock(ctx, grace.Budget)
-	if err := os.MkdirAll(r.cfg.Artifacts, 0o755); err != nil {
+	if err := os.MkdirAll(o.cfg.Artifacts, 0o755); err != nil {
 		return nil, err
 	}
-	r.start = r.now()
-	if err := r.vms.Start(ctx); err != nil {
+	if err := o.vms.Start(ctx); err != nil {
 		return nil, err
 	}
-	for _, j := range jobs {
-		js := &jobState{job: j}
-		r.jobs = append(r.jobs, js)
-		r.queue = append(r.queue, js)
-	}
-	r.schedule(ctx)
-	r.vms.Sweep()
-	return r.records(), nil
+	o.attemptCtx, o.stopAttempts = context.WithCancel(ctx)
+	defer o.stopAttempts()
+	o.enqueue(jobs)
+	o.loop.Run(ctx, o.cfg.PollInterval, func() { o.step(ctx) }, o.finished)
+	o.vms.Sweep()
+	return o.records(), nil
 }
 
-func (r *Runner) schedule(ctx context.Context) {
-	workerCtx, cancelWorkers := context.WithCancel(ctx)
-	defer cancelWorkers()
-	for _, js := range r.queue {
-		r.request(workerCtx, js, false)
+func (o *Orchestrator) enqueue(jobs []job.Job) {
+	for _, j := range jobs {
+		js := &jobState{job: j}
+		o.jobs = append(o.jobs, js)
+		o.queue = append(o.queue, js)
+		o.request(js, false)
 	}
-	step := func() {
-		if ctx.Err() != nil && !r.stopping {
-			r.logf("Runner stopping: %v", ctx.Err())
-			r.stopping = true
-			cancelWorkers()
-			r.vms.Shutdown()
-		}
-		r.dispatch(workerCtx)
+}
+
+// step runs after every posted closure, so a decision never waits for a
+// tick.
+func (o *Orchestrator) step(ctx context.Context) {
+	if ctx.Err() != nil && !o.stopping {
+		o.logf("Runner stopping: %v", ctx.Err())
+		o.stopping = true
+		o.stopAttempts()
+		o.vms.Shutdown()
 	}
-	r.loop.Run(ctx, r.cfg.PollInterval, step, r.finished)
+	o.expire()
+	o.vms.Step(o.attemptCtx)
 }
 
 // finished is true once no job can still run and every VM and create has
 // wound down.
-func (r *Runner) finished() bool {
-	if !r.vms.Idle() {
+func (o *Orchestrator) finished() bool {
+	if !o.vms.Idle() {
 		return false
 	}
-	for _, js := range r.jobs {
+	for _, js := range o.jobs {
 		if !js.done {
 			return false
 		}
@@ -216,32 +226,32 @@ func (r *Runner) finished() bool {
 }
 
 // request asks for a VM for a queued job; first puts it ahead of the others.
-func (r *Runner) request(ctx context.Context, js *jobState, first bool) {
+func (o *Orchestrator) request(js *jobState, first bool) {
 	s := vmmanager.Spec{Key: js.job.ID, Types: js.job.MachineTypes, First: first}
-	cb := func(l vmmanager.Lease) { r.assign(ctx, js, l) }
+	cb := func(l vmmanager.Lease) { o.assign(js, l) }
 	if js.needsOnDemand {
-		js.req = r.vms.GetOnDemandVM(s, cb)
+		js.req = o.vms.GetOnDemandVM(s, cb)
 	} else {
-		js.req = r.vms.GetBestEffortVM(s, cb)
+		js.req = o.vms.GetBestEffortVM(s, cb)
 	}
 }
 
-func (r *Runner) assign(ctx context.Context, js *jobState, l vmmanager.Lease) {
-	r.queue = slices.DeleteFunc(r.queue, func(q *jobState) bool { return q == js })
+func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
+	o.queue = slices.DeleteFunc(o.queue, func(q *jobState) bool { return q == js })
 	js.req = nil
 	a := worker.Assignment{
 		Job:             js.job,
 		Attempt:         len(js.attempts) + 1,
 		Losses:          js.losses,
-		SimulatePreempt: len(js.attempts) == 0 && slices.Contains(r.cfg.SimulatePreempt, js.job.ID),
+		SimulatePreempt: len(js.attempts) == 0 && slices.Contains(o.cfg.SimulatePreempt, js.job.ID),
 	}
-	idle := make(chan struct{})
-	r.loop.Go(func() {
+	ctx, idle := o.attemptCtx, make(chan struct{})
+	o.loop.Go(func() {
 		defer close(idle)
-		r.worker.Run(ctx, l.VM, a, func(res worker.Result) {
-			r.loop.Post(func() {
-				r.vms.Release(l, res.Retire, idle)
-				r.onJobDone(ctx, js, res.Attempt, res.Unrun)
+		o.worker.Run(ctx, l.VM, a, func(res worker.Result) {
+			o.loop.Post(func() {
+				o.vms.Release(l, res.Retire, idle)
+				o.onJobDone(js, res.Attempt, res.Unrun)
 			})
 		})
 	})
@@ -249,36 +259,36 @@ func (r *Runner) assign(ctx context.Context, js *jobState, l vmmanager.Lease) {
 
 // onJobDone records an attempt.  unrun is an assignment the worker gave back
 // unstarted.
-func (r *Runner) onJobDone(ctx context.Context, js *jobState, a job.Attempt, unrun bool) {
+func (o *Orchestrator) onJobDone(js *jobState, a job.Attempt, unrun bool) {
 	if unrun {
-		r.finish(js, job.OutcomeNotRun, "runner stopped")
+		o.finish(js, job.OutcomeNotRun, "runner stopped")
 		return
 	}
 	js.attempts = append(js.attempts, a)
 	if !a.Outcome.IsLoss() {
-		r.finish(js, a.Outcome, a.Reason)
+		o.finish(js, a.Outcome, a.Reason)
 		return
 	}
 	js.losses++
-	if r.stopping {
-		r.finish(js, job.OutcomeNotRun, "runner stopped")
+	if o.stopping {
+		o.finish(js, job.OutcomeNotRun, "runner stopped")
 		return
 	}
 	if len(js.attempts) >= maxAttempts {
-		r.finish(js, job.OutcomeLost, fmt.Sprintf("lost its VM on all %d attempts", maxAttempts))
+		o.finish(js, job.OutcomeLost, fmt.Sprintf("lost its VM on all %d attempts", maxAttempts))
 		return
 	}
 	if js.losses >= lossesBeforeOnDemand {
 		js.needsOnDemand = true
 	}
-	r.logf("Job %s: attempt %d %s on %s (%s); requeued%s.", js.job.ID, len(js.attempts), a.Outcome, a.VM, a.Reason,
+	o.logf("Job %s: attempt %d %s on %s (%s); requeued%s.", js.job.ID, len(js.attempts), a.Outcome, a.VM, a.Reason,
 		map[bool]string{true: " for an on-demand VM", false: ""}[js.needsOnDemand])
-	r.queue = append([]*jobState{js}, r.queue...)
-	r.request(ctx, js, true)
+	o.queue = append([]*jobState{js}, o.queue...)
+	o.request(js, true)
 }
 
 // finish records a job's final outcome and writes what consumers expect of it.
-func (r *Runner) finish(js *jobState, outcome job.Outcome, reason string) {
+func (o *Orchestrator) finish(js *jobState, outcome job.Outcome, reason string) {
 	if js.req != nil {
 		js.req.Cancel()
 		js.req = nil
@@ -288,23 +298,23 @@ func (r *Runner) finish(js *jobState, outcome job.Outcome, reason string) {
 	js.reason = reason
 	id := js.job.ID
 	if outcome != job.OutcomePass {
-		if _, err := os.Stat(r.layout.LogPath(id)); err == nil {
-			_ = os.Rename(r.layout.LogPath(id), r.layout.FailedLogPath(id))
+		if _, err := os.Stat(o.layout.LogPath(id)); err == nil {
+			_ = os.Rename(o.layout.LogPath(id), o.layout.FailedLogPath(id))
 		}
-		if !job.HasFailingReport(r.layout.ReportDir(id)) {
+		if !job.HasFailingReport(o.layout.ReportDir(id)) {
 			msg := fmt.Sprintf("Job %s ended %s", id, outcome)
 			if reason != "" {
 				msg += ": " + reason
 			}
-			if err := job.WriteSyntheticJUnit(r.layout.ReportDir(id), js.job, string(outcome), msg, true, r.jobElapsed(js)); err != nil {
-				r.logf("WARNING: could not write a JUnit report for job %s: %v", id, err)
+			if err := job.WriteSyntheticJUnit(o.layout.ReportDir(id), js.job, string(outcome), msg, true, o.jobElapsed(js)); err != nil {
+				o.logf("WARNING: could not write a JUnit report for job %s: %v", id, err)
 			}
 		}
 	}
-	r.logf("Job %s: %s%s", id, strings.ToUpper(string(outcome)), map[bool]string{true: " (" + reason + ")", false: ""}[reason != ""])
+	o.logf("Job %s: %s%s", id, strings.ToUpper(string(outcome)), map[bool]string{true: " (" + reason + ")", false: ""}[reason != ""])
 }
 
-func (r *Runner) jobElapsed(js *jobState) time.Duration {
+func (o *Orchestrator) jobElapsed(js *jobState) time.Duration {
 	var d time.Duration
 	for _, a := range js.attempts {
 		d += a.End.Sub(a.Start)
@@ -313,44 +323,40 @@ func (r *Runner) jobElapsed(js *jobState) time.Duration {
 }
 
 // fits says whether js can still start and be collected before the deadline.
-func (r *Runner) fits(js *jobState, now time.Time) bool {
-	return r.cfg.Deadline.IsZero() || r.cfg.Deadline.Sub(now) >= js.job.Timeout()+r.cfg.CollectMargin
+func (o *Orchestrator) fits(js *jobState, now time.Time) bool {
+	return o.cfg.Deadline.IsZero() || o.cfg.Deadline.Sub(now) >= js.job.Timeout()+o.cfg.CollectMargin
 }
 
-// dispatch runs after every posted closure, so a decision never waits for a
-// tick.
-func (r *Runner) dispatch(ctx context.Context) {
-	now := r.now()
-
-	// Jobs that can no longer fit before the deadline never will.
-	kept := r.queue[:0]
-	for _, js := range r.queue {
-		if r.stopping {
-			r.finish(js, job.OutcomeNotRun, "runner stopped")
+// expire finishes the queued jobs that can't run: the run is stopping, no VM
+// can ever be had, or they can no longer fit before the deadline.
+func (o *Orchestrator) expire() {
+	now := o.cfg.Now()
+	kept := o.queue[:0]
+	for _, js := range o.queue {
+		if o.stopping {
+			o.finish(js, job.OutcomeNotRun, "runner stopped")
 			continue
 		}
-		if err := r.vms.Rejected(); err != nil {
-			r.finish(js, job.OutcomeNotRun, job.ReasonRejected+err.Error())
+		if err := o.vms.Rejected(); err != nil {
+			o.finish(js, job.OutcomeNotRun, job.ReasonRejected+err.Error())
 			continue
 		}
-		if !r.fits(js, now) {
+		if !o.fits(js, now) {
 			reason := "lane deadline"
-			if r.vms.ShortOfCapacity() {
+			if o.vms.ShortOfCapacity() {
 				reason = job.ReasonNoCapacity
 			}
-			r.finish(js, job.OutcomeNotRun, reason)
+			o.finish(js, job.OutcomeNotRun, reason)
 			continue
 		}
 		kept = append(kept, js)
 	}
-	r.queue = kept
-
-	r.vms.Step(ctx)
+	o.queue = kept
 }
 
-func (r *Runner) records() []job.Record {
+func (o *Orchestrator) records() []job.Record {
 	var recs []job.Record
-	for _, js := range r.jobs {
+	for _, js := range o.jobs {
 		recs = append(recs, job.Record{ID: js.job.ID, Outcome: js.outcome, Reason: js.reason, Attempts: js.attempts})
 	}
 	return recs
