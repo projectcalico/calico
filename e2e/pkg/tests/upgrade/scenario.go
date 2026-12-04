@@ -139,6 +139,10 @@ type Scenario struct {
 	// Serial runs both specs alone; required when the scenario changes
 	// cluster-wide behaviour.
 	Serial bool
+	// SerialSeed runs only the seed alone. Verify then runs with the
+	// non-Serial specs, which come before any Serial Restore that rolls
+	// calico-node and takes the upgrade-time logs with it.
+	SerialSeed bool
 	// Downgrade scenarios run only on downgrade cells, which upgrade and then
 	// roll back before verify; nothing else runs there.
 	Downgrade bool

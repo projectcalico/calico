@@ -59,12 +59,13 @@ func init() {
 		Feature: "Datapath",
 		From:    []string{"v3.32", "v3.33"},
 		Labels:  []any{describe.WithDataplane(describe.BPF), describe.RequiresDualStack()},
-		// Restarts a calico-node.
-		Serial:   true,
-		OneOff:   true,
-		Fixtures: upgrade.Sub(ctMapGrownFS, "testdata/ct-map-grown"),
-		Seed:     seedGrownCTMap,
-		Verify:   verifyGrownCTMap,
+		// Seed restarts a calico-node. Verify reads calico-node's upgrade-time
+		// logs, so it must not wait behind Serial Restores that roll it.
+		SerialSeed: true,
+		OneOff:     true,
+		Fixtures:   upgrade.Sub(ctMapGrownFS, "testdata/ct-map-grown"),
+		Seed:       seedGrownCTMap,
+		Verify:     verifyGrownCTMap,
 	})
 }
 
