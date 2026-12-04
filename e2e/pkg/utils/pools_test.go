@@ -236,8 +236,8 @@ func calicoConfig(cniConfig string) *corev1.ConfigMap {
 	}
 }
 
-// Trimmed from manifests/calico.yaml and manifests/calico-policy-only.yaml; the
-// unquoted __CNI_MTU__ placeholder is why the config isn't parsed as JSON.
+// Shipped CNI configs, trimmed; the unquoted __CNI_MTU__ placeholder is why the
+// config isn't parsed as JSON.
 const (
 	manifestCalicoIPAM = `{
   "name": "k8s-pod-network",
@@ -259,7 +259,7 @@ const (
   "plugins": [
     {
       "type": "calico",
-      "mtu": 1500,
+      "mtu": __CNI_MTU__,
       "ipam": {
           "type": "host-local",
           "subnet": "usePodCidr"

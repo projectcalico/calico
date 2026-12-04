@@ -67,7 +67,7 @@ func InstallationConfig(cli ctrlclient.Client) *operatorv1.InstallationSpec {
 }
 
 // UsesCalicoIPAM reports whether the cluster uses Calico IPAM. Defaults to true when the IPAM
-// type can't be determined.
+// type can't be determined, including when reading it fails.
 func UsesCalicoIPAM(cli ctrlclient.Client) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

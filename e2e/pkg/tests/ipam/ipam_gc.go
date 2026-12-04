@@ -60,7 +60,7 @@ var _ = describe.CalicoDescribe(
 
 			Expect(utils.UsesCalicoIPAM(cli)).To(BeTrue(), "cluster does not use Calico IPAM; this test requires Calico IPAM")
 
-			// Additionally verify IP pools exist as a sanity check.
+			// Verify IP pools exist as a sanity check.
 			poolList := &v3.IPPoolList{}
 			err = cli.List(context.Background(), poolList)
 			Expect(err).NotTo(HaveOccurred(), "failed to list IP pools")
