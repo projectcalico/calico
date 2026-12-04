@@ -150,36 +150,37 @@ var _ = describe.CalicoDescribe(
 			// The policy name may only contain lowercase alphanumeric and dashes
 			hepPolicyName = strings.ToLower(strings.ReplaceAll(pod.Spec.NodeName, ".", "-"))
 
+			// Cleanups run LIFO, so the HEP is deleted before its allows: in calicoctl
+			// mode every delete is a kubectl exec into a host-networked pod, and if
+			// that pod is on the HEP node, dropping either allow first strands the
+			// HEP behind its own deny. Registering per create also cleans up after a
+			// partial BeforeEach or a failed checker.Stop().
+			deleteOnCleanup := func(obj ctrlclient.Object) {
+				DeferCleanup(func() {
+					err := cli.Delete(context.Background(), obj)
+					if err != nil && !errors.IsNotFound(err) {
+						Expect(err).NotTo(HaveOccurred())
+					}
+				})
+			}
+
 			// Create our defaultAllow policy so we don't lock up the node.
 			err = cli.Create(context.Background(), defaultAllow)
 			Expect(err).NotTo(HaveOccurred())
+			deleteOnCleanup(defaultAllow)
 
 			// Create policy to allow log collection.
 			err = cli.Create(context.Background(), allowLogCollection)
 			Expect(err).NotTo(HaveOccurred())
+			deleteOnCleanup(allowLogCollection)
 
 			// Create our hostEndpoint - it is created with the same name as the GNP.
 			hep = createHostEndpoint(cli, hepPolicyName, hepNodeName, hepPort1, pod.Status.HostIP)
+			deleteOnCleanup(hep)
 		})
 
 		AfterEach(func() {
 			checker.Stop()
-
-			// The HEP goes first: in calicoctl mode every delete is a kubectl exec
-			// into a host-networked pod, and if that pod is on the HEP node,
-			// dropping either allow first strands the HEP behind its own deny.
-			err := cli.Delete(context.Background(), hep)
-			if err != nil && !errors.IsNotFound(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
-			err = cli.Delete(context.Background(), defaultAllow)
-			if err != nil && !errors.IsNotFound(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
-			err = cli.Delete(context.Background(), allowLogCollection)
-			if err != nil && !errors.IsNotFound(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
 		})
 
 		It("should block all inbound connections by default", func() {
