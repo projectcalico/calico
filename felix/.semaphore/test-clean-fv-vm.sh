@@ -61,7 +61,7 @@ case "$1" in
       fi
     done ;;
   network) ;;
-  images) echo felix-test:latest-amd64 ;;
+  images) [ "${STUB_IMAGES:-}" = none ] || echo felix-test:latest-amd64 ;;
   run) echo "docker $*" >>"$STUB_LOG" ;;
   stop)
     echo "docker $*" >>"$STUB_LOG"
@@ -96,7 +96,7 @@ clean() {
   printf '%s' "$1" >"$work/containers"
   : >"$work/log"
   (cd "$work" && env -u CALICO_DIR_NAME PATH="$work/bin:$PATH" STUB_CONTAINERS="$work/containers" \
-    STUB_LOG="$work/log" STUB_RESTART="${2:-}" STUB_STOP="${STUB_STOP:-}" \
+    STUB_LOG="$work/log" STUB_RESTART="${2:-}" STUB_STOP="${STUB_STOP:-}" STUB_IMAGES="${STUB_IMAGES:-}" \
     felix/.semaphore/clean-fv-vm vm-1 2>"$work/err")
   rc=$?
   err="$(cat "$work/err")"
@@ -111,6 +111,10 @@ check "no containers: docker is probed with a stop" grep -q "^docker stop -t0 cl
 STUB_STOP=fails clean ""
 check "docker can't stop the probe: clean fails" [ "$rc" -ne 0 ]
 check "docker can't stop the probe: it says so" grep -q "could not stop a probe" <<<"$err"
+
+STUB_IMAGES=none clean ""
+check "no felix-test image: clean fails" [ "$rc" -ne 0 ]
+check "no felix-test image: it says so" grep -q "no felix-test image" <<<"$err"
 
 clean $'a live\nb live\n'
 check "removable containers: clean succeeds" [ "$rc" -eq 0 ]
