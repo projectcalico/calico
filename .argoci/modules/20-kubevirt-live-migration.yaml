@@ -44,6 +44,7 @@ steps:
         value: bird-bgp-peer
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
       - {name: whisker-image, mode: read, path: /cache/whisker-image}
     checkout: true
     goCache: read
@@ -61,6 +62,7 @@ steps:
       project: tigera-cc-dev
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/node-image/node.tar:calico-build/node.tar
         - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
       source: |
         set -euo pipefail
@@ -86,6 +88,7 @@ steps:
         # script and the tests' connection tester call it by name.
         export PATH="$(pwd)/hack/test/kind:${PATH}"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export NODE_IMAGE_TAR="$HOME/calico-build/node.tar"
         export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
         .argoci/scripts/load-cached-images calico node whisker
         .argoci/scripts/load-e2e-binaries
