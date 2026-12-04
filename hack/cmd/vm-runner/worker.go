@@ -31,8 +31,7 @@ import (
 
 // worker is one VM's goroutine: setup once, then run jobs until retired.
 func (r *Runner) worker(ctx context.Context, vm cloud.VM) {
-	defer r.workers.Done()
-	defer func() { r.events <- evWorkerExit{vm: vm.Name} }()
+	defer r.loop.Post(func() { r.onWorkerExit(vm.Name) })
 
 	setupLog := r.layout.SetupLogPath(vm.Name)
 	err := r.hooks.Setup(ctx, vm, setupLog)
@@ -44,14 +43,15 @@ func (r *Runner) worker(ctx context.Context, vm cloud.VM) {
 	} else {
 		r.logf("VM %s (%s %s in %s): ready.", vm.Name, vm.Model, vm.Type, vm.Zone)
 	}
-	r.events <- evSetup{vm: vm, ok: err == nil}
+	ok := err == nil
+	r.loop.Post(func() { r.onSetup(vm, ok) })
 	if err != nil {
 		return
 	}
 
 	for {
 		reply := make(chan *assignment, 1)
-		r.events <- evReady{vm: vm.Name, reply: reply}
+		r.loop.Post(func() { r.onReady(vm.Name, reply) })
 		var a *assignment
 		select {
 		case a = <-reply:
@@ -63,7 +63,8 @@ func (r *Runner) worker(ctx context.Context, vm cloud.VM) {
 			default:
 			}
 			if a != nil {
-				r.events <- evJobDone{vm: vm.Name, job: a.job.ID, unrun: true}
+				id := a.job.ID
+				r.loop.Post(func() { r.onJobDone(vm.Name, id, job.Attempt{}, true, false) })
 			}
 			return
 		}
@@ -71,7 +72,8 @@ func (r *Runner) worker(ctx context.Context, vm cloud.VM) {
 			return
 		}
 		ar, retire := r.runAttempt(ctx, vm, a)
-		r.events <- evJobDone{vm: vm.Name, job: a.job.ID, attempt: ar.att, retire: retire}
+		id, att := a.job.ID, ar.att
+		r.loop.Post(func() { r.onJobDone(vm.Name, id, att, false, retire) })
 		if retire {
 			r.captureLateSerial(ctx, ar)
 		}

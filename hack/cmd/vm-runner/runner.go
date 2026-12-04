@@ -30,6 +30,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/grace"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/loop"
 )
 
 // maxAttempts bounds the attempts of a job that keeps losing its VM; the
@@ -108,9 +109,8 @@ func (c *Config) setDefaults() {
 	}
 }
 
-// Runner owns one lane's queue and pool.  Only the scheduler goroutine (schedule)
-// touches the fields below the divider; workers and GCE operations talk to it
-// through events.
+// Runner owns one lane's queue and pool.  Only the loop goroutine touches the
+// fields below the divider; workers and GCE operations post to it.
 type Runner struct {
 	cfg     Config
 	cloud   cloud.Cloud
@@ -121,8 +121,7 @@ type Runner struct {
 	now     func() time.Time
 	nameSeq atomic.Int64
 	outMu   sync.Mutex
-	events  chan event
-	workers sync.WaitGroup
+	loop    *loop.Loop
 	deletes sync.WaitGroup
 	// deleting holds the VMs this run asked GCE to delete.
 	deleting sync.Map
@@ -202,42 +201,6 @@ type createRequest struct {
 	forJob       *jobState
 }
 
-type event interface{}
-
-type evCreated struct {
-	req createRequest
-	vms []cloud.VM
-	// rejected is set when every step refused the create for a reason other
-	// than capacity, such as a bad image or service account.
-	rejected error
-}
-
-type evSetup struct {
-	vm cloud.VM
-	ok bool
-}
-
-type evReady struct {
-	vm    string
-	reply chan *assignment
-}
-
-type evJobDone struct {
-	vm      string
-	job     string
-	attempt job.Attempt
-	// unrun is an assignment the worker gave back unstarted.
-	unrun bool
-	// retire says the worker will exit rather than clean the VM.
-	retire bool
-}
-
-type evWorkerExit struct {
-	vm string
-}
-
-type evTick struct{}
-
 func NewRunner(cfg Config, cloud cloud.Cloud, results ResultSource, hooks Hooks, memo Memo) *Runner {
 	cfg.setDefaults()
 	return &Runner{
@@ -248,7 +211,7 @@ func NewRunner(cfg Config, cloud cloud.Cloud, results ResultSource, hooks Hooks,
 		memo:    memo,
 		layout:  job.Layout{Dir: cfg.Artifacts},
 		now:     time.Now,
-		events:  make(chan event, 64),
+		loop:    loop.New(),
 		vms:     map[string]*vmState{},
 	}
 }
@@ -312,37 +275,18 @@ func (r *Runner) Run(ctx context.Context, jobs []job.Job) ([]job.Record, error) 
 	return r.records(), nil
 }
 
-// schedule is the scheduler goroutine's loop.
 func (r *Runner) schedule(ctx context.Context) {
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
-	ticker := time.NewTicker(r.cfg.PollInterval)
-	defer ticker.Stop()
-
-	r.dispatch(workerCtx)
-	for !r.finished() {
-		select {
-		case ev := <-r.events:
-			r.handle(workerCtx, ev)
-		case <-ticker.C:
-			r.handle(workerCtx, evTick{})
-		case <-ctx.Done():
-			if !r.stopping {
-				r.logf("Runner stopping: %v", ctx.Err())
-				r.stopping = true
-				cancelWorkers()
-			}
-			// Keep draining events until every worker and create has reported.
-			select {
-			case ev := <-r.events:
-				r.handle(workerCtx, ev)
-			case <-time.After(r.cfg.PollInterval):
-				r.handle(workerCtx, evTick{})
-			}
+	step := func() {
+		if ctx.Err() != nil && !r.stopping {
+			r.logf("Runner stopping: %v", ctx.Err())
+			r.stopping = true
+			cancelWorkers()
 		}
+		r.dispatch(workerCtx)
 	}
-	cancelWorkers()
-	r.workers.Wait()
+	r.loop.Run(ctx, r.cfg.PollInterval, step, r.finished)
 }
 
 // finished is true once no job can still run and every VM and create has
@@ -359,84 +303,74 @@ func (r *Runner) finished() bool {
 	return true
 }
 
-func (r *Runner) handle(ctx context.Context, ev event) {
-	switch ev := ev.(type) {
-	case evCreated:
-		r.onCreated(ctx, ev)
-	case evSetup:
-		r.onSetup(ev)
-	case evReady:
-		if v := r.vms[ev.vm]; v != nil && v.phase != phaseRetiring {
-			v.phase = phaseIdle
-			v.reply = ev.reply
-		} else {
-			close(ev.reply)
-		}
-	case evJobDone:
-		r.onJobDone(ev)
-	case evWorkerExit:
-		r.onWorkerExit(ev)
-	case evTick:
+// onReady gives the scheduler a worker's reply channel, unless its VM is
+// already on its way out.
+func (r *Runner) onReady(vm string, reply chan *assignment) {
+	if v := r.vms[vm]; v != nil && v.phase != phaseRetiring {
+		v.phase = phaseIdle
+		v.reply = reply
+	} else {
+		close(reply)
 	}
-	r.dispatch(ctx)
 }
 
-func (r *Runner) onCreated(ctx context.Context, ev evCreated) {
+// onCreated takes a create's VMs; rejected is set when every step refused it
+// for a reason other than capacity, such as a bad image or service account.
+func (r *Runner) onCreated(ctx context.Context, req createRequest, vms []cloud.VM, rejected error) {
 	r.creating--
-	r.pendingTotal -= ev.req.count
-	if ev.req.forJob != nil {
-		r.pendingForJobs -= ev.req.count
+	r.pendingTotal -= req.count
+	if req.forJob != nil {
+		r.pendingForJobs -= req.count
 	}
-	r.pendingOnDemand -= ev.req.odAllowance
-	if len(ev.vms) > 0 {
+	r.pendingOnDemand -= req.odAllowance
+	if len(vms) > 0 {
 		r.createdAny = true
 	}
 	// Once creates have worked, a rejection is no proof they never will; the
 	// general back-off below covers it.
-	if ev.rejected != nil && r.createRejected == nil && ev.req.forJob == nil && !r.createdAny {
-		r.logf("GCE rejected every create, not for capacity; creating no more VMs: %v", ev.rejected)
-		r.createRejected = ev.rejected
+	if rejected != nil && r.createRejected == nil && req.forJob == nil && !r.createdAny {
+		r.logf("GCE rejected every create, not for capacity; creating no more VMs: %v", rejected)
+		r.createRejected = rejected
 	}
-	if js := ev.req.forJob; js != nil {
+	if js := req.forJob; js != nil {
 		js.createPending = false
-		if len(ev.vms) == 0 {
+		if len(vms) == 0 {
 			// Only a walk that could reach on demand proves the types can't be had.
-			triedAll := ev.req.odAllowance > 0 || ev.rejected != nil
-			if len(ev.req.types) > 0 && triedAll {
-				r.logf("No VM of %s could be created for job %s; it will take any VM.", strings.Join(ev.req.types, " or "), js.job.ID)
+			triedAll := req.odAllowance > 0 || rejected != nil
+			if len(req.types) > 0 && triedAll {
+				r.logf("No VM of %s could be created for job %s; it will take any VM.", strings.Join(req.types, " or "), js.job.ID)
 				js.typesFailed = true
 			} else {
 				js.retryCreateAfter = r.now().Add(r.cfg.CreateRetryInterval)
 			}
 		}
 	}
-	if ev.req.forJob == nil {
-		r.capacityFailed = len(ev.vms) < ev.req.count
+	if req.forJob == nil {
+		r.capacityFailed = len(vms) < req.count
 		if r.capacityFailed {
 			// Back off general creates; every step of the order came up short.
 			r.createBlockedTil = r.now().Add(r.cfg.CreateRetryInterval)
 		}
 	}
 	warm := r.anyRunning() && !r.anySpare()
-	for _, vm := range ev.vms {
+	for _, vm := range vms {
 		if r.stopping || (len(r.queue) == 0 && !warm) {
 			r.deleteVM(vm)
 			continue
 		}
 		warm = false
 		vctx, cancel := context.WithCancel(ctx)
-		v := &vmState{vm: vm, phase: phaseSetup, forJob: ev.req.forJob, cancel: cancel}
+		v := &vmState{vm: vm, phase: phaseSetup, forJob: req.forJob, cancel: cancel}
 		r.vms[vm.Name] = v
-		r.workers.Add(1)
-		go r.worker(vctx, vm)
+		r.loop.Go(func() { r.worker(vctx, vm) })
 	}
 }
 
-func (r *Runner) onSetup(ev evSetup) {
-	if v := r.vms[ev.vm.Name]; v != nil && v.phase == phaseRetiring {
+func (r *Runner) onSetup(vm cloud.VM, ok bool) {
+	if v := r.vms[vm.Name]; v != nil && v.phase == phaseRetiring {
 		return
 	}
-	if ev.ok {
+	if ok {
 		r.setupFailStreak = 0
 		r.setupFailsInARow = 0
 		r.setupEverOK = true
@@ -447,7 +381,7 @@ func (r *Runner) onSetup(ev evSetup) {
 		return
 	}
 	// The general target's shrink below doesn't bound a job's own creates.
-	if v := r.vms[ev.vm.Name]; v != nil && v.forJob != nil {
+	if v := r.vms[vm.Name]; v != nil && v.forJob != nil {
 		v.forJob.retryCreateAfter = r.now().Add(r.cfg.CreateRetryInterval)
 	}
 	r.setupFailStreak++
@@ -471,10 +405,12 @@ func (r *Runner) onSetup(ev evSetup) {
 	}
 }
 
-func (r *Runner) onJobDone(ev evJobDone) {
-	if v := r.vms[ev.vm]; v != nil {
+// onJobDone records an attempt.  unrun is an assignment the worker gave back
+// unstarted; retire says the worker will exit rather than clean the VM.
+func (r *Runner) onJobDone(vm, jobID string, a job.Attempt, unrun, retire bool) {
+	if v := r.vms[vm]; v != nil {
 		v.job = nil
-		if v.phase == phaseBusy && ev.retire {
+		if v.phase == phaseBusy && retire {
 			// Not cleaning, so running out of work must not cancel it: it may
 			// still be saving the VM's console.
 			v.phase = phaseRetiring
@@ -482,14 +418,13 @@ func (r *Runner) onJobDone(ev evJobDone) {
 			v.phase = phaseSetup // Cleaning; the worker reports ready or exits.
 		}
 	}
-	js := r.jobByID(ev.job)
+	js := r.jobByID(jobID)
 	js.running = false
-	if ev.unrun {
+	if unrun {
 		r.finish(js, job.OutcomeNotRun, "runner stopped")
 		return
 	}
-	js.attempts = append(js.attempts, ev.attempt)
-	a := ev.attempt
+	js.attempts = append(js.attempts, a)
 	if !a.Outcome.IsLoss() {
 		r.finish(js, a.Outcome, a.Reason)
 		return
@@ -511,12 +446,12 @@ func (r *Runner) onJobDone(ev evJobDone) {
 	r.queue = append([]*jobState{js}, r.queue...)
 }
 
-func (r *Runner) onWorkerExit(ev evWorkerExit) {
-	v := r.vms[ev.vm]
+func (r *Runner) onWorkerExit(vm string) {
+	v := r.vms[vm]
 	if v == nil {
 		return
 	}
-	delete(r.vms, ev.vm)
+	delete(r.vms, vm)
 	v.cancel()
 	r.deleteVM(v.vm)
 	if js := v.job; js != nil && !js.done {
@@ -590,7 +525,8 @@ func (r *Runner) sortedVMs() []*vmState {
 	return vs
 }
 
-// dispatch runs after every event, so a decision never waits for a tick.
+// dispatch runs after every posted closure, so a decision never waits for a
+// tick.
 func (r *Runner) dispatch(ctx context.Context) {
 	now := r.now()
 
@@ -797,10 +733,10 @@ func (r *Runner) startCreate(ctx context.Context, req createRequest) {
 		r.pendingForJobs += req.count
 	}
 	r.pendingOnDemand += req.odAllowance
-	go func() {
+	r.loop.Go(func() {
 		vms, rejected := r.create(ctx, req)
-		r.events <- evCreated{req: req, vms: vms, rejected: rejected}
-	}()
+		r.loop.Post(func() { r.onCreated(ctx, req, vms, rejected) })
+	})
 }
 
 // retireOneIdle retires one idle VM that pick accepts, preferring spot.

@@ -176,13 +176,13 @@ func TestPoolTargetRegrowsAfterSetupRecovers(t *testing.T) {
 	r := NewRunner(Config{VMs: 3, Out: io.Discard}, nil, nil, nil, nil)
 	r.target = 3
 	for i := 0; i < 4; i++ {
-		r.onSetup(evSetup{ok: false})
+		r.onSetup(cloud.VM{}, false)
 	}
 	if r.target != 1 {
 		t.Fatalf("target %d after four failed setups, want 1", r.target)
 	}
 	for i := 0; i < 5; i++ {
-		r.onSetup(evSetup{ok: true})
+		r.onSetup(cloud.VM{}, true)
 	}
 	if r.target != 3 {
 		t.Errorf("target %d after setups recovered, want 3", r.target)
