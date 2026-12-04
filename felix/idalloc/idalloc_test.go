@@ -64,3 +64,21 @@ func TestIPSetAllocator(t *testing.T) {
 	Expect(ipSetAlloc.GetOrAlloc(collidingValue2)).To(Equal(id2),
 		"After clearing out all state, re-adding second value should return the n=0 hash")
 }
+
+func TestIDIndependentOfAllocationOrder(t *testing.T) {
+	RegisterTestingT(t)
+	const (
+		shortID = "s:bnN-Jlmj8KqXncCpyMykjwsNT38ev5gCN9sUtQ"
+		longID  = "svcnoport:nFzFS8bOhvCR8F6UX_j1tzOiA-0MsL3r_KIxFQ"
+	)
+
+	shortFirst := idalloc.New()
+	want := shortFirst.GetOrAlloc(shortID)
+	Expect(want).To(Equal(uint64(0x6cceb4d9eac6fccd)),
+		"ID changed; maybe the hash algorithm was changed?  That would churn every BPF IP set ID on upgrade.")
+
+	longFirst := idalloc.New()
+	longFirst.GetOrAlloc(longID)
+	Expect(longFirst.GetOrAlloc(shortID)).To(Equal(want),
+		"Allocating a longer ID first should not change the ID of a shorter one")
+}
