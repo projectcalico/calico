@@ -47,6 +47,10 @@ STUB
 cat >"$work/bin/gcloud" <<'STUB'
 #!/usr/bin/env bash
 echo "gcloud $*" >>"$STUB_LOG"
+if [ -n "${STUB_GCLOUD_READY:-}" ]; then
+  touch "$STUB_GCLOUD_READY"
+  sleep 1
+fi
 exit 1
 STUB
 # Cached batches come from STUB_CACHED; run reports every job it is given,
@@ -89,6 +93,7 @@ case "$cmd" in
       touch "$STUB_READY"
       until $stopped; do sleep 0.1; done
       sleep 0.5
+      echo "vm-runner stub exited"
     fi
     [ -n "${STUB_FAILED_LOG:-}" ] && echo failed >"${f[--artifacts]}/test-002-FAILED.log"
     for id in $(grep -o '"id": *"[^"]*"' "${f[--jobs]}" | sed 's/.*"\([^"]*\)"$/\1/'); do
@@ -166,6 +171,8 @@ check "a lane without a pool size fails" [ "$rc" != 0 ]
 
 run_lane failedlog STUB_RC=1 STUB_FAILED_LOG=1 GCS_WORKFLOW_DIR=gs://bucket/wf
 check "a failed batch's log goes to GCS" has "gcloud storage cp .*/test-002-FAILED.log gs://bucket/wf/felix/failed-fv-logs/" "$log"
+run_lane failedlognocomp STUB_RC=1 STUB_FAILED_LOG=1 GCS_WORKFLOW_DIR=gs://bucket/wf COMPONENT=
+check "an unset COMPONENT uploads as felix's" has "gcloud storage cp .* gs://bucket/wf/felix/failed-fv-logs/" "$log"
 
 long_branch="Feature/$(printf 'x%.0s' $(seq 1 80))-"
 run_lane longbranch SEMAPHORE_GIT_BRANCH="$long_branch"
@@ -185,8 +192,24 @@ kill -TERM -- -"$pgid"
 sleep 0.2
 kill -TERM -- -"$pgid" 2>/dev/null
 wait "$pgid"
-check "a stopped lane waits for vm-runner to wind down" grep -q "Done, exiting" "$root/out"
+check "a stopped lane waits for vm-runner to wind down" \
+  [ "$(grep -n -m1 "vm-runner stub exited" "$root/out" | cut -d: -f1)" -lt "$(grep -n -m1 "Done, exiting" "$root/out" | cut -d: -f1)" ]
 check "a stopped lane is still reported" grep -q "FV-MEMO-LANE" "$root/out"
+
+# A TERM can still arrive while the lane is being reported.
+root="$work/lateterm"
+mkdir -p "$root/.semaphore" "$root/cache"
+cp -r "$vms_dir" "$root/.semaphore/vms"
+: >"$root/log"
+setsid env STUB_LOG="$root/log" STUB_CACHE="$root/cache" STUB_GCLOUD_READY="$root/uploading" STUB_FAILED_LOG=1 \
+  STUB_RC=1 GCS_WORKFLOW_DIR=gs://bucket/wf COMPONENT=felix VM_POOL_SIZE=12 NUM_FV_BATCHES=3 \
+  BATCH_MEMO_LANE=22.04-ipt BATCH_MEMO_PREFIX=memo/key BATCH_MEMO_KEY=key \
+  "$root/.semaphore/vms/run-vm-runner" sem-calico-abc-ipt- >"$root/out" 2>&1 &
+pgid=$!
+for _ in $(seq 100); do [ -e "$root/uploading" ] && break; sleep 0.1; done
+kill -TERM -- -"$pgid" 2>/dev/null
+wait "$pgid"
+check "a TERM during reporting doesn't stop the report" grep -q "FV-MEMO-LANE" "$root/out"
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed"

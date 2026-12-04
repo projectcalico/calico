@@ -120,12 +120,13 @@ else
     wait "$runner_pid" || true
   done
   wait "$runner_pid" || rc=$?
-  trap - TERM
 fi
+# Later TERMs of the same stop would cut the lane's report short.
+trap '' TERM
 
 if [ -n "${GCS_WORKFLOW_DIR:-}" ] && compgen -G "$artifacts_dir/test-*-FAILED.log" >/dev/null; then
   gcloud storage cp "$artifacts_dir"/test-*-FAILED.log \
-    "${GCS_WORKFLOW_DIR}/${COMPONENT}/failed-fv-logs${JOB_TAG:+/$JOB_TAG}/" || true
+    "${GCS_WORKFLOW_DIR}/${COMPONENT:-felix}/failed-fv-logs${JOB_TAG:+/$JOB_TAG}/" || true
 fi
 
 if [ -n "${BATCH_MEMO_LANE:-}" ]; then
