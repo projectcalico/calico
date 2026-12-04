@@ -156,22 +156,27 @@ var _ = describe.CalicoDescribe(
 			// before any create so a partial BeforeEach, including a create that
 			// committed but returned an error, is still cleaned up.
 			DeferCleanup(func() {
+				// This spec's HEP is deleted by name in case the List below can't run.
 				err := cli.Delete(context.Background(), &v3.HostEndpoint{ObjectMeta: metav1.ObjectMeta{Name: hepPolicyName}})
-				if err != nil && isNotFound(err) {
-					err = nil
+				if err != nil && !isNotFound(err) {
+					Fail(fmt.Sprintf("failed to delete HostEndpoint %s, keeping allow policies: %v", hepPolicyName, err))
 				}
 				heps := &v3.HostEndpointList{}
-				if listErr := cli.List(context.Background(), heps); listErr != nil {
-					Fail(fmt.Sprintf("can't confirm test HostEndpoints are gone, keeping allow policies: delete: %v, list: %v", err, listErr))
+				if err := cli.List(context.Background(), heps); err != nil {
+					Fail(fmt.Sprintf("can't confirm test HostEndpoints are gone, keeping allow policies: %v", err))
 				}
-				var remaining []string
-				for _, h := range heps.Items {
-					if h.Labels["heptest"] == "heptest" {
-						remaining = append(remaining, h.Name)
+				var leftovers []string
+				for i := range heps.Items {
+					h := &heps.Items[i]
+					if h.Labels["heptest"] != "heptest" {
+						continue
+					}
+					if err := cli.Delete(context.Background(), h); err != nil && !isNotFound(err) {
+						leftovers = append(leftovers, fmt.Sprintf("%s: %v", h.Name, err))
 					}
 				}
-				if len(remaining) > 0 {
-					Fail(fmt.Sprintf("test HostEndpoints %v still exist, keeping allow policies: delete: %v", remaining, err))
+				if len(leftovers) > 0 {
+					Fail(fmt.Sprintf("failed to delete leftover test HostEndpoints, keeping allow policies: %v", leftovers))
 				}
 				var errs []string
 				for _, gnp := range []*v3.GlobalNetworkPolicy{defaultAllow, allowLogCollection} {
@@ -512,8 +517,9 @@ func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName strin
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// isNotFound also matches calicoctl's plain-text error, which carries no API status. The
-// "resource" prefix keeps exec failures such as "pod does not exist" from passing as gone.
+// isNotFound also matches the plain-text not-found error from the exec fallback client, which
+// carries no API status. The "resource" prefix keeps exec failures such as "pod does not exist"
+// from passing as gone.
 func isNotFound(err error) bool {
 	if err == nil {
 		return false
