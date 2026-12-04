@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"slices"
 	"sort"
@@ -31,6 +32,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/grace"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/loop"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/worker"
 )
 
 // maxAttempts bounds the attempts of a job that keeps losing its VM; the
@@ -114,13 +116,12 @@ func (c *Config) setDefaults() {
 type Runner struct {
 	cfg     Config
 	cloud   cloud.Cloud
-	results ResultSource
 	hooks   Hooks
-	memo    Memo
+	worker  *worker.Worker
 	layout  job.Layout
 	now     func() time.Time
 	nameSeq atomic.Int64
-	outMu   sync.Mutex
+	log     *log.Logger
 	loop    *loop.Loop
 	deletes sync.WaitGroup
 	// deleting holds the VMs this run asked GCE to delete.
@@ -176,21 +177,13 @@ const (
 type vmState struct {
 	vm    cloud.VM
 	phase vmPhase
-	reply chan *assignment
+	reply chan *worker.Assignment
 	// forJob is the job this VM was created for, if any.
 	forJob *jobState
 	// job is the job assigned to this VM until its result comes back.
 	job *jobState
 	// cancel stops the VM's worker, abandoning its setup or clean.
 	cancel context.CancelFunc
-}
-
-// assignment is what a worker gets: a copy, so it never shares jobState.
-type assignment struct {
-	job      job.Job
-	attempt  int
-	losses   int
-	simulate bool
 }
 
 type createRequest struct {
@@ -201,25 +194,28 @@ type createRequest struct {
 	forJob       *jobState
 }
 
-func NewRunner(cfg Config, cloud cloud.Cloud, results ResultSource, hooks Hooks, memo Memo) *Runner {
+func NewRunner(cfg Config, c cloud.Cloud, results worker.ResultSource, hooks Hooks, memo worker.Memo) *Runner {
 	cfg.setDefaults()
-	return &Runner{
-		cfg:     cfg,
-		cloud:   cloud,
-		results: results,
-		hooks:   hooks,
-		memo:    memo,
-		layout:  job.Layout{Dir: cfg.Artifacts},
-		now:     time.Now,
-		loop:    loop.New(),
-		vms:     map[string]*vmState{},
+	r := &Runner{
+		cfg:    cfg,
+		cloud:  c,
+		hooks:  hooks,
+		layout: job.Layout{Dir: cfg.Artifacts},
+		now:    time.Now,
+		log:    log.New(cfg.Out, "", 0),
+		loop:   loop.New(),
+		vms:    map[string]*vmState{},
 	}
+	r.worker = worker.New(worker.Config{
+		PollInterval: cfg.PollInterval, PollRetryWindow: cfg.PollRetryWindow, LateSerialAfter: cfg.LateSerialAfter,
+		PreemptCheckRetries: cfg.PreemptCheckRetries, PreemptCheckInterval: cfg.PreemptCheckInterval,
+		FetchTimeout: cfg.FetchTimeout, Now: func() time.Time { return r.now() },
+	}, c, results, hooks, memo, r.layout, r.log)
+	return r
 }
 
 func (r *Runner) logf(format string, args ...any) {
-	r.outMu.Lock()
-	defer r.outMu.Unlock()
-	_, _ = fmt.Fprintf(r.cfg.Out, format+"\n", args...)
+	r.log.Printf(format, args...)
 }
 
 // Run runs every job and returns their records.  It returns an error only
@@ -305,7 +301,7 @@ func (r *Runner) finished() bool {
 
 // onReady gives the scheduler a worker's reply channel, unless its VM is
 // already on its way out.
-func (r *Runner) onReady(vm string, reply chan *assignment) {
+func (r *Runner) onReady(vm string, reply chan *worker.Assignment) {
 	if v := r.vms[vm]; v != nil && v.phase != phaseRetiring {
 		v.phase = phaseIdle
 		v.reply = reply
@@ -362,7 +358,7 @@ func (r *Runner) onCreated(ctx context.Context, req createRequest, vms []cloud.V
 		vctx, cancel := context.WithCancel(ctx)
 		v := &vmState{vm: vm, phase: phaseSetup, forJob: req.forJob, cancel: cancel}
 		r.vms[vm.Name] = v
-		r.loop.Go(func() { r.worker(vctx, vm) })
+		r.loop.Go(func() { r.vmLoop(vctx, vm) })
 	}
 }
 
@@ -579,11 +575,11 @@ func (r *Runner) dispatch(ctx context.Context) {
 			js.running = true
 			v.phase = phaseBusy
 			v.job = js
-			a := &assignment{
-				job:      js.job,
-				attempt:  len(js.attempts) + 1,
-				losses:   js.losses,
-				simulate: len(js.attempts) == 0 && slices.Contains(r.cfg.SimulatePreempt, js.job.ID),
+			a := &worker.Assignment{
+				Job:             js.job,
+				Attempt:         len(js.attempts) + 1,
+				Losses:          js.losses,
+				SimulatePreempt: len(js.attempts) == 0 && slices.Contains(r.cfg.SimulatePreempt, js.job.ID),
 			}
 			v.reply <- a
 			v.reply = nil

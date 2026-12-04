@@ -31,6 +31,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/testfakes"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/worker"
 )
 
 func TestRejectedCreatesFailFast(t *testing.T) {
@@ -285,7 +286,7 @@ func TestVMMadeForAQueuedJobIsNotRetiredAtTheCap(t *testing.T) {
 	a := &jobState{job: fvJobs(1)[0], needsOnDemand: true}
 	ut := &jobState{job: job.Job{ID: "ut", TimeoutMinutes: 55, MachineTypes: []string{"c4d-standard-4"}}}
 	busy := &vmState{vm: cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, phase: phaseBusy}
-	reply := make(chan *assignment, 1)
+	reply := make(chan *worker.Assignment, 1)
 	mine := &vmState{vm: cloud.VM{Name: "fv-1-2", Model: cloud.Standard, Type: "n2-standard-4"}, phase: phaseIdle,
 		forJob: a, reply: reply}
 	r.vms = map[string]*vmState{busy.vm.Name: busy, mine.vm.Name: mine}
@@ -299,8 +300,8 @@ func TestVMMadeForAQueuedJobIsNotRetiredAtTheCap(t *testing.T) {
 	}
 	select {
 	case as := <-reply:
-		if as.job.ID != "1" {
-			t.Errorf("VM made for job 1 got job %s", as.job.ID)
+		if as.Job.ID != "1" {
+			t.Errorf("VM made for job 1 got job %s", as.Job.ID)
 		}
 	default:
 		t.Error("the VM made for job 1 was left idle")
@@ -318,27 +319,6 @@ func TestSetupNobodyNeedsDoesNotHoldTheRunOpen(t *testing.T) {
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Errorf("took %v: waited on a setup after the last job", time.Since(start))
-	}
-}
-
-func TestJobThatFinishedAsTheRunnerStoppedKeepsItsResult(t *testing.T) {
-	h := newHarness(t, 1)
-	r := NewRunner(h.cfg, h.cloud, h.results, h.hooks, h.memo)
-	vm := cloud.VM{Name: "fv-1-1", ID: 1, Model: cloud.Spot}
-	h.cloud.VMs[vm.Name] = vm
-	h.results.Plan = func(cloud.VM, job.Run) testfakes.Job { return testfakes.PassJob() }
-	j := fvJobs(1)[0]
-	run := job.Run{Job: j, Attempt: 1}
-	if err := h.results.Start(context.Background(), vm, run); err != nil {
-		t.Fatal(err)
-	}
-	h.results.Runs[testfakes.RunKey(run)].Polls = 5
-	ar := &attemptRun{vm: vm, a: &assignment{job: j, attempt: 1}, run: run,
-		att: job.Attempt{Start: r.now()}, logPath: r.layout.LogPath(j.ID), prefix: "[1]"}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if o, why, _ := r.stopped(ctx, ar); o != job.OutcomePass {
-		t.Errorf("%s (%s), want the finished j's pass", o, why)
 	}
 }
 
