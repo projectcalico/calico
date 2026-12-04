@@ -45,6 +45,31 @@ type Config struct {
 	Now func() time.Time
 }
 
+// SetDefaults fills in the settings left zero.
+func (c *Config) SetDefaults() {
+	if c.PollInterval == 0 {
+		c.PollInterval = 10 * time.Second
+	}
+	if c.PollRetryWindow == 0 {
+		c.PollRetryWindow = 2 * time.Minute
+	}
+	if c.LateSerialAfter == 0 {
+		c.LateSerialAfter = 4*time.Minute + 30*time.Second
+	}
+	if c.PreemptCheckRetries == 0 {
+		c.PreemptCheckRetries = 3
+	}
+	if c.PreemptCheckInterval == 0 {
+		c.PreemptCheckInterval = 20 * time.Second
+	}
+	if c.FetchTimeout == 0 {
+		c.FetchTimeout = 3 * time.Minute
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+}
+
 // ResultSource starts a job attempt and reads its progress and results.
 type ResultSource interface {
 	Start(ctx context.Context, vm cloud.VM, run job.Run) error
@@ -106,9 +131,7 @@ type Worker struct {
 
 // New makes the Worker that runs every attempt of a lane.
 func New(cfg Config, c cloud.Cloud, r ResultSource, s Snapshotter, m Memo, layout job.Layout, log *log.Logger) *Worker {
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
+	cfg.SetDefaults()
 	return &Worker{cfg: cfg, cloud: c, results: r, snap: s, memo: m, layout: layout, log: log}
 }
 

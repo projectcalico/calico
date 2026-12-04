@@ -42,70 +42,40 @@ const (
 )
 
 // Config is one lane's pool and timing settings.
+type (
+	// PoolConfig and WorkerConfig name the embedded settings apart; both
+	// packages call theirs Config.
+	PoolConfig   = vmmanager.Config
+	WorkerConfig = worker.Config
+)
+
 type Config struct {
-	Profile     cloud.Profile
-	Regions     []string
-	Prefix      string
-	VMs         int
-	OnDemandCap int
-	TotalCap    int
-	Deadline    time.Time
-	Artifacts   string
+	PoolConfig
+	WorkerConfig
+	Deadline  time.Time
+	Artifacts string
 	// SimulatePreempt lists job ids whose first attempt, on a spot VM, GCE is
 	// asked to preempt.
 	SimulatePreempt []string
-
-	PollInterval    time.Duration
-	PollRetryWindow time.Duration
-	// LateSerialAfter is how long after a VM stops answering its console is
-	// saved again; a hung task is reported 2-4 minutes after it blocks.
-	LateSerialAfter      time.Duration
-	CollectMargin        time.Duration
-	CreateRetryInterval  time.Duration
-	PreemptCheckRetries  int
-	PreemptCheckInterval time.Duration
-	FetchTimeout         time.Duration
-	Out                  io.Writer
-	// Now is the clock; tests run it faster than real time.
+	CollectMargin   time.Duration
+	Out             io.Writer
+	// Now is the lane's one clock; it replaces the embedded settings' clocks.
+	// Tests run it faster than real time.
 	Now func() time.Time
 }
 
 func (c *Config) setDefaults() {
-	if c.PollInterval == 0 {
-		c.PollInterval = 10 * time.Second
-	}
-	if c.PollRetryWindow == 0 {
-		c.PollRetryWindow = 2 * time.Minute
-	}
-	if c.LateSerialAfter == 0 {
-		c.LateSerialAfter = 4*time.Minute + 30*time.Second
-	}
-	if c.CollectMargin == 0 {
-		c.CollectMargin = 5 * time.Minute
-	}
-	if c.CreateRetryInterval == 0 {
-		c.CreateRetryInterval = 2 * time.Minute
-	}
-	if c.PreemptCheckRetries == 0 {
-		c.PreemptCheckRetries = 3
-	}
-	if c.PreemptCheckInterval == 0 {
-		c.PreemptCheckInterval = 20 * time.Second
-	}
-	if c.FetchTimeout == 0 {
-		c.FetchTimeout = 3 * time.Minute
-	}
-	if c.Out == nil {
-		c.Out = os.Stdout
-	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
-	if c.TotalCap == 0 {
-		c.TotalCap = c.VMs
+	c.PoolConfig.Now, c.WorkerConfig.Now = c.Now, c.Now
+	c.PoolConfig.SetDefaults()
+	c.WorkerConfig.SetDefaults()
+	if c.CollectMargin == 0 {
+		c.CollectMargin = 5 * time.Minute
 	}
-	if c.OnDemandCap == 0 {
-		c.OnDemandCap = c.TotalCap
+	if c.Out == nil {
+		c.Out = os.Stdout
 	}
 }
 
@@ -156,15 +126,8 @@ func New(cfg Config, c cloud.Cloud, results worker.ResultSource, hooks Hooks, me
 		log:    log.New(cfg.Out, "", 0),
 		loop:   loop.New(),
 	}
-	o.vms = vmmanager.New(vmmanager.Config{
-		Profile: cfg.Profile, Regions: cfg.Regions, Prefix: cfg.Prefix, VMs: cfg.VMs,
-		OnDemandCap: cfg.OnDemandCap, TotalCap: cfg.TotalCap, CreateRetryInterval: cfg.CreateRetryInterval, Now: cfg.Now,
-	}, c, hooks, o.layout, o.loop, o.log)
-	o.worker = worker.New(worker.Config{
-		PollInterval: cfg.PollInterval, PollRetryWindow: cfg.PollRetryWindow, LateSerialAfter: cfg.LateSerialAfter,
-		PreemptCheckRetries: cfg.PreemptCheckRetries, PreemptCheckInterval: cfg.PreemptCheckInterval,
-		FetchTimeout: cfg.FetchTimeout, Now: cfg.Now,
-	}, c, results, hooks, memo, o.layout, o.log)
+	o.vms = vmmanager.New(cfg.PoolConfig, c, hooks, o.layout, o.loop, o.log)
+	o.worker = worker.New(cfg.WorkerConfig, c, results, hooks, memo, o.layout, o.log)
 	return o
 }
 

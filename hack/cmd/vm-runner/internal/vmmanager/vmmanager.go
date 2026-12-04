@@ -52,6 +52,22 @@ type Config struct {
 	Now func() time.Time
 }
 
+// SetDefaults fills in the settings left zero.
+func (c *Config) SetDefaults() {
+	if c.TotalCap == 0 {
+		c.TotalCap = c.VMs
+	}
+	if c.OnDemandCap == 0 {
+		c.OnDemandCap = c.TotalCap
+	}
+	if c.CreateRetryInterval == 0 {
+		c.CreateRetryInterval = 2 * time.Minute
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+}
+
 // Hooks are the profile's setup and clean scripts.
 type Hooks interface {
 	Setup(ctx context.Context, vm cloud.VM, logPath string) error
@@ -170,7 +186,7 @@ type VMManager struct {
 	pendingOnDemand  int
 	creating         int
 	target           int
-	failsSinceShrink  int
+	failsSinceShrink int
 	createBlockedTil time.Time
 	capacityFailed   bool
 	createRejected   error
@@ -180,15 +196,7 @@ type VMManager struct {
 
 // New makes an empty pool; Start runs before the first request.
 func New(cfg Config, c cloud.Cloud, h Hooks, layout job.Layout, l *loop.Loop, log *log.Logger) *VMManager {
-	if cfg.TotalCap == 0 {
-		cfg.TotalCap = cfg.VMs
-	}
-	if cfg.OnDemandCap == 0 {
-		cfg.OnDemandCap = cfg.TotalCap
-	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
+	cfg.SetDefaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &VMManager{cfg: cfg, cloud: c, hooks: h, layout: layout, loop: l, log: log, ctx: ctx, cancel: cancel,
 		keys: map[string]*keyState{}, vms: map[string]*vmState{}, target: cfg.VMs}

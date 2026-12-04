@@ -43,17 +43,21 @@ func newHarness(t *testing.T, vms int) *harness {
 	return &harness{
 		t: t,
 		cfg: Config{
-			Profile: cloud.Profile{Name: "test", Arch: "amd64", SpotTypes: []string{"c3d-standard-4"},
-				OnDemandTypes: []string{"n2-standard-4"}, Model: cloud.Spot},
-			Regions:   []string{"us-central1"},
-			Prefix:    "fv-1",
-			VMs:       vms,
-			Artifacts: t.TempDir(),
+			PoolConfig: PoolConfig{
+				Profile: cloud.Profile{Name: "test", Arch: "amd64", SpotTypes: []string{"c3d-standard-4"},
+					OnDemandTypes: []string{"n2-standard-4"}, Model: cloud.Spot},
+				Regions: []string{"us-central1"},
+				Prefix:  "fv-1",
+				VMs:     vms,
+			},
 			// Real-time intervals; the rest are virtual and scaled.
-			PollInterval:         time.Millisecond,
-			PreemptCheckInterval: time.Millisecond,
-			FetchTimeout:         time.Second,
-			Out:                  io.Discard,
+			WorkerConfig: WorkerConfig{
+				PollInterval:         time.Millisecond,
+				PreemptCheckInterval: time.Millisecond,
+				FetchTimeout:         time.Second,
+			},
+			Artifacts: t.TempDir(),
+			Out:       io.Discard,
 		},
 		cloud:   fc,
 		results: testfakes.NewResults(fc, nil),

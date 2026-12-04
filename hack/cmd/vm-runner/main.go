@@ -461,8 +461,11 @@ func buildConfig(f runFlags) (Config, cloud.GCESpec, error) {
 	}
 	cfg := Config{
 		Config: orchestrator.Config{
-			Profile: p, Regions: strings.Fields(f.regions), Prefix: f.prefix, VMs: f.vms,
-			OnDemandCap: f.odCap, TotalCap: f.totalCap, Artifacts: f.artifacts,
+			PoolConfig: orchestrator.PoolConfig{
+				Profile: p, Regions: strings.Fields(f.regions), Prefix: f.prefix, VMs: f.vms,
+				OnDemandCap: f.odCap, TotalCap: f.totalCap,
+			},
+			Artifacts:       f.artifacts,
 			SimulatePreempt: strings.FieldsFunc(f.simulate, func(r rune) bool { return r == ',' || r == ' ' }),
 		},
 		RunID: f.runID, LaneID: f.laneID, CapacityScores: f.scores,
