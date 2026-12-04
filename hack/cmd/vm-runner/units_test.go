@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -752,5 +753,20 @@ func TestGraceAfterAWorkerStopHasItsOwnBudget(t *testing.T) {
 	case <-gctx.Done():
 		t.Fatal("a retired VM's grace was cut by a runner stop that never happened")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestChildrenAreOutOfTheRunnersProcessGroup(t *testing.T) {
+	c := command(context.Background(), "sleep", "5")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
+	pgid, err := syscall.Getpgid(c.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pgid == syscall.Getpgrp() {
+		t.Error("a child shares vm-runner's process group, so a stop's signals reach it")
 	}
 }

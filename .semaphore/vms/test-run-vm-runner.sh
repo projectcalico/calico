@@ -81,6 +81,14 @@ case "$cmd" in
     done
     if [ ${#left[@]} -eq 0 ]; then echo null; else (IFS=,; echo "[${left[*]}]"); fi >"${f[--out]}" ;;
   run)
+    if [ -n "${STUB_READY:-}" ]; then
+      # Winds down only after a TERM, as vm-runner does.
+      stopped=false
+      trap 'stopped=true' TERM
+      touch "$STUB_READY"
+      until $stopped; do sleep 0.1; done
+      sleep 0.5
+    fi
     for id in $(grep -o '"id": *"[^"]*"' "${f[--jobs]}" | sed 's/.*"\([^"]*\)"$/\1/'); do
       report "$id"
       [ -n "${STUB_SYNTHETIC:-}" ] && echo "<testsuite/>" >"${f[--artifacts]}/$id/report/vm-runner_log-verdict_$id.xml"
@@ -157,6 +165,23 @@ check "a lane without a pool size fails" [ "$rc" != 0 ]
 long_branch="Feature/$(printf 'x%.0s' $(seq 1 80))-"
 run_lane longbranch SEMAPHORE_GIT_BRANCH="$long_branch"
 check "a long branch's label fits GCE's 63 characters" grep -Eq -- "ci-branch=feature-x{55}(,| )" "$log"
+
+# ArgoCI's stop TERMs the step's whole process group, more than once.
+root="$work/term"
+mkdir -p "$root/.semaphore" "$root/cache"
+cp -r "$vms_dir" "$root/.semaphore/vms"
+: >"$root/log"
+setsid env STUB_LOG="$root/log" STUB_CACHE="$root/cache" STUB_READY="$root/ready" COMPONENT=felix \
+  VM_POOL_SIZE=12 NUM_FV_BATCHES=3 BATCH_MEMO_LANE=22.04-ipt BATCH_MEMO_PREFIX=memo/key BATCH_MEMO_KEY=key \
+  "$root/.semaphore/vms/run-vm-runner" sem-calico-abc-ipt- >"$root/out" 2>&1 &
+pgid=$!
+for _ in $(seq 100); do [ -e "$root/ready" ] && break; sleep 0.1; done
+kill -TERM -- -"$pgid"
+sleep 0.2
+kill -TERM -- -"$pgid" 2>/dev/null
+wait "$pgid"
+check "a stopped lane waits for vm-runner to wind down" grep -q "Done, exiting" "$root/out"
+check "a stopped lane is still reported" grep -q "FV-MEMO-LANE" "$root/out"
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed"

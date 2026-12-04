@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -61,7 +62,7 @@ func (s sshRemote) Run(ctx context.Context, vm VM, cmd string) ([]byte, error) {
 	defer cancel()
 	args := append(s.options(), "-n", sshUser+"@"+vm.IP, cmd)
 	var stderr bytes.Buffer
-	c := exec.CommandContext(ctx, "ssh", args...)
+	c := command(ctx, "ssh", args...)
 	c.Stderr = &stderr
 	out, err := c.Output()
 	if err != nil {
@@ -73,7 +74,7 @@ func (s sshRemote) Run(ctx context.Context, vm VM, cmd string) ([]byte, error) {
 func (s sshRemote) Stream(ctx context.Context, vm VM, cmd string, w io.Writer) error {
 	args := append(s.options(), "-n", sshUser+"@"+vm.IP, cmd)
 	var stderr bytes.Buffer
-	c := exec.CommandContext(ctx, "ssh", args...)
+	c := command(ctx, "ssh", args...)
 	c.Stdout, c.Stderr = w, &stderr
 	// Bounds the wait for ssh's output once it is killed.
 	c.WaitDelay = 5 * time.Second
@@ -85,11 +86,20 @@ func (s sshRemote) Stream(ctx context.Context, vm VM, cmd string, w io.Writer) e
 
 func (s sshRemote) CopyFrom(ctx context.Context, vm VM, remote, local string) error {
 	args := append(s.options(), "-r", "-C", sshUser+"@"+vm.IP+":"+remote, local)
-	out, err := exec.CommandContext(ctx, "scp", args...).CombinedOutput()
+	out, err := command(ctx, "scp", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("scp from %s: %w: %s", vm.Name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// command keeps the child out of vm-runner's process group: a CI stop signals
+// the whole group, more than once, and the ssh and scp calls that wind a job
+// down must outlive it.
+func command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, name, args...)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return c
 }
 
 func slicesClone(s []string) []string { return append([]string(nil), s...) }
@@ -315,7 +325,7 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm VM,
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	c := exec.CommandContext(ctx, script, vm.Name)
+	c := command(ctx, script, vm.Name)
 	c.Env = append(os.Environ(), "VM_NAME="+vm.Name, "ZONE="+vm.Zone, "REGION="+vm.Region)
 	c.Stdout, c.Stderr = f, f
 	if err := c.Run(); err != nil {
@@ -328,7 +338,7 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm VM,
 // a shell function that adds the credentials, and exec'ing the bare script
 // then reaches the store anonymously.
 func artifactCommand(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, "bash", append([]string{"-c", `artifact "$@"`, "artifact"}, args...)...)
+	return command(ctx, "bash", append([]string{"-c", `artifact "$@"`, "artifact"}, args...)...)
 }
 
 // artifactMemo stores through the CI artifact cache CLI that restores the memo.

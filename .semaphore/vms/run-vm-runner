@@ -111,7 +111,16 @@ else
     --startup-script "$my_dir/vm-bootstrap.sh" "${hooks[@]}" \
     --deadline "$deadline" --artifacts "$artifacts_dir" --labels "$(vm_labels)" \
     --lane-id "$(spot_lane_id)" --simulate-preempt "${FV_SIMULATE_PREEMPT_BATCHES:-}" \
-    "${scores[@]}" || rc=$?
+    "${scores[@]}" &
+  runner_pid=$!
+  # A stop TERMs the whole process group, more than once; vm-runner winds
+  # down on the first, and this shell must outlive it to report the lane.
+  trap 'kill -TERM "$runner_pid" 2>/dev/null || true' TERM
+  while kill -0 "$runner_pid" 2>/dev/null; do
+    wait "$runner_pid" || true
+  done
+  wait "$runner_pid" || rc=$?
+  trap - TERM
 fi
 
 if [ -n "${BATCH_MEMO_LANE:-}" ]; then
