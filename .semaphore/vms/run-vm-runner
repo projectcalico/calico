@@ -125,10 +125,10 @@ fi
 
 if [ -n "${BATCH_MEMO_LANE:-}" ]; then
   mapfile -t BATCH_MEMO_CACHED <"$cached_file"
-  # A vm-runner_*.xml stands in for reports that never came back, so the
+  # A *vm-runner_*.xml stands in for reports that never came back, so the
   # lane's pass can't be replayed whole.
   if [ "$rc" = 0 ] && [ -n "${BATCH_MEMO_PREFIX:-}" ] &&
-    ! compgen -G "$artifacts_dir/*/report/vm-runner_*.xml" >/dev/null; then
+    ! compgen -G "$artifacts_dir/*/report/*vm-runner_*.xml" >/dev/null; then
     batch_memo_record_lane "$artifacts_dir" "${all_batches[@]}"
   fi
   batch_memo_report "$artifacts_dir" "${#all_batches[@]}" "$rc"

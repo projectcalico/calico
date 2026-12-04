@@ -91,7 +91,7 @@ case "$cmd" in
     fi
     for id in $(grep -o '"id": *"[^"]*"' "${f[--jobs]}" | sed 's/.*"\([^"]*\)"$/\1/'); do
       report "$id"
-      [ -n "${STUB_SYNTHETIC:-}" ] && echo "<testsuite/>" >"${f[--artifacts]}/$id/report/vm-runner_log-verdict_$id.xml"
+      [ -n "${STUB_SYNTHETIC:-}" ] && echo "<testsuite/>" >"${f[--artifacts]}/$id/report/felix_fv_vm-runner_log-verdict_$id.xml"
     done
     exit "${STUB_RC:-0}" ;;
 esac

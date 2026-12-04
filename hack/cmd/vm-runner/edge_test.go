@@ -309,7 +309,11 @@ func TestLateRejectedCreateIsRetried(t *testing.T) {
 	}
 	jobs := fvJobs(2)
 	jobs[0].TimeoutMinutes = 1
+	jobs[0].ReportPrefix = "felix_fv_"
 	recs := byID(h.run(jobs))
+	if !exists(filepath.Join(h.cfg.Artifacts, "1", "report", "felix_fv_vm-runner_timeout_001.xml")) {
+		t.Error("the timeout's report doesn't carry the job's report prefix")
+	}
 	if r := recs["2"]; r.Outcome != OutcomePass {
 		t.Errorf("job 2: %s (%s), want a pass on a VM created after the rejection", r.Outcome, r.Reason)
 	}

@@ -545,7 +545,7 @@ func (r *Runner) finish(js *jobState, outcome Outcome, reason string) {
 			if reason != "" {
 				msg += ": " + reason
 			}
-			if err := writeSyntheticJUnit(r.layout.reportDir(id), id, string(outcome), msg, true, r.jobElapsed(js)); err != nil {
+			if err := writeSyntheticJUnit(r.layout.reportDir(id), js.job, string(outcome), msg, true, r.jobElapsed(js)); err != nil {
 				r.logf("WARNING: could not write a JUnit report for job %s: %v", id, err)
 			}
 		}

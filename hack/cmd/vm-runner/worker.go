@@ -326,7 +326,7 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 		_ = os.RemoveAll(r.layout.jobDir(id))
 		msg := fmt.Sprintf("Job %s exited %d; its reports could not be fetched: %v", id, rc, err)
 		r.logf("%s WARNING: %s", ar.prefix, msg)
-		if werr := writeSyntheticJUnit(r.layout.reportDir(id), id, "unfetched", msg, rc != 0, r.now().Sub(ar.att.Start)); werr != nil {
+		if werr := writeSyntheticJUnit(r.layout.reportDir(id), ar.run.Job, "unfetched", msg, rc != 0, r.now().Sub(ar.att.Start)); werr != nil {
 			r.logf("%s WARNING: %v", ar.prefix, werr)
 		}
 		return outcome, strings.TrimPrefix(reason+"; outputs not fetched", "; "), true
@@ -413,7 +413,7 @@ func (r *Runner) verdictFromLog(ctx context.Context, ar *attemptRun, verdict Out
 	id := ar.run.Job.ID
 	msg := fmt.Sprintf("Job %s: verdict %s read from its log; its reports could not be fetched (%s).", id, verdict, why)
 	_ = os.RemoveAll(r.layout.jobDir(id))
-	if err := writeSyntheticJUnit(r.layout.reportDir(id), id, "log-verdict", msg, verdict != OutcomePass, r.now().Sub(ar.att.Start)); err != nil {
+	if err := writeSyntheticJUnit(r.layout.reportDir(id), ar.run.Job, "log-verdict", msg, verdict != OutcomePass, r.now().Sub(ar.att.Start)); err != nil {
 		r.logf("%s WARNING: %v", ar.prefix, err)
 	}
 	r.note(ar, "RUNNER: "+msg)

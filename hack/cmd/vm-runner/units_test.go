@@ -540,10 +540,10 @@ func TestFelixJobs(t *testing.T) {
 		t.Fatalf("jobs %v, want ut first then 3 batches", jobs)
 	}
 	ut, fv := jobs[0], jobs[2]
-	if ut.TimeoutMinutes != 55 || !ut.MemoLogVerdict || !ut.DirtiesVM || !reflect.DeepEqual(ut.MachineTypes, []string{"c4d-standard-4"}) {
+	if ut.TimeoutMinutes != 55 || !ut.MemoLogVerdict || !ut.DirtiesVM || ut.ReportPrefix != "felix_ut_" || !reflect.DeepEqual(ut.MachineTypes, []string{"c4d-standard-4"}) {
 		t.Errorf("ut job %+v", ut)
 	}
-	if fv.ID != "2" || fv.TimeoutMinutes != 25 || fv.MemoLogVerdict || fv.DirtiesVM || fv.MemoKey != "pr/123/lane/batch-2" {
+	if fv.ID != "2" || fv.TimeoutMinutes != 25 || fv.MemoLogVerdict || fv.DirtiesVM || fv.ReportPrefix != "felix_fv_" || fv.MemoKey != "pr/123/lane/batch-2" {
 		t.Errorf("fv job %+v", fv)
 	}
 	script := fv.Command[2]

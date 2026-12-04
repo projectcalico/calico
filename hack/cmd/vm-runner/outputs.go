@@ -81,7 +81,8 @@ func vmSuffix(name string) string {
 }
 
 // writeSyntheticJUnit reports a job's final outcome when it has no real report.
-func writeSyntheticJUnit(dir, id, outcome, message string, failed bool, elapsed time.Duration) error {
+func writeSyntheticJUnit(dir string, job Job, outcome, message string, failed bool, elapsed time.Duration) error {
+	id := job.ID
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -121,7 +122,7 @@ func writeSyntheticJUnit(dir, id, outcome, message string, failed bool, elapsed 
 	if err != nil {
 		return err
 	}
-	name := fmt.Sprintf("vm-runner_%s_%s.xml", outcome, jobIDForLog(id))
+	name := fmt.Sprintf("%svm-runner_%s_%s.xml", job.ReportPrefix, outcome, jobIDForLog(id))
 	return os.WriteFile(filepath.Join(dir, name), append([]byte(xml.Header), append(out, '\n')...), 0o644)
 }
 

@@ -43,6 +43,9 @@ type Job struct {
 	// DirtiesVM says the job leaves host state the clean script can't undo,
 	// so its VM is retired rather than reused.
 	DirtiesVM bool `json:"dirtiesVM,omitempty"`
+	// ReportPrefix starts the names of the JUnit reports vm-runner writes for
+	// the job, for report tooling that sorts suites by file name.
+	ReportPrefix string `json:"reportPrefix,omitempty"`
 }
 
 func (j Job) Timeout() time.Duration {

@@ -165,7 +165,8 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 			// bpf.test then bpf_ut.test, each under gotestsum.
 			LogSummaries: 2,
 			// bpf.test runs in the host netns and leaves interfaces behind.
-			DirtiesVM: true,
+			DirtiesVM:    true,
+			ReportPrefix: "felix_ut_",
 		})
 	}
 	for b := 1; b <= batches; b++ {
@@ -187,6 +188,7 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 			TimeoutMinutes: fvTimeoutMinutes,
 			Outputs:        []string{s.CalicoDir + "/artifacts"},
 			MemoKey:        memoKey(id),
+			ReportPrefix:   "felix_fv_",
 		})
 	}
 	return jobs
