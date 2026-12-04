@@ -114,9 +114,38 @@ calico_node_image() {
   upgrade_kubectl -n "$(calico_ns)" get ds calico-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="calico-node")].image}' 2>/dev/null
 }
 
-# run_downgrade - roll the upgraded cluster back, the way a user would: bz
-# applies the older release's operator CRDs and tigera-operator.yaml. Prints
-# only the result for the upgrade window; everything else goes to stderr.
+# prepare_downgrade_from_334 - the "Downgrade from 3.34" steps in the upgrade
+# notes (operations/upgrading/upgrade-notes). Without them the older CNP CRD is
+# rejected (v1beta1 stays in storedVersions) and v3.34's admission policies
+# deny the older CNI plugin on every pod sandbox. Output goes to stderr.
+prepare_downgrade_from_334() {
+  local crd=clusternetworkpolicies.policy.networking.k8s.io
+  # Stopped first, or it would re-create what the next steps change.
+  upgrade_kubectl -n tigera-operator scale deployment tigera-operator --replicas=0 || return 1
+  upgrade_kubectl patch crd "${crd}" --type=json -p '[
+    {"op":"test","path":"/spec/versions/0/name","value":"v1alpha2"},
+    {"op":"replace","path":"/spec/versions/0/storage","value":true},
+    {"op":"replace","path":"/spec/versions/1/storage","value":false}
+  ]' || return 1
+  # replace refuses an empty list, which is why the docs make this step optional.
+  if [[ -n "$(upgrade_kubectl get clusternetworkpolicies -o name)" ]]; then
+    upgrade_kubectl get clusternetworkpolicies -o json | upgrade_kubectl replace -f - || return 1
+  fi
+  upgrade_kubectl patch crd "${crd}" --subresource=status --type=merge \
+    -p '{"status":{"storedVersions":["v1alpha2"]}}' || return 1
+  upgrade_kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy --ignore-not-found \
+    protect-cni-annotations.projectcalico.org protect-aws-vpc-annotations.projectcalico.org || return 1
+  # --ignore-not-found doesn't cover a resource type the server lacks.
+  if upgrade_kubectl api-resources -o name | grep -qx 'mutatingadmissionpolicies.admissionregistration.k8s.io'; then
+    upgrade_kubectl delete mutatingadmissionpolicybinding,mutatingadmissionpolicy --ignore-not-found \
+      strip-cni-annotations.projectcalico.org || return 1
+  fi
+}
+
+# run_downgrade - roll the upgraded cluster back the way the docs tell a user
+# to: the preparation a downgrade from 3.34 needs, then bz applies the older
+# release's operator CRDs and tigera-operator.yaml. Prints only the result for
+# the upgrade window; everything else goes to stderr.
 run_downgrade() {
   local patch="${DOWNGRADE_RELEASE_PATCH:-}" rc=0 key tag
   # By default, back to exactly what was installed, so a patch released
@@ -137,12 +166,22 @@ run_downgrade() {
   for key in PRODUCT RELEASE_STREAM RELEASE_PATCH DOCS_MANIFEST_URL RELEASE_ARTIFACTS_URL DOCS_URL; do
     "${BZ_LOCAL_DIR}/bin/yq" d -i Taskvars.yml "DOWNLEVEL_${key}" >&2 || true
   done
+  if [[ "$(printf '%s\n' "${DOWNGRADE_RELEASE_STREAM}" v3.34 | sort -V | head -1)" != v3.34 ]]; then
+    echo "[INFO] preparing the cluster for a downgrade from 3.34..." >&2
+    if ! prepare_downgrade_from_334 >&2; then
+      echo "failed (downgrade preparation)"
+      return
+    fi
+  fi
   echo "[INFO] downgrading to ${DOWNGRADE_RELEASE_STREAM}${patch:+.${patch}}..." >&2
   _pre_image="$(calico_node_image || true)"
   UPLEVEL_RELEASE_STREAM="${DOWNGRADE_RELEASE_STREAM}" UPLEVEL_RELEASE_PATCH="${patch}" UPLEVEL_PRE_RELEASE=false \
     bz upgrade ${VERBOSE} |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/downgrade.log.gz") >&2 || rc=$?
   if [[ ${rc} -ne 0 ]]; then
     echo "failed (bz upgrade, rc=${rc})"
+  # The older manifest scales the operator back up; the docs' last check.
+  elif ! upgrade_kubectl -n tigera-operator rollout status deployment tigera-operator --timeout=5m >&2; then
+    echo "failed (tigera-operator not running)"
   elif ! wait_for_rollout >&2; then
     echo "failed (rollout didn't settle)"
   else

@@ -55,14 +55,14 @@ var downgradeWorkloads = []struct{ ns, kind, name, container string }{
 	{operatorNamespace, "Deployment", "tigera-operator", "tigera-operator"},
 }
 
-// A user who upgrades and then rolls back by re-applying the older release's
-// operator manifests must end up on the older release with working pod
-// networking. The cell upgrades to the candidate and back before verify, so
-// the probes span both rollouts.
+// A user who upgrades and then rolls back as the docs describe must end up on
+// the older release with working pod networking. The cell upgrades to the
+// candidate and back before verify, so the probes span both rollouts.
 //
-// Expected to fail while CORE-14020 (the older CNP CRD is rejected, so the
-// rollback stalls) and then CORE-14037 (a left-behind admission policy denies
-// every pod sandbox) are open.
+// A downgrade from 3.34 needs the documented preparation first (CORE-14020:
+// the older CNP CRD is rejected; CORE-14037: a left-behind admission policy
+// denies every pod sandbox), which the cell runs. The two checks that fail
+// together tell which part of that procedure stopped working.
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:      "operator-downgrade",

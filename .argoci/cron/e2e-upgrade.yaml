@@ -205,9 +205,10 @@ steps:
             value: CalicoNftables
     commands: |
       .argoci/scripts/body_standard.sh
-  # Upgrades to the candidate and rolls back to the installed v3.33 patch by
-  # re-applying its operator manifests, as a user would. Runs only the
-  # downgrade scenarios. On k8s 1.35 so v3.33 installs in v1 CRD mode.
+  # Upgrades to the candidate and rolls back to the installed v3.33 patch the
+  # way the upgrade notes' "Downgrade from 3.34" describes, then re-applies its
+  # operator manifests. Runs only the downgrade scenarios. On k8s 1.35 so
+  # v3.33 installs in v1 CRD mode.
   - name: calico-tests-kubeadm-downgrade
     services:
       - docker
