@@ -142,6 +142,9 @@ type VMManager struct {
 	loop    *loop.Loop
 	log     *log.Logger
 	nameSeq atomic.Int64
+	// ctx is what creates, setups and cleans run under; Shutdown ends it.
+	ctx     context.Context
+	cancel  context.CancelFunc
 	deletes sync.WaitGroup
 	// deleting holds the VMs this run asked GCE to delete; the only state
 	// delete goroutines write.
@@ -178,13 +181,17 @@ func New(cfg Config, c cloud.Cloud, h Hooks, layout job.Layout, l *loop.Loop, lo
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &VMManager{cfg: cfg, cloud: c, hooks: h, layout: layout, loop: l, log: log,
+	ctx, cancel := context.WithCancel(context.Background())
+	return &VMManager{cfg: cfg, cloud: c, hooks: h, layout: layout, loop: l, log: log, ctx: ctx, cancel: cancel,
 		keys: map[string]*keyState{}, vms: map[string]*vmState{}, target: cfg.VMs}
 }
 
 // Start deletes the VMs an earlier attempt of the step left under the prefix,
-// and numbers this run's VMs past them.
+// and numbers this run's VMs past them.  The pool's work keeps ctx's values,
+// such as its stop deadline, but ends only at Shutdown: the run decides when
+// it is stopping.
 func (m *VMManager) Start(ctx context.Context) error {
+	m.ctx, m.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	// A retried CI step finds the previous attempt's VMs under the same names.
 	stale, err := m.cloud.ListPool(ctx, m.cfg.Prefix)
 	unreachable := errors.Is(err, cloud.ErrPartialList)
@@ -316,20 +323,21 @@ func (m *VMManager) Idle() bool {
 	return m.creating == 0 && len(m.vms) == 0
 }
 
-// Shutdown stops creating; Step then retires idle VMs, and setups end with the
-// context Step is given.  Repeat calls are no-ops.
+// Shutdown stops creating and ends every setup, clean and create; Step then
+// retires idle VMs.  Repeat calls are no-ops.
 func (m *VMManager) Shutdown() {
 	m.stopping = true
+	m.cancel()
 }
 
 // Step assigns idle VMs to requests, provisions what the requests still need
 // and retires what nothing needs.  It runs after every posted closure, so a
 // decision never waits for a tick.
-func (m *VMManager) Step(ctx context.Context) {
+func (m *VMManager) Step() {
 	blocked := m.blockedByCap()
 	for _, v := range m.sortedVMs() {
 		// Once stopping, no request may be served.
-		if v.phase != phaseIdle || m.stopping || ctx.Err() != nil {
+		if v.phase != phaseIdle || m.stopping {
 			continue
 		}
 		order := m.pending
@@ -358,7 +366,7 @@ func (m *VMManager) Step(ctx context.Context) {
 	}
 
 	if !m.stopping && m.createRejected == nil {
-		m.provision(ctx)
+		m.provision()
 	}
 	m.retireIdle()
 }
@@ -471,7 +479,7 @@ func (m *VMManager) wantsOwnCreate(r *Request, taken map[string]bool) bool {
 	return special && !ks.createPending && !m.now().Before(ks.retryCreateAfter) && !m.covered(r, taken)
 }
 
-func (m *VMManager) provision(ctx context.Context) {
+func (m *VMManager) provision() {
 	now := m.now()
 	live, liveOD, _ := m.counts()
 	taken := map[string]bool{}
@@ -500,7 +508,7 @@ func (m *VMManager) provision(ctx context.Context) {
 			req.odAllowance = min(1, max(0, m.onDemandCap()-liveOD-m.pendingOnDemand))
 		}
 		ks.createPending = true
-		m.startCreate(ctx, req)
+		m.startCreate(req)
 	}
 
 	live, liveOD, idleOrBooting := m.counts()
@@ -525,10 +533,11 @@ func (m *VMManager) provision(ctx context.Context) {
 		return
 	}
 	od := max(0, min(n, m.onDemandCap()-liveOD-m.pendingOnDemand))
-	m.startCreate(ctx, createRequest{count: n, odAllowance: od})
+	m.startCreate(createRequest{count: n, odAllowance: od})
 }
 
-func (m *VMManager) startCreate(ctx context.Context, req createRequest) {
+func (m *VMManager) startCreate(req createRequest) {
+	ctx := m.ctx
 	m.creating++
 	m.pendingTotal += req.count
 	if req.forKey != "" {
@@ -537,13 +546,13 @@ func (m *VMManager) startCreate(ctx context.Context, req createRequest) {
 	m.pendingOnDemand += req.odAllowance
 	m.loop.Go(func() {
 		vms, rejected := m.create(ctx, req)
-		m.loop.Post(func() { m.onCreated(ctx, req, vms, rejected) })
+		m.loop.Post(func() { m.onCreated(req, vms, rejected) })
 	})
 }
 
 // onCreated takes a create's VMs; rejected is set when every step refused it
 // for a reason other than capacity, such as a bad image or service account.
-func (m *VMManager) onCreated(ctx context.Context, req createRequest, vms []cloud.VM, rejected error) {
+func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error) {
 	m.creating--
 	m.pendingTotal -= req.count
 	if req.forKey != "" {
@@ -587,7 +596,7 @@ func (m *VMManager) onCreated(ctx context.Context, req createRequest, vms []clou
 			continue
 		}
 		warm = false
-		vctx, cancel := context.WithCancel(ctx)
+		vctx, cancel := context.WithCancel(m.ctx)
 		v := &vmState{vm: vm, phase: phasePreparing, forKey: req.forKey, cancel: cancel, ctx: vctx}
 		m.vms[vm.Name] = v
 		m.loop.Go(func() { m.setup(v) })

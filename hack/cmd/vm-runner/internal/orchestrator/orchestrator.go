@@ -128,8 +128,8 @@ type Orchestrator struct {
 	jobs     []*jobState
 	queue    []*jobState
 	stopping bool
-	// attemptCtx is what attempts, setups and cleans run under; it ends as
-	// soon as the run starts stopping.
+	// attemptCtx is what attempts run under; it ends as soon as the run
+	// starts stopping.
 	attemptCtx   context.Context
 	stopAttempts context.CancelFunc
 }
@@ -209,7 +209,7 @@ func (o *Orchestrator) step(ctx context.Context) {
 		o.vms.Shutdown()
 	}
 	o.expire()
-	o.vms.Step(o.attemptCtx)
+	o.vms.Step()
 }
 
 // finished is true once no job can still run and every VM and create has

@@ -68,7 +68,7 @@ func TestVMMadeForAPendingRequestIsNotRetiredAtTheCap(t *testing.T) {
 	m.GetOnDemandVM(Spec{Key: "1"}, func(l Lease) { got = append(got, "1 on "+l.VM.Name) })
 	m.GetBestEffortVM(Spec{Key: "ut", Types: []string{"c4d-standard-4"}}, func(l Lease) { got = append(got, "ut on "+l.VM.Name) })
 
-	m.Step(context.Background())
+	m.Step()
 
 	if mine.phase == phaseRetiring {
 		t.Fatal("the VM made for request 1 was retired to make room for ut")
@@ -83,7 +83,7 @@ func TestCancelledRequestNeverFires(t *testing.T) {
 	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
 	fired := false
 	m.GetBestEffortVM(Spec{Key: "1"}, func(Lease) { fired = true }).Cancel()
-	m.Step(context.Background())
+	m.Step()
 	if fired {
 		t.Error("a cancelled request got a VM")
 	}
@@ -94,7 +94,7 @@ func TestCancelAfterTheCallbackIsANoOp(t *testing.T) {
 	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
 	var leases []Lease
 	first := m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { leases = append(leases, l) })
-	m.Step(context.Background())
+	m.Step()
 	if len(leases) != 1 {
 		t.Fatalf("%d leases, want 1", len(leases))
 	}
@@ -110,7 +110,7 @@ func TestSecondReleasePanics(t *testing.T) {
 	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
 	var lease Lease
 	m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { lease = l })
-	m.Step(context.Background())
+	m.Step()
 	idle := make(chan struct{})
 	close(idle)
 	m.Release(lease, true, idle)
