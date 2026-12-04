@@ -306,19 +306,8 @@ func (o *Orchestrator) finish(js *jobState, outcome job.Outcome, reason string) 
 	js.outcome = outcome
 	js.reason = reason
 	id := js.job.ID
-	if outcome != job.OutcomePass {
-		if _, err := os.Stat(o.layout.LogPath(id)); err == nil {
-			_ = os.Rename(o.layout.LogPath(id), o.layout.FailedLogPath(id))
-		}
-		if !job.HasFailingReport(o.layout.ReportDir(id)) {
-			msg := fmt.Sprintf("Job %s ended %s", id, outcome)
-			if reason != "" {
-				msg += ": " + reason
-			}
-			if err := job.WriteSyntheticJUnit(o.layout.ReportDir(id), js.job, string(outcome), msg, true, o.jobElapsed(js)); err != nil {
-				o.logf("WARNING: could not write a JUnit report for job %s: %v", id, err)
-			}
-		}
+	if err := o.layout.WriteOutcome(js.job, outcome, reason, o.jobElapsed(js)); err != nil {
+		o.logf("WARNING: could not write a JUnit report for job %s: %v", id, err)
 	}
 	o.logf("Job %s: %s%s", id, strings.ToUpper(string(outcome)), job.Parenthesised(reason))
 }

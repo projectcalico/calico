@@ -78,6 +78,27 @@ func vmSuffix(name string) string {
 	return name[strings.LastIndex(name, "-")+1:]
 }
 
+// WriteOutcome leaves a finished job's files as their consumers expect: a
+// failed job's log under its FAILED name, and a failing JUnit report when the
+// job left none.
+func (a Layout) WriteOutcome(j Job, outcome Outcome, reason string, elapsed time.Duration) error {
+	if outcome == OutcomePass {
+		return nil
+	}
+	id := j.ID
+	if _, err := os.Stat(a.LogPath(id)); err == nil {
+		_ = os.Rename(a.LogPath(id), a.FailedLogPath(id))
+	}
+	if HasFailingReport(a.ReportDir(id)) {
+		return nil
+	}
+	msg := fmt.Sprintf("Job %s ended %s", id, outcome)
+	if reason != "" {
+		msg += ": " + reason
+	}
+	return WriteSyntheticJUnit(a.ReportDir(id), j, string(outcome), msg, true, elapsed)
+}
+
 // WriteSyntheticJUnit reports a job's final outcome when it has no real report.
 func WriteSyntheticJUnit(dir string, job Job, outcome, message string, failed bool, elapsed time.Duration) error {
 	id := job.ID
