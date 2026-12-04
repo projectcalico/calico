@@ -159,9 +159,18 @@ func setHealthPort(ctx context.Context, e *upgrade.Env, fcGVR schema.GroupVersio
 		return fmt.Errorf("setting FelixConfiguration healthPort to %q: %w", port, err)
 	}
 	return waitForOperatorRollout(ctx, e, "calico", "DaemonSet", e.CalicoNamespace, "calico-node", func(_ appsv1.DeploymentSpec, d appsv1.DaemonSetSpec) bool {
-		got := podEnv(d.Template.Spec, "calico-node", "FELIX_HEALTHPORT")
-		return got != "" && (port == "" || got == port)
+		return healthPortApplied(podEnv(d.Template.Spec, "calico-node", "FELIX_HEALTHPORT"), port)
 	})
+}
+
+// healthPortApplied reports whether calico-node's rendered health port got
+// reflects FelixConfiguration healthPort port. The operator always renders
+// one, so a removed port shows only as the user port going away.
+func healthPortApplied(got, port string) bool {
+	if port == "" {
+		return got != "" && got != strconv.Itoa(userHealthPort)
+	}
+	return got == port
 }
 
 func restoreUserConfig(ctx context.Context, e *upgrade.Env) error {

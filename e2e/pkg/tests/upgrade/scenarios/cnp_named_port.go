@@ -78,7 +78,7 @@ func init() {
 			// The failed egress Deny. Pod targets, so losing DNS to the deny-all
 			// can't pass for a port denial.
 			{Name: "oth-srv-pod-80", Client: "oth", Target: "pod:srv:80", Protocol: "tcp", Expect: upgrade.AlwaysAllowed},
-			{Name: "eg-srv-80", Client: "eg", Target: "pod:srv:80", Protocol: "tcp", Expect: upgrade.Expect{Before: upgrade.Denied, After: upgrade.Denied}},
+			{Name: "eg-srv-80", Client: "eg", Target: "pod:srv:80", Protocol: "tcp", Expect: upgrade.AlwaysDenied},
 			{Name: "eg-srv-8080", Client: "eg", Target: "pod:srv:8080", Protocol: "tcp", Expect: upgrade.Expect{Before: upgrade.Allowed, After: upgrade.Denied}},
 			{Name: "eg-dns", Client: "eg", Target: "dns:kubernetes.default", Protocol: "dns", Expect: upgrade.Expect{Before: upgrade.Allowed, After: upgrade.Denied}},
 			{Name: "oth-dns", Client: "oth", Target: "dns:kubernetes.default", Protocol: "dns", Expect: upgrade.AlwaysAllowed},
