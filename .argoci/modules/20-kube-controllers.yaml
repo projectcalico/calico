@@ -1,5 +1,6 @@
-# kube-controllers CI, per API group. On VMs because the tests run etcd, an API
-# server and the calico image in containers.
+# kube-controllers CI, per API group. The unit tests run in a pod; the specs
+# labelled "docker", which run etcd, an API server and the calico image in
+# containers, run on a VM.
 version: condensed-module
 
 defaults:
@@ -7,18 +8,35 @@ defaults:
 
 steps:
   - name: kube-controllers-ci
-    depends: [build-calico-image, check-go]
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 4000m, memory: 4Gi}
+    goCache: read
     matrix:
       - name: crd-v1
         env:
-          - name: KC_TARGET
-            value: ci-no-prereqs
-      # The v3 API group is covered by the unit tests alone: the FVs underneath
-      # `ci` exercise the backend, which the group does not reach.
+          - name: TARGETS
+            value: mod-download static-checks ut
       - name: v3
         env:
-          - name: KC_TARGET
-            value: ut-no-prereqs
+          - name: TARGETS
+            value: ut
+          - name: CALICO_API_GROUP
+            value: projectcalico.org/v3
+    commands: |
+      cd kube-controllers
+      make ${TARGETS}
+    reports: [kube-controllers/report:test-results]
+
+  - name: kube-controllers-fv
+    depends: [build-calico-image, check-go]
+    matrix:
+      - name: crd-v1
+      - name: v3
+        env:
           - name: CALICO_API_GROUP
             value: projectcalico.org/v3
     cache:
@@ -39,9 +57,9 @@ steps:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
       source: |
         set -euo pipefail
-        go_env=$(.argoci/scripts/vm-go-cache kube-controllers-ci) || exit 1
+        go_env=$(.argoci/scripts/vm-go-cache kube-controllers-fv) || exit 1
         eval "$go_env"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
         .argoci/scripts/load-cached-images calico
         cd kube-controllers
-        make ${KC_TARGET}
+        make fv-no-prereqs

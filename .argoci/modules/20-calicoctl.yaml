@@ -1,5 +1,4 @@
-# calicoctl `make ci`. On a VM because the FVs run etcd and an API server in
-# containers.
+# calicoctl CI: the unit tests in a pod, the FVs and STs on a VM.
 version: condensed-module
 
 defaults:
@@ -7,6 +6,21 @@ defaults:
 
 steps:
   - name: calicoctl-ci
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 3000m, memory: 3.5Gi}
+    goCache: read
+    commands: |
+      cd calicoctl
+      make mod-download build static-checks ut
+    reports: [calicoctl/report:test-results]
+
+  # The FVs run etcd and two API servers in containers, and the STs a calico/node
+  # test image.
+  - name: calicoctl-fv
     depends: [check-go]
     checkout: true
     goCache: read
@@ -22,7 +36,7 @@ steps:
       project: tigera-cc-dev
       source: |
         set -euo pipefail
-        go_env=$(.argoci/scripts/vm-go-cache calicoctl-ci) || exit 1
+        go_env=$(.argoci/scripts/vm-go-cache calicoctl-fv) || exit 1
         eval "$go_env"
         cd calicoctl
-        make ci
+        make fv st

@@ -27,7 +27,7 @@ for PKG in "$@"; do
 	HAS_TESTS=$(find ${PKG} -name "ut.test")
 	if [ ! -z "${HAS_TESTS}" ]; then
 		echo "Running tests for package: ${PKG}";
-		REPORT_NAME=$(echo "${PKG}" | tr '/./' '_' | sed 's/^_//')
+		REPORT_NAME=$(echo "${PKG}" | tr '/./' '_' | sed 's/^_//')${REPORT_SUFFIX}
 
 		# Detect whether this package is a Ginkgo suite by grepping the source
 		# for a RunSpecs call. We can't probe the binary's --help output because
@@ -38,6 +38,8 @@ for PKG in "$@"; do
 		# JUnit XML, mirroring the felix/Makefile pattern.
 		if grep -rq "RunSpecs(" ${PKG}/*_test.go 2>/dev/null; then
 			${PKG}/ut.test --ginkgo.junit-report=report/${REPORT_NAME}.xml ${GINKGO_ARGS} || ((RC++))
+		elif [ -n "${GINKGO_ONLY}" ]; then
+			echo "Skipping non-Ginkgo package: ${PKG}"
 		else
 			set -o pipefail
 			${PKG}/ut.test -test.v |& \

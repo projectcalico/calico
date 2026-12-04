@@ -1,31 +1,24 @@
-# api `make ci`, and the offline validation tests under test/.
+# api CI, and the offline validation tests under test/.
 version: condensed-module
 
 defaults:
   timeout: 30m
 
 steps:
-  # On a VM because its unit tests run against a kind cluster.
+  # `make ci` but for gen-files, which runs prettier in docker; check-manifests
+  # regenerates the files and checks them.
   - name: api-ci
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     depends: [check-manifests]
-    checkout: true
+    requests: {cpu: 2750m, memory: 2.25Gi}
     goCache: read
+    commands: |
+      cd api
+      make clean static-checks ut examples
     reports: [api/report:test-results]
-    runOnVM:
-      createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
-        machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
-        zones: [us-central1-a]
-        vmImageProject: unique-caldron-775
-      project: tigera-cc-dev
-      source: |
-        set -euo pipefail
-        go_env=$(.argoci/scripts/vm-go-cache api-ci) || exit 1
-        eval "$go_env"
-        cd api
-        make ci
 
   # The CRD validation tests run against envtest's binaries, so a pod will do.
   - name: api-validation

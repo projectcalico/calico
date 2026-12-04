@@ -1,5 +1,5 @@
-# libcalico-go `make ci`, once per API group: a change can work through one and
-# break the other. On VMs because the FVs run a kind control plane.
+# libcalico-go CI, once per API group: a change can work through one and break
+# the other. The unit tests run in a pod, the FVs on a VM.
 version: condensed-module
 
 defaults:
@@ -7,6 +7,31 @@ defaults:
 
 steps:
   - name: libcalico-go-ci
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 4000m, memory: 4Gi}
+    goCache: read
+    matrix:
+      - name: crd-v1
+        env:
+          - name: TARGETS
+            value: static-checks ut
+      - name: v3
+        env:
+          - name: TARGETS
+            value: ut
+          - name: CALICO_API_GROUP
+            value: projectcalico.org/v3
+    commands: |
+      cd libcalico-go
+      make ${TARGETS}
+    reports: [libcalico-go/report:test-results]
+
+  # The FVs run etcd, a TLS etcd, CoreDNS and a kind cluster.
+  - name: libcalico-go-fv
     depends: [check-go]
     matrix:
       - name: crd-v1
@@ -30,9 +55,9 @@ steps:
       project: tigera-cc-dev
       source: |
         set -euo pipefail
-        go_env=$(.argoci/scripts/vm-go-cache libcalico-go-ci) || exit 1
+        go_env=$(.argoci/scripts/vm-go-cache libcalico-go-fv) || exit 1
         eval "$go_env"
         cd libcalico-go
         # Skipped specs would otherwise be reported as cases.
         trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
-        make ci
+        make fv
