@@ -75,7 +75,6 @@ var _ = describe.CalicoDescribe(
 		var checker conncheck.ConnectionTester
 		var hepServer1 conncheck.Server
 		var client1 conncheck.Client
-		var hep *v3.HostEndpoint
 
 		BeforeEach(func() {
 			var err error
@@ -152,6 +151,44 @@ var _ = describe.CalicoDescribe(
 			// The policy name may only contain lowercase alphanumeric and dashes
 			hepPolicyName = strings.ToLower(strings.ReplaceAll(pod.Spec.NodeName, ".", "-"))
 
+			// Deletes may be a kubectl exec into a host-networked pod. If that pod is
+			// on a HEP node, removing either allow while any test HEP exists strands
+			// that HEP behind its own deny, so the shared allows only go once no test
+			// HEP is left, including one an earlier spec failed to delete. Registered
+			// before any create so a partial BeforeEach, including a create that
+			// committed but returned an error, is still cleaned up.
+			DeferCleanup(func() {
+				// This spec's HEP is deleted by name in case the List below can't run.
+				err := cli.Delete(context.Background(), &v3.HostEndpoint{ObjectMeta: metav1.ObjectMeta{Name: hepPolicyName}})
+				if err != nil && !isNotFound(err) {
+					Fail(fmt.Sprintf("failed to delete HostEndpoint %s, keeping allow policies: %v", hepPolicyName, err))
+				}
+				heps := &v3.HostEndpointList{}
+				if err := cli.List(context.Background(), heps); err != nil {
+					Fail(fmt.Sprintf("can't confirm test HostEndpoints are gone, keeping allow policies: %v", err))
+				}
+				var leftovers []string
+				for i := range heps.Items {
+					h := &heps.Items[i]
+					if h.Labels["heptest"] != "heptest" {
+						continue
+					}
+					if err := cli.Delete(context.Background(), h); err != nil && !isNotFound(err) {
+						leftovers = append(leftovers, fmt.Sprintf("%s: %v", h.Name, err))
+					}
+				}
+				if len(leftovers) > 0 {
+					Fail(fmt.Sprintf("failed to delete leftover test HostEndpoints, keeping allow policies: %v", leftovers))
+				}
+				var errs []string
+				for _, gnp := range []*v3.GlobalNetworkPolicy{defaultAllow, allowLogCollection} {
+					if err := cli.Delete(context.Background(), gnp); err != nil && !isNotFound(err) {
+						errs = append(errs, fmt.Sprintf("%s: %v", gnp.Name, err))
+					}
+				}
+				Expect(errs).To(BeEmpty(), "failed to delete GlobalNetworkPolicies")
+			})
+
 			// Create our defaultAllow policy so we don't lock up the node.
 			err = cli.Create(context.Background(), defaultAllow)
 			Expect(err).NotTo(HaveOccurred())
@@ -161,25 +198,11 @@ var _ = describe.CalicoDescribe(
 			Expect(err).NotTo(HaveOccurred())
 
 			// Create our hostEndpoint - it is created with the same name as the GNP.
-			hep = createHostEndpoint(cli, hepPolicyName, hepNodeName, hepPort1, pod.Status.HostIP)
+			createHostEndpoint(cli, hepPolicyName, hepNodeName, hepPort1, pod.Status.HostIP)
 		})
 
 		AfterEach(func() {
 			checker.Stop()
-
-			// Clean up any policies / heps we created.
-			err := cli.Delete(context.Background(), defaultAllow)
-			if err != nil && !errors.IsNotFound(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
-			err = cli.Delete(context.Background(), allowLogCollection)
-			if err != nil && !errors.IsNotFound(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
-			err = cli.Delete(context.Background(), hep)
-			if err != nil && !errors.IsNotFound(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
 		})
 
 		It("should block all inbound connections by default", func() {
@@ -470,7 +493,7 @@ var _ = describe.CalicoDescribe(
 		})
 	})
 
-func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName string, port int, ip string) *v3.HostEndpoint {
+func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName string, port int, ip string) {
 	hep := &v3.HostEndpoint{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: policyName,
@@ -494,5 +517,14 @@ func createHostEndpoint(cli ctrlclient.Client, policyName string, nodeName strin
 
 	err := cli.Create(context.Background(), hep)
 	Expect(err).NotTo(HaveOccurred())
-	return hep
+}
+
+// isNotFound also matches the plain-text not-found error from the exec fallback client, which
+// carries no API status. The "resource" prefix keeps exec failures such as "pod does not exist"
+// from passing as gone.
+func isNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.IsNotFound(err) || strings.Contains(err.Error(), "resource does not exist")
 }
