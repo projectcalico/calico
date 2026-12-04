@@ -17,7 +17,6 @@ steps:
       - build-operator-image
       - build-third-party-images
       - build-e2e-binaries
-      - check-go
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
     checkout: true

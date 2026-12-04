@@ -12,7 +12,6 @@ steps:
     env:
       - name: NATIVE_GO_BUILD
         value: "true"
-    depends: [check-go]
     requests: {cpu: 5500m, memory: 6Gi}
     goCache: read
     commands: |
