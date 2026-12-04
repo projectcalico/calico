@@ -1301,9 +1301,10 @@ steps:
       # which Kubernetes serves from 1.36; the default stable-3 can't apply them.
       - name: K8S_VERSION
         value: stable-1
-    # Each cell pins its Calico API mode: left unset, 1.36 defaults to v3 CRD mode,
-    # but the manifest installer still applies the v1-CRD calico.yaml. Ubuntu
-    # covers the calicoctl-pod mode, the rest the aggregated API server.
+    # Every cell needs an explicit Calico API mode: unset, 1.36 defaults to v3
+    # CRD mode, but the manifest installer still applies the v1-CRD calico.yaml.
+    # Ubuntu overrides to the calicoctl-pod mode; the rest keep the step's
+    # aggregated API server.
     matrix:
       - name: ubuntu-2404-lts-gcp-kubeadm
         env:

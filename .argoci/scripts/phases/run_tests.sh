@@ -162,20 +162,30 @@ check_component_logs() {
 #
 # `bz tests` installs it for manifest lanes, but the direct-ginkgo path below
 # bypasses that, so CALICOCTL_INSTALL_TYPE=k8s-pod would otherwise be a no-op.
-# The manifest comes from the hashrelease the cluster was installed from, so
-# the pod's calicoctl matches the cluster.
+# Prefer the manifest URL bz installed the cluster from, so the pod's calicoctl
+# matches the cluster; the latest hashrelease may have moved on since.
 install_calicoctl_pod() {
-  local url stream kubectl=("${BZ_LOCAL_DIR}/bin/kubectl" --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig")
+  local url hashrel stream kubectl=("${BZ_LOCAL_DIR}/bin/kubectl" --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig")
 
   url="${DOCS_MANIFEST_URL:-}"
+  if [[ -z "${url}" ]]; then
+    url="$("${BZ_LOCAL_DIR}/bin/yq" r "${BZ_HOME}/Taskvars.yml" DOCS_MANIFEST_URL 2>/dev/null)" || url=""
+    [[ "${url}" == "null" ]] && url=""
+  fi
   if [[ -z "${url}" ]]; then
     if [[ "${USE_HASH_RELEASE:-true}" != "true" ]]; then
       echo "[ERROR] CALICOCTL_INSTALL_TYPE=k8s-pod needs DOCS_MANIFEST_URL when USE_HASH_RELEASE is not true"
       exit 1
     fi
     stream=${UPLEVEL_RELEASE_STREAM:-${RELEASE_STREAM}}
-    url="$(curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${stream}.txt")manifests"
+    # An unchecked failure here would leave a relative URL that resolves to the
+    # repo's own manifests/ and silently install a mismatched calicoctl.
+    hashrel="$(curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${stream}.txt")" \
+      && [[ -n "${hashrel}" ]] \
+      || { echo "[ERROR] could not look up the ${stream} hashrelease for calicoctl.yaml"; exit 1; }
+    url="${hashrel%/}/manifests"
   fi
+  url="${url%/}"
 
   echo "[INFO] installing calicoctl pod from ${url}/calicoctl.yaml"
   "${kubectl[@]}" apply -f "${url}/calicoctl.yaml" \
