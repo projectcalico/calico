@@ -41,14 +41,14 @@ const (
 	lossesBeforeOnDemand = 2
 )
 
-// Config is one lane's pool and timing settings.
+// PoolConfig and WorkerConfig name the embedded settings apart; both packages
+// call theirs Config.
 type (
-	// PoolConfig and WorkerConfig name the embedded settings apart; both
-	// packages call theirs Config.
 	PoolConfig   = vmmanager.Config
 	WorkerConfig = worker.Config
 )
 
+// Config is one lane's pool and timing settings.
 type Config struct {
 	PoolConfig
 	WorkerConfig

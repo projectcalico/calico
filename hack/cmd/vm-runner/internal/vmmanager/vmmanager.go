@@ -287,8 +287,8 @@ func (m *VMManager) Release(l Lease, retire bool) {
 	}
 	v.released = true
 	if retire || m.stopping {
-		// Retiring, not preparing, so running out of work can't cancel it
-		// while the worker may still be saving its console.
+		// Running out of work cancels only VMs being prepared, and the worker
+		// may still be saving this one's console.
 		v.phase = phaseRetiring
 		m.loop.Go(func() {
 			<-l.done
