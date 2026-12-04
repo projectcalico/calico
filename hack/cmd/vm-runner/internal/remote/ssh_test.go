@@ -392,6 +392,17 @@ func TestChildrenAreOutOfTheRunnersProcessGroup(t *testing.T) {
 	}
 }
 
+func TestCancellingACommandEndsItsChildrenToo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// The forked sleep holds the output pipe open after bash is killed.
+	_, _ = command(ctx, "bash", "-c", "sleep 30 & wait").CombinedOutput()
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("a cancelled command took %v to return", d)
+	}
+}
+
 func TestSSHResultsStartDoesNotRerunAFinishedJob(t *testing.T) {
 	home := t.TempDir()
 	s := Results{Remote: localRemote{home: home}}

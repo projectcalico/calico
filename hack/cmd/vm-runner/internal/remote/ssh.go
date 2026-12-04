@@ -97,10 +97,14 @@ func (s SSH) CopyFrom(ctx context.Context, vm cloud.VM, remote, local string) er
 
 // command keeps the child out of vm-runner's process group: a CI stop signals
 // the whole group, more than once, and the ssh and scp calls that wind a job
-// down must outlive it.
+// down must outlive it.  That also keeps the stop's signals from the child's
+// own children, so cancelling kills its group: a forked grandchild would
+// otherwise hold the output pipe open and keep the call from returning.
 func command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, name, args...)
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
+	c.WaitDelay = 5 * time.Second
 	return c
 }
 
