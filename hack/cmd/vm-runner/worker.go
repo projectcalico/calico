@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -225,9 +226,10 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 // cancelled step soon after, and VMs are deleted only once every worker is
 // back, so it is kept short.
 func (r *Runner) stopped(ctx context.Context, ar *attemptRun) (Outcome, string, bool) {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+	end := stopDeadline(ctx)
+	sctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer cancel()
-	ar.fetchBy = time.Now().Add(stopBudget)
+	ar.fetchBy = end
 	if st, err := r.results.Status(sctx, ar.vm, ar.run); err == nil && st.State == Done {
 		_ = r.pullLog(sctx, ar)
 		return r.collect(sctx, ar, st.RC)
@@ -238,14 +240,51 @@ func (r *Runner) stopped(ctx context.Context, ar *attemptRun) (Outcome, string, 
 	return OutcomeNotRun, "runner stopped", true
 }
 
-// stopBudget fits inside Kubernetes' default 30 s termination grace period.
+// stopBudget fits inside Kubernetes' default 30 s termination grace period,
+// leaving the rest for deleting the VMs.
 const stopBudget = 15 * time.Second
 
-// graceCtx outlives ctx's cancellation, but by no more than stopBudget: VMs
+type stopClockKey struct{}
+
+type stopClock struct {
+	root   context.Context
+	budget time.Duration
+	at     atomic.Pointer[time.Time]
+}
+
+// withStopClock makes ctx the runner's: once it is cancelled, the grace
+// contexts under it all end budget after that moment, however late each is
+// made.
+func withStopClock(ctx context.Context, budget time.Duration) context.Context {
+	c := &stopClock{root: ctx, budget: budget}
+	context.AfterFunc(ctx, func() { c.stoppedAt() })
+	return context.WithValue(ctx, stopClockKey{}, c)
+}
+
+func (c *stopClock) stoppedAt() time.Time {
+	now := time.Now()
+	c.at.CompareAndSwap(nil, &now)
+	return *c.at.Load()
+}
+
+// stopDeadline is when work that outlives ctx's cancellation must end.  A
+// worker's own cancellation, with the runner still going, gets a full budget.
+func stopDeadline(ctx context.Context) time.Time {
+	c, ok := ctx.Value(stopClockKey{}).(*stopClock)
+	if !ok {
+		return time.Now().Add(stopBudget)
+	}
+	if c.root.Err() != nil {
+		return c.stoppedAt().Add(c.budget)
+	}
+	return time.Now().Add(c.budget)
+}
+
+// graceCtx outlives ctx's cancellation, but only until its stop deadline: VMs
 // are deleted only once every worker is back.
 func graceCtx(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(stopBudget, cancel) })
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(time.Until(stopDeadline(ctx)), cancel) })
 	return gctx, func() { stop(); cancel() }
 }
 

@@ -257,6 +257,7 @@ func (r *Runner) logf(format string, args ...any) {
 // Run runs every job and returns their records.  It returns an error only
 // when the runner itself fails before any job starts.
 func (r *Runner) Run(ctx context.Context, jobs []Job) ([]JobRecord, error) {
+	ctx = withStopClock(ctx, stopBudget)
 	if err := os.MkdirAll(r.cfg.Artifacts, 0o755); err != nil {
 		return nil, err
 	}

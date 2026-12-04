@@ -726,3 +726,31 @@ func TestSSHNeverForwardsTheAgent(t *testing.T) {
 		t.Errorf("ssh options %q let a ForwardAgent in the caller's config through", opts)
 	}
 }
+
+func TestGraceAfterARunnerStopSharesOneBudget(t *testing.T) {
+	root, stop := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(withStopClock(root, 300*time.Millisecond))
+	defer cancel()
+	stop()
+	time.Sleep(200 * time.Millisecond)
+	gctx, gcancel := graceCtx(ctx, time.Hour)
+	defer gcancel()
+	select {
+	case <-gctx.Done():
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("a grace context made late in the stop got a fresh budget")
+	}
+}
+
+func TestGraceAfterAWorkerStopHasItsOwnBudget(t *testing.T) {
+	vmCtx, retire := context.WithCancel(withStopClock(context.Background(), 300*time.Millisecond))
+	retire()
+	time.Sleep(200 * time.Millisecond)
+	gctx, gcancel := graceCtx(vmCtx, time.Hour)
+	defer gcancel()
+	select {
+	case <-gctx.Done():
+		t.Fatal("a retired VM's grace was cut by a runner stop that never happened")
+	case <-time.After(200 * time.Millisecond):
+	}
+}

@@ -95,7 +95,7 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 	if err != nil {
 		if ctx.Err() != nil {
 			// GCE may have accepted the insert before the call was abandoned.
-			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+			dctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), stopDeadline(ctx))
 			defer cancel()
 			return nil, errors.Join(ctx.Err(), err, g.deleteByName(dctx, req.Region, req.Names))
 		}
@@ -106,10 +106,11 @@ func (g *gceCloud) BulkCreate(ctx context.Context, req CreateReq) ([]VM, error) 
 		// Nobody will use them. A name GCE hasn't made yet deletes as a 404,
 		// so let the insert finish first; one made later still deletes itself
 		// at its max run duration.
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget/2)
+		end := stopDeadline(ctx)
+		wctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), time.Now().Add(time.Until(end)/2))
 		defer cancel()
 		opErr = g.waitRegionOp(wctx, req.Region, op)
-		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget/2)
+		dctx, dcancel := context.WithDeadline(context.WithoutCancel(ctx), end)
 		defer dcancel()
 		return nil, errors.Join(ctx.Err(), opErr, g.deleteByName(dctx, req.Region, req.Names))
 	}
