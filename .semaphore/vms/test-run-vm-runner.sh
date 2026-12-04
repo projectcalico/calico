@@ -114,6 +114,7 @@ check "a passing lane exits 0" [ "$rc" = 0 ]
 check "the prefix loses its dash" has "--prefix sem-calico-abc-ipt " "$log"
 check "the pool and its on-demand cap" has "--vms 12 --ondemand-cap 6 " "$log"
 check "felix VMs are cleaned between jobs" has "clean-fv-vm" "$log"
+check "felix VMs are snapshotted after a failure" has "--snapshot .*snapshot-test-vm" "$log"
 check "a deadline is passed" has "--deadline 20" "$log"
 check "STANDARD skips the capacity scores" lacks "--capacity-scores" "$log"
 check "the lane is recorded" [ -f "$cache/memo/key/lane" ]

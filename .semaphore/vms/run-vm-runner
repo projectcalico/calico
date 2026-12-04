@@ -68,7 +68,8 @@ case "${COMPONENT:-felix}" in
     "$runner" felix-jobs --batches "${NUM_FV_BATCHES:-8}" "${ut[@]}" \
       --ut-machine-types "${UT_MACHINE_TYPES:-}" --memo-prefix "${BATCH_MEMO_PREFIX:-}" \
       --artifacts "$artifacts_dir" --out "$jobs_file" --cached-out "$cached_file"
-    hooks=(--setup "$my_dir/configure-test-vm" --clean "$repo_dir/felix/.semaphore/clean-fv-vm")
+    hooks=(--setup "$my_dir/configure-test-vm" --clean "$repo_dir/felix/.semaphore/clean-fv-vm"
+      --snapshot "$my_dir/snapshot-test-vm")
     ;;
   node)
     all_batches=(k8s-test)
@@ -76,7 +77,7 @@ case "${COMPONENT:-felix}" in
 [{"id": "k8s-test", "timeoutMinutes": 110, "outputs": ["$calico_dir/artifacts"],
   "command": ["bash", "-c", "make --directory=$calico_dir/node k8s-test; rc=\$?; COMPONENT=node $calico_dir/.semaphore/collect-artifacts; exit \$rc"]}]
 EOF
-    hooks=(--setup "$my_dir/configure-test-vm")
+    hooks=(--setup "$my_dir/configure-test-vm" --snapshot "$my_dir/snapshot-test-vm")
     ;;
   *)
     echo "run-vm-runner: no jobs for COMPONENT=${COMPONENT}" >&2

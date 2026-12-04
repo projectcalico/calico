@@ -213,6 +213,9 @@ func TestTimedOutJobIsKilledAndItsVMRetired(t *testing.T) {
 	if !exists(filepath.Join(h.cfg.Artifacts, "vm-serial-001-1.log")) {
 		t.Error("no serial console captured")
 	}
+	if !exists(filepath.Join(h.cfg.Artifacts, "vm-snapshot-001-1.log")) {
+		t.Error("no VM snapshot taken")
+	}
 }
 
 func TestJobThatCannotFinishBeforeTheDeadlineIsNotRun(t *testing.T) {
@@ -569,6 +572,24 @@ func TestFailedCleanRetiresTheVM(t *testing.T) {
 	h.run(fvJobs(2))
 	if n := len(h.cloud.createdVMs()); n != 2 {
 		t.Errorf("created %d VMs, want a fresh one after the failed clean", n)
+	}
+}
+
+func TestFailedJobsVMIsSnapshotted(t *testing.T) {
+	h := newHarness(t, 1)
+	h.results.plan = func(vm VM, run JobRun) fakeJob {
+		j := passJob()
+		if run.Job.ID == "1" {
+			j.rc = 1
+		}
+		return j
+	}
+	h.run(fvJobs(2))
+	if n := h.hooks.snapshotCount(); n != 1 {
+		t.Errorf("%d snapshots, want one, of the failed job's VM", n)
+	}
+	if !exists(filepath.Join(h.cfg.Artifacts, "vm-snapshot-001-1.log")) {
+		t.Error("no snapshot log for job 1")
 	}
 }
 

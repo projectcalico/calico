@@ -304,6 +304,7 @@ func runCmd(args []string) (int, error) {
 	startupScript := fs.String("startup-script", "", "VM startup script")
 	setup := fs.String("setup", "", "script run in this pod once per VM")
 	clean := fs.String("clean", "", "script run in this pod after each job on a VM")
+	snapshot := fs.String("snapshot", "", "script run in this pod after a job on a VM fails or times out; its output is saved")
 	regions := fs.String("regions", "", "home region, then fallback regions")
 	odCap := fs.Int("ondemand-cap", 0, "most live on-demand VMs (default: the total cap)")
 	totalCap := fs.Int("total-cap", 0, "most live VMs (default: --vms)")
@@ -324,7 +325,7 @@ func runCmd(args []string) (int, error) {
 		return 0, err
 	}
 
-	for _, p := range []*string{setup, clean} {
+	for _, p := range []*string{setup, clean, snapshot} {
 		if *p != "" {
 			if abs, err := filepath.Abs(*p); err == nil {
 				*p = abs
@@ -342,8 +343,10 @@ func runCmd(args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if *clean != "" && !isExecutable(*clean) {
-		return 0, fmt.Errorf("--clean %s is not an executable file", *clean)
+	for flag, p := range map[string]string{"clean": *clean, "snapshot": *snapshot} {
+		if p != "" && !isExecutable(p) {
+			return 0, fmt.Errorf("--%s %s is not an executable file", flag, p)
+		}
 	}
 	jobs, err := readJobs(*jobsPath)
 	if err != nil {
@@ -371,7 +374,8 @@ func runCmd(args []string) (int, error) {
 		return 0, fmt.Errorf("GCE client: %w", err)
 	}
 	remote := sshRemote{runTimeout: 2 * time.Minute, identity: strings.TrimSuffix(*sshKey, ".pub")}
-	hooks := scriptHooks{setup: *setup, clean: *clean, setupTimeout: 20 * time.Minute, cleanTimeout: 5 * time.Minute}
+	hooks := scriptHooks{setup: *setup, clean: *clean, snapshot: *snapshot,
+		setupTimeout: 20 * time.Minute, cleanTimeout: 5 * time.Minute, snapshotTimeout: 90 * time.Second}
 	r := NewRunner(cfg, cloud, sshResults{remote: remote, diag: consoleDiag}, hooks, artifactMemo{})
 
 	start := time.Now()

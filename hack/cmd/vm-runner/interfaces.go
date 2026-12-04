@@ -117,10 +117,12 @@ type ResultSource interface {
 	Forget(ctx context.Context, vm VM, run JobRun) error
 }
 
-// Hooks are the profile's setup and clean scripts.
+// Hooks are the profile's setup, clean and snapshot scripts.
 type Hooks interface {
 	Setup(ctx context.Context, vm VM, logPath string) error
 	Clean(ctx context.Context, vm VM, logPath string) error
+	// Snapshot records a VM's state after its job failed or timed out.
+	Snapshot(ctx context.Context, vm VM, logPath string) error
 }
 
 // Memo stores a passed job's files so a later run can skip it.

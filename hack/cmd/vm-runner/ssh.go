@@ -281,9 +281,10 @@ func (s sshResults) Forget(ctx context.Context, vm VM, run JobRun) error {
 
 // scriptHooks runs the profile's setup and clean scripts in the pod.
 type scriptHooks struct {
-	setup, clean string
-	setupTimeout time.Duration
-	cleanTimeout time.Duration
+	setup, clean, snapshot string
+	setupTimeout           time.Duration
+	cleanTimeout           time.Duration
+	snapshotTimeout        time.Duration
 }
 
 func (h scriptHooks) Setup(ctx context.Context, vm VM, logPath string) error {
@@ -295,6 +296,13 @@ func (h scriptHooks) Clean(ctx context.Context, vm VM, logPath string) error {
 		return nil
 	}
 	return runScript(ctx, h.clean, h.cleanTimeout, vm, logPath)
+}
+
+func (h scriptHooks) Snapshot(ctx context.Context, vm VM, logPath string) error {
+	if h.snapshot == "" {
+		return nil
+	}
+	return runScript(ctx, h.snapshot, h.snapshotTimeout, vm, logPath)
 }
 
 // runScript runs script with the VM's name as its argument and VM_NAME, ZONE

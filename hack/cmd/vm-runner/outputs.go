@@ -68,6 +68,10 @@ func (a artifactsLayout) serialLogPath(id string, attempt int) string {
 	return filepath.Join(a.dir, fmt.Sprintf("vm-serial-%s-%d.log", jobIDForLog(id), attempt))
 }
 
+func (a artifactsLayout) snapshotLogPath(id string, attempt int) string {
+	return filepath.Join(a.dir, fmt.Sprintf("vm-snapshot-%s-%d.log", jobIDForLog(id), attempt))
+}
+
 func (a artifactsLayout) lateSerialLogPath(id string, attempt int) string {
 	return filepath.Join(a.dir, fmt.Sprintf("vm-serial-%s-%d-late.log", jobIDForLog(id), attempt))
 }

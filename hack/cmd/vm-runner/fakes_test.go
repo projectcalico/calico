@@ -382,6 +382,7 @@ type fakeHooks struct {
 	cleanFail func(vm VM) bool
 	setups    int
 	cleans    int
+	snapshots []string
 }
 
 func (h *fakeHooks) Setup(ctx context.Context, vm VM, logPath string) error {
@@ -407,6 +408,19 @@ func (h *fakeHooks) Clean(_ context.Context, vm VM, _ string) error {
 		return errors.New("clean failed")
 	}
 	return nil
+}
+
+func (h *fakeHooks) Snapshot(_ context.Context, vm VM, logPath string) error {
+	h.mu.Lock()
+	h.snapshots = append(h.snapshots, vm.Name)
+	h.mu.Unlock()
+	return appendFile(logPath, []byte("snapshot "+vm.Name+"\n"))
+}
+
+func (h *fakeHooks) snapshotCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.snapshots)
 }
 
 type fakeMemo struct {

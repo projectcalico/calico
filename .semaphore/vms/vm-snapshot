@@ -42,6 +42,9 @@ mount | grep -E 'bpf|cgroup' || true
 section "docker ps -a"
 sudo docker ps -a 2>&1 || true
 
+section "dockerd log (last 15 minutes)"
+sudo journalctl -u docker --no-pager --since "-15min" 2>&1 | tail -200 || true
+
 section "docker info (container-runtime state)"
 sudo docker info 2>&1 | head -80 || true
 
@@ -101,6 +104,18 @@ if [ -f "$HOME/test.pid" ]; then
 else
   section "no \$HOME/test.pid - cannot identify wrapper pid"
 fi
+
+# A process stuck in the kernel can't be killed, so it shows why a container
+# won't stop.
+section "processes in uninterruptible sleep (D state)"
+for status in /proc/[0-9]*/status; do
+  pid_dir="${status%/status}"
+  grep -q '^State:[[:space:]]*D' "$status" 2>/dev/null || continue
+  echo
+  echo "--- pid=${pid_dir#/proc/} wchan=$(cat "$pid_dir/wchan" 2>/dev/null)"
+  echo "    cmd: $(tr '\0' ' ' <"$pid_dir/cmdline" 2>/dev/null)"
+  sudo cat "$pid_dir/stack" 2>/dev/null | head -30
+done
 
 section "dmesg | tail -500"
 sudo dmesg --ctime 2>/dev/null | tail -500 || sudo dmesg | tail -500 || true

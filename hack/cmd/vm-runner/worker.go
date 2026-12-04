@@ -209,6 +209,8 @@ func (r *Runner) execute(ctx context.Context, ar *attemptRun) (Outcome, string, 
 		}
 		if r.now().After(deadline) {
 			r.logf("%s timed out after %v on %s.", ar.prefix, run.Job.Timeout(), vm.Name)
+			// Before the kill, while the hang is still there to see.
+			r.snapshot(ctx, ar)
 			r.stopJob(ctx, ar)
 			r.awaitStopped(ctx, ar)
 			r.captureSerial(ctx, ar)
@@ -292,8 +294,16 @@ func (r *Runner) collect(ctx context.Context, ar *attemptRun, rc int) (Outcome, 
 	}
 	if outcome == OutcomePass {
 		r.remember(ctx, ar, false)
+	} else if ctx.Err() == nil {
+		r.snapshot(ctx, ar)
 	}
 	return outcome, reason, false
+}
+
+func (r *Runner) snapshot(ctx context.Context, ar *attemptRun) {
+	if err := r.hooks.Snapshot(ctx, ar.vm, r.layout.snapshotLogPath(ar.run.Job.ID, ar.a.attempt)); err != nil {
+		r.logf("%s could not snapshot %s: %v", ar.prefix, ar.vm.Name, err)
+	}
 }
 
 // fetch outlives the runner's cancellation, within the stop budget: a
