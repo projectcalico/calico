@@ -198,7 +198,7 @@ func (s settings) build() error {
 		return s.Errorf("creating chart dir: %w", err)
 	}
 	vars := []string{
-		env.Var(env.GitVersion, s.Version()),
+		env.Var(env.GitVersion, s.ProductVersion),
 		env.Var(env.ChartDestination, s.BaseDir),
 	}
 	vars = append(vars, s.env...)
@@ -206,6 +206,15 @@ func (s settings) build() error {
 	_, err := s.Make().Run([]string{chartTarget}, command.WithEnv(vars...), command.WithLogFile(s.LogPath("charts")))
 	if err != nil {
 		return s.Errorf("building helm charts: %w", err)
+	}
+	if s.Version() == s.ProductVersion {
+		return nil
+	}
+	for _, chart := range s.Names {
+		built := filepath.Join(s.BaseDir, FileName(chart, s.ProductVersion))
+		if err := os.Rename(built, s.path(chart)); err != nil {
+			return s.Errorf("naming chart %s with its chart version: %w", chart, err)
+		}
 	}
 	return nil
 }
