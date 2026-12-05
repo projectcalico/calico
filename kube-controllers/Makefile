@@ -92,28 +92,36 @@ TEST_BINARIES=$(addsuffix /ut.test,$(WHAT))
 # binary runs on the host because run-uts invokes test binaries outside the
 # container so they can talk to docker.
 bin/gotestsum:
-	$(DOCKER_RUN) -e GOBIN=/go/src/$(PACKAGE_NAME)/bin/ $(CALICO_BUILD) go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	$(DOCKER_GO_BUILD) env GOBIN=$(BUILD_REPO_ROOT)/kube-controllers/bin/ go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
 
 # gotestsum converts test output with this, and the host it runs on has no Go
 # toolchain to reach `go tool test2json` in.
 bin/test2json:
-	$(DOCKER_RUN) $(CALICO_BUILD) go build -o /go/src/$(PACKAGE_NAME)/bin/test2json cmd/test2json
+	$(DOCKER_GO_BUILD) go build -o $(BUILD_REPO_ROOT)/kube-controllers/bin/test2json cmd/test2json
 
-## Run the unit tests in a container.
-# kube-controllers tests use the combined calico/calico image (loaded from the
-# calico-image prerequisite in CI, or built locally via the marker rule in
-# lib.Makefile). CI invokes the *-no-prereqs targets directly so a missing
-# cached image fails loudly instead of triggering a silent rebuild.
+# Specs labelled "docker" run etcd, an API server and the calico/calico image in
+# containers, so they belong to fv, which needs a docker daemon and the image
+# (loaded from the calico-image prerequisite in CI, or built locally via the
+# marker rule in lib.Makefile). CI invokes fv-no-prereqs so a missing cached
+# image fails loudly instead of triggering a silent rebuild.
 test: ut
 
-.PHONY: ut fv ut-prereqs ut-no-prereqs
-ut fv: ut-prereqs
-	$(MAKE) ut-no-prereqs
+.PHONY: ut fv fv-prereqs fv-no-prereqs ut-no-prereqs
+ut: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
+	$(call run_uts,!docker)
 
-ut-prereqs: $(REPO_ROOT)/cmd/calico/.image.created-$(ARCH)
+fv: fv-prereqs
+	$(MAKE) fv-no-prereqs
 
-ut-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
-	KUBE_IMAGE=$(CALICO_BUILD) \
+fv-prereqs: $(REPO_ROOT)/cmd/calico/.image.created-$(ARCH)
+
+# Plain go tests never need docker, so fv leaves them to ut.
+fv-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
+	GINKGO_ONLY=true REPORT_SUFFIX=_fv $(call run_uts,docker)
+
+ut-no-prereqs: ut fv-no-prereqs
+
+run_uts = KUBE_IMAGE=$(CALICO_BUILD) \
 		   ETCD_IMAGE=$(ETCD_IMAGE) \
 		   CALICO_API_GROUP=$(CALICO_API_GROUP) \
 		   CONTAINER_NAME=calico/calico:latest-$(ARCH) \
@@ -122,6 +130,7 @@ ut-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
 		   KUBEBUILDER_ASSETS=$$(ls -d $(ENVTEST_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1) \
 		   GOTESTSUM=$(abspath bin/gotestsum) \
 		   TEST2JSON=$(abspath bin/test2json) \
+		   GINKGO_ARGS="$(GINKGO_ARGS) --ginkgo.label-filter=$(1)" \
 		   ./run-uts $(WHAT)
 
 # Produce test binaries for each package that needs them.
@@ -129,7 +138,7 @@ ut-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
 # Only do this if there are .go files in the path.
 %/ut.test: $(SRC_FILES)
 	if [ $$(find ./$* -name '*.go' | wc -l) -gt 0 ]; then \
-		$(DOCKER_RUN) -e CGO_ENABLED=0 $(CALICO_BUILD) go test ./$* -c -o $@; \
+		$(DOCKER_GO_BUILD) env CGO_ENABLED=0 go test ./$* -c -o $@; \
 	else \
 		echo "Skipping $* as it has no .go files in it"; \
 	fi
@@ -138,8 +147,8 @@ ut-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
 # CI
 ###############################################################################
 .PHONY: ci ci-no-prereqs
-ci: clean mod-download static-checks ut
+ci: clean mod-download static-checks ut fv
 
 # CI entry point: skips the calico image rebuild and runs static checks plus
-# the unit tests. The image must be preloaded from the GCS cache.
-ci-no-prereqs: mod-download static-checks ut-no-prereqs
+# the tests. The image must be preloaded from the GCS cache.
+ci-no-prereqs: mod-download static-checks ut fv-no-prereqs
