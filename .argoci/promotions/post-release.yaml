@@ -9,10 +9,9 @@ defaults:
   services:
     - docker
   secretBundles:
-    - docker-hub
-    - name: marvin-github-token
+    - name: oss-hashrelease-tester
       keys:
-        - name: MARVIN_GITHUB_TOKEN
+        - name: MARVIN_GITHUB_READ_TOKEN
           as: GITHUB_TOKEN
 
 steps:

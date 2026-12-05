@@ -8,8 +8,6 @@ defaults:
   jobSize: small
   services:
     - docker
-  secretBundles:
-    - docker-hub
 
 steps:
   - name: cut-branch
