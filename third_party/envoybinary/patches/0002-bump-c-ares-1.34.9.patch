@@ -3,42 +3,37 @@ From: Seth Malaki <seth@tigera.io>
 Date: Thu, 22 Oct 2026 21:42:00 +0100
 Subject: [PATCH] bazel: bump c-ares to 1.34.9
 
-Envoy release/v1.39 still pins c-ares 1.34.6. 1.34.9 fixes CVE-2026-33630,
+Envoy release/v1.40 still pins c-ares 1.34.6.bcr.1. 1.34.9 fixes CVE-2026-33630,
 CVE-2026-69184, CVE-2026-69186 and the c-ares advisories published on
 2026-10-20.
 ---
- bazel/deps.yaml                | 2 +-
- bazel/repository_locations.bzl | 4 ++--
- 2 files changed, 3 insertions(+), 3 deletions(-)
+ MODULE.bazel    | 2 +-
+ bazel/deps.yaml | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
 
+diff --git a/MODULE.bazel b/MODULE.bazel
+index b00debe..f62a3c1 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -21,7 +21,7 @@ bazel_dep(name = "boringssl-source", version = "0.20260929.0.envoy")
+ bazel_dep(name = "boost.headers", version = "1.89.0.envoy")
+ bazel_dep(name = "brotli", version = "1.2.0-260930-42a2ed4.envoy")
+ bazel_dep(name = "buildifier_prebuilt", version = "10.1.0", repo_name = "buildifier")
+-bazel_dep(name = "c-ares", version = "1.34.6.bcr.1")
++bazel_dep(name = "c-ares", version = "1.34.9.bcr.1")
+ bazel_dep(name = "cel-cpp", version = "0.16.1.envoy")
+ bazel_dep(name = "colm", version = "0.14.7-211228-2d8ba76.envoy")
+ bazel_dep(name = "cpp2sky", version = "0.6.0.envoy")
 diff --git a/bazel/deps.yaml b/bazel/deps.yaml
-index f374e76..16287e1 100644
+index 293e4fd..485bf7e 100644
 --- a/bazel/deps.yaml
 +++ b/bazel/deps.yaml
-@@ -164,7 +164,7 @@ c_ares:
-   project_name: "c-ares"
+@@ -149,7 +149,7 @@ c-ares:
    project_desc: "C library for asynchronous DNS requests"
    project_url: "https://c-ares.haxx.se/"
--  release_date: "2025-12-08"
+   apparent_name: c_ares
+-  release_date: "2026-07-07"
 +  release_date: "2026-10-20"
    use_category:
    - dataplane_core
    - controlplane
-diff --git a/bazel/repository_locations.bzl b/bazel/repository_locations.bzl
-index 58dcba1..a68c3a3 100644
---- a/bazel/repository_locations.bzl
-+++ b/bazel/repository_locations.bzl
-@@ -144,8 +144,8 @@ REPOSITORY_LOCATIONS_SPEC = dict(
-         urls = ["https://github.com/google/perfetto/releases/download/v{version}/perfetto-cpp-sdk-src.zip"],
-     ),
-     c_ares = dict(
--        version = "1.34.6",
--        sha256 = "912dd7cc3b3e8a79c52fd7fb9c0f4ecf0aaa73e45efda880266a2d6e26b84ef5",
-+        version = "1.34.9",
-+        sha256 = "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f",
-         strip_prefix = "c-ares-{version}",
-         urls = ["https://github.com/c-ares/c-ares/releases/download/v{version}/c-ares-{version}.tar.gz"],
-     ),
--- 
-2.50.1 (Apple Git-155)
-

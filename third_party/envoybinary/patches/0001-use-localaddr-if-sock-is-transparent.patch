@@ -8,18 +8,18 @@ more notes:
 .rc_ is now .return_value_
 update addressProvider => connectionInfoProvider
 ---
- source/common/network/utility.cc              | 36 +++++++++++++++++++
- source/common/network/utility.h               |  7 ++++
- .../listener/original_dst/original_dst.cc     |  9 ++++-
- 3 files changed, 51 insertions(+), 1 deletion(-)
+ source/common/network/utility.cc                   | 36 ++++++++++++++++++++++
+ source/common/network/utility.h                    |  7 +++++
+ .../filters/listener/original_dst/original_dst.cc  | 12 +++++++-
+ 3 files changed, 54 insertions(+), 1 deletion(-)
 
 diff --git a/source/common/network/utility.cc b/source/common/network/utility.cc
-index e624da18..19c4c5b7 100644
+index 0ab11ae7..32f77356 100644
 --- a/source/common/network/utility.cc
 +++ b/source/common/network/utility.cc
-@@ -800,5 +800,41 @@ ResolvedUdpSocketConfig::ResolvedUdpSocketConfig(
-   }
+@@ -831,5 +831,41 @@ absl::Status Utility::validateNetworkNamespace(absl::string_view netns) {
  }
+ #endif
  
 +bool Utility::isTransparent(Socket& sock) {
 +#ifdef SOL_IP
@@ -60,11 +60,11 @@ index e624da18..19c4c5b7 100644
  } // namespace Network
  } // namespace Envoy
 diff --git a/source/common/network/utility.h b/source/common/network/utility.h
-index 49d66531..caa4f386 100644
+index 2736b66d..dbc5d41f 100644
 --- a/source/common/network/utility.h
 +++ b/source/common/network/utility.h
-@@ -422,6 +422,13 @@ public:
-   }
+@@ -437,6 +437,13 @@ public:
+   static absl::Status validateNetworkNamespace(absl::string_view netns);
  #endif
  
 +  /**
@@ -78,7 +78,7 @@ index 49d66531..caa4f386 100644
    /**
     * Takes a number and flips the order in byte chunks. The last byte of the input will be the
 diff --git a/source/extensions/filters/listener/original_dst/original_dst.cc b/source/extensions/filters/listener/original_dst/original_dst.cc
-index e155e887..2c98a1e2 100644
+index c3304a3e..8ad0026a 100644
 --- a/source/extensions/filters/listener/original_dst/original_dst.cc
 +++ b/source/extensions/filters/listener/original_dst/original_dst.cc
 @@ -24,7 +24,17 @@ Network::FilterStatus OriginalDstFilter::onAccept(Network::ListenerFilterCallbac

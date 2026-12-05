@@ -5,9 +5,9 @@ PACKAGE_NAME ?= github.com/projectcalico/calico/third_party/envoybinary
 ENVOYBINARY_IMAGE ?= envoybinary
 BUILD_IMAGES ?= $(ENVOYBINARY_IMAGE)
 
-ENVOY_VERSION=v1.39.6
+ENVOY_VERSION=v1.40.2
 # https://github.com/envoyproxy/envoy/issues/2181
-ENVOY_COMMIT=aacd0340210b536e99ec44ebe59ab9d16b259552
+ENVOY_COMMIT=b2d89e0ae53916f28770771fbdd49c5c99c5c5a2
 
 # Envoy only ships these. `=` so an ARCHES from the environment can't widen it.
 ARCHES = amd64 arm64
