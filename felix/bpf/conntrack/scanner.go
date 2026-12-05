@@ -363,10 +363,15 @@ func (s *Scanner) Scan() {
 			// NAT entry has expired.
 			if ctVal.Type() != TypeNormal {
 				s.handleNATEntries(ctKey, ctVal, uint64(ts))
-				continue
+			} else {
+				dummy := s.versionHelper.dummyKey()
+				s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
 			}
-			dummy := s.versionHelper.dummyKey()
-			s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
+			// Later scanners must not see an entry queued for the BPF cleaner:
+			// the connlimit recount would write back the slot the purge frees.
+			// If traffic revives the entry the cleaner keeps it, and it goes
+			// uncounted until the next scan.
+			break
 		}
 		if s.bpfCleaner != nil && s.ctCleanupMap.Desired().Len() >= cleanupBatchSize {
 			cleaned += s.runBPFCleaner()
