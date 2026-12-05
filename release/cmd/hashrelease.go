@@ -419,14 +419,17 @@ func publishingHashrelease(c *cli.Command) bool {
 	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), distribution.HashreleasePublishStep)
 }
 
-// ciJobURL returns the URL to the CI job if the command is running on CI. An
-// unidentified job loses the link, not the announcement.
+// ciJobURL returns the URL to the CI job if the command is running on CI. A
+// missing URL loses the link, not the announcement.
 func ciJobURL(c *cli.Command) string {
-	orgURL, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
-	if !c.Bool(ciFlag.Name) || orgURL == "" || jobID == "" {
+	url, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
+	if !c.Bool(ciFlag.Name) || url == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s/jobs/%s", orgURL, jobID)
+	if jobID == "" {
+		return url
+	}
+	return fmt.Sprintf("%s/jobs/%s", url, jobID)
 }
 
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
