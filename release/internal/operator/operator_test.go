@@ -17,6 +17,7 @@ package operator
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -913,6 +914,63 @@ func TestPublished(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVariantArches(t *testing.T) {
+	narrow := Variant{Name: "alt", Image: "operator-alt", Arches: []string{"amd64"}}
+	variants := []Variant{{Name: standardVariant}, narrow}
+	resolve := fakeResolver{
+		"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
+		"quay.io/a/operator-alt:v1.44.0-amd64": "sha256:alt-amd64",
+		"quay.io/a/operator:v1.44.0":           "sha256:a",
+		"quay.io/a/operator:v1.44.0-amd64":     "sha256:a-amd64",
+		"quay.io/a/operator:v1.44.0-arm64":     "sha256:a-arm64",
+	}
+	records := func(t *testing.T) string {
+		return recordsWith(t,
+			"quay.io/a/operator-alt@sha256:alt",
+			"quay.io/a/operator-alt@sha256:alt-amd64",
+			"quay.io/a/operator@sha256:a",
+			"quay.io/a/operator@sha256:a-amd64",
+			"quay.io/a/operator@sha256:a-arm64",
+		)
+	}
+
+	// The narrow variant pushes no arm64 tag, so expecting one fails every run.
+	t.Run("published checks only the arches a variant builds", func(t *testing.T) {
+		err := Published(oneRegistryOperator(), variants, records(t),
+			WithArches("amd64", "arm64"), WithResolver(resolve.resolve))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("a variant with no arches still needs every arch", func(t *testing.T) {
+		partial := maps.Clone(resolve)
+		delete(partial, "quay.io/a/operator:v1.44.0-arm64")
+		err := Published(oneRegistryOperator(), variants, records(t),
+			WithArches("amd64", "arm64"), WithResolver(partial.resolve))
+		if err == nil || !strings.HasSuffix(err.Error(), "not published: "+standardVariant) {
+			t.Fatalf("err = %v, want it to name only %s", err, standardVariant)
+		}
+	})
+
+	t.Run("build asks each variant for its own arches", func(t *testing.T) {
+		f := &command.Recorder{}
+		err := Build(testOperator(), variants, false,
+			WithRunner(f), WithValidation(false), WithArches("amd64", "arm64"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var got []string
+		for _, c := range f.Calls() {
+			arches, _ := envValue(c.Env, env.Arches)
+			got = append(got, arches)
+		}
+		if diff := cmp.Diff([]string{"amd64 arm64", "amd64"}, got); diff != "" {
+			t.Errorf("ARCHES per variant (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestPublishBranchTag(t *testing.T) {

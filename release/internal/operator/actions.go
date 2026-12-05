@@ -215,7 +215,7 @@ func (s settings) run(target string, v Variant, hashrelease bool, vars []string)
 		"image":      image(s.Operator, v),
 		"registries": s.Registries,
 		"version":    s.Version,
-		"arches":     s.arches,
+		"arches":     s.variantArches(v),
 	}
 	s.Logger().WithFields(logFields).Infof("Running %s", target)
 	if _, err := s.Make().Run(strings.Fields(target), command.WithEnv(full...), command.WithLogFile(s.LogPath(v.Name+"-"+logSlug(target)))); err != nil {
@@ -262,8 +262,8 @@ func (s settings) env(v Variant, hashrelease bool) []string {
 	if !hashrelease {
 		vars = append(vars, env.True(env.Release))
 	}
-	if len(s.arches) > 0 {
-		vars = append(vars, env.Var(env.Arches, strings.Join(s.arches, " ")))
+	if arches := s.variantArches(v); len(arches) > 0 {
+		vars = append(vars, env.Var(env.Arches, strings.Join(arches, " ")))
 	}
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		vars = append(vars, env.True(env.Debug))
@@ -343,8 +343,23 @@ func (s settings) tags(v Variant) []tag {
 	for _, reg := range s.Registries {
 		repo := reg + "/" + image(s.Operator, v)
 		out = append(out, tag{repo: repo, tag: s.Version})
-		for _, arch := range s.arches {
+		for _, arch := range s.variantArches(v) {
 			out = append(out, tag{repo: repo, tag: s.Version + "-" + arch})
+		}
+	}
+	return out
+}
+
+// A variant that builds fewer arches than the run asks for pushes no tag for
+// the rest, so checking for one would report it unpublished.
+func (s settings) variantArches(v Variant) []string {
+	if len(v.Arches) == 0 {
+		return s.arches
+	}
+	var out []string
+	for _, arch := range s.arches {
+		if slices.Contains(v.Arches, arch) {
+			out = append(out, arch)
 		}
 	}
 	return out
