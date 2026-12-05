@@ -14,29 +14,31 @@ defaults:
     - docker
   env:
     - name: GOOGLE_APPLICATION_CREDENTIALS
-      value: /root/secrets/gcr-credentials.json
+      value: /root/secrets/gcp-sa.json
 
 includes:
   - path: .argoci/modules/promotions/release.yaml
     secretBundles:
-      - docker-hub
-      - quay-repo-push-access-public-repos
-      - name: oss-release-secrets
+      - name: oss-registry-publisher
         keys:
-          - name: GITHUB_TOKEN
+          - name: QUAY_USER
+          - name: QUAY_TOKEN
+          - name: DOCKER_USER
+          - name: DOCKER_TOKEN
+      - name: oss-release-publisher
+        keys:
+          - name: MARVIN_GITHUB_TOKEN
+            as: GITHUB_TOKEN
           - name: AWS_PROFILE
           - name: S3_BUCKET
-          - name: aws-config
+          - name: config
             localFile: /root/.aws/config
             env: false
-          - name: aws-credentials
+          - name: credentials
             localFile: /root/.aws/credentials
             env: false
-          - name: git_ssh_rsa
-            localFile: /root/.keys/git_ssh_rsa
-            env: false
-          - name: gcr-credentials.json
-            localFile: /root/secrets/gcr-credentials.json
+          - name: argoci-oss-release-sa.json
+            localFile: /root/secrets/gcp-sa.json
             env: false
 
 steps:
@@ -45,21 +47,17 @@ steps:
     timeout: 1h
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
-      - name: google-service-account-for-tigera-infra
+      - name: oss-release-publisher
         keys:
-          - name: tigera-infra-access.json
-            localFile: /root/secrets/tigera-infra-access.json
+          - name: argoci-oss-openstack-sa.json
+            localFile: /root/secrets/gcp-sa.json
             env: false
-      - name: launchpad-secret-key
-        keys:
-          - name: marvin.txt
-            localFile: /root/secrets/marvin.txt
+          - name: launchpad-key.gpg
+            localFile: /root/secrets/launchpad-key.gpg
             env: false
     env:
-      - name: GOOGLE_APPLICATION_CREDENTIALS
-        value: /root/secrets/tigera-infra-access.json
       - name: SECRET_KEY
-        value: /root/secrets/marvin.txt
+        value: /root/secrets/launchpad-key.gpg
     commands: |
       # Versioned from the chart rather than the ref, so these are the
       # release's packages.

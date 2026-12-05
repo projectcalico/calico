@@ -9,42 +9,25 @@ defaults:
   image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
   env:
     - name: GOOGLE_APPLICATION_CREDENTIALS
-      value: /root/secrets/hashrelease-publisher.json
+      value: /root/secrets/gcp-sa.json
 
 includes:
   - path: .argoci/modules/promotions/hashrelease.yaml
     # Only the module's step gets these.
     secretBundles:
-      - docker-hub
-      - name: oss-release-secrets
+      - name: oss-registry-publisher
         keys:
-          - name: AWS_PROFILE
-          - name: S3_BUCKET
-          - name: aws-config
-            localFile: /root/.aws/config
-            env: false
-          - name: aws-credentials
-            localFile: /root/.aws/credentials
-            env: false
-          - name: git_ssh_rsa
-            localFile: /root/.keys/git_ssh_rsa
-            env: false
-      - name: marvin-github-token
+          - name: QUAY_USER
+          - name: QUAY_TOKEN
+          - name: DOCKER_USER
+          - name: DOCKER_TOKEN
+      - name: oss-hashrelease-publisher
         keys:
-          - name: MARVIN_GITHUB_TOKEN
+          - name: MARVIN_GITHUB_READ_TOKEN
             as: GITHUB_TOKEN
-      - name: private-repo
-        keys:
-          - name: private-repo
-            localFile: /root/.keys/private-repo
+          # Writes gcr and this repo's folder of the hashrelease bucket.
+          - name: argoci-oss-hashrelease-sa.json
+            localFile: /root/secrets/gcp-sa.json
             env: false
-      - quay-hashrelease
-      - docker
       - iss-image-scanning
       - releasebot-slack
-      # Writes the release into the hashrelease server's bucket, and only there.
-      - name: argoci-hashrelease-publisher
-        keys:
-          - name: argoci-hashrelease-publisher.json
-            localFile: /root/secrets/hashrelease-publisher.json
-            env: false
