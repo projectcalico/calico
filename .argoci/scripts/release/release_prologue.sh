@@ -10,7 +10,9 @@ gcloud auth activate-service-account --key-file="${GOOGLE_APPLICATION_CREDENTIAL
 gcloud config set pass_credentials_to_gsutil false
 
 echo "$QUAY_TOKEN" | docker login --username "$QUAY_USER" --password-stdin quay.io
-echo "$DOCKER_TOKEN" | docker login --username "$DOCKER_USER" --password-stdin
+if [ -n "${DOCKER_USER:-}" ]; then
+  echo "$DOCKER_TOKEN" | docker login --username "$DOCKER_USER" --password-stdin
+fi
 gcloud auth configure-docker --quiet gcr.io,eu.gcr.io,asia.gcr.io,us.gcr.io
 # Helm keeps its own credential store, and comes from ./bin rather than the
 # image.
