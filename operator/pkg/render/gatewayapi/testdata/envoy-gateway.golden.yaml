@@ -10,8 +10,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-certgen:calico-system
 rules:
 - apiGroups:
@@ -40,8 +40,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-cluster-infra-manager
 rules:
 - apiGroups:
@@ -118,8 +118,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-envoy-gateway-role
 rules:
 - apiGroups:
@@ -261,8 +261,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-certgen:calico-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -281,8 +281,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-cluster-infra-manager
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -301,8 +301,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-envoy-gateway-rolebinding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -331,7 +331,7 @@ data:
           type: GatewayNamespace
         rateLimitDeployment:
           container:
-            image: docker.io/envoyproxy/ratelimit:8fe6ea42
+            image: docker.io/envoyproxy/ratelimit:3dfe2f9a
           patch:
             type: StrategicMerge
             value:
@@ -342,7 +342,7 @@ data:
                     - imagePullPolicy: IfNotPresent
                       name: envoy-ratelimit
         shutdownManager:
-          image: docker.io/envoyproxy/gateway:v1.9.1
+          image: docker.io/envoyproxy/gateway:v1.9.4
       type: Kubernetes
 kind: ConfigMap
 metadata:
@@ -350,8 +350,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: envoy-gateway-config
   namespace: calico-system
 ---
@@ -367,7 +367,7 @@ metadata:
 ---
 # CustomResourceDefinition envoypatchpolicies.gateway.envoyproxy.io sha256:47be7d9e7ce755f800f212db90bbed762f6bdcabd3254bb7b8ccd4556a657ae6
 ---
-# CustomResourceDefinition envoyproxies.gateway.envoyproxy.io sha256:ecf96b53f8ae30c6f28868044a2285ae03c32a68d3f825b680a632a74a12afbb
+# CustomResourceDefinition envoyproxies.gateway.envoyproxy.io sha256:3ece514e3d13f83cc31cfc3489ef20a44b26b2f4b738dad2cc9b42b05190ee65
 ---
 # CustomResourceDefinition gatewayclasses.gateway.networking.k8s.io sha256:c5066cd7143d2bf352fd30737dee9bd93ac313eb0f6977632ad0fb4ad497e723
 ---
@@ -405,9 +405,9 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
+    app.kubernetes.io/version: v1.9.4
     control-plane: envoy-gateway
-    helm.sh/chart: gateway-helm-v1.9.1
+    helm.sh/chart: gateway-helm-v1.9.4
   name: envoy-gateway
   namespace: calico-system
 spec:
@@ -439,9 +439,16 @@ spec:
             fieldRef:
               apiVersion: v1
               fieldPath: metadata.namespace
+        - name: ENVOY_GATEWAY_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: spec.serviceAccountName
+        - name: ENVOY_GATEWAY_FULLNAME
+          value: tigera-gateway-api-gateway-helm
         - name: KUBERNETES_CLUSTER_DOMAIN
           value: cluster.local
-        image: docker.io/envoyproxy/gateway:v1.9.1
+        image: docker.io/envoyproxy/gateway:v1.9.4
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
@@ -535,8 +542,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-certgen
   namespace: calico-system
 spec:
@@ -561,7 +568,7 @@ spec:
               fieldPath: metadata.namespace
         - name: KUBERNETES_CLUSTER_DOMAIN
           value: cluster.local
-        image: docker.io/envoyproxy/gateway:v1.9.1
+        image: docker.io/envoyproxy/gateway:v1.9.4
         imagePullPolicy: IfNotPresent
         name: envoy-gateway-certgen
         resources: {}
@@ -601,8 +608,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: envoy-gateway-topology-injector.calico-system
 webhooks:
 - admissionReviewVersions:
@@ -637,8 +644,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-certgen
   namespace: calico-system
 rules:
@@ -659,8 +666,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-infra-manager
   namespace: calico-system
 rules:
@@ -732,8 +739,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-leader-election-role
   namespace: calico-system
 rules:
@@ -780,8 +787,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-certgen
   namespace: calico-system
 roleRef:
@@ -801,8 +808,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-infra-manager
   namespace: calico-system
 roleRef:
@@ -822,8 +829,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-leader-election-rolebinding
   namespace: calico-system
 roleRef:
@@ -843,9 +850,9 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
+    app.kubernetes.io/version: v1.9.4
     control-plane: envoy-gateway
-    helm.sh/chart: gateway-helm-v1.9.1
+    helm.sh/chart: gateway-helm-v1.9.4
   name: envoy-gateway
   namespace: calico-system
 spec:
@@ -882,8 +889,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: envoy-gateway
   namespace: calico-system
 ---
@@ -899,8 +906,8 @@ metadata:
     app.kubernetes.io/instance: tigera-gateway-api
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: gateway-helm
-    app.kubernetes.io/version: v1.9.1
-    helm.sh/chart: gateway-helm-v1.9.1
+    app.kubernetes.io/version: v1.9.4
+    helm.sh/chart: gateway-helm-v1.9.4
   name: tigera-gateway-api-gateway-helm-certgen
   namespace: calico-system
 ---
