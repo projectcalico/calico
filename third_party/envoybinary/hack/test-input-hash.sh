@@ -33,7 +33,8 @@ commit_all() {
 repo=$work/a
 make_repo "$repo" third_party
 base=$(tag_of "$repo" third_party) || fail "echo-tag failed"
-[[ $base =~ ^v1\.39\.6-[0-9a-f]{10}$ ]] || fail "tag format: got '$base'"
+version=$(sed -n 's/^ENVOY_VERSION=//p' "$src/Makefile")
+[[ $base =~ ^${version//./\\.}-[0-9a-f]{10}$ ]] || fail "tag format: got '$base'"
 
 echo "# doc edit" >> "$repo/third_party/envoybinary/README.md"
 commit_all "$repo"
