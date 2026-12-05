@@ -25,8 +25,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/steps"
 )
 
-const filePerms = 0o644
-
 func Publish(pipeline []Upload, opts ...Option) error {
 	s, err := newSettings(artifactsStep, opts)
 	if err != nil {
@@ -64,6 +62,7 @@ func Node(u Upload, opts ...Option) plan.Node {
 		Name:     u.label(),
 		When:     func() bool { return !u.Skip },
 		Requires: u.Requires,
+		Done:     u.Done,
 		Validate: u.validate,
 		Do: func() error {
 			s, err := newSettings(artifactsStep, opts)

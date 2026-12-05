@@ -26,6 +26,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
 )
@@ -43,7 +44,7 @@ func Build(o Operator, variants []Variant, hashrelease bool, opts ...BuildOption
 	})
 }
 
-func Publish(o Operator, variants []Variant, hashrelease bool, opts ...PublishOption) error {
+func Publish(o Operator, variants []Variant, recordsDir string, hashrelease bool, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {
 		return err
@@ -51,16 +52,17 @@ func Publish(o Operator, variants []Variant, hashrelease bool, opts ...PublishOp
 	if s.resolve == nil {
 		s.resolve = registry.ResolveDigest
 	}
+	// A dry run pushes nothing, so there is nothing to record.
+	writeStep := PublishStep
 	if s.dryRun {
-		// A dry run pushes nothing, so there is nothing to record.
-		s.refs = nil
+		writeStep = ""
+	}
+	if err := s.useRecordsDir(recordsDir, writeStep); err != nil {
+		return err
 	}
 	vars := []string{s.latch()}
 
-	var recorded registry.RecordedDigests
-	if s.resume != nil {
-		recorded = registry.DigestsByRepo(s.resume.published)
-	}
+	recorded := registry.DigestsByRepo(s.recordedRefs)
 	return eachVariant(variants, func(v Variant) error {
 		done, err := s.published(v, recorded)
 		if err != nil {
@@ -78,15 +80,69 @@ func Publish(o Operator, variants []Variant, hashrelease bool, opts ...PublishOp
 	})
 }
 
+// Published fails unless every variant is in the registry at a digest recorded
+// under recordsDir.
+func Published(o Operator, variants []Variant, recordsDir string, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, o, validatePublish, opts)
+	if err != nil {
+		return err
+	}
+	if s.resolve == nil {
+		s.resolve = registry.ResolveDigest
+	}
+	if err := s.useRecordsDir(recordsDir, ""); err != nil {
+		return err
+	}
+	recorded := registry.DigestsByRepo(s.recordedRefs)
+	var missing []string
+	err = eachVariant(variants, func(v Variant) error {
+		done, err := s.published(v, recorded)
+		if err == nil && !done {
+			missing = append(missing, v.Name)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not published: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// useRecordsDir reads the publish record, and writes one under writeStep when
+// that is set.
+func (s *settings) useRecordsDir(recordsDir, writeStep string) error {
+	if recordsDir == "" {
+		return nil
+	}
+	var err error
+	if s.recordedRefs, err = outputs.ReadRefs(recordsDir, PublishStep); err != nil {
+		return s.Errorf("read published operator refs: %w", err)
+	}
+	if writeStep == "" {
+		return nil
+	}
+	if s.refs, err = outputs.NewRefsWriter(recordsDir, writeStep); err != nil {
+		return s.Errorf("%w", err)
+	}
+	return nil
+}
+
 // Resolve records an operator an earlier run published. Only the first
 // registry must hold each variant's release tag.
-func Resolve(o Operator, variants []Variant, opts ...ResolveOption) error {
+func Resolve(o Operator, variants []Variant, recordsDir string, opts ...ResolveOption) error {
 	s, err := newSettings(ResolveStep, o, validateResolve, opts)
 	if err != nil {
 		return err
 	}
 	if s.resolve == nil {
 		s.resolve = registry.ResolveDigest
+	}
+	// A resolve reaches the registry, so it records what it finds.
+	if err := s.useRecordsDir(recordsDir, ResolveStep); err != nil {
+		return err
 	}
 	var refs, missing []string
 	var errs []error
@@ -116,10 +172,6 @@ func PublishBranchTag(o Operator, variants []Variant, branch string, opts ...Pub
 	}
 	if branch == "" {
 		return s.Errorf("no branch specified")
-	}
-	// A ref names the version it published at, and this retags at the branch.
-	if s.refs != nil {
-		return s.Errorf("a branch tag records nothing")
 	}
 	// No manifest refers to another variant under a branch tag.
 	variants = Narrow(variants, []string{standardVariant})
@@ -163,7 +215,7 @@ func (s settings) run(target string, v Variant, hashrelease bool, vars []string)
 		"image":      image(s.Operator, v),
 		"registries": s.Registries,
 		"version":    s.Version,
-		"arches":     s.arches,
+		"arches":     s.variantArches(v),
 	}
 	s.Logger().WithFields(logFields).Infof("Running %s", target)
 	if _, err := s.Make().Run(strings.Fields(target), command.WithEnv(full...), command.WithLogFile(s.LogPath(v.Name+"-"+logSlug(target)))); err != nil {
@@ -210,8 +262,8 @@ func (s settings) env(v Variant, hashrelease bool) []string {
 	if !hashrelease {
 		vars = append(vars, env.True(env.Release))
 	}
-	if len(s.arches) > 0 {
-		vars = append(vars, env.Var(env.Arches, strings.Join(s.arches, " ")))
+	if arches := s.variantArches(v); len(arches) > 0 {
+		vars = append(vars, env.Var(env.Arches, strings.Join(arches, " ")))
 	}
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		vars = append(vars, env.True(env.Debug))
@@ -259,9 +311,7 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 		}
 		got, exists, err := s.resolve(t.ref())
 		if err != nil {
-			// A failed lookup says nothing about what is published.
-			s.Logger().WithError(err).WithField("image", t.ref()).Warn("Could not resolve digest, will publish")
-			return false, nil
+			return false, s.Errorf("resolving %s: %w", t.ref(), err)
 		}
 		if !exists {
 			return false, nil
@@ -269,7 +319,7 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 		if _, known := digests[got]; known {
 			continue
 		}
-		if s.resume.force {
+		if s.force {
 			return false, nil
 		}
 		return false, s.Errorf(
@@ -293,8 +343,23 @@ func (s settings) tags(v Variant) []tag {
 	for _, reg := range s.Registries {
 		repo := reg + "/" + image(s.Operator, v)
 		out = append(out, tag{repo: repo, tag: s.Version})
-		for _, arch := range s.arches {
+		for _, arch := range s.variantArches(v) {
 			out = append(out, tag{repo: repo, tag: s.Version + "-" + arch})
+		}
+	}
+	return out
+}
+
+// A variant that builds fewer arches than the run asks for pushes no tag for
+// the rest, so checking for one would report it unpublished.
+func (s settings) variantArches(v Variant) []string {
+	if len(v.Arches) == 0 {
+		return s.arches
+	}
+	var out []string
+	for _, arch := range s.arches {
+		if slices.Contains(v.Arches, arch) {
+			out = append(out, arch)
 		}
 	}
 	return out

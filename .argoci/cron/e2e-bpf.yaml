@@ -7,6 +7,8 @@ globalPrologue: |
   cd "${CI_HOME}/${CI_GIT_DIR}"
   export ARGO_WORKFLOW_NAME="{{workflow.name}}"
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
+  # Sandcat cannot diagnose API-authorization failures; a lane may override this.
+  export SANDCAT_SPEC_EXCLUDE="${SANDCAT_SPEC_EXCLUDE-\[Covers:Tiered-RBAC\]}"
   export DATAPLANE="${DATAPLANE:-CalicoBPF}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-bpf.yml}"
   export INSTALLER="${INSTALLER:-operator}"
@@ -28,7 +30,28 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/bpf.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/wireguard.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: ENABLE_WIREGUARD
         value: "true"
       - name: GOOGLE_MACHINE_TYPE
@@ -46,6 +69,8 @@ steps:
         value: gcp-kubeadm
       - name: STERN_CHECK
         value: DISABLED
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: ubuntu-2204-lts-arm64
         env:
@@ -80,7 +105,25 @@ steps:
           - name: CLUSTER_MODE
             value: ""
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/aks-bpf-nobgp.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/provider.yaml
+              cluster/platform/aks.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: stable-1-none-
         env:
           - name: K8S_VERSION
@@ -90,7 +133,26 @@ steps:
           - name: CLUSTER_MODE
             value: ""
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/aks-bpf.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/platform/aks.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-encap
@@ -118,13 +180,56 @@ steps:
           - name: USE_VXLAN
             value: "true"
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/bpf-encap-v3crd-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
       - name: "false"
         env:
           - name: USE_VXLAN
             value: "false"
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/bpf-v3crd-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-single-subnet-dual-ip-family
@@ -140,11 +245,6 @@ steps:
         value: "3"
       - name: CLUSTER_ROUTING_MODE
         value: Felix
-      # This run picks its tests with a config rather than a focus/skip pair:
-      # e2e/config/bpf-aws-single-subnet.yaml holds the same selection the
-      # focus/skip used to give, Maglev tests included.
-      - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf-aws-single-subnet.yaml
       # Maglev needs DSR, and this is the one run whose cluster otherwise suits
       # it: BPF, an external node, one subnet, no encapsulation.
       - name: ENABLE_BPF_DSR
@@ -168,12 +268,67 @@ steps:
     matrix:
       - name: "true"
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/routing/no-encap.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/wireguard.yaml
+              cluster/capability/bpf-dsr.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: ENABLE_WIREGUARD
+            value: "true"
+          - name: USE_API_SERVER
             value: "true"
       - name: "false"
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/routing/no-encap.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/bpf-dsr.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: ENABLE_WIREGUARD
             value: "false"
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-talos-no-encap-dsr
@@ -182,7 +337,30 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/bpf-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/bpf-dsr.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: BGP_STATUS
         value: Enabled
       - name: CLUSTER_NODES
@@ -199,6 +377,8 @@ steps:
         value: --env EKS_CNI
       - name: PROVISIONER
         value: aws-talos
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     commands: |
@@ -209,7 +389,29 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/bpf-v3crd-extnode.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/bpf-dsr.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: BPF_NETWORK_BOOTSTRAP
         value: Enabled
       - name: CLUSTER_NODES
@@ -253,18 +455,63 @@ steps:
     matrix:
       - name: "true"
         env:
+          - name: USE_API_SERVER
+            value: "true"
           - name: USE_VXLAN
             value: "true"
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/bpf-encap-extnode.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
       - name: false-netkit
         env:
+          - name: USE_API_SERVER
+            value: "true"
           - name: USE_VXLAN
             value: "false"
           - name: LINUX_POD_INTERFACE_TYPE
             value: Netkit
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/bpf-extnode.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aks-w-aks-cni
@@ -273,7 +520,23 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/aks-bpf-nobgp.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -284,6 +547,8 @@ steps:
         value: --env EKS_CNI
       - name: K8S_VERSION
         value: stable
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: azr-aks
         env:
@@ -297,7 +562,24 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/aks-bpf.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AZ_CREATE_MODE
         value: AKS
       - name: AZ_NETWORK_PLUGIN
@@ -316,6 +598,8 @@ steps:
         value: stable
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-bpf-aks-w-aks-cni-overlay
@@ -324,7 +608,23 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/aks-bpf-encap-nobgp.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AZ_CREATE_MODE
         value: AKS
       - name: AZ_NETWORK_PLUGIN
@@ -345,6 +645,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-kops-rhel8-2
@@ -361,11 +663,34 @@ steps:
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/kops-bpf-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/kops.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: K8S_VERSION
         value: stable-3
       - name: PROVISIONER
         value: aws-kops
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_VENDORED_CNI
         value: "false"
     commands: |
@@ -390,9 +715,32 @@ steps:
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/eks-bpf-encap-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ipip
         env:
@@ -426,9 +774,34 @@ steps:
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/eks-xtables-encap-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/istio.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+          cluster/capability/ambient-policy.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ipip
         env:
@@ -446,7 +819,25 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/bpf-nobgp-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AWS_K8S_CNI_VERSION
         value: NA
       - name: CLUSTER_NODES
@@ -461,6 +852,8 @@ steps:
         value: "45"
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: aws
         env:
@@ -474,7 +867,27 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/eks-bpf-encap-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -491,6 +904,8 @@ steps:
         value: --env EKS_CNI
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: calico
         env:
@@ -564,7 +979,30 @@ steps:
           - name: DATAPLANE
             value: CalicoBPF
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/bpf-encap-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "true"
       - name: dual-calicoiptables
         env:
           - name: IP_FAMILY
@@ -572,7 +1010,32 @@ steps:
           - name: DATAPLANE
             value: CalicoIptables
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/xtables-encap-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/istio.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+              cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-kops-w-calico-cni-ipv6
@@ -614,7 +1077,28 @@ steps:
           - name: IP_FAMILY
             value: ipv6
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/kops-bpf-encap-nobgp-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv6.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: calicoiptables-ipv6
         env:
           - name: DATAPLANE
@@ -622,7 +1106,30 @@ steps:
           - name: IP_FAMILY
             value: ipv6
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/kops-xtables-encap-nobgp-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv6.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/istio.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+              cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-kops-w-calico-cni-ipv4
@@ -658,7 +1165,28 @@ steps:
           - name: IP_FAMILY
             value: ipv4
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/kops-bpf-encap-nobgp-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "true"
       - name: calicoiptables-ipv4
         env:
           - name: DATAPLANE
@@ -666,7 +1194,30 @@ steps:
           - name: IP_FAMILY
             value: ipv4
           - name: E2E_TEST_CONFIG
-            value: e2e/config/bpf/kops-xtables-encap-nobgp-extnode-aws.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/istio.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+              cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-mini-scale-runs
@@ -692,7 +1243,30 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/bpf-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -705,6 +1279,8 @@ steps:
         value: "9001"
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
@@ -720,7 +1296,32 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/xtables-extnode-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/istio.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+          cluster/capability/ambient-policy.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: DATAPLANE
@@ -735,6 +1336,8 @@ steps:
         value: "9001"
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
@@ -772,7 +1375,23 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/bpf/aks-bpf-encap-nobgp.yaml
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AZ_CREATE_MODE
         value: AKS
       - name: AZ_NETWORK_PLUGIN
@@ -789,6 +1408,8 @@ steps:
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: usage-reporting-with-bpf
@@ -823,12 +1444,34 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/gcp/kubevirt.yaml
+        value: >-
+          ci-base.yaml
+          suite/kubevirt.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/kubevirt.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: K8S_VERSION
         value: stable-1.35
       - name: NUM_KUBEVIRT_VMS
         value: "2"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh

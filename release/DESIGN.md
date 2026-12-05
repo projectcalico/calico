@@ -40,11 +40,10 @@ in [`RELEASING.md`](RELEASING.md).
 
 ## Model: steps, verbs, and the flow
 
-A **step** is a package under `internal/` that owns one kind of output:
-`images`, `charts`, `operator`, `binaries`, `archives`, `manifests`,
-`distribution`. Its **verbs** are package functions, and each step has only the
-verbs it needs. For example, `images` has `Build`, `Publish` and `Resolve`,
-while `archives` only builds.
+A **step** is a package under `internal/` that owns one kind of output, such as
+`images` or `charts`. Its **verbs** are package functions, and each step has
+only the verbs it needs. For example, `images` has `Build`, `Publish` and
+`Resolve`, while `archives` only builds.
 
 - A verb takes a value that describes the output (an `Archive`, a `Chart`, an
   `Operator`) and options. It checks the value before it runs any command, and
@@ -69,9 +68,12 @@ while `archives` only builds.
 
 The **flow** (`pkg/manager/calico`) builds step values from flags into a plan of
 named nodes (`internal/plan`). Every node validates before any node runs, a
-failure rolls back the finished nodes newest first, and a node runs only after
-the nodes it `Requires`. `--plan` lists the nodes and runs only their checks,
-warning on a failure rather than exiting.
+failure rolls back the finished nodes newest first, and a node runs only once
+the nodes it `Requires` are done: earlier in this run, or, when off, by an
+earlier run its `Done` check confirms. An off node is stale, not done, when a
+node it requires runs in this run. Outside `--local`, a node's `Done` must also
+pass straight after its own `Do`; under `--local` no `Done` runs. `--plan` lists
+the nodes and runs only their checks, warning on a failure rather than exiting.
 The manager predates the step packages and still does some work itself.
 New behaviour goes into a step package; the manager keeps only building
 values and choosing order.
@@ -184,9 +186,9 @@ the repo's `metadata.mk` in the binary (build tag `with_embed`). Without the
 tag, as in `go test` or `go run`, the binary reads `metadata.mk` from the git
 root at run time.
 
-Org, repo, registries, image dirs, make targets and validation funcs live in
-package-level vars, so a fork or a test can change them without editing the code
-that reads them. The rules:
+Registries, image dirs, make targets and validation funcs live in package-level
+vars, so a fork or a test can change them without editing the code that reads
+them. The rules:
 
 - Declare the var in the file that uses it, with this repo's value. Code reads
   the var. Never inline the literal.
@@ -198,6 +200,8 @@ that reads them. The rules:
   shared backing array.
 - Removing, renaming or re-typing one changes behaviour for whatever sets it.
   Find those first and decide the change on purpose.
+- Behaviour meant only for projectcalico/calico compares against that repo, not
+  the defaults: in a fork the defaults name the fork.
 
 ## Concurrency and retries
 
