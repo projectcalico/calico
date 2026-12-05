@@ -1,0 +1,102 @@
+From 680a700e4cf013c9ba1942422945d016f0186407 Mon Sep 17 00:00:00 2001
+From: Seth Malaki <seth@tigera.io>
+Date: Fri, 3 May 2024 21:06:36 +0100
+Subject: [PATCH] listener/original_dst: add support for TPROXY - use
+ localAddress if sock is transparent - 7b46bce7 - originally by @tomastigera
+
+more notes:
+.rc_ is now .return_value_
+update addressProvider => connectionInfoProvider
+---
+ source/common/network/utility.cc                   | 36 ++++++++++++++++++++++
+ source/common/network/utility.h                    |  7 +++++
+ .../filters/listener/original_dst/original_dst.cc  | 12 +++++++-
+ 3 files changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/source/common/network/utility.cc b/source/common/network/utility.cc
+index 0ab11ae7..32f77356 100644
+--- a/source/common/network/utility.cc
++++ b/source/common/network/utility.cc
+@@ -831,5 +831,41 @@ absl::Status Utility::validateNetworkNamespace(absl::string_view netns) {
+ }
+ #endif
+ 
++bool Utility::isTransparent(Socket& sock) {
++#ifdef SOL_IP
++
++  if (sock.addressType() != Address::Type::Ip) {
++    return false;
++  }
++
++  auto ipVersion = sock.ipVersion();
++  if (!ipVersion.has_value()) {
++    return false;
++  }
++
++  int value;
++  socklen_t value_len = sizeof(value);
++  int status;
++  int call;
++
++  if (*ipVersion == Address::IpVersion::v4) {
++    call = IP_TRANSPARENT;
++  } else {
++    call = IPV6_TRANSPARENT;
++  }
++
++  status = sock.getSocketOption(SOL_IP, call, &value, &value_len).return_value_;
++
++  if (status != 0 || value == 0) {
++    return false;
++  }
++
++  return true;
++#else
++  UNREFERENCED_PARAMETER(sock);
++  return false;
++#endif
++}
++
+ } // namespace Network
+ } // namespace Envoy
+diff --git a/source/common/network/utility.h b/source/common/network/utility.h
+index 2736b66d..dbc5d41f 100644
+--- a/source/common/network/utility.h
++++ b/source/common/network/utility.h
+@@ -437,6 +437,13 @@ public:
+   static absl::Status validateNetworkNamespace(absl::string_view netns);
+ #endif
+ 
++  /**
++   * Retrieve whether the socket is transparent, e.g. has IP_TRANSPARENT option set.
++   * @param sock is accepted socket
++   * @return true if the socket is transparent.
++   */
++  static bool isTransparent(Socket& sock);
++
+ private:
+   /**
+    * Takes a number and flips the order in byte chunks. The last byte of the input will be the
+diff --git a/source/extensions/filters/listener/original_dst/original_dst.cc b/source/extensions/filters/listener/original_dst/original_dst.cc
+index c3304a3e..8ad0026a 100644
+--- a/source/extensions/filters/listener/original_dst/original_dst.cc
++++ b/source/extensions/filters/listener/original_dst/original_dst.cc
+@@ -24,7 +24,17 @@ Network::FilterStatus OriginalDstFilter::onAccept(Network::ListenerFilterCallbac
+ 
+   switch (socket.addressType()) {
+   case Network::Address::Type::Ip: {
+-    Network::Address::InstanceConstSharedPtr original_local_address = getOriginalDst(socket);
++    Network::Address::InstanceConstSharedPtr original_local_address;
++
++    // Unset means off: getenv returns nullptr, which strncmp must never see.
++    const char* tigera_tproxy = std::getenv("TIGERA_TPROXY");
++    if (tigera_tproxy != nullptr && strncmp(tigera_tproxy, "Enabled", 7) == 0 &&
++        Network::Utility::isTransparent(socket)) {
++      original_local_address = socket.connectionInfoProvider().localAddress();
++    } else {
++      original_local_address = getOriginalDst(socket);
++    }
++
+     // A listener that has the use_original_dst flag set to true can still receive
+     // connections that are NOT redirected using iptables. If a connection was not redirected,
+     // the address returned by getOriginalDst() matches the local address of the new socket.
