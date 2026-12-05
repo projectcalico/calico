@@ -1,0 +1,22 @@
+version: condensed
+generateName: cut-branch-
+timeout: 1h
+
+defaults:
+  # A promotion inherits nothing from the CI workflow's defaults.
+  image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
+  jobSize: small
+  services:
+    - docker
+  secretBundles:
+    - docker-hub
+
+steps:
+  - name: cut-branch
+    timeout: 30m
+    requests: {cpu: 1500m, memory: 4Gi}
+    when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH == 'master'"
+    prologue: |
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/checkout_branch.sh"
+    commands: |
+      make create-release-branch
