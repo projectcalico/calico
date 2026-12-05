@@ -314,9 +314,15 @@ func (m *InterfaceMonitor) unmaskInterface(ifaceName string, remainingIdx int, l
 		"ifIndex":   remainingIdx,
 		"state":     remainingInfo.State,
 	}).Debug("Notifying previously-deferred interface after conflict resolved.")
+	// Read the addresses before the state callback, so that the netlink read can't race
+	// with a change made after the callback.
+	var addrs set.Set[string]
+	if remainingInfo.TrackAddrs {
+		addrs = m.lookupLocalAddrs(link)
+	}
 	m.StateCallback(ifaceName, remainingInfo.State, remainingIdx)
 	if remainingInfo.TrackAddrs {
-		remainingInfo.Addrs = m.lookupLocalAddrs(link)
+		remainingInfo.Addrs = addrs
 		m.notifyIfaceAddrs(remainingInfo)
 	}
 }
@@ -416,6 +422,17 @@ func (m *InterfaceMonitor) storeAndNotifyLinkInner(ifaceExists bool, ifaceName s
 		return
 	}
 
+	// If the link now exists, get its addresses before the state callback, so that the
+	// netlink read happens while we handle this update, not after a consumer has
+	// already been told about the new state.  Any later address change arrives as a
+	// route update.  We deliberately do this regardless of the link state, as in some
+	// cases this will allow us to secure a Host Endpoint interface _before_ it comes up,
+	// and so eliminate a small window of insecurity.
+	var newAddrs set.Set[string]
+	if trackAddrs && newState != StateNotPresent {
+		newAddrs = m.lookupLocalAddrs(link)
+	}
+
 	logCxt := log.WithFields(log.Fields{
 		"ifaceName": ifaceName,
 		"ifIndex":   ifIndex,
@@ -467,12 +484,8 @@ func (m *InterfaceMonitor) storeAndNotifyLinkInner(ifaceExists bool, ifaceName s
 		return
 	}
 
-	// The link now exists; get addresses for the link and store and notify those too; then
-	// we don't have to worry about a possible race between the link and address update
-	// channels.  We deliberately do this regardless of the link state, as in some cases this
-	// will allow us to secure a Host Endpoint interface _before_ it comes up, and so eliminate
-	// a small window of insecurity.
-	newAddrs := m.lookupLocalAddrs(link)
+	// The link now exists; store and notify its addresses too; then we don't have to worry
+	// about a possible race between the link and address update channels.
 	info := m.ifaceIdxToInfo[ifIndex]
 	if oldState == StateNotPresent || !info.Addrs.Equals(newAddrs) {
 		log.WithFields(log.Fields{
