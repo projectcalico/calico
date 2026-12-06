@@ -8,13 +8,16 @@ defaults:
 steps:
   - name: release-ci
     depends: [check-go]
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     requests: {cpu: 4000m, memory: 2Gi}
-    image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
-    services:
-      - docker
+    goCache: read
     commands: |
       # A fork carries no tags, and the tests parse a version from them.
       git fetch --tags --quiet "https://github.com/${CI_GIT_REPO_SLUG}.git" || true
+      # The FV tests build and sign RPMs, and skip without these tools.
+      dnf install -y -q rpm-build rpm-sign
       cd release
       make ci
     reports: [release/report:test-results]

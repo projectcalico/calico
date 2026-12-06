@@ -1,5 +1,6 @@
-# envoy-proxy CI. It repackages an upstream image, so there is no binary to
-# cross-build.
+# envoy-proxy's arm64 image. It repackages an upstream image, so there is no
+# binary to cross-build; the amd64 image, all its CI does, is built with the
+# prerequisites.
 version: condensed-module
 
 defaults:
@@ -8,13 +9,6 @@ defaults:
     - docker
 
 steps:
-  - name: envoy-proxy-ci
-    requests: {cpu: 1750m, memory: 1Gi}
-    commands: |
-      cd third_party/envoy-proxy
-      make ci
-
-  # The CI step already builds amd64.
   - name: envoy-proxy-image
     requests: {cpu: 1000m, memory: 1.5Gi}
     matrix:

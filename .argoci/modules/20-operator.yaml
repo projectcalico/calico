@@ -5,16 +5,19 @@ defaults:
   timeout: 1h
 
 steps:
+  # Without the targets that need docker: build-operator-image builds the image
+  # with buildkit, and check-manifests checks the generated files.
   - name: operator-ci
-    services: [docker]
+    useGoBuild: true
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
+      - name: NATIVE_GO_BUILD
+        value: "true"
     depends: [check-go]
     requests: {cpu: 5000m, memory: 6Gi}
+    goCache: read
     commands: |
       cd operator
-      make ci
+      make ci CI_IMAGE= CI_GEN_FILES=
     reports: [operator/report:test-results]
 
   # Pure Go, so cross-compiling is all the per-architecture coverage it needs.
