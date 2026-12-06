@@ -1050,7 +1050,7 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 		}
 		CALI_CT_DEBUG("Miss.");
 		if (related) {
-			goto out_invalid;
+			goto out_related_miss;
 		} else {
 			goto out_lookup_fail;
 		}
@@ -1093,7 +1093,7 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			cali_ct_delete_elem(&k);
 			CALI_CT_DEBUG("No reverse entry for forward entry.");
 			if (related) {
-				goto out_invalid;
+				goto out_related_miss;
 			}
 			goto out_lookup_fail;
 		}
@@ -1603,6 +1603,11 @@ out_lookup_fail:
 	result.flags = 0;
 	result.ifindex_created = CT_INVALID_IFINDEX;
 	CALI_CT_DEBUG("result: NEW.");
+	return result;
+out_related_miss:
+	result.rc = CALI_CT_RELATED_MISS;
+	result.flags = 0;
+	CALI_CT_DEBUG("result: RELATED_MISS.");
 	return result;
 out_invalid:
 	result.rc = CALI_CT_INVALID;

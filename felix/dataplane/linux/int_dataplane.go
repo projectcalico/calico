@@ -2276,6 +2276,18 @@ func (d *InternalDataplane) setUpIptablesBPF() {
 					Comment: []string{"Accept forwarded packets from flows that pre-date BPF."},
 				},
 			)
+			if !rulesConfig.DisableConntrackInvalid {
+				// Matches the iptables dataplane's INVALID drop, e.g. an ICMP error for an unknown flow.
+				fwdRules = append(fwdRules,
+					generictables.Rule{
+						Match: d.newMatch().
+							MarkMatchesWithMask(tcdefs.MarkSeenFallThrough, tcdefs.MarkSeenFallThroughMask).
+							ConntrackState("INVALID"),
+						Action:  d.ruleRenderer.IptablesFilterDenyAction(),
+						Comment: []string{"Drop forwarded packets of flows unknown to Linux conntrack."},
+					},
+				)
+			}
 		}
 
 		t.InsertOrAppendRules("INPUT", inputRules)
