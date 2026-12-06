@@ -29,6 +29,7 @@ import (
 	chtypes "github.com/projectcalico/calico/felix/bpf/consistenthash/test"
 	"github.com/projectcalico/calico/felix/bpf/nat"
 	"github.com/projectcalico/calico/felix/bpf/routes"
+	tcdefs "github.com/projectcalico/calico/felix/bpf/tc/defs"
 	"github.com/projectcalico/calico/felix/ip"
 )
 
@@ -337,6 +338,8 @@ func TestMaglevICMPErrorWithoutCTLocalBackendUnchanged(t *testing.T) {
 		Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_UNSPEC]))
 		Expect(res.dataOut).To(Equal(icmpBytes))
 	})
+	// Left to Linux conntrack, which accepts it only for a flow it knows.
+	expectMark(tcdefs.MarkSeenFallThrough)
 
 	expectCTMapEmpty()
 }
@@ -362,6 +365,8 @@ func TestICMPErrorWithoutCTNonMaglevServiceUnchanged(t *testing.T) {
 		Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_UNSPEC]))
 		Expect(res.dataOut).To(Equal(icmpBytes))
 	})
+	// Left to Linux conntrack, which accepts it only for a flow it knows.
+	expectMark(tcdefs.MarkSeenFallThrough)
 
 	expectCTMapEmpty()
 }
