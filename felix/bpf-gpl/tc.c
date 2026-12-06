@@ -486,7 +486,7 @@ static CALI_BPF_INLINE void calico_tc_process_ct_lookup(struct cali_tc_ctx *ctx)
 	}
 
 	/* Skip policy if we get conntrack hit.  A CALI_CT_RELATED_MISS that was
-	 * not relayed takes this path on purpose, exactly like CALI_CT_INVALID.
+	 * not relayed takes this path on purpose; the accepted program decides.
 	 */
 	if (ct_result_rc(ctx->state->ct_result.rc) != CALI_CT_NEW && ct_result_rc(ctx->state->ct_result.rc) != CALI_CT_MID_FLOW_MISS) {
 		if (ctx->state->ct_result.flags & CALI_CT_FLAG_SKIP_FIB) {
@@ -1988,6 +1988,15 @@ static CALI_BPF_INLINE void calico_tc_skb_accepted(struct cali_tc_ctx *ctx)
 		// fall through
 	case CALI_CT_ESTABLISHED:
 		goto allow;
+	case CALI_CT_RELATED_MISS:
+		if (CALI_F_FROM_HEP) {
+			/* Linux conntrack may know the flow (it predates BPF); *tables drops the error if not. */
+			CALI_DEBUG("ICMP error without CT entry, falling through to iptables");
+			seen_mark = CALI_SKB_MARK_FALLTHROUGH;
+			fwd_fib_set(&ctx->state->fwd, false);
+			goto allow;
+		}
+		goto deny;
 	default:
 		if (CALI_F_FROM_HEP) {
 			/* Since we're using the host endpoint program for TC-redirect
@@ -2463,8 +2472,9 @@ deny:
  * The error quotes the reply (VIP->client), so the tuple is reversed before
  * hashing; otherwise it would select a different LUT slot than the ingress
  * node did. No CT entry is created: the error belongs to the existing flow.
+ * Returns false if the error must be dropped.
  */
-static CALI_BPF_INLINE void calico_tc_maglev_icmp_err(struct cali_tc_ctx *ctx)
+static CALI_BPF_INLINE bool calico_tc_maglev_icmp_err(struct cali_tc_ctx *ctx)
 {
 	struct cali_tc_state *state = ctx->state;
 	struct ct_lookup_ctx inner = {};
@@ -2497,14 +2507,14 @@ static CALI_BPF_INLINE void calico_tc_maglev_icmp_err(struct cali_tc_ctx *ctx)
 	if (!backend) {
 		CALI_DEBUG("Maglev: ICMP error, no backend");
 		deny_reason(ctx, CALI_REASON_MAGLEV_NO_BACKEND);
-		return;
+		return false;
 	}
 
 	struct cali_rt *rt = cali_rt_lookup(&backend->addr);
 	if (!rt) {
 		CALI_DEBUG("Maglev: ICMP error, no route to backend " IP_FMT "", debug_ip(backend->addr));
 		deny_reason(ctx, CALI_REASON_RT_UNKNOWN);
-		return;
+		return false;
 	}
 
 	/* Had this node carried the flow to a local backend, the CT lookup would
@@ -2529,14 +2539,11 @@ static CALI_BPF_INLINE void calico_tc_maglev_icmp_err(struct cali_tc_ctx *ctx)
 	state->ct_result.flags |= CALI_CT_FLAG_NP_FWD;
 	if (!np_tun_dst(ctx, &rt->next_hop, &state->ct_result.tun_ip)) {
 		deny_reason(ctx, CALI_REASON_ENCAP_FAIL);
-		return;
+		return false;
 	}
 
 no_maglev:
-	state->pol_rc = CALI_POL_ALLOW;
-	state->flags |= CALI_ST_SKIP_POLICY;
-	CALI_JUMP_TO(ctx, PROG_INDEX_ALLOWED);
-	CALI_DEBUG("jump to allowed failed");
+	return true;
 }
 
 SEC("tc")
@@ -2556,8 +2563,10 @@ int calico_tc_maglev(struct __sk_buff *skb)
 	}
 
 	if (ct_result_rc(ctx->state->ct_result.rc) == CALI_CT_RELATED_MISS) {
-		calico_tc_maglev_icmp_err(ctx);
-		goto deny;
+		if (!calico_tc_maglev_icmp_err(ctx)) {
+			goto deny;
+		}
+		goto skip_policy;
 	}
 
 	if (!(ctx->nat_dest = maglev_select_backend(ctx, &ctx->state->ip_src, &ctx->state->ip_dst,
@@ -2599,18 +2608,17 @@ int calico_tc_maglev(struct __sk_buff *skb)
 	ctx->state->pol_rc = CALI_POL_NO_MATCH;
 	CALI_JUMP_TO_POLICY(ctx); /* after policy accepts the packet it will jump to allowed program */
 
-	if (CALI_F_HEP) {
-		CALI_DEBUG("Maglev: HEP with no policy, allow.");
-		ctx->state->pol_rc = CALI_POL_ALLOW;
-		ctx->state->flags |= CALI_ST_SKIP_POLICY;
-		CALI_JUMP_TO(ctx, PROG_INDEX_ALLOWED);
-		CALI_DEBUG("jump failed");
-		/* should not reach here */
-		goto deny;
-	} else {
+	if (!CALI_F_HEP) {
 		CALI_DEBUG("Maglev: jump to policy failed.");
 		goto deny;
 	}
+	CALI_DEBUG("Maglev: HEP with no policy, allow.");
+
+skip_policy:
+	ctx->state->pol_rc = CALI_POL_ALLOW;
+	ctx->state->flags |= CALI_ST_SKIP_POLICY;
+	CALI_JUMP_TO(ctx, PROG_INDEX_ALLOWED);
+	CALI_DEBUG("jump failed");
 
 deny:
 	return TC_ACT_SHOT;
