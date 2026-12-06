@@ -475,7 +475,15 @@ static CALI_BPF_INLINE void calico_tc_process_ct_lookup(struct cali_tc_ctx *ctx)
 		}
 	}
 
-	/* Skip policy if we get conntrack hit */
+	if (CALI_F_FROM_HEP && ct_result_rc(ctx->state->ct_result.rc) == CALI_CT_RELATED_MISS) {
+		/* Linux conntrack may know the flow (it predates BPF); iptables drops the error if not. */
+		CALI_DEBUG("ICMP error without CT entry; fall through to iptables");
+		ctx->state->fwd.mark = CALI_SKB_MARK_FALLTHROUGH;
+		fwd_fib_set(&ctx->state->fwd, false);
+		goto finalize;
+	}
+
+	/* Skip policy if we get conntrack hit; a RELATED_MISS lands here like INVALID. */
 	if (ct_result_rc(ctx->state->ct_result.rc) != CALI_CT_NEW && ct_result_rc(ctx->state->ct_result.rc) != CALI_CT_MID_FLOW_MISS) {
 		if (ctx->state->ct_result.flags & CALI_CT_FLAG_SKIP_FIB) {
 			ctx->state->flags |= CALI_ST_SKIP_FIB;

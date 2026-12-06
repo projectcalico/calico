@@ -328,6 +328,8 @@ enum calico_ct_result_type {
 	 * It indicates that a midflow Maglev packet should be treated as a failed-over connection.
 	 * This is similar to handling CALI_CT_NEW. */
 	CALI_CT_MAGLEV_MID_FLOW_MISS = 7,
+	/* CALI_CT_RELATED_MISS is returned for an ICMP error whose inner packet has no CT entry. */
+	CALI_CT_RELATED_MISS = 8,
 };
 
 #define CT_RES_RELATED         0x100
