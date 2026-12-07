@@ -51,8 +51,6 @@ import (
 // Global configuration for releases.
 const (
 	binDir = "bin"
-
-	gitTrailerReleaseBranch = "Release-branch"
 )
 
 const (
@@ -498,7 +496,7 @@ func (r *CalicoManager) releaseArchiveRequires() []string {
 }
 
 func (r *CalicoManager) BuildMetadata(dir string) error {
-	d := outputs.Digests{Resolve: r.digestResolver(), Require: !r.isHashRelease}
+	d := r.metadataDigests()
 	released := r.releasedComponents()
 	op, hasOperator := released[r.operatorImage]
 	delete(released, r.operatorImage)
@@ -532,6 +530,11 @@ func (r *CalicoManager) BuildMetadata(dir string) error {
 		Artifacts:       artifacts,
 		Components:      components,
 	}, dir)
+}
+
+// A local run pushes no images, so their digests cannot be required.
+func (r *CalicoManager) metadataDigests() outputs.Digests {
+	return outputs.Digests{Resolve: r.digestResolver(), Require: !r.isHashRelease && !r.planOptions.Local}
 }
 
 func (r *CalicoManager) metadataRequires() []string {
@@ -667,7 +670,7 @@ func (r *CalicoManager) checkBranch(check func() error) error {
 }
 
 func (r *CalicoManager) PreReleaseValidate() error {
-	if err := r.assertReleaseNotesPresent(r.calicoVersion.String()); err != nil {
+	if err := outputs.CheckReleaseNotes(outputs.ReleaseNoteFilePath(r.repoRoot, r.calicoVersion.String())); err != nil {
 		return err
 	}
 
@@ -797,6 +800,7 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 					Text: "on GitHub",
 					URL:  r.repo.BlobURL(version.NewReleaseBranch(r.releaseBranchPrefix, r.calicoVersion).String(), outputs.ReleaseNoteFilePath("", ver)),
 				},
+				File: outputs.ReleaseNoteFilePath(r.repoRoot, ver),
 				Artifacts: []github.ReleaseArtifact{
 					{Name: archives.ArchiveFileName(r.archive()), Description: "container images, binaries, and kubernetes manifests."},
 					{Name: archives.WindowsFileName(ver), Description: "Calico for Windows."},
@@ -1407,26 +1411,24 @@ func (r *CalicoManager) releaseBranch() (string, error) {
 	if r.releaseBranchPrefix == "" {
 		return "", fmt.Errorf("release branch prefix is not set")
 	}
-	branch, err := r.determineBranch()
+	name, err := r.determineBranch()
 	if err != nil {
 		return "", err
 	}
-	if branch == defaultBranch {
-		return branch, nil
+	if name == defaultBranch {
+		return name, nil
 	}
-	if branch == r.prepBranchName() {
-		out, err := r.git("log", "-1", "-i", "--grep=^"+gitTrailerReleaseBranch+": ",
-			"--format=%(trailers:key="+gitTrailerReleaseBranch+",valueonly)")
-		if err != nil {
-			return "", fmt.Errorf("read %s trailer: %w", gitTrailerReleaseBranch, err)
+	if name == r.prepBranchName() {
+		if name, err = branch.RecordedReleaseBranch(command.Git(r.runner).In(r.repoRoot)); err != nil {
+			return "", err
 		}
-		if branch, _, _ = strings.Cut(strings.TrimSpace(out), "\n"); branch == "" {
-			return "", fmt.Errorf("no %s trailer on %s", gitTrailerReleaseBranch, r.prepBranchName())
+		if name == "" {
+			return "", fmt.Errorf("no %s trailer on %s", branch.ReleaseBranchTrailer, r.prepBranchName())
 		}
 	}
-	rb, ok := version.ParseReleaseBranch(r.releaseBranchPrefix, branch)
+	rb, ok := version.ParseReleaseBranch(r.releaseBranchPrefix, name)
 	if !ok {
-		logrus.WithField("branch", branch).Info("Not on a release branch, skipping branch tag publish")
+		logrus.WithField("branch", name).Info("Not on a release branch, skipping branch tag publish")
 		return "", nil
 	}
 	return rb.String(), nil
@@ -1484,21 +1486,6 @@ func (r *CalicoManager) buildReleaseNotes() error {
 	}
 	_, err = outputs.ReleaseNotes(github.Client(r.runner), r.repo.Owner, r.repoRoot, filepath.Join(r.outputDir, outputs.ReleaseNotesDir), ver)
 	return err
-}
-
-func (r *CalicoManager) assertReleaseNotesPresent(ver string) error {
-	releaseNotesPath := outputs.ReleaseNoteFilePath(r.repoRoot, ver)
-	releaseNotesStat, err := os.Stat(releaseNotesPath)
-	if err != nil {
-		return fmt.Errorf("release notes file is invalid: %s", err.Error())
-	}
-
-	if releaseNotesStat.Size() == 0 {
-		return fmt.Errorf("release notes file is invalid: file is 0 bytes")
-	} else if releaseNotesStat.IsDir() {
-		return fmt.Errorf("release notes file is invalid: %s is a directory", releaseNotesPath)
-	}
-	return nil
 }
 
 // determineBranch returns the current checked out branch.
@@ -1778,7 +1765,7 @@ func (r *CalicoManager) updateAndCommitPrep(baseBranch string) error {
 		return fmt.Errorf("failed to stage files: %w", err)
 	}
 	if _, err := r.git("commit", "-m", fmt.Sprintf("build: %s release", r.calicoVersion.String()),
-		"--trailer", gitTrailerReleaseBranch+": "+baseBranch); err != nil {
+		"--trailer", branch.ReleaseBranchTrailer+": "+baseBranch); err != nil {
 		return fmt.Errorf("failed to commit changes: %w", err)
 	}
 	return nil
@@ -1891,13 +1878,6 @@ func (r *CalicoManager) prepPrereqs() error {
 		return nil
 	}); err != nil {
 		return err
-	}
-
-	// The GitHub release links to the notes, so a release without one needs none.
-	if r.githubRelease {
-		if err := r.assertReleaseNotesPresent(r.calicoVersion.String()); err != nil {
-			return err
-		}
 	}
 
 	// Check that the versions are release version.

@@ -126,10 +126,14 @@ func writeFakeCharts(t *testing.T, cfg *Config) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	// The chart target names files by the product version and a build renames
+	// them, while a publish alone reads the chart-version names.
 	for _, name := range charts.All() {
-		path := filepath.Join(dir, charts.FileName(name, chartsCLIChartVersion))
-		if err := os.WriteFile(path, []byte("chart"), 0o644); err != nil {
-			t.Fatalf("write %s: %v", path, err)
+		for _, v := range []string{chartsCLITestVersion, chartsCLIChartVersion} {
+			path := filepath.Join(dir, charts.FileName(name, v))
+			if err := os.WriteFile(path, []byte("chart"), 0o644); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
 		}
 	}
 }
@@ -141,8 +145,8 @@ func TestChartsBuildRunsTheChartTarget(t *testing.T) {
 		t.Fatalf("expected the %q target to run", chartsCLITarget)
 	}
 	env := r.envFor(chartsCLITarget)
-	if !slices.Contains(env, "GIT_VERSION="+chartsCLIChartVersion) {
-		t.Error("expected GIT_VERSION in the build environment")
+	if !slices.Contains(env, "GIT_VERSION="+chartsCLITestVersion) {
+		t.Error("expected the product version as GIT_VERSION in the build environment")
 	}
 	want := "CHART_DESTINATION=" + chartsCLIChartDir(cfg)
 	if !slices.Contains(env, want) {
@@ -250,7 +254,7 @@ func TestChartsPublishRecordsWhatItPushed(t *testing.T) {
 	if len(refs) != len(charts.All()) {
 		t.Fatalf("expected one ref per chart, got %d: %v", len(refs), refs)
 	}
-	want := chartsCLIRegistry + "/" + chartsCLIFirstChart(t) + ":" + chartsCLIChartVersion + "@" + chartsCLIDigest
+	want := chartsCLIRegistry + "/" + chartsCLIFirstChart(t) + ":" + chartsCLITestVersion + "@" + chartsCLIDigest
 	if !slices.Contains(refs, want) {
 		t.Errorf("expected %q in the record, got %v", want, refs)
 	}
@@ -416,8 +420,8 @@ func TestHashreleaseChartDirMatchesTheHashreleaseFlow(t *testing.T) {
 }
 
 // A product may qualify its charts with a suffix, so the chart version and the
-// product version differ. The build stamps and the recorded tags must both
-// follow the resolved chart version, not the product one.
+// product version differ. Users pass the product version to helm, so the build
+// stamps it and helm push tags with it; only file names carry the suffix.
 func TestChartsFollowTheResolvedChartVersion(t *testing.T) {
 	const suffix = "0"
 	resolved := chartsCLITestVersion + "-" + suffix
@@ -435,8 +439,8 @@ func TestChartsFollowTheResolvedChartVersion(t *testing.T) {
 	t.Cleanup(func() { pinnedChart, chartsCLIChartVersion = prevChart, prevVer })
 
 	r, cfg := runCharts(t, "build", "--no-helm-index")
-	if !slices.Contains(r.envFor(chartsCLITarget), "GIT_VERSION="+resolved) {
-		t.Errorf("GIT_VERSION did not follow the chart version, env: %v", r.envFor(chartsCLITarget))
+	if !slices.Contains(r.envFor(chartsCLITarget), "GIT_VERSION="+chartsCLITestVersion) {
+		t.Errorf("GIT_VERSION is not the product version, env: %v", r.envFor(chartsCLITarget))
 	}
 
 	runChartsIn(t, cfg, "publish", "--helm-registry", chartsCLIRegistry)
@@ -448,8 +452,8 @@ func TestChartsFollowTheResolvedChartVersion(t *testing.T) {
 		t.Errorf("record has %d refs, want %d", len(refs), len(charts.All()))
 	}
 	for _, ref := range refs {
-		if !strings.Contains(ref, ":"+resolved+"@") {
-			t.Errorf("ref %s is not tagged with the chart version %s", ref, resolved)
+		if !strings.Contains(ref, ":"+chartsCLITestVersion+"@") {
+			t.Errorf("ref %s is not tagged with the product version %s", ref, chartsCLITestVersion)
 		}
 	}
 }

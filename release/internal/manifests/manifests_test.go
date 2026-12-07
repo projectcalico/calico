@@ -503,6 +503,31 @@ func TestVersions(t *testing.T) {
 		})
 	}
 
+	t.Run("matches the image name in any registry and org", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			product  string
+			operator string
+		}{
+			{name: "a release registry", product: "quay.io/calico/calico:v3.30.1", operator: "quay.io/tigera/operator:v1.40.0"},
+			{name: "another org", product: "quay.io/example/calico:v3.30.1", operator: "quay.io/example/operator:v1.40.0"},
+			{name: "a registry with a port and a nested path", product: "localhost:5000/mirror/calico/calico:v3.30.1", operator: "localhost:5000/mirror/tigera/operator:v1.40.0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/tigera/operator:v1.40.0", tc.product)
+				writeManifest(t, root, "tigera-operator.yaml", "quay.io/tigera/prometheus-operator:v0.80.0", tc.operator)
+				product, operator, err := Versions(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if product.String() != "v3.30.1" || operator.String() != "v1.40.0" {
+					t.Errorf("Versions() = %s, %s, want v3.30.1, v1.40.0", product, operator)
+				}
+			})
+		}
+	})
+
 	t.Run("missing image is an error", func(t *testing.T) {
 		root := t.TempDir()
 		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/other/image:v1.0.0")

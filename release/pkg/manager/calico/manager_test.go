@@ -618,6 +618,21 @@ func TestPrepPrereqs(t *testing.T) {
 		})
 	}
 
+	t.Run("a GitHub release does not need notes before prep", func(t *testing.T) {
+		f := newFakeRunner()
+		f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30\n", nil)
+		f.on("git config --get remote.origin.url", "git@github.com:projectcalico/calico.git\n", nil)
+		r := &CalicoManager{
+			runner: f, repoRoot: t.TempDir(), repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
+			calicoVersion: testVersion(t, "v3.30.0"), operatorVersion: "v1.38.0",
+			releaseBranchPrefix: "release", validate: true, validateBranch: true,
+			gitRef: true, githubRelease: true, planOptions: plan.Options{Local: true},
+		}
+		if err := r.prepPrereqs(); err != nil {
+			t.Errorf("prepPrereqs() = %v, want nil", err)
+		}
+	})
+
 	t.Run("a missing GitHub repo fails with validation off", func(t *testing.T) {
 		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Remote: "origin"}}
 		if err := r.prepPrereqs(); err == nil {
@@ -668,40 +683,35 @@ func TestPushPrepBranch(t *testing.T) {
 	}
 }
 
-func TestAssertReleaseNotesPresent(t *testing.T) {
-	const ver = "v3.99.0"
-	for _, tc := range []struct {
-		name       string
-		notes      string
-		writeNotes bool
-		wantErr    bool
-	}{
-		{name: "present", writeNotes: true, notes: "notes"},
-		{name: "missing", wantErr: true},
-		{name: "empty", writeNotes: true, wantErr: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			if tc.writeNotes {
-				path := outputs.ReleaseNoteFilePath(root, ver)
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(tc.notes), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			r := &CalicoManager{repoRoot: root}
-			if err := r.assertReleaseNotesPresent(ver); (err != nil) != tc.wantErr {
-				t.Errorf("assertReleaseNotesPresent() = %v, want error %v", err, tc.wantErr)
-			}
-		})
-	}
-	t.Run("build validation fails without notes", func(t *testing.T) {
-		r := &CalicoManager{repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver)}
+func TestPreReleaseValidate(t *testing.T) {
+	t.Run("fails without notes", func(t *testing.T) {
+		r := &CalicoManager{repoRoot: t.TempDir(), calicoVersion: testVersion(t, "v3.99.0")}
 		if err := r.PreReleaseValidate(); err == nil || !strings.Contains(err.Error(), "release notes") {
 			t.Errorf("PreReleaseValidate() = %v, want a release notes error", err)
 		}
+	})
+}
+
+func TestReleaseUploads(t *testing.T) {
+	t.Run("the GitHub release checks the notes it links to", func(t *testing.T) {
+		root := t.TempDir()
+		r := &CalicoManager{
+			repoRoot: root, repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
+			calicoVersion: testVersion(t, "v3.30.0"), releaseBranchPrefix: "release", githubRelease: true,
+		}
+		for _, u := range r.releaseUploads() {
+			if u.Name != github.ReleaseStep {
+				continue
+			}
+			if got, want := u.Handler.(github.Release).Notes.File, outputs.ReleaseNoteFilePath(root, "v3.30.0"); got != want {
+				t.Errorf("Notes.File = %q, want %q", got, want)
+			}
+			if err := u.Handler.(distribution.Validator).Validate(u); err == nil || !strings.Contains(err.Error(), "release notes") {
+				t.Errorf("Validate() = %v, want a release notes error", err)
+			}
+			return
+		}
+		t.Fatalf("no %s upload", github.ReleaseStep)
 	})
 }
 
@@ -2562,6 +2572,18 @@ func TestBuildMetadata(t *testing.T) {
 	t.Run("a hashrelease leaves an unpublished digest out", func(t *testing.T) {
 		r := newManager(t)
 		r.isHashRelease = true
+		got, err := build(t, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (outputs.Component{Version: "v3.30.0", Image: nodeRef}); got.Components["node"] != want {
+			t.Errorf("node = %+v, want %+v", got.Components["node"], want)
+		}
+	})
+
+	t.Run("a local release leaves an unpublished digest out", func(t *testing.T) {
+		r := newManager(t)
+		r.planOptions = plan.Options{Local: true}
 		got, err := build(t, r)
 		if err != nil {
 			t.Fatal(err)

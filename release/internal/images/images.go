@@ -503,23 +503,23 @@ func (c Image) env() []string {
 	return vars
 }
 
-func (s settings) runUnits(units []unit) error {
-	_, err := steps.Go(units, s.runUnitOnly)
-	return err
+// runUnits returns the units that finished. A failed unit can leave some of
+// its tags pushed, so only a finished one may count as published.
+func (s settings) runUnits(units []unit) ([]unit, error) {
+	ok, err := steps.Go(units, func(u unit) (bool, error) {
+		if err := s.runUnit(u); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	var finished []unit
+	for i, u := range units {
+		if ok[i] {
+			finished = append(finished, u)
+		}
+	}
+	return finished, err
 }
-
-// runUnitOnly adapts runUnit to forEachUnit, which wants a result per unit.
-func (s settings) runUnitOnly(u unit) (unitDone, error) {
-	return unitDone{}, s.runUnit(u)
-}
-
-// forEachUnit runs fn over every unit at once: each shells out to make or
-// reaches a registry, so the work is I/O the machine can overlap. Results keep
-// the units' order. Every error is collected rather than only the first, which
-// is why this is not errgroup: one component failing must not hide the rest.
-
-// unitDone is the result of a unit that produces nothing to collect.
-type unitDone struct{}
 
 func (s settings) runUnit(u unit) error {
 	log := s.Logger().WithFields(logrus.Fields{"variant": u.variant, "component": u.dir, "target": u.target})

@@ -49,3 +49,31 @@ func TestOutputReleaseNotes(t *testing.T) {
 	approvals.VerifyString(t, string(relNotes),
 		approvals.Options().AddScrubber(approvals.CreateRegexScrubber(dateRegex, "[Date]")))
 }
+
+func TestCheckReleaseNotes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(t *testing.T, name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "present", path: write(t, "notes.md", "notes")},
+		{name: "missing", path: filepath.Join(dir, "missing.md"), wantErr: true},
+		{name: "empty", path: write(t, "empty.md", ""), wantErr: true},
+		{name: "a directory", path: dir, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckReleaseNotes(tc.path); (err != nil) != tc.wantErr {
+				t.Errorf("CheckReleaseNotes(%s) = %v, want error %v", tc.path, err, tc.wantErr)
+			}
+		})
+	}
+}

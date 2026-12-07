@@ -24,6 +24,22 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 )
 
+// ReleaseBranchTrailer is the commit trailer that names the release branch a
+// prep branch was cut from.
+const ReleaseBranchTrailer = "Release-branch"
+
+// RecordedReleaseBranch returns "" when no commit in HEAD's history has the
+// trailer.
+func RecordedReleaseBranch(g command.GitRunner) (string, error) {
+	out, err := g.Run("log", "-1", "-i", "--grep=^"+ReleaseBranchTrailer+": ",
+		"--format=%(trailers:key="+ReleaseBranchTrailer+",valueonly)")
+	if err != nil {
+		return "", fmt.Errorf("read %s trailer: %w", ReleaseBranchTrailer, err)
+	}
+	branch, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	return branch, nil
+}
+
 func localBranchExists(g command.GitRunner, name string) (bool, error) {
 	_, err := g.Resolve("refs/heads/" + name)
 	if err != nil {

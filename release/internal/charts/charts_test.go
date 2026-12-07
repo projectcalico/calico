@@ -754,9 +754,9 @@ func TestChartRef(t *testing.T) {
 		}
 	})
 
-	t.Run("tags with the chart version, not the product version", func(t *testing.T) {
+	t.Run("tags with the product version, which helm push takes from Chart.yaml", func(t *testing.T) {
 		c := Chart{ProductVersion: "v3.30.0", ChartVersion: "1"}
-		if got, want := c.Ref("quay.io/calico/charts", "chart-one"), "quay.io/calico/charts/chart-one:v3.30.0-1"; got != want {
+		if got, want := c.Ref("quay.io/calico/charts", "chart-one"), "quay.io/calico/charts/chart-one:v3.30.0"; got != want {
 			t.Errorf("Ref = %q, want %q", got, want)
 		}
 	})
@@ -923,17 +923,17 @@ func TestChartRepo(t *testing.T) {
 	}
 }
 
-// The digest ref must name the resolved version, not the bare suffix.
-func TestPublishRefsNameTheResolvedVersion(t *testing.T) {
-	// A suffix is what makes the resolved version differ from the product one.
+// helm push tags a chart with its Chart.yaml version, so the digest ref names
+// the product version even when the file name carries a suffix.
+func TestPublishRefsNameTheProductVersion(t *testing.T) {
 	c := testChart(t)
 	c.ChartVersion = "2"
 	writeCharts(t, c, c.Names...)
 	err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true,
 		WithRunner(newFakeRunner(nil)),
 		WithResolver(func(ref string) (string, bool, error) {
-			if !strings.Contains(ref, ":"+c.Version()) {
-				t.Errorf("ref %q does not name version %q", ref, c.Version())
+			if !strings.HasSuffix(ref, ":"+c.ProductVersion) {
+				t.Errorf("ref %q does not name version %q", ref, c.ProductVersion)
 			}
 			return "sha256:aaa", true, nil
 		}))
@@ -971,8 +971,8 @@ func TestBuildIndexDropsStaleCharts(t *testing.T) {
 	}
 }
 
-// The make target names its output by GIT_VERSION, so a chart version suffix
-// must reach it: otherwise the build looks for a file the target never wrote.
+// Chart.yaml carries the product version, since users pass it to helm --version.
+// Only the file name carries the chart version suffix.
 func TestBuildWithAChartVersionSuffix(t *testing.T) {
 	c := testChart(t)
 	c.ChartVersion = "2"
@@ -983,7 +983,7 @@ func TestBuildWithAChartVersionSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stage under the name the make target produces for the GIT_VERSION it is given.
-	stage := func(env []string) {
+	f.onRun = func(env []string) {
 		for _, e := range env {
 			if v, ok := strings.CutPrefix(e, "GIT_VERSION="); ok {
 				gitVersion = v
@@ -993,13 +993,20 @@ func TestBuildWithAChartVersionSuffix(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(c.BaseDir, FileName(name, gitVersion)), []byte("chart"), 0o644)
 		}
 	}
-	f.onRun = stage
 
 	if err := Build(c, WithRunner(f)); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if want := c.Version(); gitVersion != want {
-		t.Errorf("GIT_VERSION = %q, want %q", gitVersion, want)
+	if gitVersion != c.ProductVersion {
+		t.Errorf("GIT_VERSION = %q, want the product version %q", gitVersion, c.ProductVersion)
+	}
+	for _, name := range c.Names {
+		if _, err := os.Stat(filepath.Join(c.BaseDir, FileName(name, c.Version()))); err != nil {
+			t.Errorf("chart %s not named with the chart version: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(c.BaseDir, FileName(name, c.ProductVersion))); err == nil {
+			t.Errorf("chart %s also left under the product version", name)
+		}
 	}
 }
 
@@ -1122,8 +1129,9 @@ func TestMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Version != "v3.30.0-1" || got.Entries[TigeraOperatorChart].Image != "quay.io/calico/charts/tigera-operator:v3.30.0-1" {
-			t.Errorf("charts = %+v, want version v3.30.0-1", got)
+		e := got.Entries[TigeraOperatorChart]
+		if got.Version != "v3.30.0-1" || e.Image != "quay.io/calico/charts/tigera-operator:v3.30.0" || !strings.HasSuffix(e.URL, "/tigera-operator-v3.30.0-1.tgz") {
+			t.Errorf("charts = %+v, want version v3.30.0-1, image tag v3.30.0 and file v3.30.0-1", got)
 		}
 	})
 

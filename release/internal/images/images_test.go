@@ -725,21 +725,41 @@ func TestThirdVariantIsNotTreatedAsWindows(t *testing.T) {
 	}
 }
 
-// A partial publish must still record what reached the registry: that record is
-// what a resumed run reads to decide the work left.
-func TestPublishRecordsWhatSucceededWhenAUnitFails(t *testing.T) {
-	f := imageNameRunner{images: "node"}.runner()
-	f.failures = map[string]int{"/repo/whisker": 9}
-	rec := &fakeRecorder{}
-	err := Publish(testRepoRoot, testVersion,
-		[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "whisker"}}},
-		"", true, alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
-	if err == nil {
-		t.Fatal("expected the failing unit to be reported")
+func TestPublish(t *testing.T) {
+	failingWhisker := func() (*fakeRecorder, error) {
+		f := imageNameRunner{perDir: true}.runner()
+		f.failures = map[string]int{"/repo/whisker": steps.MaxRetries + 1}
+		rec := &fakeRecorder{}
+		err := Publish(testRepoRoot, testVersion,
+			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "whisker"}}},
+			"", true, alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
+		return rec, err
 	}
-	if len(rec.refs) == 0 {
-		t.Error("a partial publish recorded nothing, so a resume cannot tell what landed")
-	}
+
+	// The record is what a resumed run reads to decide the work left.
+	t.Run("a failed unit still records the units that finished", func(t *testing.T) {
+		rec, err := failingWhisker()
+		if err == nil {
+			t.Fatal("expected the failing unit to be reported")
+		}
+		if !slices.ContainsFunc(rec.refs, func(ref string) bool { return strings.Contains(ref, "/node:") }) {
+			t.Errorf("the finished unit was not recorded: %v", rec.refs)
+		}
+	})
+
+	// A failed unit may have pushed some tags before it failed. Recording them
+	// would make a resume skip the unit with the rest of its tags missing.
+	t.Run("a failed unit records nothing of its own", func(t *testing.T) {
+		rec, err := failingWhisker()
+		if err == nil {
+			t.Fatal("expected the failing unit to be reported")
+		}
+		for _, ref := range rec.refs {
+			if strings.Contains(ref, "/whisker:") {
+				t.Errorf("recorded %s from the failed unit", ref)
+			}
+		}
+	})
 }
 
 // A variant whose Makefile prefixes its tags must publish and record under that

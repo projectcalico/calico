@@ -41,7 +41,7 @@ func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 
 	units := s.units(s.env())
 	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Building container images")
-	if err := s.runUnits(units); err != nil {
+	if _, err := s.runUnits(units); err != nil {
 		return err
 	}
 	s.Logger().Info("Finished building container images")
@@ -181,11 +181,11 @@ func Publish(repoRoot, version string, variants []Variant, recordsDir string, co
 		return nil
 	}
 	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Publishing container images")
-	publishErr := s.runUnits(units)
+	finished, publishErr := s.runUnits(units)
 
 	// Record before reporting a failure: a partial publish is exactly the run
 	// whose record decides what a resume still has to do.
-	if err := record(s, units); err != nil {
+	if err := record(s, finished); err != nil {
 		return errors.Join(depErr, publishErr, err)
 	}
 	if err := errors.Join(depErr, publishErr); err != nil {

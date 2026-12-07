@@ -75,7 +75,10 @@ type ReleaseOptions struct {
 // ReleaseNotes is what a release's body says. Link.Text finishes "Release
 // notes can be found", so it carries its own preposition, such as "on GitHub".
 type ReleaseNotes struct {
-	Link      Link
+	Link Link
+	// File is the local copy of the notes at Link, or empty when Link points
+	// at an outside page.
+	File      string
 	Artifacts []ReleaseArtifact
 	Notes     []string
 }
@@ -147,6 +150,11 @@ func (d Release) Validate(distribution.Upload) error {
 	}
 	if d.Notes.Link.Text == "" || d.Notes.Link.URL == "" {
 		errs = append(errs, fmt.Errorf("release notes need link text and a URL"))
+	}
+	if d.Notes.File != "" {
+		if err := outputs.CheckReleaseNotes(d.Notes.File); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s: %w", d.Name(), err)
