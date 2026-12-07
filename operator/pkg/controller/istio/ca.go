@@ -140,6 +140,18 @@ func (r *ReconcileIstio) resolveSigner(ctx context.Context, instance *operatorv1
 		in.problems = append(in.problems, problem)
 	}
 
+	if current.problem == "" && desired == nil && in.current != nil && recorded.Phase == istio.TransitionNone {
+		// The signer istiod uses is still valid, so the bundle is composed
+		// around it again: a root withdrawn from the CR or by the extension
+		// must not stay trusted for as long as the desired CA is unusable.
+		if extra, ok := istio.ExtraRoots(in.current); ok {
+			signs := *current.ca
+			signs.ExtraRoots = extra
+			in.localCA, in.source = &signs, current.source
+			return nil
+		}
+	}
+
 	if current.problem != "" || desired == nil {
 		// cacerts is only ever replaced by a bundle that validated in full, so
 		// nothing is rendered. What istiod signs with, and the roots a transition
