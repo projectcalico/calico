@@ -745,11 +745,17 @@ func (c *nodeComponent) cniPluginRole() *rbacv1.ClusterRole {
 					"ipamhandles",
 					"ipamconfigurations",
 					"ipamconfigs",
-					"clusterinformations",
 					"ippools",
 					"ipreservations",
 				},
 				Verbs: []string{"get", "list", "create", "update", "delete"},
+			},
+			{
+				// The CNI plugin only reads ClusterInformation, to check the datastore is ready. It must not
+				// write it, since flipping datastoreReady locks the whole cluster and this token sits on every node.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"clusterinformations"},
+				Verbs:     []string{"get"},
 			},
 			{
 				// The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
