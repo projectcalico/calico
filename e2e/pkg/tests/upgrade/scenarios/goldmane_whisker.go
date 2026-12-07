@@ -221,7 +221,7 @@ func findServerFlow(ctx context.Context, e *upgrade.Env) error {
 	var lastErr error
 	err = wait.PollUntilContextTimeout(ctx, 10*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
 		for page := 0; ; page++ {
-			q := url.Values{"startTimeGte": {"-1800"}, "pageSize": {"100"}, "page": {strconv.Itoa(page)}}
+			q := url.Values{"startTimeGte": {strconv.FormatInt(e.Window.End.Unix(), 10)}, "pageSize": {"100"}, "page": {strconv.Itoa(page)}}
 			list, err := whiskerFlows(ctx, httpc, base+"?"+q.Encode())
 			if err != nil {
 				lastErr = err

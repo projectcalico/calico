@@ -197,19 +197,22 @@ if [[ -n "${UPLEVEL_RELEASE_STREAM}" ]]; then
   record_upgrade_window
   _upgrade_rc=0
   bz upgrade ${VERBOSE} |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/upgrade.log.gz") || _upgrade_rc=$?
-  if [[ ${_upgrade_rc} -eq 0 ]] && ! wait_for_rollout; then
-    echo "[ERROR] Calico didn't finish rolling out after bz upgrade"
-    _upgrade_rc=1
-  fi
   if [[ ${_upgrade_rc} -ne 0 ]]; then
     record_upgrade_window failed
     exit ${_upgrade_rc}
   fi
+  # A slow rollout still runs the suite: the verify specs report the failed
+  # window alongside what the cluster looks like.
+  _result=succeeded
+  if ! wait_for_rollout; then
+    echo "[ERROR] Calico didn't finish rolling out after bz upgrade"
+    _result=failed
+  fi
   if [[ -n "${DOWNGRADE_RELEASE_STREAM:-}" ]]; then
     # A failed downgrade doesn't stop the job: the downgrade scenarios' verify
     # specs report it, with what the cluster looks like afterwards.
-    record_upgrade_window succeeded "$(run_downgrade)"
+    record_upgrade_window "${_result}" "$(run_downgrade)"
   else
-    record_upgrade_window succeeded
+    record_upgrade_window "${_result}"
   fi
 fi
