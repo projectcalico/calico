@@ -511,6 +511,16 @@ func TestListReadsEveryPage(t *testing.T) {
 	}
 }
 
+// Start and the final sweep list the pool; one rate limit mustn't fail them.
+func TestListPoolRetriesTransientErrors(t *testing.T) {
+	f, g := newFakeGCE(t)
+	f.addInstance("us-central1-a", "fv-1-1", 1, "RUNNING", "")
+	f.listErrs = []int{503, 429}
+	if vms, err := g.ListPool(context.Background(), "fv-1"); err != nil || len(vms) != 1 {
+		t.Errorf("got %v, %v", vms, err)
+	}
+}
+
 func TestListPoolMatchesOnlyThePrefix(t *testing.T) {
 	f, g := newFakeGCE(t)
 	for i, n := range []string{"fv-1-1", "fv-1-12", "fv-10-1", "fv-1-bpf-1", "xfv-1-1"} {
