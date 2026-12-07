@@ -79,6 +79,18 @@ type garpHandle interface {
 	gopacket.PacketDataSource
 }
 
+// liveMigrationWEPData is the live-migration-related data that we track for each current local
+// WEP.
+type liveMigrationWEPData struct {
+	// Data derived directly from the proto.WorkloadEndpoint.
+	role      proto.LiveMigrationRole
+	ifaceName string
+
+	// vmiName and ips keep their last non-empty values when an update doesn't carry them.
+	vmiName string
+	ips     []cnet.IP
+}
+
 // liveMigrationMonitor tracks per-workload live migration state that cannot be inferred
 // statelessly from the datastore.  It sees WorkloadEndpoint updates, extracts the live migration
 // role, and drives a per-workload FSM, telling the endpoint managers how each state should modify
@@ -88,8 +100,9 @@ type garpHandle interface {
 // update must go to all of them: with only the IPv4 manager registered, IPv6 workload routes would
 // be left unsuppressed and unelevated.
 type liveMigrationMonitor struct {
-	roles map[types.WorkloadEndpointID]proto.LiveMigrationRole
-	fsms  map[types.WorkloadEndpointID]*liveMigrationFSM
+	wepData map[types.WorkloadEndpointID]liveMigrationWEPData
+
+	fsms map[types.WorkloadEndpointID]*liveMigrationFSM
 
 	// Latest route modifier for each WEP whose FSM has changed state in this batch; nil means
 	// remove the WEP's modifier.
@@ -98,9 +111,6 @@ type liveMigrationMonitor struct {
 	listeners       []wepLiveMigrationListener
 	timerC          chan types.WorkloadEndpointID
 	garpC           chan types.WorkloadEndpointID
-	ifaceNames      map[types.WorkloadEndpointID]string
-	vmiNames        map[types.WorkloadEndpointID]string
-	wepIPs          map[types.WorkloadEndpointID][]cnet.IP
 	newGARPHandle   func(string) (garpHandle, error)
 	convergenceTime time.Duration
 
@@ -119,14 +129,11 @@ type liveMigrationMonitor struct {
 
 func newLiveMigrationMonitor(convergenceTime time.Duration, ipamClient ipam.Interface) *liveMigrationMonitor {
 	return &liveMigrationMonitor{
-		roles:          make(map[types.WorkloadEndpointID]proto.LiveMigrationRole),
+		wepData:        make(map[types.WorkloadEndpointID]liveMigrationWEPData),
 		fsms:           make(map[types.WorkloadEndpointID]*liveMigrationFSM),
 		pendingUpdates: make(map[types.WorkloadEndpointID]*wepLiveMigrationUpdate),
 		timerC:         make(chan types.WorkloadEndpointID),
 		garpC:          make(chan types.WorkloadEndpointID),
-		ifaceNames:     make(map[types.WorkloadEndpointID]string),
-		vmiNames:       make(map[types.WorkloadEndpointID]string),
-		wepIPs:         make(map[types.WorkloadEndpointID][]cnet.IP),
 		newGARPHandle: func(ifaceName string) (garpHandle, error) {
 			return pcapgo.NewEthernetHandle(ifaceName)
 		},
@@ -214,19 +221,20 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 	switch msg := protoBufMsg.(type) {
 	case *proto.WorkloadEndpointUpdate:
 		id := types.ProtoToWorkloadEndpointID(msg.GetId())
-		m.ifaceNames[id] = msg.Endpoint.Name
+		wepData := m.wepData[id]
+		wepData.ifaceName = msg.Endpoint.Name
 		if vmiName := msg.Endpoint.LiveMigrationVmiName; vmiName != "" {
-			m.vmiNames[id] = vmiName
+			wepData.vmiName = vmiName
 		}
 		if ips := parseWEPIPs(msg.Endpoint); len(ips) > 0 {
-			m.wepIPs[id] = ips
+			wepData.ips = ips
 		}
-		oldRole := m.roles[id]
-		newRole := msg.Endpoint.LiveMigrationRole
-		m.roles[id] = newRole
-		m.checkForMigrationUIDChange(id, newRole, msg.Endpoint.LiveMigrationUid)
-		if oldRole != newRole {
-			switch newRole {
+		oldRole := wepData.role
+		wepData.role = msg.Endpoint.LiveMigrationRole
+		m.wepData[id] = wepData
+		m.checkForMigrationUIDChange(id, wepData.role, msg.Endpoint.LiveMigrationUid)
+		if wepData.role != oldRole {
+			switch wepData.role {
 			case proto.LiveMigrationRole_NO_ROLE:
 				m.executeFSM(id, liveMigrationInputNoRole, "")
 			case proto.LiveMigrationRole_SOURCE:
@@ -237,10 +245,7 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 		}
 	case *proto.WorkloadEndpointRemove:
 		id := types.ProtoToWorkloadEndpointID(msg.GetId())
-		delete(m.roles, id)
-		delete(m.ifaceNames, id)
-		delete(m.vmiNames, id)
-		delete(m.wepIPs, id)
+		delete(m.wepData, id)
 		m.executeFSM(id, liveMigrationInputDeleted, "")
 	}
 }
@@ -531,7 +536,7 @@ func (f *liveMigrationFSM) notifyStateChange(next liveMigrationState) {
 
 func (f *liveMigrationFSM) startGARPDetection() {
 	f.garpDetectedAt = time.Time{}
-	ifaceName := f.monitor.ifaceNames[f.id]
+	ifaceName := f.monitor.wepData[f.id].ifaceName
 	if ifaceName == "" {
 		f.logCtx.Warn("No interface name for workload, skipping GARP detection")
 		return
@@ -713,12 +718,13 @@ func (f *liveMigrationFSM) startIPAMOwnerSwap() {
 // are retried with backoff.  This runs in a goroutine to avoid blocking the
 // dataplane main loop.
 func (f *liveMigrationFSM) doIPAMOwnerSwap() {
-	vmiName := f.monitor.vmiNames[f.id]
+	wepData := f.monitor.wepData[f.id]
+	vmiName := wepData.vmiName
 	if vmiName == "" {
 		f.logCtx.Debug("No VMI name available, skipping IPAM owner swap")
 		return
 	}
-	ips := f.monitor.wepIPs[f.id]
+	ips := wepData.ips
 	if len(ips) == 0 {
 		f.logCtx.Info("No IPs recorded for workload endpoint, skipping IPAM owner swap")
 		return
