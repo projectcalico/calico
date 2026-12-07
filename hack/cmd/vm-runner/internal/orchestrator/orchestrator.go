@@ -193,7 +193,9 @@ func (o *Orchestrator) finished() bool {
 
 // matchJobsToVMs walks the queue in order: each job takes the idle VM that
 // costs the jobs behind it least.  A job that can't be created for lack of
-// room gives up an idle VM nobody behind it can use, to make the room.
+// room gives up an idle VM nobody behind it can use, to make the room; the
+// first such job may give up one they could use, or at the cap every freed
+// VM would go to the plain jobs behind it until the queue drains.
 // It returns the unmatched jobs' needs, in queue order, and the VMs given up.
 func (o *Orchestrator) matchJobsToVMs() (demand []vmmanager.Need, givenUp []string) {
 	free := o.vms.IdleVMs()
@@ -202,6 +204,7 @@ func (o *Orchestrator) matchJobsToVMs() (demand []vmmanager.Need, givenUp []stri
 	for i, js := range queue {
 		needs[i] = o.needOf(js)
 	}
+	headStarved := false
 	for i, js := range queue {
 		n, behind := needs[i], needs[i+1:]
 		if j := bestVMFor(n, free, behind); j >= 0 {
@@ -214,10 +217,11 @@ func (o *Orchestrator) matchJobsToVMs() (demand []vmmanager.Need, givenUp []stri
 		if !starved {
 			continue
 		}
-		if j := vmToGiveUp(free, onDemandVM, behind); j >= 0 {
+		if j := vmToGiveUp(free, onDemandVM, behind, !headStarved); j >= 0 {
 			givenUp = append(givenUp, free[j].VM.Name)
 			free = slices.Delete(free, j, j+1)
 		}
+		headStarved = true
 	}
 	return demand, givenUp
 }
@@ -247,22 +251,25 @@ func bestVMFor(n vmmanager.Need, free []vmmanager.IdleVM, behind []vmmanager.Nee
 	return best
 }
 
-// vmToGiveUp picks a free VM no job behind can use, on-demand ones only if
-// onDemandVM; -1 if none qualifies.  A VM a job behind fits goes to that job:
-// trading a ready VM for a cold boot gains nothing.  Otherwise spot goes
-// first, since on-demand VMs are capped and retries need them.
-func vmToGiveUp(free []vmmanager.IdleVM, onDemandVM bool, behind []vmmanager.Need) int {
-	best := -1
+// vmToGiveUp picks the free VM whose loss costs the jobs behind least, on
+// demand only if onDemandVM, else spot first, since on-demand VMs are capped
+// and retries need them; -1 if none qualifies.  Unless mayCostBehind, only a
+// VM no job behind fits qualifies: trading a ready VM for a cold boot gains
+// nothing.
+func vmToGiveUp(free []vmmanager.IdleVM, onDemandVM bool, behind []vmmanager.Need, mayCostBehind bool) int {
+	best, bestRank := -1, [2]int{}
 	for i, f := range free {
 		isOD := f.VM.Model == cloud.Standard
-		if onDemandVM && !isOD || jobsFitting(f.VM, behind) > 0 {
+		if onDemandVM && !isOD {
 			continue
 		}
-		if !isOD || onDemandVM {
-			return i
+		fits := jobsFitting(f.VM, behind)
+		if fits > 0 && !mayCostBehind {
+			continue
 		}
-		if best < 0 {
-			best = i
+		rank := [2]int{fits, boolRank(isOD)}
+		if best < 0 || slices.Compare(rank[:], bestRank[:]) < 0 {
+			best, bestRank = i, rank
 		}
 	}
 	return best

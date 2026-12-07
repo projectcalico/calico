@@ -108,17 +108,22 @@ func TestVMToGiveUp(t *testing.T) {
 		{name: "none a job behind fits", behind: []vmmanager.Need{anyNeed}, want: "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := names(free, vmToGiveUp(free, tc.onDemandVM, tc.behind)); got != tc.want {
+			if got := names(free, vmToGiveUp(free, tc.onDemandVM, tc.behind, false)); got != tc.want {
 				t.Errorf("gave up %s, want %s", got, tc.want)
 			}
 		})
 	}
+	// The head of the queue may cost the jobs behind, but as little as it can.
+	both := []vmmanager.Need{anyNeed, {Types: []string{"c3d-standard-4"}}}
+	if got := names(free, vmToGiveUp(free, false, both, true)); got != "fv-2" {
+		t.Errorf("head gave up %s, want fv-2, which fewest jobs behind fit", got)
+	}
 	// On-demand VMs are capped and wanted by retries.
 	odFirst := []vmmanager.IdleVM{{VM: odN2}, {VM: spotC3D}}
-	if got := names(odFirst, vmToGiveUp(odFirst, false, nil)); got != "fv-1" {
+	if got := names(odFirst, vmToGiveUp(odFirst, false, nil, false)); got != "fv-1" {
 		t.Errorf("gave up %s, want the spot fv-1", got)
 	}
-	if got := vmToGiveUp([]vmmanager.IdleVM{{VM: spotC3D}}, true, nil); got != -1 {
+	if got := vmToGiveUp([]vmmanager.IdleVM{{VM: spotC3D}}, true, nil, false); got != -1 {
 		t.Errorf("gave up a spot VM when only on demand helps")
 	}
 }

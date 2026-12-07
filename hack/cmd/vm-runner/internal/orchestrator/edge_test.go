@@ -345,3 +345,28 @@ func TestPreemptionCheckOutageIsBounded(t *testing.T) {
 		t.Errorf("%d lookups for one lost VM during an outage; want at most 3", n)
 	}
 }
+
+// At the cap, every VM a plain batch frees would go to the next plain batch
+// unless the job at the head can give it up.
+func TestStarvedHeadJobIsNotQueuedBehindPlainJobs(t *testing.T) {
+	h := newHarness(t, 2)
+	h.results.Plan = func(cloud.VM, job.Run) testfakes.Job {
+		j := testfakes.PassJob()
+		j.Polls = 100
+		return j
+	}
+	ut := job.Job{ID: "ut", Command: []string{"make", "ut"}, TimeoutMinutes: 55, MachineTypes: []string{"c4d-standard-4"}}
+	fv := fvJobs(12)
+	jobs := append(append(fv[:2:2], ut), fv[2:]...)
+	recs := byID(h.run(jobs))
+	utStart := recs["ut"].Attempts[0].Start
+	later := 0
+	for id, r := range recs {
+		if id != "ut" && r.Attempts[0].Start.After(utStart) {
+			later++
+		}
+	}
+	if recs["ut"].Outcome != job.OutcomePass || later == 0 {
+		t.Errorf("ut %s, started after every FV batch: it waited for the queue to drain", recs["ut"].Outcome)
+	}
+}

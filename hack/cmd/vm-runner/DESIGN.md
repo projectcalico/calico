@@ -28,7 +28,7 @@ a drop-in for the bash fleet `run-tests-on-vms`; a lane picks it with
 - **A job is queue data, not a thread**: it can move between VMs on requeue.
 - **The Orchestrator picks each VM's job; the VMManager only sizes the
   pool.** Jobs take idle VMs in queue order; a job short of room may give up
-  an idle VM no job behind it fits.
+  an idle VM it can't use.
 - **A running job's log is streamed over one open SSH session**, as well as
   polled: a VM that wedges seconds after its tests end (common for the BPF
   UTs) still delivers its summary line that way, which no new connection
