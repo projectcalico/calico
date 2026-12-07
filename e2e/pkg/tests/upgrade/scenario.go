@@ -136,12 +136,16 @@ type Scenario struct {
 	Labels []any
 	// Serial runs both specs alone; required when the scenario changes
 	// cluster-wide behaviour.
-	Serial   bool
-	Fixtures fs.FS
-	Probes   []Probe
-	Samplers []Sampler
-	Seed     func(ctx context.Context, e *Env) error
-	Verify   func(ctx context.Context, e *Env) error
+	Serial bool
+	// SerialSeed runs only the seed alone. Verify then runs with the
+	// non-Serial specs, which come before any Serial Restore that rolls
+	// calico-node and takes the upgrade-time logs with it.
+	SerialSeed bool
+	Fixtures   fs.FS
+	Probes     []Probe
+	Samplers   []Sampler
+	Seed       func(ctx context.Context, e *Env) error
+	Verify     func(ctx context.Context, e *Env) error
 	// Restore undoes cluster-wide changes Seed made. It runs when seeding
 	// fails, and after verify whether or not verify got as far as Verify, so
 	// an early failure can't leave the rest of the job on a patched config.

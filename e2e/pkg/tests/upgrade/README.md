@@ -136,6 +136,9 @@ of more than three intervals is inconclusive.
   failed seed and after every verify, including one that fails before
   `Verify`. Keep the old values in `Env.Record.Values`. Pick values that are
   harmless to the specs that run in between.
+- Set `SerialSeed` instead when only Seed disturbs the cluster and Verify reads
+  component logs from the upgrade: a Serial Verify can run after another
+  scenario's Restore has rolled calico-node, and those logs go with it.
 
 ### Retirement
 

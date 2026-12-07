@@ -76,12 +76,16 @@ func declareSpecs(s *Scenario) {
 			// Per-scenario decorators go on an inner container so that
 			// Covers stays a literal CalicoDescribe argument.
 			framework.Context(append(decorators, "scenario", func() {
-				framework.It("seed", framework.WithLabel(testconfig.UpgradeSeedLabel), func(ctx context.Context) {
+				seedArgs := []any{"seed", framework.WithLabel(testconfig.UpgradeSeedLabel)}
+				if s.SerialSeed && !s.Serial {
+					seedArgs = append(seedArgs, describe.WithSerial())
+				}
+				framework.It(append(seedArgs, func(ctx context.Context) {
 					ctx, cancel := context.WithTimeout(ctx, seedTimeout)
 					defer cancel()
 					e := newEnv(ctx, f, s)
 					framework.ExpectNoError(runSeed(ctx, s, e), "seeding upgrade scenario %s", s.Name)
-				})
+				})...)
 
 				framework.It("verify", framework.WithLabel(testconfig.UpgradeVerifyLabel), func(ctx context.Context) {
 					ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
