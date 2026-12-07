@@ -906,6 +906,19 @@ var _ = Describe("Proxy neighbor manager - LoadBalancer IPs", func() {
 			Expect(countLogs(logs, logrus.InfoLevel, unannouncedMsg)).To(BeZero())
 		})
 
+		It("collects each node subnet once, leaving out removed nodes", func() {
+			mgr := nodes.mgrs["node-a"]
+			mgr.OnUpdate(withCIDRs("node-a", "10.0.0.1/24"))
+			mgr.OnUpdate(withCIDRs("node-b", "10.0.0.2/24", "192.168.5.2/24"))
+			mgr.OnUpdate(withCIDRs("node-c", "172.16.0.3/16"))
+			mgr.OnUpdate(&proto.HostMetadataRemove{Hostname: "node-c"})
+			var subnets []string
+			for _, s := range mgr.allNodeSubnets() {
+				subnets = append(subnets, s.String())
+			}
+			Expect(subnets).To(ConsistOf("10.0.0.0/24", "192.168.5.0/24"))
+		})
+
 		It("doesn't log a VIP outside every no-encap pool", func() {
 			logs := captureLogs()
 			nodes.sendNodes()
@@ -1016,6 +1029,7 @@ type lbNodes struct {
 	arp   map[string]*mockARPClient
 }
 
+// newLBNodes returns a manager per host, each with eth0 in 10.0.0.0/24.
 func newLBNodes(hosts ...string) *lbNodes {
 	n := &lbNodes{
 		hosts: hosts,

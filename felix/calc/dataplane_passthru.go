@@ -201,7 +201,8 @@ func extractNodeAddress(node *internalapi.Node, ipVersion int) string {
 	return ""
 }
 
-// extractInterfaceCIDRs returns the valid CIDRs of all the Node's interfaces
+// extractInterfaceCIDRs returns the CIDRs of all the Node's interfaces in
+// host-IP/prefix form. It logs and drops entries that aren't CIDRs.
 func extractInterfaceCIDRs(node *internalapi.Node) []string {
 	var cidrs []string
 	for _, iface := range node.Spec.Interfaces {

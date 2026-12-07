@@ -64,10 +64,13 @@ type serviceID struct {
 // lbNode is a node in the LoadBalancer VIP hash ring.
 type lbNode struct {
 	hostname string
+
 	// subnets are the subnets of the node's interfaces, from its Node resource.
 	subnets []net.IPNet
 }
 
+// hasSubnetContaining reports whether any of the node's interface subnets
+// contains ip.
 func (n lbNode) hasSubnetContaining(ip net.IP) bool {
 	return slices.ContainsFunc(n.subnets, func(s net.IPNet) bool { return s.Contains(ip) })
 }
@@ -379,7 +382,7 @@ func (m *proxyNeighManager) OnUpdate(protoBufMsg any) {
 	case *proto.HostMetadataUpdate:
 		// Nodes that have no address for this manager's IP version can't
 		// host pods/VIPs in our family, so they don't belong in the hash
-		// ring — including a node whose address has just been removed.
+		// ring, including a node whose address has just been removed.
 		addr := msg.Ipv4Addr
 		if m.ipVersion == 6 {
 			addr = msg.Ipv6Addr
@@ -530,6 +533,7 @@ func (m *proxyNeighManager) buildDesiredState() map[string]set.Set[string] {
 func (m *proxyNeighManager) electLBIPs() []string {
 	var owned []string
 	unannounced := set.New[string]()
+	nodeSubnets := m.allNodeSubnets()
 	for _, lbIPs := range m.lbServiceIPs {
 		for _, ipStr := range lbIPs {
 			lbIP := net.ParseIP(ipStr)
@@ -539,8 +543,9 @@ func (m *proxyNeighManager) electLBIPs() []string {
 			if !m.isInNoEncapPool(lbIP) {
 				continue
 			}
-			owner, ok := m.lbIPOwner(ipStr, lbIP)
+			owner, ok := m.lbIPOwner(ipStr, lbIP, nodeSubnets)
 			if !ok {
+				// No node can answer for it
 				if m.nodeRing.Len() > 0 {
 					unannounced.Add(ipStr)
 				}
@@ -558,12 +563,34 @@ func (m *proxyNeighManager) electLBIPs() []string {
 }
 
 // lbIPOwner returns the hash ring's owner of ip among nodes with an interface
-// in its subnet, if any.
-func (m *proxyNeighManager) lbIPOwner(ipStr string, ip net.IP) (string, bool) {
+// in its subnet, if any. nodeSubnets holds every node's subnets.
+func (m *proxyNeighManager) lbIPOwner(ipStr string, ip net.IP, nodeSubnets []net.IPNet) (string, bool) {
+	// Skip the ring walk when no node's subnet contains ip.
+	if !slices.ContainsFunc(nodeSubnets, func(s net.IPNet) bool { return s.Contains(ip) }) {
+		return "", false
+	}
 	owner, ok := m.nodeRing.LookupFunc(ipStr, func(node lbNode) bool {
 		return node.hasSubnetContaining(ip)
 	})
 	return owner.hostname, ok
+}
+
+// allNodeSubnets returns the distinct interface subnets of every node in the
+// ring.
+func (m *proxyNeighManager) allNodeSubnets() []net.IPNet {
+	seen := set.New[string]()
+	var subnets []net.IPNet
+	for _, node := range m.nodeRing.All() {
+		for _, s := range node.subnets {
+			key := s.String()
+			if seen.Contains(key) {
+				continue
+			}
+			seen.Add(key)
+			subnets = append(subnets, s)
+		}
+	}
+	return subnets
 }
 
 // logUnannounced logs each IP in ips that wasn't in the previous call's ips,
@@ -571,8 +598,7 @@ func (m *proxyNeighManager) lbIPOwner(ipStr string, ip net.IP) (string, bool) {
 func (m *proxyNeighManager) logUnannounced(ips set.Set[string]) {
 	for ip := range ips.All() {
 		if !m.unannouncedLBIPs.Contains(ip) {
-			logrus.WithField("ip", ip).Info(
-				"No node reports an interface in the subnet of this LoadBalancer IP, so no node will answer ARP/NDP for it")
+			logrus.WithField("ip", ip).Info("No node reports an interface in the subnet of this LoadBalancer IP, so no node will answer ARP/NDP for it")
 		}
 	}
 	m.unannouncedLBIPs = ips
