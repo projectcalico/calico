@@ -6,7 +6,6 @@ defaults:
 
 steps:
   - name: node-static-checks
-    depends: [check-go]
     requests: {cpu: 6000m, memory: 3.75Gi}
     useGoBuild: true
     goCache: read
@@ -18,7 +17,6 @@ steps:
       # etcd and kube-apiserver run as processes in the pod.
       - name: NATIVE_GO_BUILD
         value: "true"
-    depends: [check-go]
     requests: {cpu: 4250m, memory: 6Gi}
     useGoBuild: true
     goCache: read
@@ -29,7 +27,7 @@ steps:
 
   # Emulated, so each of these is closer to twenty minutes than two.
   - name: node-build
-    depends: [build-nft-rpms, check-go]
+    depends: [build-nft-rpms]
     requests: {cpu: 2000m, memory: 4Gi}
     services:
       - docker

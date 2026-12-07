@@ -18,7 +18,6 @@ steps:
       - build-operator-image
       - build-third-party-images
       - build-e2e-binaries
-      - check-go
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
       - {name: whisker-image, mode: read, path: /cache/whisker-image}

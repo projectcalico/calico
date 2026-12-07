@@ -16,7 +16,7 @@ steps:
       - name: BUILD_CACHE_GROUP
         value: calico
     requests: {cpu: 5750m, memory: 5.5Gi}
-    depends: [build-calico-image, check-go]
+    depends: [build-calico-image]
     matrix:
       - name: crd-v1
         env:

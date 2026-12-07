@@ -36,7 +36,6 @@ steps:
       - build-operator-image
       - build-third-party-images
       - build-e2e-binaries
-      - check-go
       - sandcat-pr-context
     matrix:
       # Pinned rather than defaulted: from v3.33 the default gives Felix the
