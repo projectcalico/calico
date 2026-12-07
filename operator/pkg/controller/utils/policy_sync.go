@@ -15,28 +15,16 @@
 package utils
 
 // DefaultPolicySyncPrefix is the operator-managed value for
-// FelixConfiguration.policySyncPathPrefix. The applicationlayer and istio
-// controllers both write this value when their respective features need a
-// running policy-sync gRPC server on the host (Dikastes sidecar, Istio
-// ambient waypoint l7-collector, EGW).
+// FelixConfiguration.policySyncPathPrefix. The istio controller, and any extension
+// controller that shares the field, writes it when a feature it manages needs a
+// policy-sync gRPC server on the host.
 const DefaultPolicySyncPrefix = "/var/run/nodeagent"
 
-// DesiredPolicySyncPathPrefix returns the value FelixConfiguration's
-// policySyncPathPrefix should hold given the currently set value and
-// whether a feature the calling controller manages needs it.
-//
-//   - Any non-empty existing value is preserved. This covers both a customer
-//     override and the operator-managed default claimed by another controller
-//     that shares this field (egressgateway, Gateway API) and never clears it.
-//     Those controllers only ever set the default or leave it; clearing it here
-//     would break them, so the applicationlayer and istio controllers likewise
-//     never clear a value they may not own.
-//   - When the field is empty and a feature needs it, the operator-managed
-//     default is returned.
-//   - Otherwise the field stays empty.
-//
-// Both the applicationlayer and istio controllers call this from their set and
-// cleanup paths to keep coordination explicit and symmetric.
+// DesiredPolicySyncPathPrefix returns the policySyncPathPrefix FelixConfiguration should
+// hold, given its current value and whether the caller's feature needs it. Any non-empty
+// value is kept, since it may be a user override or the default another controller set
+// and relies on; no caller clears a value it may not own. An empty field gets the
+// default when needed and otherwise stays empty.
 func DesiredPolicySyncPathPrefix(existing string, needed bool) string {
 	if existing != "" {
 		return existing

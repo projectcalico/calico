@@ -36,9 +36,8 @@ var _ = Describe("DesiredPolicySyncPathPrefix", func() {
 	})
 
 	It("preserves the operator default even when nothing needs it", func() {
-		// egressgateway and Gateway API set the same default and never clear
-		// it, so the applicationlayer/istio path must not clear a value it
-		// may not own.
+		// Other controllers that share the field set the same default and never
+		// clear it, so a caller must not clear a value it may not own.
 		Expect(utils.DesiredPolicySyncPathPrefix("/var/run/nodeagent", false)).To(Equal("/var/run/nodeagent"))
 	})
 })

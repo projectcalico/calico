@@ -679,8 +679,8 @@ func (r *ReconcileGatewayAPI) patchFelixConfiguration(ctx context.Context) error
 }
 
 func (r *ReconcileGatewayAPI) getPolicySyncPathPrefix(fcSpec *v3.FelixConfigurationSpec) string {
-	// Respect existing policySyncPathPrefix if it's already set (e.g. EGW)
-	// This will cause policySyncPathPrefix value to remain when ApplicationLayer is disabled.
+	// Keep any existing policySyncPathPrefix, since a user or another controller that shares
+	// the field may have set it. The value then stays after that controller stops needing it.
 	existing := fcSpec.PolicySyncPathPrefix
 	if existing != "" {
 		return existing
