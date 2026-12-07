@@ -13,7 +13,7 @@
 # implied.  See the License for the specific language governing
 # permissions and limitations under the License.
 
-"""Unit tests for ``CalicoManagerWorker.stop()``.
+"""Unit tests for the Calico workers, including ``CalicoManagerWorker.stop()``.
 
 The shutdown path is the regression fix in
 https://github.com/projectcalico/calico/pull/13069 -- ``stop()`` must ask
@@ -106,6 +106,43 @@ class TestCalicoManagerWorkerStop(unittest.TestCase):
 
         mock_log_exc.assert_called_once()
         self.super_stop.assert_called_once_with()
+
+
+class TestCalicoWorker(unittest.TestCase):
+    """Verify the behaviour common to all of our workers."""
+
+    def test_worker_process_count(self):
+        # One process each under eventlet (Neutron before 2026.1); otherwise 0, which
+        # is the only kind of plugin worker that Neutron 2026.1 starts.
+        for patched, expected in [(True, 1), (False, 0)]:
+            with mock.patch("eventlet.patcher.is_monkey_patched", return_value=patched):
+                self.assertEqual(expected, workers.worker_process_count())
+                worker = workers.CalicoAgentStatusWatcherWorker(
+                    driver=mock.Mock(), set_proctitle="off"
+                )
+                self.assertEqual(expected, worker.worker_process_count)
+
+    def test_start_starts_driver_activity(self):
+        driver = mock.Mock()
+        for worker_cls in [
+            workers.CalicoStartupResyncWorker,
+            workers.CalicoManagerWorker,
+            workers.CalicoAgentStatusWatcherWorker,
+            workers.CalicoEndpointStatusWatcherWorker,
+        ]:
+            driver.reset_mock()
+            worker = worker_cls(driver=driver, set_proctitle="off")
+            with mock.patch.object(workers.worker.BaseWorker, "start") as m_start:
+                worker.start()
+            m_start.assert_called_once_with(worker_cls.name, None)
+            driver.start_worker.assert_called_once_with(worker)
+
+    def test_startup_resync_worker_waits_until_stopped(self):
+        worker = workers.CalicoStartupResyncWorker(
+            driver=mock.Mock(), set_proctitle="off"
+        )
+        worker.stop()
+        worker.wait()  # must return, now that stop() has been called
 
 
 if __name__ == "__main__":
