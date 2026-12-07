@@ -41,6 +41,7 @@ type Config struct {
 	PreemptCheckRetries  int
 	PreemptCheckInterval time.Duration
 	FetchTimeout         time.Duration
+	MemoTimeout          time.Duration
 	// Now is the clock; tests run it faster than real time.
 	Now func() time.Time
 }
@@ -64,6 +65,9 @@ func (c *Config) SetDefaults() {
 	}
 	if c.FetchTimeout == 0 {
 		c.FetchTimeout = 3 * time.Minute
+	}
+	if c.MemoTimeout == 0 {
+		c.MemoTimeout = 2 * time.Minute
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -664,7 +668,7 @@ func (w *Worker) remember(ctx context.Context, ar *attemptRun, fromLog bool) {
 		return
 	}
 	paths := []string{filepath.Join(j.ID, "report")}
-	src := fmt.Sprintf("%s@%s\n", os.Getenv("CI_WORKFLOW_NAME"), os.Getenv("CI_GIT_SHA"))
+	src := fmt.Sprintf("%s@%s\n", envOr("CI_WORKFLOW_NAME", "unknown"), envOr("CI_GIT_SHA", "unknown"))
 	if err := os.WriteFile(filepath.Join(w.layout.JobDir(j.ID), "batch-memo-source"), []byte(src), 0o644); err == nil {
 		paths = append(paths, filepath.Join(j.ID, "batch-memo-source"))
 	}
@@ -674,9 +678,19 @@ func (w *Worker) remember(ctx context.Context, ar *attemptRun, fromLog bool) {
 			paths = append(paths, logCopy)
 		}
 	}
-	if err := w.memo.Store(ctx, j.MemoKey, w.layout.Dir, paths); err != nil {
+	// A stalled store would hold a passed job's VM until the lane deadline.
+	mctx, cancel := grace.Ctx(ctx, w.cfg.MemoTimeout)
+	defer cancel()
+	if err := w.memo.Store(mctx, j.MemoKey, w.layout.Dir, paths); err != nil {
 		w.logf("%s WARNING: could not memoise the pass (not fatal): %v", ar.prefix, err)
 	}
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func (w *Worker) retry(ctx context.Context, f func() error) error {
