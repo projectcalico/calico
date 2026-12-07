@@ -116,13 +116,16 @@ if [[ -n "${UPLEVEL_RELEASE_STREAM}" ]]; then
   record_upgrade_window
   _upgrade_rc=0
   bz upgrade ${VERBOSE} |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/upgrade.log.gz") || _upgrade_rc=$?
-  if [[ ${_upgrade_rc} -eq 0 ]] && ! wait_for_rollout; then
-    echo "[ERROR] Calico didn't finish rolling out after bz upgrade"
-    _upgrade_rc=1
-  fi
   if [[ ${_upgrade_rc} -ne 0 ]]; then
     record_upgrade_window failed
     exit ${_upgrade_rc}
   fi
-  record_upgrade_window succeeded
+  # A slow rollout still runs the suite: the verify specs report the failed
+  # window alongside what the cluster looks like.
+  if wait_for_rollout; then
+    record_upgrade_window succeeded
+  else
+    echo "[ERROR] Calico didn't finish rolling out after bz upgrade"
+    record_upgrade_window failed
+  fi
 fi

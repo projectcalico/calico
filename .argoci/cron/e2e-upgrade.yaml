@@ -9,9 +9,6 @@ globalPrologue: |
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
   # Sandcat cannot diagnose API-authorization failures; a lane may override this.
   export SANDCAT_SPEC_EXCLUDE="${SANDCAT_SPEC_EXCLUDE-\[Covers:Tiered-RBAC\]}"
-  # The crd-invalid-stored seeds write invalid objects on purpose, and the
-  # API server logs each rejection as an error.
-  export STERN_EXCLUDES="${STERN_EXCLUDES-[\"e2e-upgrade-crd-invalid-stored\", \"calico-apiserver\"]}"
   export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE:-container}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-upgrade.yml}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"

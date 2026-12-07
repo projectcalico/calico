@@ -36,9 +36,8 @@ func init() {
 ```
 
 `Register` panics at init on anything it can check statically, so
-`go test ./pkg/tests/upgrade/...` catches most mistakes. Two scenarios under
-`scenarios/` are worked examples: an imperative seed against CRDs
-(`ipam-leak-and-live`), and objects created one by one (`crd-invalid-stored`).
+`go test ./pkg/tests/upgrade/...` catches most mistakes. `ipam-leak-and-live`
+under `scenarios/` is a worked example of an imperative seed against CRDs.
 Scenarios that test a one-off transition between two releases belong on that
 release's branch, not on master, where they would outlive the transition.
 

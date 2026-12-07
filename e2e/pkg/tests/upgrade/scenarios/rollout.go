@@ -32,7 +32,6 @@ import (
 const rolloutTimeout = 5 * time.Minute
 
 var (
-	installationGVR = schema.GroupVersionResource{Group: "operator.tigera.io", Version: "v1", Resource: "installations"}
 	tigeraStatusGVR = schema.GroupVersionResource{Group: "operator.tigera.io", Version: "v1", Resource: "tigerastatuses"}
 )
 
@@ -105,8 +104,6 @@ func rolledOut(ctx context.Context, e *upgrade.Env, kind, ns, name string, appli
 	return fmt.Errorf("kind %s: want Deployment or DaemonSet", kind)
 }
 
-// waitForTigeraStatuses waits until every TigeraStatus is Available and none
-// is Progressing or Degraded.
 // waitForTigeraStatus waits on one status only: an unrelated component that
 // is degraded on this cluster must not fail the scenario.
 func waitForTigeraStatus(ctx context.Context, e *upgrade.Env, name string) error {
