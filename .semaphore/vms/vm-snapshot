@@ -20,8 +20,8 @@
 # Don't 'set -e' - we want best-effort capture.
 export LC_ALL=C
 
-# vm-runner passes its attempt's directory, relative to $HOME; the bash fleet
-# writes test.pid and test.log in $HOME itself.
+# $1, when given, is the attempt's directory relative to $HOME; without it,
+# test.pid and test.log sit in $HOME itself.
 if [ -n "${1:-}" ]; then
   pid_file="$HOME/$1/pid" log_file="$HOME/$1/log"
 else

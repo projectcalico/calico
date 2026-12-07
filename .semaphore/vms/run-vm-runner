@@ -15,9 +15,9 @@
 
 # run-vm-runner <vm prefix>
 #
-# Runs a lane on hack/cmd/vm-runner's reused VM pool: a drop-in for
-# run-tests-on-vms, reading the same env and leaving the same artifacts and
-# memo entries, so the epilogue can't tell which ran.  VM_POOL_SIZE sets the
+# Runs a lane on a reused VM pool.  It reads the same env, and leaves the same
+# artifacts and memo entries, as the one-VM-per-batch runner, so the epilogue
+# can't tell which ran.  VM_POOL_SIZE sets the
 # pool; COMPONENT picks felix's FV batches or node's kind test.
 
 set -eo pipefail

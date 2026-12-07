@@ -86,7 +86,7 @@ func felixJobsCmd(args []string) error {
 
 	var cached []string
 	if *memoPrefix != "" {
-		jobs, cached = skipCached(jobs, *artifacts, artifactCache{})
+		jobs, cached = skipCached(jobs, *artifacts, artifactCache{timeout: 5 * time.Minute})
 		fmt.Printf("Batch memo: %d of %d jobs already passed (%s); running %d.\n",
 			len(cached), len(cached)+len(jobs), orNone(cached), len(jobs))
 	}
@@ -280,17 +280,26 @@ func restoreJob(cache cacheCLI, key, dir, id string) error {
 	return os.Rename(filepath.Join(tmp, id), filepath.Join(dir, id))
 }
 
-type artifactCache struct{}
-
-func (artifactCache) HasKey(key string) bool {
-	return remote.ArtifactCommand(context.Background(), "cache", "has_key", key).Run() == nil
+// artifactCache bounds each call: they run before the lane has a deadline,
+// so a hung CLI would stall it until the step timeout.  A timed-out lookup
+// is a miss.
+type artifactCache struct {
+	timeout time.Duration
 }
 
-func (artifactCache) Restore(key, dir string) error {
+func (a artifactCache) HasKey(key string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), a.timeout)
+	defer cancel()
+	return remote.ArtifactCommand(ctx, "cache", "has_key", key).Run() == nil
+}
+
+func (a artifactCache) Restore(key, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	c := remote.ArtifactCommand(context.Background(), "cache", "restore", key)
+	ctx, cancel := context.WithTimeout(context.Background(), a.timeout)
+	defer cancel()
+	c := remote.ArtifactCommand(ctx, "cache", "restore", key)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))

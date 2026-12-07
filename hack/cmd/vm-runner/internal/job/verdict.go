@@ -30,8 +30,9 @@ var (
 
 // LogVerdict reads a finished run's verdict from its log: Ginkgo's final
 // "SUCCESS!"/"FAIL!" line or gotestsum's "DONE <n> tests" line.  A job whose
-// command runs several suites prints one per suite, so it is finished only once
-// want of them are there; until then, and when there are none, it returns "".
+// command runs several suites prints one per suite, so a pass needs want of
+// them.  A failing one is final at once: the command stops at the first suite
+// that fails, so no more summaries come.  Otherwise it returns "".
 // Anchored to those end-of-run lines so a mid-run PASS can't be taken for
 // completion.
 func LogVerdict(log []byte, want int) Outcome {

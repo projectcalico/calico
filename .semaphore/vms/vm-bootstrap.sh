@@ -74,6 +74,11 @@ elif [ "$ubuntu_codename" = "noble" ]; then
   buildx_version="=0.39.1-1~ubuntu.24.04~noble"
 elif [ "$ubuntu_codename" = "plucky" ]; then
   docker_version="=5:28.3.3-1~ubuntu.25.04~plucky"
+  buildx_version="=0.31.1-1~ubuntu.25.04~plucky"
+elif [ "$ubuntu_codename" = "resolute" ]; then
+  # 26.04's repo starts at docker 29.
+  docker_version="=5:29.10.1-1~ubuntu.26.04~resolute"
+  buildx_version="=0.39.1-1~ubuntu.26.04~resolute"
 fi
 
 retry apt-get update -y

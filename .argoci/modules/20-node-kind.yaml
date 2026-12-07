@@ -31,8 +31,8 @@ steps:
         value: calico
       - name: CI_JOB_LABEL
         value: kind-cluster-tests
-      # run-tests-on-vms' watchdog, which captures a hung VM's console; unused
-      # while VM_RUNNER is go.
+      # Read only by the one-VM-per-batch runner's watchdog, which captures a
+      # hung VM's console; unused while VM_RUNNER is go.
       - name: JOB_TIMEOUT_MINUTES
         value: "120"
       # go runs the test on vm-runner; anything else on the bash fleet.
