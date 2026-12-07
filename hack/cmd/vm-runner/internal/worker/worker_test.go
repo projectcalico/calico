@@ -95,7 +95,7 @@ func TestJobThatFinishedAsTheRunnerStoppedKeepsItsResult(t *testing.T) {
 		att: job.Attempt{Start: w.now()}, logPath: layout.LogPath(j.ID), prefix: "[1]"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if o, why, _ := w.stopped(ctx, ar); o != job.OutcomePass {
+	if o, why, _ := w.windDownAfterStop(ctx, ar); o != job.OutcomePass {
 		t.Errorf("%s (%s), want the finished job's pass", o, why)
 	}
 }

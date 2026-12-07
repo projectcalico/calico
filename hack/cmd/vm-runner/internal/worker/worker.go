@@ -112,7 +112,7 @@ type Assignment struct {
 }
 
 // Result is an attempt's outcome.  Attempt.Outcome carries every outcome, a
-// stopped one included; Unrun means the attempt was handed back unstarted and
+// windDownAfterStop one included; Unrun means the attempt was handed back unstarted and
 // is no attempt at all.
 type Result struct {
 	Attempt job.Attempt
@@ -237,7 +237,7 @@ func (w *Worker) execute(ctx context.Context, ar *attemptRun) (job.Outcome, stri
 	}
 	ar.streamCtx, ar.stopStream = context.WithCancel(ctx)
 	defer ar.endStream()
-	w.follow(ar)
+	w.streamLog(ar)
 	if ar.a.SimulatePreempt {
 		w.simulatePreempt(ctx, ar)
 	}
@@ -247,13 +247,13 @@ func (w *Worker) execute(ctx context.Context, ar *attemptRun) (job.Outcome, stri
 	lossChecked := time.Time{}
 	for {
 		if !grace.Sleep(ctx, w.cfg.PollInterval) {
-			return w.stopped(ctx, ar)
+			return w.windDownAfterStop(ctx, ar)
 		}
 		st, err := w.results.Status(ctx, vm, run)
 		if err == nil {
 			ar.lastOK = w.now()
 			if st.State == job.Running {
-				w.follow(ar)
+				w.streamLog(ar)
 			}
 			_ = w.pullLog(ctx, ar)
 			// A spot VM shutting down for preemption kills the job first.
@@ -271,7 +271,7 @@ func (w *Worker) execute(ctx context.Context, ar *attemptRun) (job.Outcome, stri
 				for try := 0; try < 3 && w.pullLog(ctx, ar) != nil; try++ {
 					grace.Sleep(ctx, time.Second)
 				}
-				return w.collect(ctx, ar, st.RC)
+				return w.collectFinishedJob(ctx, ar, st.RC)
 			case job.Gone:
 				w.captureSerial(ctx, ar)
 				return job.OutcomeFail, "exited without rc", true
@@ -309,25 +309,25 @@ func (w *Worker) timedOut(ctx context.Context, ar *attemptRun) (job.Outcome, str
 	w.awaitStopped(ctx, ar)
 	w.captureSerial(ctx, ar)
 	// Whatever reports exist show where it hung.
-	_ = w.fetch(ctx, ar)
+	_ = w.fetchOutputs(ctx, ar)
 	return job.OutcomeTimeout, fmt.Sprintf("no result after %v", timeout), true
 }
 
-// stopped winds an attempt down after the runner was cancelled. CI kills a
+// windDownAfterStop winds an attempt down after the runner was cancelled. CI kills a
 // cancelled step soon after, and the final sweep waits for every attempt, so
 // it is kept short.
-func (w *Worker) stopped(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
+func (w *Worker) windDownAfterStop(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
 	end := grace.Deadline(ctx)
 	sctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer cancel()
 	ar.fetchBy = end
 	if st, err := w.results.Status(sctx, ar.vm, ar.run); err == nil && st.State == job.Done {
 		_ = w.pullLog(sctx, ar)
-		return w.collect(sctx, ar, st.RC)
+		return w.collectFinishedJob(sctx, ar, st.RC)
 	}
 	_ = w.results.Kill(sctx, ar.vm, ar.run)
 	w.awaitStopped(sctx, ar)
-	_ = w.fetch(sctx, ar)
+	_ = w.fetchOutputs(sctx, ar)
 	return job.OutcomeNotRun, "runner stopped", true
 }
 
@@ -352,15 +352,15 @@ func (w *Worker) awaitStopped(ctx context.Context, ar *attemptRun) {
 	}
 }
 
-// collect fetches a finished job's outputs and records the result.
-func (w *Worker) collect(ctx context.Context, ar *attemptRun, rc int) (job.Outcome, string, bool) {
+// collectFinishedJob fetches a finished job's outputs and records the result.
+func (w *Worker) collectFinishedJob(ctx context.Context, ar *attemptRun, rc int) (job.Outcome, string, bool) {
 	outcome, reason := job.OutcomePass, ""
 	if rc != 0 {
 		outcome, reason = job.OutcomeFail, fmt.Sprintf("exit code %d", rc)
 	}
-	err := w.fetch(ctx, ar)
+	err := w.fetchOutputs(ctx, ar)
 	if err != nil {
-		err = w.fetch(ctx, ar)
+		err = w.fetchOutputs(ctx, ar)
 	}
 	if err != nil {
 		// The rc is the result even when the VM is gone now; rerunning would
@@ -388,9 +388,9 @@ func (w *Worker) snapshot(ctx context.Context, ar *attemptRun) {
 	}
 }
 
-// fetch outlives the runner's cancellation, within the stop budget: a
+// fetchOutputs outlives the runner's cancellation, within the stop budget: a
 // finished job's reports are worth the wait.
-func (w *Worker) fetch(ctx context.Context, ar *attemptRun) error {
+func (w *Worker) fetchOutputs(ctx context.Context, ar *attemptRun) error {
 	timeout := w.cfg.FetchTimeout
 	if !ar.fetchBy.IsZero() {
 		timeout = min(timeout, time.Until(ar.fetchBy))
@@ -459,7 +459,7 @@ func (w *Worker) verdictFromLog(ctx context.Context, ar *attemptRun, verdict job
 	if err := job.WriteSyntheticJUnit(w.layout.ReportDir(id), ar.run.Job, "log-verdict", msg, verdict != job.OutcomePass, w.now().Sub(ar.att.Start)); err != nil {
 		w.logf("%s WARNING: %v", ar.prefix, err)
 	}
-	w.note(ar, "RUNNER: "+msg)
+	w.endLogWithNote(ar, "RUNNER: "+msg)
 	// A lost VM's pass is used but not memoised: it can't be told from an
 	// interrupted run's apart from the summary count.
 	if verdict == job.OutcomePass && ar.run.Job.MemoLogVerdict && !lost {
@@ -530,14 +530,14 @@ func (w *Worker) pullLog(ctx context.Context, ar *attemptRun) error {
 	if err != nil {
 		return err
 	}
-	w.ingest(ar, from, data)
+	w.appendLogBytes(ar, from, data)
 	return nil
 }
 
-// follow streams the log while the job runs: a VM can wedge seconds after
+// streamLog streams the log while the job runs: a VM can wedge seconds after
 // its job prints the summary, before the next poll, and only an already-open
 // session still delivers it. A poll restarts the stream if it has dropped.
-func (w *Worker) follow(ar *attemptRun) {
+func (w *Worker) streamLog(ar *attemptRun) {
 	ctx := ar.streamCtx
 	ar.logMu.Lock()
 	if ar.following || ctx.Err() != nil {
@@ -579,9 +579,9 @@ func (ar *attemptRun) endStream() {
 	}
 }
 
-// note ends the log with a line of the runner's own; the stream is ended
+// endLogWithNote ends the log with a line of the runner's own; the stream is ended
 // first, so it can't split the line or land after it.
-func (w *Worker) note(ar *attemptRun, line string) {
+func (w *Worker) endLogWithNote(ar *attemptRun, line string) {
 	ar.endStream()
 	ar.logMu.Lock()
 	defer ar.logMu.Unlock()
@@ -598,14 +598,14 @@ type logWriter struct {
 }
 
 func (l *logWriter) Write(p []byte) (int, error) {
-	l.w.ingest(l.ar, l.pos, p)
+	l.w.appendLogBytes(l.ar, l.pos, p)
 	l.pos += int64(len(p))
 	return len(p), nil
 }
 
-// ingest appends the part of data, read from offset from, that lies past
+// appendLogBytes appends the part of data, read from offset from, that lies past
 // the log's end: the stream's and the polls' reads overlap.
-func (w *Worker) ingest(ar *attemptRun, from int64, data []byte) {
+func (w *Worker) appendLogBytes(ar *attemptRun, from int64, data []byte) {
 	ar.logMu.Lock()
 	defer ar.logMu.Unlock()
 	skip := ar.offset - from
