@@ -81,7 +81,7 @@ func (m *VMManager) allocate(demand []Need, givenUp []string) []allocation {
 			room--
 			poolRoom--
 			out[i].outcome = gotRoom
-			if odRoom >= 1 {
+			if n.OnDemand {
 				odRoom--
 				out[i].odAllowance = 1
 			}
@@ -89,6 +89,17 @@ func (m *VMManager) allocate(demand []Need, givenUp []string) []allocation {
 			out[i].outcome = starved
 			// A spot VM given up would free total room but no on-demand room.
 			out[i].onDemandVM = n.OnDemand && odRoom < 1
+		}
+	}
+	// Spot creates fall back to on demand only with what jobs that need it
+	// left over.
+	for i, n := range demand {
+		if odRoom < 1 {
+			break
+		}
+		if out[i].outcome == gotRoom && !n.OnDemand {
+			odRoom--
+			out[i].odAllowance = 1
 		}
 	}
 	return out

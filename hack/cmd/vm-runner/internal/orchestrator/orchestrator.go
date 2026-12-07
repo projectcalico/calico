@@ -249,17 +249,23 @@ func bestVMFor(n vmmanager.Need, free []vmmanager.IdleVM, behind []vmmanager.Nee
 
 // vmToGiveUp picks a free VM no job behind can use, on-demand ones only if
 // onDemandVM; -1 if none qualifies.  A VM a job behind fits goes to that job:
-// trading a ready VM for a cold boot gains nothing.
+// trading a ready VM for a cold boot gains nothing.  Otherwise spot goes
+// first, since on-demand VMs are capped and retries need them.
 func vmToGiveUp(free []vmmanager.IdleVM, onDemandVM bool, behind []vmmanager.Need) int {
+	best := -1
 	for i, f := range free {
-		if onDemandVM && f.VM.Model != cloud.Standard {
+		isOD := f.VM.Model == cloud.Standard
+		if onDemandVM && !isOD || jobsFitting(f.VM, behind) > 0 {
 			continue
 		}
-		if jobsFitting(f.VM, behind) == 0 {
+		if !isOD || onDemandVM {
 			return i
 		}
+		if best < 0 {
+			best = i
+		}
 	}
-	return -1
+	return best
 }
 
 func jobsFitting(vm cloud.VM, needs []vmmanager.Need) int {

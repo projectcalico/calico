@@ -341,3 +341,14 @@ func TestSpotWalkThroughOnDemandMarksTheOnDemandNeed(t *testing.T) {
 		t.Error("the on-demand need will retry types the spot walk found nowhere")
 	}
 }
+
+// A spot job only falling back must not take the on-demand room a job that
+// needs on demand was given.
+func TestOnDemandNeedsGetOnDemandRoomBeforeAllowances(t *testing.T) {
+	m := newManager(t, Config{VMs: 3, TotalCap: 3, OnDemandCap: 1})
+	addVM(m, odVM("fv-1-1"), phaseIdle, open)
+	got := m.allocate([]Need{typed, onDemand}, []string{"fv-1-1"})
+	if got[1].outcome != gotRoom || got[0].odAllowance != 0 {
+		t.Errorf("on-demand entry %d, typed allowance %d; want gotRoom and 0", got[1].outcome, got[0].odAllowance)
+	}
+}

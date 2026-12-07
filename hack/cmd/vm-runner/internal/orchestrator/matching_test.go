@@ -113,6 +113,11 @@ func TestVMToGiveUp(t *testing.T) {
 			}
 		})
 	}
+	// On-demand VMs are capped and wanted by retries.
+	odFirst := []vmmanager.IdleVM{{VM: odN2}, {VM: spotC3D}}
+	if got := names(odFirst, vmToGiveUp(odFirst, false, nil)); got != "fv-1" {
+		t.Errorf("gave up %s, want the spot fv-1", got)
+	}
 	if got := vmToGiveUp([]vmmanager.IdleVM{{VM: spotC3D}}, true, nil); got != -1 {
 		t.Errorf("gave up a spot VM when only on demand helps")
 	}
