@@ -15,3 +15,7 @@ exclude:
       reason: "no external node on this lane (needs EXT_IP/EXT_KEY/EXT_USER)"
     - label: RequiresAWS
       reason: "not an AWS lane; these specs need AWS VPC routing"
+    - label: Encap:VXLAN
+      reason: "not a VXLAN lane; these specs check the vxlan.calico device"
+    - label: IPFamily:Dual
+      reason: "single-stack lane; these specs need pods with IPv6 addresses"

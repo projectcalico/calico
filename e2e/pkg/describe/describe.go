@@ -58,27 +58,29 @@ func WithCategory(cat Category) any {
 //
 // If you are unsure which feature to use, please ask!
 var features = map[string]bool{
-	"NetworkPolicy":   true,
-	"Tiered-Policy":   true,
-	"IPPool":          true,
-	"IPAM":            true,
-	"AutoHEPs":        true,
-	"Host-Protection": true,
-	"HostPorts":       true,
-	"OwnerReferences": true,
-	"MTU":             true,
-	"Maglev":          true,
-	"BGPPeer":         true,
-	"IPIP":            true,
-	"Tiered-RBAC":     true,
-	"Pods":            true,
-	"QoS":             true,
-	"Datapath":        true,
-	"IngressGateway":  true,
-	"Istio":           true,
-	"KubeVirt":        true,
-	"Wireguard":       true,
-	"Flow-Logs":       true,
+	"NetworkPolicy":        true,
+	"Tiered-Policy":        true,
+	"IPPool":               true,
+	"IPAM":                 true,
+	"AutoHEPs":             true,
+	"Host-Protection":      true,
+	"HostPorts":            true,
+	"OwnerReferences":      true,
+	"MTU":                  true,
+	"Maglev":               true,
+	"BGPPeer":              true,
+	"IPIP":                 true,
+	"Tiered-RBAC":          true,
+	"Pods":                 true,
+	"QoS":                  true,
+	"Datapath":             true,
+	"IngressGateway":       true,
+	"Istio":                true,
+	"KubeVirt":             true,
+	"Wireguard":            true,
+	"Flow-Logs":            true,
+	"ClusterNetworkPolicy": true,
+	"Operator":             true,
 }
 
 // RequiresRealKubeVirt marks tests that need a real KubeVirt installation with
@@ -122,6 +124,19 @@ func RequiresV3CRDs() any {
 // or cloud clusters with appropriate configuration.
 func RequiresNoEncap() any {
 	return framework.WithLabel("NoEncap")
+}
+
+// RequiresVXLAN marks tests that need the cluster's pod traffic to cross nodes
+// over VXLAN, such as checks on the vxlan.calico device. Exclude it on lanes
+// that route unencapsulated or over IPIP.
+func RequiresVXLAN() any {
+	return framework.WithLabel("Encap:VXLAN")
+}
+
+// RequiresDualStack marks tests that need pods to have both an IPv4 and an IPv6
+// address. Exclude it on single-stack lanes.
+func RequiresDualStack() any {
+	return framework.WithLabel("IPFamily:Dual")
 }
 
 // RequiresGoldmane marks tests that depend on Goldmane (and Whisker) being installed
@@ -172,6 +187,12 @@ func RequiresCalicoIPAM() any {
 // (AWS VPC, Azure, GKE).
 func RequiresCalicoCNI() any {
 	return framework.WithLabel("RequiresCalicoCNI")
+}
+
+// IsFeature reports whether WithFeature accepts name, for callers that must
+// validate before ginkgo is running (WithFeature fails the spec instead).
+func IsFeature(name string) bool {
+	return features[name]
 }
 
 // WithFeature marks tests as verifying a specific feature.

@@ -1,0 +1,20 @@
+# Every CIDR has host bits set: valid to the v0.2.0 CRD (isCIDR), invalid to
+# v0.3.x (masked). Together they cover the private and CGNAT ranges, so srv's
+# address is inside one whatever pool the cell uses. The CIDR can't be built
+# from srv's own address: probers must see Denied before Seed runs.
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata:
+  name: e2e-upgrade-cnp-unmasked-cidr-egress
+spec:
+  tier: Admin
+  priority: 920
+  subject:
+    pods:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-unmasked-cidr}}
+      podSelector: {matchLabels: {app: cid}}
+  egress:
+  - name: deny-unmasked
+    action: Deny
+    to:
+    - networks: ["10.0.0.1/8", "172.16.0.1/12", "192.168.0.1/16", "100.64.0.1/10"]

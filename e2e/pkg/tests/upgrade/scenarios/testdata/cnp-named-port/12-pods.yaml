@@ -1,0 +1,47 @@
+# srv3 is the subject of the Pass rule; srv4 and cli4 belong to the
+# edit-and-delete checks verify runs after the probes, so no prober watches
+# them.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: srv3
+  labels: {app: srv3}
+spec:
+  containers:
+  - name: srv3
+    image: registry.k8s.io/e2e-test-images/agnhost:2.47
+    args: [porter]
+    env:
+    - {name: SERVE_PORT_80, value: ok80}
+    - {name: SERVE_PORT_8080, value: ok8080}
+    ports:
+    - {name: http, containerPort: 80}
+    - {name: p8080, containerPort: 8080}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: srv4
+  labels: {app: srv4}
+spec:
+  containers:
+  - name: srv4
+    image: registry.k8s.io/e2e-test-images/agnhost:2.47
+    args: [porter]
+    env:
+    - {name: SERVE_PORT_80, value: ok80}
+    - {name: SERVE_PORT_8080, value: ok8080}
+    - {name: SERVE_PORT_9090, value: ok9090}
+    ports:
+    - {name: http, containerPort: 80}
+    - {name: p8080, containerPort: 8080}
+    - {name: p9090, containerPort: 9090}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cli4
+  labels: {app: cli4}
+spec:
+  containers:
+  - {name: cli4, image: registry.k8s.io/e2e-test-images/agnhost:2.47, args: [pause]}
