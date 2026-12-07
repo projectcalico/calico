@@ -52,6 +52,35 @@ func TestPreemptedJobIsRequeuedAndPasses(t *testing.T) {
 	}
 }
 
+// Log mining switches on the outcome values the spot-vms header documents.
+func TestPreemptOutcomesAreDocumented(t *testing.T) {
+	header, err := os.ReadFile("../../../.semaphore/vms/spot-vms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(header)
+	doc = doc[strings.Index(doc, "outcome=<")+len("outcome=<"):]
+	doc = doc[:strings.Index(doc, ">")]
+	documented := map[string]bool{}
+	for _, v := range strings.Split(doc, "|") {
+		documented[strings.Trim(v, " #\n")] = true
+	}
+
+	lost := job.Attempt{Outcome: job.OutcomePreempted}
+	recs := []job.Record{
+		{ID: "all-lost", Outcome: job.OutcomeLost, Attempts: []job.Attempt{lost, lost, lost}},
+		{ID: "retried-pass", Outcome: job.OutcomePass, Attempts: []job.Attempt{lost, {Outcome: job.OutcomePass}}},
+		{ID: "retried-fail", Outcome: job.OutcomeFail, Attempts: []job.Attempt{lost, {Outcome: job.OutcomeFail}}},
+		{ID: "no-capacity", Outcome: job.OutcomeNotRun, Reason: job.ReasonNoCapacity, Attempts: []job.Attempt{lost}},
+		{ID: "no-time", Outcome: job.OutcomeNotRun, Reason: "deadline", Attempts: []job.Attempt{lost}},
+	}
+	for _, l := range preemptLines("run", "lane", recs) {
+		if o := l[strings.LastIndex(l, "outcome=")+len("outcome="):]; !documented[o] {
+			t.Errorf("outcome %q isn't in the spot-vms vocabulary: %s", o, l)
+		}
+	}
+}
+
 func (h *harness) runRecords(m map[string]job.Record) []job.Record {
 	var out []job.Record
 	for _, r := range m {
