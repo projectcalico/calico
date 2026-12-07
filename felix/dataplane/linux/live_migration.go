@@ -79,13 +79,16 @@ type garpHandle interface {
 	gopacket.PacketDataSource
 }
 
-// Live-migration-related data that we track for each current local WEP.
+// liveMigrationWEPData is the live-migration-related data that we track for each current local
+// WEP.
 type liveMigrationWEPData struct {
 	// Data derived directly from the proto.WorkloadEndpoint.
 	role      proto.LiveMigrationRole
 	ifaceName string
-	vmiName   string
-	ips       []cnet.IP
+
+	// vmiName and ips keep their last non-empty values when an update doesn't carry them.
+	vmiName string
+	ips     []cnet.IP
 }
 
 // liveMigrationMonitor tracks per-workload live migration state that cannot be inferred

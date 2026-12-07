@@ -1421,7 +1421,7 @@ func TestVMINameTracking(t *testing.T) {
 		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
-	t.Run("empty VMI name is not stored", func(t *testing.T) {
+	t.Run("empty VMI name is not recorded", func(t *testing.T) {
 		g := NewWithT(t)
 		m := newTestMonitor(t, testConvergenceTime)
 
