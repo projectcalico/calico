@@ -19,6 +19,14 @@
 
 # Don't 'set -e' - we want best-effort capture.
 export LC_ALL=C
+
+# vm-runner passes its attempt's directory, relative to $HOME; the bash fleet
+# writes test.pid and test.log in $HOME itself.
+if [ -n "${1:-}" ]; then
+  pid_file="$HOME/$1/pid" log_file="$HOME/$1/log"
+else
+  pid_file="$HOME/test.pid" log_file="$HOME/test.log"
+fi
 export PATH=$PATH:/usr/sbin:/sbin
 
 section() {
@@ -39,14 +47,33 @@ df -h
 section "mount | grep -E 'bpf|cgroup'"
 mount | grep -E 'bpf|cgroup' || true
 
+# A process stuck in the kernel can't be killed, so it shows why a container
+# won't stop.  This and dmesg come before the docker calls, which hang on the
+# same wedged daemon they would help explain.
+section "processes in uninterruptible sleep (D state)"
+for status in /proc/[0-9]*/status; do
+  pid_dir="${status%/status}"
+  grep -q '^State:[[:space:]]*D' "$status" 2>/dev/null || continue
+  echo
+  echo "--- pid=${pid_dir#/proc/} wchan=$(cat "$pid_dir/wchan" 2>/dev/null)"
+  echo "    cmd: $(timeout 2 tr '\0' ' ' <"$pid_dir/cmdline" 2>/dev/null)"
+  sudo cat "$pid_dir/stack" 2>/dev/null | head -30
+done
+
+section "dmesg | tail -500"
+sudo dmesg --ctime 2>/dev/null | tail -500 || sudo dmesg | tail -500 || true
+
 section "docker ps -a"
-sudo docker ps -a 2>&1 || true
+sudo timeout 10 docker ps -a 2>&1 || true
+
+section "dockerd log (last 15 minutes)"
+sudo journalctl -u docker --no-pager --since "-15min" 2>&1 | tail -200 || true
 
 section "docker info (container-runtime state)"
-sudo docker info 2>&1 | head -80 || true
+sudo timeout 10 docker info 2>&1 | head -80 || true
 
 section "ps auxfww"
-ps auxfww
+timeout 10 ps auxfww
 
 section "find /sys/fs/bpf (depth<=3)"
 sudo find /sys/fs/bpf -mindepth 1 -maxdepth 3 -printf '%y %p\n' 2>/dev/null | head -300 || true
@@ -63,10 +90,10 @@ fi
 section "ip link"
 ip -d link 2>&1 | head -200 || true
 
-# The wrapped batch process pid is written to test.pid by batches.sh.
-# Inspect it and any descendants for kernel-side hang state (wchan + stack).
-if [ -f "$HOME/test.pid" ]; then
-  TEST_PID=$(cat "$HOME/test.pid")
+# Inspect the test process and its descendants for kernel-side hang state
+# (wchan + stack).
+if [ -f "$pid_file" ]; then
+  TEST_PID=$(cat "$pid_file")
   section "test wrapper pid=$TEST_PID descendants"
   if [ -d "/proc/$TEST_PID" ]; then
     # Walk the process tree under TEST_PID. pgrep -P only gives direct
@@ -78,7 +105,7 @@ if [ -f "$HOME/test.pid" ]; then
       head=${queue[0]}
       queue=("${queue[@]:1}")
       # shellcheck disable=SC2207
-      kids=( $(ps --ppid "$head" -o pid= 2>/dev/null) )
+      kids=( $(timeout 2 ps --ppid "$head" -o pid= 2>/dev/null) )
       for k in "${kids[@]}"; do
         pids+=("$k")
         queue+=("$k")
@@ -87,7 +114,7 @@ if [ -f "$HOME/test.pid" ]; then
 
     for pid in "${pids[@]}"; do
       [ -d "/proc/$pid" ] || continue
-      cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+      cmd=$(timeout 2 tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
       state=$(awk '/^State:/{print $2,$3}' "/proc/$pid/status" 2>/dev/null)
       wchan=$(cat "/proc/$pid/wchan" 2>/dev/null)
       echo
@@ -99,14 +126,11 @@ if [ -f "$HOME/test.pid" ]; then
     echo "/proc/$TEST_PID does not exist (process already gone)"
   fi
 else
-  section "no \$HOME/test.pid - cannot identify wrapper pid"
+  section "no $pid_file - cannot identify wrapper pid"
 fi
 
-section "dmesg | tail -500"
-sudo dmesg --ctime 2>/dev/null | tail -500 || sudo dmesg | tail -500 || true
-
-section "tail -n 200 \$HOME/test.log"
-tail -n 200 "$HOME/test.log" 2>/dev/null || echo "(no test.log)"
+section "tail -n 200 $log_file"
+tail -n 200 "$log_file" 2>/dev/null || echo "(no $log_file)"
 
 echo
 echo "===== END VM SNAPSHOT ====="
