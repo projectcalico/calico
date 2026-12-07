@@ -33,6 +33,12 @@ const (
 	defaultRefreshFraction         = 4
 	kubeconfigPath                 = "/host/etc/cni/net.d/calico-kubeconfig"
 
+	// wallClockCheckInterval bounds how long the refresh loop sleeps before
+	// re-checking the wall clock. Go timers run on the monotonic clock, which
+	// stops while the host is suspended, so a single long timer can fire hours
+	// after the token has expired.
+	wallClockCheckInterval = 15 * time.Second
+
 	// coalesceWindow is how long the file notifier waits for activity to
 	// stop before emitting one coalesced "directory changed" event.
 	coalesceWindow = 50 * time.Millisecond
@@ -45,6 +51,8 @@ type TokenRefresher struct {
 	tokenValiditySeconds   int64
 	minTokenRetryDuration  time.Duration
 	defaultRefreshFraction time.Duration
+	wallClockCheckInterval time.Duration
+	now                    func() time.Time
 
 	clientset kubernetes.Interface
 
@@ -99,6 +107,8 @@ func NewTokenRefresherWithCustomTiming(clientset kubernetes.Interface, namespace
 		tokenValiditySeconds:   tokenValiditySeconds,
 		minTokenRetryDuration:  minTokenRetryDuration,
 		defaultRefreshFraction: defaultRefreshFraction,
+		wallClockCheckInterval: wallClockCheckInterval,
+		now:                    time.Now,
 		clientset:              clientset,
 		namespace:              namespace,
 		serviceAccountName:     serviceAccountName,
@@ -185,24 +195,28 @@ func (t *TokenRefresher) Run() {
 		if logrus.IsLevelEnabled(logrus.DebugLevel) {
 			logrus.Debugf("Going to sleep for %s", sleepTime.String())
 		}
-		timer := time.NewTimer(sleepTime)
-		select {
-		case <-timer.C:
-		case _, ok := <-rotated:
-			if !timer.Stop() {
-				<-timer.C
+		// Round(0) strips the monotonic reading so that comparisons against
+		// refreshAt use the wall clock, which keeps advancing during suspend.
+		refreshAt := t.now().Round(0).Add(sleepTime)
+	wait:
+		for {
+			remaining := refreshAt.Sub(t.now())
+			if remaining <= 0 {
+				break
 			}
-			if !ok {
-				logrus.Warn("Token directory watcher channel closed unexpectedly; falling back to timer-only refresh")
-				rotated = nil
-			} else {
+			select {
+			case <-time.After(min(remaining, t.wallClockCheckInterval)):
+			case _, ok := <-rotated:
+				if !ok {
+					logrus.Warn("Token directory watcher channel closed unexpectedly; falling back to timer-only refresh")
+					rotated = nil
+					continue
+				}
 				logrus.Info("Projected service account token changed; refreshing CNI kubeconfig immediately")
+				break wait
+			case <-t.stopChan:
+				return
 			}
-		case <-t.stopChan:
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return
 		}
 	}
 }
@@ -324,7 +338,7 @@ func (noopFileNotifier) Events() <-chan struct{} { return nil }
 func (noopFileNotifier) Close()                  {}
 
 func (t *TokenRefresher) getSleepTime(nextExpiration *time.Time) time.Duration {
-	now := time.Now()
+	now := t.now()
 	sleepTime := nextExpiration.Sub(now) / t.defaultRefreshFraction
 	const cniTokenRefreshIntervalName = "CNI_TOKEN_REFRESH_INTERVAL"
 	cniTokenRefreshInterval := os.Getenv(cniTokenRefreshIntervalName)
