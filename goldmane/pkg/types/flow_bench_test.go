@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/projectcalico/calico/goldmane/pkg/testutils"
 	"github.com/projectcalico/calico/goldmane/pkg/types"
 	"github.com/projectcalico/calico/goldmane/proto"
 )
@@ -81,5 +82,18 @@ func BenchmarkFlowIntoProto(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		types.FlowIntoProto(f, pf)
+	}
+}
+
+// BenchmarkProtoToFlow measures converting received flows into the stored form, which the
+// collector does once per flow from every Felix. The benchmark cycles through 1000 flows, so
+// after the first pass every key and policy trace is already interned.
+func BenchmarkProtoToFlow(b *testing.B) {
+	flows := testutils.IngestFlows(1000, 0)
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		types.ProtoToFlow(flows[i%len(flows)])
+		i++
 	}
 }
