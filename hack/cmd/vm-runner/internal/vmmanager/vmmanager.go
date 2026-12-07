@@ -56,7 +56,9 @@ type Config struct {
 // SetDefaults fills in the settings left zero.
 func (c *Config) SetDefaults() {
 	if c.TotalCap == 0 {
-		c.TotalCap = c.VMs
+		// One over the pool, so a VM held while its console is captured again,
+		// or a retry that needs on demand, doesn't wait for a pool VM to free.
+		c.TotalCap = c.VMs + 1
 	}
 	if c.OnDemandCap == 0 {
 		c.OnDemandCap = c.TotalCap

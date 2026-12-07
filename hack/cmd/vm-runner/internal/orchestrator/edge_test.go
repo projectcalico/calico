@@ -201,6 +201,8 @@ func TestLateRejectedCreateIsRetried(t *testing.T) {
 
 func TestSpecialJobIsNotStarvedAtTheCap(t *testing.T) {
 	h := newHarness(t, 2)
+	// No headroom over the pool, which would hide the wait.
+	h.cfg.TotalCap = 2
 	var failed atomic.Bool
 	h.hooks.SetupFail = func(vm cloud.VM) bool {
 		return vm.Type == "c4d-standard-4" && failed.CompareAndSwap(false, true)
@@ -350,6 +352,8 @@ func TestPreemptionCheckOutageIsBounded(t *testing.T) {
 // unless the job at the head can give it up.
 func TestStarvedHeadJobIsNotQueuedBehindPlainJobs(t *testing.T) {
 	h := newHarness(t, 2)
+	// No headroom over the pool, which would hide the wait.
+	h.cfg.TotalCap = 2
 	h.results.Plan = func(cloud.VM, job.Run) testfakes.Job {
 		j := testfakes.PassJob()
 		j.Polls = 100

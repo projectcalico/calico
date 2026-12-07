@@ -385,3 +385,13 @@ func TestCancelledCreateTeachesNothing(t *testing.T) {
 		t.Errorf("%d VMs kept and %d creates counted after a cancelled create", len(m.vms), m.creating)
 	}
 }
+
+// The slot over the pool lets a retiring VM be replaced, and a retry or the
+// typed job start, without waiting for a pool VM to come free.
+func TestTotalCapDefaultsToOneOverThePool(t *testing.T) {
+	c := Config{VMs: 4}
+	c.SetDefaults()
+	if c.TotalCap != 5 || c.OnDemandCap != 5 {
+		t.Errorf("total cap %d, on-demand cap %d; want 5 and 5", c.TotalCap, c.OnDemandCap)
+	}
+}

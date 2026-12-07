@@ -324,7 +324,7 @@ func runCmd(args []string) (int, error) {
 	snapshot := fs.String("snapshot", "", "script run in this pod after a job on a VM fails or times out; its output is saved")
 	regions := fs.String("regions", "", "home region, then fallback regions")
 	odCap := fs.Int("ondemand-cap", 0, "most live on-demand VMs (default: the total cap)")
-	totalCap := fs.Int("total-cap", 0, "most live VMs (default: --vms)")
+	totalCap := fs.Int("total-cap", 0, "most live VMs (default: --vms plus one)")
 	deadline := fs.String("deadline", "", "RFC 3339 time after which no job starts that can't finish")
 	artifacts := fs.String("artifacts", "artifacts", "output directory")
 	labels := fs.String("labels", "", "VM labels, k=v,k=v")
