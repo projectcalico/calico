@@ -56,16 +56,11 @@ const (
 )
 
 const (
-	APIServerResourceName  = "apiserver"
-	APIServerNamespace     = common.CalicoNamespace
-	QueryServerPort        = 8080
-	QueryServerPortName    = "queryserver"
-	QueryserverNamespace   = "calico-system"
-	QueryserverServiceName = "calico-api"
+	APIServerResourceName = "apiserver"
+	APIServerNamespace    = common.CalicoNamespace
 
-	APIServerName                           = "calico-apiserver"
-	APIServerContainerName                  = "calico-apiserver"
-	TigeraAPIServerQueryServerContainerName = "tigera-queryserver"
+	APIServerName          = "calico-apiserver"
+	APIServerContainerName = "calico-apiserver"
 
 	CalicoAPIServerTLSSecretName = "calico-apiserver-certs"
 	APIServerServiceName         = "calico-api"
@@ -78,19 +73,9 @@ const (
 
 	APIServerSecretsRBACName            = "calico-extension-apiserver-secrets-access"
 	ManagedClustersWatchClusterRoleName = "calico-managed-cluster-watch"
-	L7AdmissionControllerContainerName  = "calico-l7-admission-controller"
-	L7AdmissionControllerPort           = 6443
-	L7AdmissionControllerPortName       = "l7admctrl"
 )
 
 var (
-	TigeraAPIServerEntityRule = v3.EntityRule{
-		Services: &v3.ServiceMatch{
-			Namespace: QueryserverNamespace,
-			Name:      QueryserverServiceName,
-		},
-	}
-
 	// allVerbs is a list of all verbs that are supported by the API server, used
 	// for tiered policy passthrough.
 	allVerbs = []string{
@@ -460,12 +445,11 @@ func calicoSystemAPIServerPolicy(cfg *APIServerConfiguration) *v3.NetworkPolicy 
 		Action: v3.Pass,
 	})
 
-	apiServerContainerPort := GetContainerPort(cfg, APIServerContainerName).ContainerPort
-	queryServerContainerPort := GetContainerPort(cfg, TigeraAPIServerQueryServerContainerName).ContainerPort
+	apiServerContainerPort := GetContainerPort(cfg, APIServerContainerName, APIServerPort).ContainerPort
 
-	// The ports the API server and query server listen on. The L7 admission controller
-	// ingress port is added by the variant modifier when sidecar injection is enabled.
-	ingressPorts := networkpolicy.Ports(443, uint16(apiServerContainerPort), uint16(queryServerContainerPort), 10443)
+	// The ports the API server listens on. A variant modifier adds the ports of any
+	// containers it renders into the API server pod.
+	ingressPorts := networkpolicy.Ports(443, uint16(apiServerContainerPort), 10443)
 
 	return &v3.NetworkPolicy{
 		TypeMeta: metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "projectcalico.org/v3"},
@@ -775,7 +759,10 @@ func (c *apiServerComponent) webhookReaderClusterRoleBinding() client.Object {
 	}
 }
 
-func GetContainerPort(cfg *APIServerConfiguration, containerName string) *operatorv1.APIServerDeploymentContainerPort {
+// GetContainerPort returns the port a container in the API server pod listens on. The
+// APIServer CR's deployment override wins when it sets ports for the container;
+// otherwise the result carries defaultPort. A variant passes its own containers' defaults.
+func GetContainerPort(cfg *APIServerConfiguration, containerName string, defaultPort int32) *operatorv1.APIServerDeploymentContainerPort {
 	// Try to get the override port
 	if cfg != nil &&
 		cfg.APIServer != nil &&
@@ -797,30 +784,21 @@ func GetContainerPort(cfg *APIServerConfiguration, containerName string) *operat
 		}
 	}
 
-	// If no override port is found, return the default port
-	switch containerName {
-	case APIServerContainerName:
-		return &operatorv1.APIServerDeploymentContainerPort{ContainerPort: APIServerPort}
-	case TigeraAPIServerQueryServerContainerName:
-		return &operatorv1.APIServerDeploymentContainerPort{ContainerPort: QueryServerPort}
-	case L7AdmissionControllerContainerName:
-		return &operatorv1.APIServerDeploymentContainerPort{ContainerPort: L7AdmissionControllerPort}
-	}
-
-	return nil
+	// No override sets a port for this container, so it listens on its default.
+	return &operatorv1.APIServerDeploymentContainerPort{ContainerPort: defaultPort}
 }
 
 // apiServerService creates a service backed by the API server. A variant modifier may add
-// additional ports (e.g. the query server port).
+// additional ports for the containers it renders into the API server pod.
 func (c *apiServerComponent) apiServerService() *corev1.Service {
-	apiServerTargetPort := GetContainerPort(c.cfg, APIServerContainerName)
+	apiServerTargetPort := GetContainerPort(c.cfg, APIServerContainerName, APIServerPort)
 
 	s := &corev1.Service{
 		TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      APIServerServiceName,
 			Namespace: APIServerNamespace,
-			Labels:    map[string]string{"k8s-app": QueryserverServiceName},
+			Labels:    map[string]string{"k8s-app": APIServerServiceName},
 		},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
@@ -973,7 +951,7 @@ func (c *apiServerComponent) apiServerContainer() corev1.Container {
 		env = append(env, corev1.EnvVar{Name: "MULTI_INTERFACE_MODE", Value: c.cfg.Installation.CalicoNetwork.MultiInterfaceMode.Value()})
 	}
 
-	apiServerTargetPort := GetContainerPort(c.cfg, APIServerContainerName).ContainerPort
+	apiServerTargetPort := GetContainerPort(c.cfg, APIServerContainerName, APIServerPort).ContainerPort
 
 	apiServer := corev1.Container{
 		Name:         APIServerContainerName,
@@ -1001,7 +979,7 @@ func (c *apiServerComponent) apiServerContainer() corev1.Container {
 }
 
 func (c *apiServerComponent) startUpArgs() []string {
-	apiServerTargetPort := GetContainerPort(c.cfg, APIServerContainerName).ContainerPort
+	apiServerTargetPort := GetContainerPort(c.cfg, APIServerContainerName, APIServerPort).ContainerPort
 
 	args := []string{
 		fmt.Sprintf("--secure-port=%d", apiServerTargetPort),

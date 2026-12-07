@@ -19,6 +19,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	"github.com/projectcalico/api/pkg/lib/numorstring"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -40,6 +42,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/dns"
 	"github.com/projectcalico/calico/operator/pkg/render"
 	rmeta "github.com/projectcalico/calico/operator/pkg/render/common/meta"
+	"github.com/projectcalico/calico/operator/pkg/render/common/networkpolicy"
 	"github.com/projectcalico/calico/operator/pkg/render/common/podaffinity"
 	rtest "github.com/projectcalico/calico/operator/pkg/render/common/test"
 	"github.com/projectcalico/calico/operator/test"
@@ -644,6 +647,47 @@ var _ = Describe("API server rendering tests (Calico)", func() {
 			Expect(svc.Spec.Ports[0].TargetPort.IntVal).To(Equal(apiServerPort.ContainerPort))
 
 			Expect(ok).To(BeTrue())
+		})
+
+		// apiServerPolicyIngressPorts renders the API server policy and returns the ports
+		// each of its ingress rules allows.
+		apiServerPolicyIngressPorts := func() [][]numorstring.Port {
+			objs, _ := render.APIServerPolicy(cfg).Objects()
+			np, ok := rtest.GetResource(objs, render.APIServerPolicyName, render.APIServerNamespace, "projectcalico.org", "v3", "NetworkPolicy").(*v3.NetworkPolicy)
+			Expect(ok).To(BeTrue())
+			var ports [][]numorstring.Port
+			for _, rule := range np.Spec.Ingress {
+				ports = append(ports, rule.Destination.Ports)
+			}
+			return ports
+		}
+
+		It("should allow ingress only to the API server's default ports", func() {
+			ports := apiServerPolicyIngressPorts()
+			Expect(ports).NotTo(BeEmpty())
+			for _, p := range ports {
+				Expect(p).To(Equal(networkpolicy.Ports(443, render.APIServerPort, 10443)))
+			}
+		})
+
+		It("should allow ingress to an overridden API server port", func() {
+			cfg.APIServer.APIServerDeployment = &operatorv1.APIServerDeployment{
+				Spec: &operatorv1.APIServerDeploymentSpec{
+					Template: &operatorv1.APIServerDeploymentPodTemplateSpec{
+						Spec: &operatorv1.APIServerDeploymentPodSpec{
+							Containers: []operatorv1.APIServerDeploymentContainer{{
+								Name:  render.APIServerContainerName,
+								Ports: []operatorv1.APIServerDeploymentContainerPort{{Name: render.APIServerPortName, ContainerPort: 1111}},
+							}},
+						},
+					},
+				},
+			}
+			ports := apiServerPolicyIngressPorts()
+			Expect(ports).NotTo(BeEmpty())
+			for _, p := range ports {
+				Expect(p).To(Equal(networkpolicy.Ports(443, 1111, 10443)))
+			}
 		})
 
 		It("should override a ControlPlaneNodeSelector when specified", func() {
