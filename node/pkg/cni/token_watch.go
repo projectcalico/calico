@@ -204,11 +204,9 @@ func (t *TokenRefresher) Run() {
 			if remaining <= 0 {
 				break
 			}
-			timer := time.NewTimer(min(remaining, t.wallClockCheckInterval))
 			select {
-			case <-timer.C:
+			case <-time.After(min(remaining, t.wallClockCheckInterval)):
 			case _, ok := <-rotated:
-				timer.Stop()
 				if !ok {
 					logrus.Warn("Token directory watcher channel closed unexpectedly; falling back to timer-only refresh")
 					rotated = nil
@@ -217,7 +215,6 @@ func (t *TokenRefresher) Run() {
 				logrus.Info("Projected service account token changed; refreshing CNI kubeconfig immediately")
 				break wait
 			case <-t.stopChan:
-				timer.Stop()
 				return
 			}
 		}
