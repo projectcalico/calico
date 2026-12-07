@@ -46,6 +46,7 @@ steps:
     timeout: 1h
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
     checkout: true
     goCache: read
     reports: [operator/report:test-results]
@@ -62,6 +63,7 @@ steps:
       project: tigera-cc-dev
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
       source: |
         set -euo pipefail
         go_env=$(.argoci/scripts/vm-go-cache operator-fv) || exit 1
@@ -70,6 +72,7 @@ steps:
         # underneath call it by name.
         export PATH="$(pwd)/hack/test/kind:${PATH}"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
         .argoci/scripts/load-cached-images calico node whisker
         cd operator
         make fv

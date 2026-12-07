@@ -16,6 +16,7 @@ package node_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"time"
 
@@ -27,9 +28,14 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/projectcalico/calico/felix/fv/containers"
+	"github.com/projectcalico/calico/kube-controllers/pkg/config"
+	nodectrl "github.com/projectcalico/calico/kube-controllers/pkg/controllers/node"
+	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/utils"
 	"github.com/projectcalico/calico/kube-controllers/tests/testutils"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
+	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
+	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	client "github.com/projectcalico/calico/libcalico-go/lib/clientv3"
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
@@ -1153,3 +1159,35 @@ func calicoNode(name string, k8sNodeName string, labels map[string]string) *inte
 	}
 	return node
 }
+
+var _ = Describe("Auto Hostendpoint controller", func() {
+	It("should not block the data feed when Node updates arrive in bulk", func() {
+		// No templates or default HostEndpoint, so syncs make no API calls.
+		hepController := nodectrl.NewAutoHEPController(config.NodeControllerConfig{
+			AutoHostEndpointConfig: &config.AutoHostEndpointConfig{AutoCreate: true},
+		}, nil)
+		feed := utils.NewDataFeed(nodectrl.NewFakeCalicoClient(), string(apiconfig.Kubernetes))
+		hepController.RegisterWith(feed)
+		feed.OnStatusUpdated(bapi.InSync)
+
+		stop := make(chan struct{})
+		defer close(stop)
+		hepController.Start(stop)
+
+		// More updates than the controller's queue holds.
+		var updates []bapi.Update
+		for i := range 2 * utils.BatchUpdateSize {
+			name := fmt.Sprintf("node-%d", i)
+			updates = append(updates, bapi.Update{KVPair: model.KVPair{
+				Key:   model.ResourceKey{Kind: internalapi.KindNode, Name: name},
+				Value: &internalapi.Node{ObjectMeta: metav1.ObjectMeta{Name: name}},
+			}})
+		}
+		done := make(chan struct{})
+		go func() {
+			feed.OnUpdates(updates)
+			close(done)
+		}()
+		Eventually(done, "5s").Should(BeClosed())
+	})
+})

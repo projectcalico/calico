@@ -2112,11 +2112,26 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							"Service endpoints didn't get created. Is controller-manager happy?")
 
 						natK := nat.NewNATKey(net.ParseIP(testSvc.Spec.ClusterIP), 80, numericProto)
-						Eventually(func() bool {
-							natmaps, _, _ := dumpNATMapsAny(4, tc.Felixes[1])
-							v, ok := natmaps[natK]
-							return ok && v.Count() == 1
-						}, "10s").Should(BeTrue(), "service backend didn't show up")
+						// Check all felixes. In the shared-cgroup FV environment, felix-0's
+						// CTLB program intercepts the sendmsg from hostW[1], so felix-0's NAT
+						// maps must have the backend too, not only felix-1's.
+						for _, f := range tc.Felixes {
+							Eventually(func() bool {
+								natmaps, be, _ := dumpNATMapsAny(4, f)
+								v, ok := natmaps[natK]
+								if !ok || v.Count() != 1 {
+									return false
+								}
+								_, ok = be[nat.NewNATBackendKey(v.ID(), 0)]
+								return ok
+							}, "10s").Should(BeTrue(), "service backend didn't show up on "+f.Name)
+						}
+
+						// pktgen sends once, so wait for the allow-all policy on felix 0. Probe
+						// before tcpdump starts; probes match its filters.
+						cc.ExpectSome(hostW[1], w[0][0])
+						cc.CheckConnectivity()
+						cc.ResetExpectations()
 
 						tcpdump := w[0][0].AttachTCPDump()
 						tcpdump.SetLogEnabled(true)
@@ -5303,8 +5318,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							return true
 						}, 5*time.Second).Should(BeTrue())
 
-						// Sync with policy
+						// Sync with policy. The workload-to-workload port unreachable
+						// tests send a single probe from w[1][1] that is never retried,
+						// so prove its cross-node path works first.
 						cc.ExpectSome(w[1][0], w[0][0])
+						cc.ExpectSome(w[1][1], w[0][0])
 						cc.CheckConnectivity()
 					})
 

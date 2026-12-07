@@ -1,16 +1,15 @@
 # Lines starting with '#' are comments.
 # Each line is a file pattern followed by one or more owners.
 
-# By default, changes require review from the core maintainers.
-*             @projectcalico/core-maintainers
+# By default, changes require review from the calico maintainers.
+*                             @projectcalico/calico-maintainers
 
 # E2E runs
-.argoci/                     @projectcalico/e2e-maintainers
-e2e/                          @projectcalico/e2e-maintainers
+/.argoci/**                   @projectcalico/e2e-maintainers
+/e2e/**                       @projectcalico/e2e-maintainers
 
 # Operator
-operator/                     @projectcalico/operator-maintainers
-charts/tigera-operator/       @projectcalico/core-maintainers @projectcalico/operator-maintainers
+/operator/**                  @projectcalico/operator-maintainers
 
 # Whisker UI
-whisker/                      @projectcalico/ui-maintainers
+/whisker/**                   @projectcalico/ui-maintainers

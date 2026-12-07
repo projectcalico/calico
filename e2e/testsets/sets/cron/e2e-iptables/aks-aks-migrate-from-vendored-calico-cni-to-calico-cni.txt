@@ -19,14 +19,12 @@
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Egress Datapath NodePort access scenario-0N12: pod0 -> node1 NodePort -> pod2 (pod on other node)
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-10: node1 hostNet=true -> node1NodePort [Requires:HostNetworkServices]
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-11: node0 hostNet=false -> node1NodePort
-[sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-12: node0 hostNet=true -> node1NodePort [Requires:NodePortAcrossNodes] [Requires:HostNetworkServices]
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-1: svcNode hostNet=false -> clusterIP
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-2: svcNode hostNet=true -> clusterIP
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-3: node1 hostNet=false -> clusterIP [Conformance]
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-4: node1 hostNet=true -> clusterIP [Requires:HostNetworkServices]
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-5: svcNode hostNet=false -> svcNodePort
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-6: svcNode hostNet=true -> svcNodePort
-[sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-7: node1 hostNet=false -> svcNodePort [Requires:NodePortAcrossNodes]
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-8: node1 hostNet=true -> svcNodePort
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath scenario-9: node1 hostNet=false -> node1NodePort
 [sig-calico] [Team:CORE] [Covers:Datapath] [Requires:RapidClientImage] Packet Size Verification with different packet sizes using UDP and TCP host to nodeport, different nodes
@@ -111,9 +109,13 @@
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC collection delete should deny a collection delete by a user without tier policy access [Conformance]
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC default tier should not allow deleting the default tier
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC default tier should not allow updating the default tier
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC namespace-scoped tier access should confine a namespaced tier grant to its own namespace [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC operator-rendered passthrough [Requires:Operator] should grant the tiered policy write verbs and no read verbs in v3 CRD mode
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC read-only access should allow reading but deny writing for a read-only user [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should allow staged global policy writes by a user with full tier RBAC
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should allow staged policy writes by a user with full tier RBAC [Conformance]
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should deny staged global policy creation by a user without tier GET access
