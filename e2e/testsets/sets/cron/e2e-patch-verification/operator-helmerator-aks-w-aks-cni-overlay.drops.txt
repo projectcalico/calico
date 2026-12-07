@@ -1,0 +1,6 @@
+[sig-calico] [Team:CORE] [Covers:AutoHEPs] [Requires:AutoHEPs] auto host endpoint tests should create host endpoints for each node [Conformance] [Serial]	Requires:AutoHEPs not provided
+[sig-calico] [Team:CORE] [Covers:HostPorts] [Requires:HostPorts] HostPorts tests with host port resources active on :8080 should support Pod HostPorts [Conformance] [Serial]	Requires:HostPorts not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names	Requires:AggregatedAPI not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others	Requires:AggregatedAPI not provided

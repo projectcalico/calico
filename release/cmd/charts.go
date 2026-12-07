@@ -83,24 +83,16 @@ var chartsPublishAction = func(cfg *Config) func(context.Context, *cli.Command) 
 		}
 		confirm := !c.Bool(localFlag.Name)
 
-		opts := []charts.PublishOption{
-			charts.WithRunner(commandRunner),
-			charts.WithLogsDir(cfg.LogsDir),
-			charts.WithResolver(registryDigestResolver),
-		}
 		records, err := recordsDir(cfg, c, pin, chart.ProductVersion)
 		if err != nil {
 			return err
 		}
-		published, w, err := publishRecord(records, charts.PublishStep, confirm)
-		if err != nil {
-			return err
-		}
-		opts = append(opts, charts.WithResume(published, c.Bool(forceFlag.Name)))
-		if w != nil {
-			opts = append(opts, charts.WithRecord(w))
-		}
-		return charts.Publish(*chart, registries, confirm, opts...)
+		return charts.Publish(*chart, registries, records, confirm,
+			charts.WithRunner(commandRunner),
+			charts.WithLogsDir(cfg.LogsDir),
+			charts.WithResolver(registryDigestResolver),
+			charts.WithForce(c.Bool(forceFlag.Name)),
+		)
 	}
 }
 
@@ -148,10 +140,7 @@ var pinnedChart = func(cfg *Config, c *cli.Command, pin pinned) (*charts.Chart, 
 var chartsBuildOptions = func(cfg *Config, c *cli.Command, chart charts.Chart, pin pinned, withIndex bool) ([]charts.BuildOption, error) {
 	var opts []charts.BuildOption
 	outputDir := releaseOutputDir(cfg.RepoRootDir, chart.ProductVersion)
-	chartURL, err := charts.ChartsURL(chart)
-	if err != nil {
-		return nil, err
-	}
+	chartURL := charts.ChartsURL(chart)
 	if c.Bool(hashreleaseFlag.Name) {
 		p, err := pin(cfg, c)
 		if err != nil {
@@ -166,11 +155,7 @@ var chartsBuildOptions = func(cfg *Config, c *cli.Command, chart charts.Chart, p
 		chartURL = hashreleaseserver.HashreleaseURL(p.ReleaseName)
 	}
 	if withIndex {
-		repoURL, err := charts.RepoURL()
-		if err != nil {
-			return nil, err
-		}
-		opts = append(opts, charts.WithIndex(repoURL, chartURL, charts.IndexDir(outputDir), cfg.TmpDir))
+		opts = append(opts, charts.WithIndex(chartURL, charts.IndexDir(outputDir), cfg.TmpDir))
 	}
 	return opts, nil
 }

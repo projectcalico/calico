@@ -228,6 +228,22 @@ func extractPolicyFields(getField func(*proto.PolicyHit) string) policyValueFunc
 	}
 }
 
+// eitherSideValues returns a value function that emits the source value, the destination value, or
+// both, depending on which sides of the flow match the filter's either entries.
+func eitherSideValues(filter *proto.Filter, source, dest func(*types.FlowKey) string) func(*types.FlowKey) []string {
+	return func(key *types.FlowKey) []string {
+		var values []string
+		matchSource, matchDest := types.MatchingSides(filter, key)
+		if matchSource {
+			values = append(values, source(key))
+		}
+		if matchDest {
+			values = append(values, dest(key))
+		}
+		return values
+	}
+}
+
 func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *types.ListMeta, error) {
 	var sortBy proto.SortBy
 	var valueFunc policyValueFunc
@@ -264,6 +280,10 @@ func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *type
 				return p.Namespace
 			},
 		)
+	case proto.FilterType_FilterTypeNamespace:
+		valueFunc = eitherSideValues(req.Filter, (*types.FlowKey).SourceNamespace, (*types.FlowKey).DestNamespace)
+	case proto.FilterType_FilterTypeName:
+		valueFunc = eitherSideValues(req.Filter, (*types.FlowKey).SourceName, (*types.FlowKey).DestName)
 	default:
 		return nil, nil, fmt.Errorf("unsupported filter type '%s'", req.Type.String())
 	}
@@ -879,9 +899,11 @@ func (r *BucketRing) NumFlows(start, end int64) int {
 }
 
 // Backfill sends recv the buckets from start up to BackfillEndTime, tagged with the stream ID.
-// A start at or after BackfillEndTime has nothing to backfill, because the following rollovers
-// stream those buckets as they complete.
+// A start older than the ring backfills from its oldest bucket. A start at or after
+// BackfillEndTime has nothing to backfill, because the following rollovers stream those buckets
+// as they complete.
 func (r *BucketRing) Backfill(recv Receiver, id string, start int64) {
+	start = max(start, r.BeginningOfHistory())
 	end := r.BackfillEndTime()
 	if start >= end {
 		// Otherwise iterBuckets would wrap the whole ring from start round to end.

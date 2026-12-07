@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -316,4 +318,61 @@ func TestPullThroughMultiArchIndex(t *testing.T) {
 	if got != want.String() {
 		t.Errorf("index served %s, want %s", got, want.String())
 	}
+}
+
+// TestListenAddrsBindsOnlyThoseHosts proves ListenAddrs keeps the facade off
+// the host's other interfaces, and that every bound host shares the one port
+// nodes are configured with.
+func TestListenAddrsBindsOnlyThoseHosts(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binding 127.0.0.2 needs Linux's whole-subnet loopback")
+	}
+	f, err := Start(context.Background(), Config{
+		Port:        0,
+		CacheDir:    t.TempDir(),
+		ListenAddrs: []string{"127.0.0.1", "127.0.0.2"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = f.Stop() })
+
+	host, port, err := net.SplitHostPort(f.Addr())
+	if err != nil {
+		t.Fatalf("split facade addr %q: %v", f.Addr(), err)
+	}
+	if host != "127.0.0.1" {
+		t.Errorf("Addr host = %s, want the first ListenAddr 127.0.0.1", host)
+	}
+	for _, bound := range []string{"127.0.0.1", "127.0.0.2"} {
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(bound, port), 2*time.Second)
+		if err != nil {
+			t.Errorf("dial bound host %s: %v", bound, err)
+			continue
+		}
+		_ = conn.Close()
+	}
+
+	other := nonLoopbackIPv4(t)
+	if other == "" {
+		t.Skip("no non-loopback IPv4 address to check against")
+	}
+	if conn, err := net.DialTimeout("tcp", net.JoinHostPort(other, port), 2*time.Second); err == nil {
+		_ = conn.Close()
+		t.Errorf("facade reachable on unlisted address %s", other)
+	}
+}
+
+func nonLoopbackIPv4(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("interface addrs: %v", err)
+	}
+	for _, addr := range addrs {
+		if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() && ipnet.IP.To4() != nil {
+			return ipnet.IP.String()
+		}
+	}
+	return ""
 }

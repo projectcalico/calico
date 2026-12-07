@@ -26,11 +26,11 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
 
 const (
@@ -135,11 +135,11 @@ func BuildImages(r command.CommandRunner, rootDir string, dirs ...string) ([]str
 	return all, nil
 }
 
-func buildImages(r command.CommandRunner, dir string, env []string) ([]string, error) {
+func buildImages(r command.CommandRunner, dir string, vars []string) ([]string, error) {
 	// RELEASE selects the released image names, set here so they cannot
 	// depend on the caller's environment.
-	env = append(slices.Clone(env), utils.EnvTrue(utils.EnvRelease))
-	out, err := command.Make(r, dir).Print("build-images", command.WithEnv(env...))
+	vars = append(slices.Clone(vars), env.True(env.Release))
+	out, err := command.Make(r, dir).Print("build-images", command.WithEnv(vars...))
 	if err != nil {
 		return nil, fmt.Errorf("reading images in %s: %w", dir, err)
 	}
@@ -256,6 +256,8 @@ type settings struct {
 	// did not build its own images needs.
 	pull bool
 
+	pruneCache bool
+
 	retag *retag
 	scan  *ScanRequest
 	deps  []Dependency
@@ -264,8 +266,10 @@ type settings struct {
 	// resolve reports a published tag's digest. Defaults to the registry.
 	resolve registry.DigestResolver
 
-	// resume is the record an earlier run left, and how to check it.
-	resume *resume
+	// recordedRefs is what an earlier run published, which a resume skips.
+	recordedRefs []string
+
+	force bool
 }
 
 // A step's options. Option reaches every step; the per-step interfaces let a
@@ -297,6 +301,7 @@ type (
 // missing apply method fails here rather than at a call site.
 var (
 	_ Option               = setting(nil)
+	_ BuildOption          = buildSetting(nil)
 	_ ArchiveOption        = archiveSetting(nil)
 	_ PublishOption        = publishSetting(nil)
 	_ PublishResolveOption = publishResolveSetting(nil)
@@ -308,6 +313,10 @@ func (f setting) applyBuild(s *settings) error   { return f(s) }
 func (f setting) applyArchive(s *settings) error { return f(s) }
 func (f setting) applyPublish(s *settings) error { return f(s) }
 func (f setting) applyResolve(s *settings) error { return f(s) }
+
+type buildSetting func(*settings) error
+
+func (f buildSetting) applyBuild(s *settings) error { return f(s) }
 
 type archiveSetting func(*settings) error
 
@@ -366,6 +375,14 @@ func WithStepName(name string) Option {
 	})
 }
 
+// WithPruneCache drops the build cache after the build; the built images stay.
+func WithPruneCache(prune bool) BuildOption {
+	return buildSetting(func(s *settings) error {
+		s.pruneCache = prune
+		return nil
+	})
+}
+
 // WithPull sets whether an archive may fetch an image that is not already
 // local, which a release that did not build its own images needs.
 func WithPull(pull bool) ArchiveOption {
@@ -416,15 +433,20 @@ func WithRecord(rec steps.RefRecorder) PublishResolveOption {
 	})
 }
 
-// WithResume skips the units an earlier run already published, judged against
-// the refs it recorded. force republishes a unit whose published digest is not
-// one of those refs; without it the difference is an error.
-func WithResume(published []string, force bool) PublishOption {
+// WithResume supplies a wrapping step's own record, which it reads under
+// its own step name.
+func WithResume(published []string) PublishOption {
 	return publishSetting(func(s *settings) error {
-		if len(published) == 0 {
-			return fmt.Errorf("no recorded refs to resume from")
-		}
-		s.resume = &resume{published: published, force: force}
+		s.recordedRefs = published
+		return nil
+	})
+}
+
+// WithForce republishes a unit whose published digest is not one the record
+// holds; without it that difference is an error.
+func WithForce(force bool) PublishOption {
+	return publishSetting(func(s *settings) error {
+		s.force = force
 		return nil
 	})
 }
@@ -433,12 +455,6 @@ type retag struct {
 	registry string
 	tag      string
 	skipDev  bool
-}
-
-// resume is what an earlier run recorded, and whether to override a mismatch.
-type resume struct {
-	published []string
-	force     bool
 }
 
 func (s settings) defaults() settings {
@@ -474,17 +490,17 @@ func (c Image) validate() error {
 }
 
 func (c Image) env() []string {
-	env := []string{
-		utils.Env(utils.EnvVersion, c.Version),
-		utils.Env(utils.EnvImageTag, c.Version),
+	vars := []string{
+		env.Var(env.Version, c.Version),
+		env.Var(env.ImageTag, c.Version),
 	}
 	if len(c.Registries) > 0 {
-		env = append(env, utils.Env(utils.EnvDevRegistries, strings.Join(c.Registries, " ")))
+		vars = append(vars, env.Var(env.DevRegistries, strings.Join(c.Registries, " ")))
 	}
 	if len(c.Arches) > 0 {
-		env = append(env, utils.Env(utils.EnvArches, strings.Join(c.Arches, " ")))
+		vars = append(vars, env.Var(env.Arches, strings.Join(c.Arches, " ")))
 	}
-	return env
+	return vars
 }
 
 func (s settings) runUnits(units []unit) error {
@@ -510,7 +526,7 @@ func (s settings) runUnit(u unit) error {
 	dir := filepath.Join(s.RepoRoot, u.dir)
 
 	for attempt := 0; ; attempt++ {
-		out, err := command.Make(s.Runner(), dir).Run(strings.Fields(u.target), command.WithEnv(u.env...), command.WithLogFile(s.logPath(u)))
+		out, err := command.Make(s.Runner(), dir).Run(strings.Fields(u.target), command.WithEnv(u.env...), command.WithLogFile(s.logPath(u)), command.WithTiming(log))
 		if err == nil {
 			log.Debug(out)
 			return nil
@@ -547,11 +563,11 @@ func (c Image) units(baseEnv []string) []unit {
 	var out []unit
 	for _, v := range c.Variants {
 		for _, dir := range v.ReleaseDirs {
-			env := make([]string, 0, len(baseEnv)+len(v.Env))
-			env = append(env, baseEnv...)
-			env = append(env, v.Env...)
+			vars := make([]string, 0, len(baseEnv)+len(v.Env))
+			vars = append(vars, baseEnv...)
+			vars = append(vars, v.Env...)
 			out = append(out, unit{
-				variant: v.Name, dir: dir, target: v.Target, env: env,
+				variant: v.Name, dir: dir, target: v.Target, env: vars,
 				images: v.Images,
 			})
 		}
@@ -601,7 +617,7 @@ func (c Image) tagPrefix(u unit) (string, error) {
 // what landed, and a local read costs nothing. done is true when every ref the
 // unit publishes is recorded at the digest the registry currently serves.
 func unitState(s settings, u unit, recorded registry.RecordedDigests) (done bool, err error) {
-	if s.resume == nil {
+	if len(s.recordedRefs) == 0 {
 		return false, nil
 	}
 	names, err := s.imageNames(u)
@@ -633,7 +649,7 @@ func unitState(s settings, u unit, recorded registry.RecordedDigests) (done bool
 					return false, nil
 				}
 				if _, known := digests[got]; !known {
-					if !s.resume.force {
+					if !s.force {
 						return false, fmt.Errorf(
 							"%s is published at %s; this release recorded %s. "+
 								"Pass --force to republish over it",
@@ -794,21 +810,22 @@ func (s settings) addRefs(got []resolved) error {
 	return nil
 }
 
-func (s settings) docker(args ...string) (string, error) {
-	return s.Runner().Run("docker", args)
+func (s settings) docker(args []string, opts ...command.Option) (string, error) {
+	return s.Runner().Run("docker", args, opts...)
 }
 
 // save fetches the image first when it is not already local.
 func save(s settings, image, out string) error {
+	log := s.Logger().WithField("image", image)
 	if s.pull {
-		if _, err := s.docker("image", "inspect", image); err != nil {
-			s.Logger().WithField("image", image).Info("Image not found locally, pulling")
-			if _, err := s.docker("pull", image); err != nil {
+		if _, err := s.docker([]string{"image", "inspect", image}); err != nil {
+			log.Info("Image not found locally, pulling")
+			if _, err := s.docker([]string{"pull", image}, command.WithTiming(log.WithField("action", "pull"))); err != nil {
 				return fmt.Errorf("pulling %s: %w", image, err)
 			}
 		}
 	}
-	if _, err := s.docker("save", "--output", out, image); err != nil {
+	if _, err := s.docker([]string{"save", "--output", out, image}, command.WithTiming(log.WithField("action", "save"))); err != nil {
 		return s.Errorf("%w", err)
 	}
 	return nil

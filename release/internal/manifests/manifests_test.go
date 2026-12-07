@@ -23,8 +23,8 @@ import (
 	"testing"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/registry"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
 
 func failingOn(name string) *command.Recorder {
@@ -183,15 +183,15 @@ func TestBuild(t *testing.T) {
 			t.Fatalf("Build: %v", err)
 		}
 		want := map[string]string{
-			utils.EnvProductVersion:           productVersion,
-			utils.EnvOperatorVersion:          operatorVersion,
-			utils.EnvOperatorRegistryOverride: testRegistry,
-			utils.EnvOperatorImageOverride:    operatorImage,
-			utils.EnvRegistry:                 productRegistry,
+			env.ProductVersion:           productVersion,
+			env.OperatorVersion:          operatorVersion,
+			env.OperatorRegistryOverride: testRegistry,
+			env.OperatorImageOverride:    operatorImage,
+			env.Registry:                 productRegistry,
 		}
-		env := named(r, "make")[0].Env
+		vars := named(r, "make")[0].Env
 		for k, v := range want {
-			if !slices.Contains(env, k+"="+v) {
+			if !slices.Contains(vars, k+"="+v) {
 				t.Errorf("expected %s=%s in the environment", k, v)
 			}
 		}
@@ -206,8 +206,8 @@ func TestBuild(t *testing.T) {
 		if err := Build(m, true, false, WithRunner(r)); err != nil {
 			t.Fatalf("Build: %v", err)
 		}
-		if !slices.Contains(named(r, "make")[0].Env, utils.EnvRegistry+"="+productRegistry) {
-			t.Errorf("expected %s=%s in the environment", utils.EnvRegistry, productRegistry)
+		if !slices.Contains(named(r, "make")[0].Env, env.Registry+"="+productRegistry) {
+			t.Errorf("expected %s=%s in the environment", env.Registry, productRegistry)
 		}
 	})
 
@@ -238,11 +238,11 @@ func TestBuild(t *testing.T) {
 		if err := Build(testManifests(t), true, false, WithRunner(r)); err != nil {
 			t.Fatalf("Build: %v", err)
 		}
-		env := named(r, "make")[0].Env
-		if !slices.Contains(env, "EXTRA=set") {
+		vars := named(r, "make")[0].Env
+		if !slices.Contains(vars, "EXTRA=set") {
 			t.Error("expected the override's addition")
 		}
-		if !slices.Contains(env, utils.EnvProductVersion+"="+productVersion) {
+		if !slices.Contains(vars, env.ProductVersion+"="+productVersion) {
 			t.Error("expected the shared environment to survive the override")
 		}
 	})
@@ -380,19 +380,58 @@ func TestPaths(t *testing.T) {
 			t.Errorf("Dir = %s, want %s", got, want)
 		}
 	})
+}
 
-	// Excluded is the archive's filter; it and the rsync must agree on what
-	// ships, or the two release paths diverge.
-	t.Run("the archive filter matches the rsync exclusions", func(t *testing.T) {
-		for _, name := range excluded {
-			if Include("", "", name) {
-				t.Errorf("expected %s to be filtered out", name)
-			}
+func TestArchive(t *testing.T) {
+	root := t.TempDir()
+	t.Run("a manifests dir with only excluded files is not present", func(t *testing.T) {
+		if err := os.MkdirAll(Dir(root), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		for _, name := range Files() {
-			if !Include("", "", name) {
-				t.Errorf("expected %s to ship", name)
-			}
+		if err := os.WriteFile(filepath.Join(Dir(root), "README.md"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Archive(root).Present(); err == nil {
+			t.Error("Present() = nil, want an error")
+		}
+	})
+	t.Run("a shipped manifest is present", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(Dir(root), "calico.yaml"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Archive(root).Present(); err != nil {
+			t.Errorf("Present() = %v, want nil", err)
+		}
+	})
+}
+
+func TestBuilt(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(Dir(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(Dir(root), "calico.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+
+	t.Run("names a missing OCP bundle", func(t *testing.T) {
+		err := Built(root, out, true)
+		if err == nil || !strings.Contains(err.Error(), OCPBundleFileName) {
+			t.Errorf("Built() = %v, want an error naming %s", err, OCPBundleFileName)
+		}
+	})
+	t.Run("skips the OCP bundle when not building one", func(t *testing.T) {
+		if err := Built(root, out, false); err != nil {
+			t.Errorf("Built() = %v, want nil", err)
+		}
+	})
+	t.Run("passes once the OCP bundle is built", func(t *testing.T) {
+		if err := os.WriteFile(BundlePath(out), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Built(root, out, true); err != nil {
+			t.Errorf("Built() = %v, want nil", err)
 		}
 	})
 }

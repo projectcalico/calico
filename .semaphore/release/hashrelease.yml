@@ -56,6 +56,14 @@ global_job_config:
       - gcloud auth configure-docker --quiet
       # We need to prune the pre-loaded images to ensure we have enough /var/lib/docker disk space.
       - docker system prune -af
+      # The root disk is too small for a multi-arch build's Go caches; the docker disk has room.
+      - sudo mkdir -p /var/lib/docker/go-scratch /mnt/go-scratch
+      - sudo mount --bind /var/lib/docker/go-scratch /mnt/go-scratch
+      - sudo chown "$(id -u):$(id -g)" /mnt/go-scratch
+      - export GOPATH=/mnt/go-scratch/go
+      - export LOCAL_GO_PKG_CACHE=/mnt/go-scratch/go-build
+      - df -h || true
+      - docker system df || true
 
 blocks:
   - name: Publish hashrelease
@@ -72,4 +80,8 @@ blocks:
       epilogue:
         always:
           commands:
+            - df -h || true
+            - docker system df || true
+            - du -xh --max-depth=3 ~ 2>/dev/null | sort -h | tail -25 || true
+            - du -sh /mnt/go-scratch/* || true
             - artifact push job ${LOGS_DIR} --destination semaphore/hashrelease-logs || true

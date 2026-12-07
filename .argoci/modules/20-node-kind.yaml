@@ -9,16 +9,19 @@ steps:
   - name: node-kind-cluster-tests
     depends: [build-calico-image, build-node-image, build-whisker-image, check-go]
     requests: {cpu: 2000m, memory: 4Gi}
-    services:
-      - docker
     secretBundles:
       - name: google-service-account-for-gce
         keys:
           - name: google-service-account-for-gce-key.json
             as: GCE_SERVICE_ACCOUNT_KEY
+    cache:
+      - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
+      - name: CALICO_IMAGE_TAR
+        value: /cache/calico-image/calico.tar
+      - name: WHISKER_IMAGE_TAR
+        value: /cache/whisker-image/whisker.tar
       - name: COMPONENT
         value: node
       # In priority order, falling back on a stockout or exhausted quota.  C3
