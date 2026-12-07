@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/components"
 	"github.com/projectcalico/calico/operator/pkg/extensions"
 )
@@ -51,6 +52,10 @@ func (s startupStub) Controllers() []extensions.Controller {
 
 func (s startupStub) Images() components.Build {
 	return components.Build{}
+}
+
+func (s startupStub) SameVariant(a, b operatorv1.ProductVariant) bool {
+	return a == b
 }
 
 func optionsWith(controllers ...extensions.Controller) extensions.ControllerOptions {

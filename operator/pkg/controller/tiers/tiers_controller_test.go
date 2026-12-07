@@ -242,7 +242,7 @@ func (labellingTiers) DNSClientNamespaces(context.Context, client.Client) ([]str
 func (labellingTiers) Reconcile(context.Context, client.Client) error { return nil }
 
 func (labellingTiers) Modify(c render.Component, ri render.Inputs) render.Component {
-	return extensions.Decorate(c, ri, extendedVariant, func(create, del []client.Object) ([]client.Object, []client.Object) {
+	return extensions.Decorate(c, ri, extensions.Is(extendedVariant), func(create, del []client.Object) ([]client.Object, []client.Object) {
 		policy := extensions.MustFindObject[*v3.NetworkPolicy](create, tiers.ClusterDNSPolicyName)
 		if policy.Labels == nil {
 			policy.Labels = map[string]string{}

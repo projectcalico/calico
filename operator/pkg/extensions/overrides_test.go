@@ -100,7 +100,7 @@ var _ = Describe("Decorate with an Overridable component", func() {
 	extended := inputsFor(extendedVariant)
 
 	It("applies the overrides to containers the modifier adds", func() {
-		c := extensions.Decorate(overridableComponent{}, extended, extendedVariant, addContainer)
+		c := extensions.Decorate(overridableComponent{}, extended, extensions.Is(extendedVariant), addContainer)
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, workloadName)).To(Equal(map[string]corev1.ResourceRequirements{
@@ -113,7 +113,7 @@ var _ = Describe("Decorate with an Overridable component", func() {
 		base := overridableComponent{}
 		objs, _ := base.Objects()
 		plain := stubOnly{extensionstest.StubComponent{Create: objs}}
-		c := extensions.Decorate(plain, extended, extendedVariant, addContainer)
+		c := extensions.Decorate(plain, extended, extensions.Is(extendedVariant), addContainer)
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, workloadName)).To(Equal(map[string]corev1.ResourceRequirements{
@@ -123,14 +123,14 @@ var _ = Describe("Decorate with an Overridable component", func() {
 	})
 
 	It("derives objects from the overridden ones", func() {
-		c := extensions.Decorate(overridableComponent{}, extended, extendedVariant, addContainer, extensions.WithDerive(copyWorkload))
+		c := extensions.Decorate(overridableComponent{}, extended, extensions.Is(extendedVariant), addContainer, extensions.WithDerive(copyWorkload))
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, "copy")).To(HaveKeyWithValue("added", overriddenResources))
 	})
 
 	It("applies the overrides when the Installation asks for another variant", func() {
-		c := extensions.Decorate(overridableComponent{}, inputsFor(operatorv1.Calico), extendedVariant, addContainer)
+		c := extensions.Decorate(overridableComponent{}, inputsFor(operatorv1.Calico), extensions.Is(extendedVariant), addContainer)
 
 		create, _ := c.Objects()
 		Expect(containerResources(create, workloadName)).To(Equal(map[string]corev1.ResourceRequirements{
