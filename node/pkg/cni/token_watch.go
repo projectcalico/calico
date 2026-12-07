@@ -37,7 +37,7 @@ const (
 	// re-checking the wall clock. Go timers run on the monotonic clock, which
 	// stops while the host is suspended, so a single long timer can fire hours
 	// after the token has expired.
-	wallClockCheckInterval = time.Minute
+	wallClockCheckInterval = 15 * time.Second
 
 	// coalesceWindow is how long the file notifier waits for activity to
 	// stop before emitting one coalesced "directory changed" event.
