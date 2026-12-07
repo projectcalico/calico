@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package orchestrator runs a lane's jobs: it queues them, asks for a VM for
-// each, runs attempts and decides on retries.
+// Package orchestrator runs a lane's jobs: it queues them, matches them to the
+// pool's idle VMs, runs attempts and decides on retries.
 package orchestrator
 
 import (
@@ -112,8 +112,6 @@ type jobState struct {
 	done          bool
 	outcome       job.Outcome
 	reason        string
-	// req is the job's pending ask for a VM while it is queued.
-	req *vmmanager.Request
 }
 
 // New wires a lane's VM manager and worker to one loop; zero settings in cfg
@@ -158,7 +156,6 @@ func (o *Orchestrator) enqueue(jobs []job.Job) {
 		js := &jobState{job: j}
 		o.jobs = append(o.jobs, js)
 		o.queue = append(o.queue, js)
-		o.request(js, false)
 	}
 }
 
@@ -171,14 +168,19 @@ func (o *Orchestrator) step(ctx context.Context) {
 		o.stopAttempts()
 		o.vms.Shutdown()
 	}
-	o.expire()
-	o.vms.Step()
+	o.expireUnrunnableJobs()
+	if o.stopping {
+		o.vms.Step(nil, nil)
+		return
+	}
+	demand, givenUp := o.matchJobsToVMs()
+	o.vms.Step(demand, givenUp)
 }
 
 // finished is true once no job can still run and every VM and create has
 // wound down.
 func (o *Orchestrator) finished() bool {
-	if !o.vms.Idle() {
+	if !o.vms.Drained() {
 		return false
 	}
 	for _, js := range o.jobs {
@@ -189,18 +191,95 @@ func (o *Orchestrator) finished() bool {
 	return true
 }
 
-// request asks for a VM for a queued job; first puts it ahead of the others.
-func (o *Orchestrator) request(js *jobState, first bool) {
-	s := vmmanager.Spec{Key: js.job.ID, Types: js.job.MachineTypes, First: first}
-	cb := func(l vmmanager.Lease) { o.assign(js, l) }
-	if js.needsOnDemand {
-		js.req = o.vms.GetOnDemandVM(s, cb)
-	} else {
-		js.req = o.vms.GetBestEffortVM(s, cb)
+// matchJobsToVMs walks the queue in order: each job takes the idle VM that
+// costs the jobs behind it least.  A job that can't be created for lack of
+// room gives up an idle VM it can't use, so no job behind it takes the room.
+// It returns the unmatched jobs' needs, in queue order, and the VMs given up.
+func (o *Orchestrator) matchJobsToVMs() (demand []vmmanager.Need, givenUp []string) {
+	free := o.vms.IdleVMs()
+	queue := slices.Clone(o.queue)
+	needs := make([]vmmanager.Need, len(queue))
+	for i, js := range queue {
+		needs[i] = o.needOf(js)
 	}
+	for i, js := range queue {
+		n, behind := needs[i], needs[i+1:]
+		if j := bestVMFor(n, free, behind); j >= 0 {
+			o.startAttempt(js, o.vms.Take(free[j].VM.Name))
+			free = slices.Delete(free, j, j+1)
+			continue
+		}
+		demand = append(demand, n)
+		starved, onDemandVM := o.vms.ShortOfRoom(demand, givenUp)
+		if !starved {
+			continue
+		}
+		if j := vmToGiveUp(free, onDemandVM, behind); j >= 0 {
+			givenUp = append(givenUp, free[j].VM.Name)
+			free = slices.Delete(free, j, j+1)
+		}
+	}
+	return demand, givenUp
 }
 
-func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
+// needOf drops a job's machine types once none can be had.
+func (o *Orchestrator) needOf(js *jobState) vmmanager.Need {
+	n := vmmanager.Need{OnDemand: js.needsOnDemand, Types: js.job.MachineTypes}
+	if len(n.Types) > 0 && o.vms.TypesUnavailable(n) {
+		n.Types = nil
+	}
+	return n
+}
+
+// bestVMFor picks the free VM that satisfies n and fits the fewest jobs
+// behind, preferring one made for n, then spot; -1 if none satisfies n.
+func bestVMFor(n vmmanager.Need, free []vmmanager.IdleVM, behind []vmmanager.Need) int {
+	best, bestRank := -1, [3]int{}
+	for i, f := range free {
+		if !n.SatisfiedBy(f.VM) {
+			continue
+		}
+		rank := [3]int{jobsFitting(f.VM, behind), boolRank(f.MadeFor.Key() != n.Key()), boolRank(f.VM.Model == cloud.Standard)}
+		if best < 0 || slices.Compare(rank[:], bestRank[:]) < 0 {
+			best, bestRank = i, rank
+		}
+	}
+	return best
+}
+
+// vmToGiveUp picks the free VM whose loss costs the jobs behind least,
+// on-demand ones only if onDemandVM; -1 if none qualifies.
+func vmToGiveUp(free []vmmanager.IdleVM, onDemandVM bool, behind []vmmanager.Need) int {
+	best, bestFits := -1, 0
+	for i, f := range free {
+		if onDemandVM && f.VM.Model != cloud.Standard {
+			continue
+		}
+		if fits := jobsFitting(f.VM, behind); best < 0 || fits < bestFits {
+			best, bestFits = i, fits
+		}
+	}
+	return best
+}
+
+func jobsFitting(vm cloud.VM, needs []vmmanager.Need) int {
+	n := 0
+	for _, need := range needs {
+		if need.SatisfiedBy(vm) {
+			n++
+		}
+	}
+	return n
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (o *Orchestrator) startAttempt(js *jobState, l vmmanager.Lease) {
 	a := o.dequeue(js)
 	ctx := o.attemptCtx
 	o.loop.Go(func() {
@@ -217,7 +296,6 @@ func (o *Orchestrator) assign(js *jobState, l vmmanager.Lease) {
 // dequeue takes a job off the queue for its next attempt.
 func (o *Orchestrator) dequeue(js *jobState) worker.Assignment {
 	o.queue = slices.DeleteFunc(o.queue, func(q *jobState) bool { return q == js })
-	js.req = nil
 	return worker.Assignment{
 		Job:             js.job,
 		Attempt:         len(js.attempts) + 1,
@@ -230,21 +308,21 @@ func (o *Orchestrator) dequeue(js *jobState) worker.Assignment {
 // unstarted.
 func (o *Orchestrator) onAttemptDone(js *jobState, a job.Attempt, unrun bool) {
 	if unrun {
-		o.finish(js, job.OutcomeNotRun, "runner stopped")
+		o.finishJob(js, job.OutcomeNotRun, "runner stopped")
 		return
 	}
 	js.attempts = append(js.attempts, a)
 	if !a.Outcome.IsLoss() {
-		o.finish(js, a.Outcome, a.Reason)
+		o.finishJob(js, a.Outcome, a.Reason)
 		return
 	}
 	js.losses++
 	if o.stopping {
-		o.finish(js, job.OutcomeNotRun, "runner stopped")
+		o.finishJob(js, job.OutcomeNotRun, "runner stopped")
 		return
 	}
 	if len(js.attempts) >= maxAttempts {
-		o.finish(js, job.OutcomeLost, fmt.Sprintf("lost its VM on all %d attempts", maxAttempts))
+		o.finishJob(js, job.OutcomeLost, fmt.Sprintf("lost its VM on all %d attempts", maxAttempts))
 		return
 	}
 	if js.losses >= lossesBeforeOnDemand {
@@ -256,15 +334,11 @@ func (o *Orchestrator) onAttemptDone(js *jobState, a job.Attempt, unrun bool) {
 	}
 	o.logf("Job %s: attempt %d %s on %s (%s); requeued%s.", js.job.ID, len(js.attempts), a.Outcome, a.VM, a.Reason, onDemand)
 	o.queue = append([]*jobState{js}, o.queue...)
-	o.request(js, true)
 }
 
-// finish records a job's final outcome and writes what consumers expect of it.
-func (o *Orchestrator) finish(js *jobState, outcome job.Outcome, reason string) {
-	if js.req != nil {
-		js.req.Cancel()
-		js.req = nil
-	}
+// finishJob records a job's final outcome and writes what consumers expect of
+// it.
+func (o *Orchestrator) finishJob(js *jobState, outcome job.Outcome, reason string) {
 	js.done = true
 	js.outcome = outcome
 	js.reason = reason
@@ -283,31 +357,33 @@ func (o *Orchestrator) jobElapsed(js *jobState) time.Duration {
 	return d
 }
 
-// fits says whether js can still start and be collected before the deadline.
-func (o *Orchestrator) fits(js *jobState, now time.Time) bool {
+// fitsBeforeDeadline says whether js can still start and be collected before
+// the deadline.
+func (o *Orchestrator) fitsBeforeDeadline(js *jobState, now time.Time) bool {
 	return o.cfg.Deadline.IsZero() || o.cfg.Deadline.Sub(now) >= js.job.Timeout()+o.cfg.CollectMargin
 }
 
-// expire finishes the queued jobs that can't run: the run is stopping, no VM
-// can ever be had, or they can no longer fit before the deadline.
-func (o *Orchestrator) expire() {
+// expireUnrunnableJobs finishes the queued jobs that can't run: the run is
+// stopping, no VM can ever be had, or they can no longer fit before the
+// deadline.
+func (o *Orchestrator) expireUnrunnableJobs() {
 	now := o.cfg.Now()
 	kept := o.queue[:0]
 	for _, js := range o.queue {
 		if o.stopping {
-			o.finish(js, job.OutcomeNotRun, "runner stopped")
+			o.finishJob(js, job.OutcomeNotRun, "runner stopped")
 			continue
 		}
 		if err := o.vms.Rejected(); err != nil {
-			o.finish(js, job.OutcomeNotRun, job.ReasonRejected+err.Error())
+			o.finishJob(js, job.OutcomeNotRun, job.ReasonRejected+err.Error())
 			continue
 		}
-		if !o.fits(js, now) {
+		if !o.fitsBeforeDeadline(js, now) {
 			reason := "lane deadline"
 			if o.vms.ShortOfCapacity() {
 				reason = job.ReasonNoCapacity
 			}
-			o.finish(js, job.OutcomeNotRun, reason)
+			o.finishJob(js, job.OutcomeNotRun, reason)
 			continue
 		}
 		kept = append(kept, js)

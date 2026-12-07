@@ -27,6 +27,12 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/testfakes"
 )
 
+var (
+	open     = Need{}
+	onDemand = Need{OnDemand: true}
+	typed    = Need{Types: []string{"c4d-standard-4"}}
+)
+
 func newManager(t *testing.T, cfg Config) *VMManager {
 	cfg.Profile = cloud.Profile{Name: "test", Arch: "amd64", SpotTypes: []string{"c3d-standard-4"},
 		OnDemandTypes: []string{"n2-standard-4"}, Model: cloud.Spot}
@@ -35,20 +41,42 @@ func newManager(t *testing.T, cfg Config) *VMManager {
 	return New(cfg, testfakes.NewCloud(), &testfakes.Hooks{}, job.Layout{Dir: t.TempDir()}, loop.New(), log.New(io.Discard, "", 0))
 }
 
-// idleVM puts an idle VM in the pool, as if it had been created for key.
-func idleVM(m *VMManager, vm cloud.VM, forKey string) *vmState {
-	v := &vmState{vm: vm, phase: phaseIdle, forKey: forKey, cancel: func() {}, ctx: context.Background()}
+func spotVM(name string) cloud.VM {
+	return cloud.VM{Name: name, Model: cloud.Spot, Type: "c3d-standard-4"}
+}
+
+func odVM(name string) cloud.VM {
+	return cloud.VM{Name: name, Model: cloud.Standard, Type: "n2-standard-4"}
+}
+
+// addVM puts a VM in the pool in the given phase.
+func addVM(m *VMManager, vm cloud.VM, phase vmPhase, madeFor Need) *vmState {
+	v := &vmState{vm: vm, phase: phase, madeFor: madeFor, cancel: func() {}, ctx: context.Background()}
 	m.vms[vm.Name] = v
 	return v
 }
 
+func TestNeedKeyKeepsTypeOrder(t *testing.T) {
+	a := Need{Types: []string{"a", "b"}}
+	b := Need{Types: []string{"b", "a"}}
+	if a.Key() == b.Key() {
+		t.Error("types in another order of preference got the same key")
+	}
+	if (Need{Types: []string{}}).Key() != open.Key() {
+		t.Error("empty and nil types got different keys")
+	}
+	if onDemand.Key() == open.Key() {
+		t.Error("on demand and spot-preferred got the same key")
+	}
+}
+
 func TestPoolTargetRegrowsAfterSetupRecovers(t *testing.T) {
 	m := newManager(t, Config{VMs: 3})
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 6; i++ {
 		m.onSetup(cloud.VM{}, false)
 	}
 	if m.target != 1 {
-		t.Fatalf("target %d after four failed setups, want 1", m.target)
+		t.Fatalf("target %d after six failed setups, want 1: it never drops to 0", m.target)
 	}
 	for i := 0; i < 5; i++ {
 		m.onSetup(cloud.VM{}, true)
@@ -76,24 +104,54 @@ func TestSetupThatWorksAfterTheGiveUpRevivesThePool(t *testing.T) {
 	}
 }
 
-// At the total cap, a VM created for a pending request must go to it rather
-// than be retired to make room for another blocked one.
-func TestVMMadeForAPendingRequestIsNotRetiredAtTheCap(t *testing.T) {
-	m := newManager(t, Config{VMs: 2, TotalCap: 2, OnDemandCap: 1})
-	busy := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
-	busy.phase = phaseBusy
-	mine := idleVM(m, cloud.VM{Name: "fv-1-2", Model: cloud.Standard, Type: "n2-standard-4"}, "1")
-	var got []string
-	m.GetOnDemandVM(Spec{Key: "1"}, func(l Lease) { got = append(got, "1 on "+l.VM.Name) })
-	m.GetBestEffortVM(Spec{Key: "ut", Types: []string{"c4d-standard-4"}}, func(l Lease) { got = append(got, "ut on "+l.VM.Name) })
-
-	m.Step()
-
-	if mine.phase == phaseRetiring {
-		t.Fatal("the VM made for request 1 was retired to make room for ut")
+// Room goes to waiting jobs in queue order, not grouped by need.
+func TestRoomGoesInQueueOrder(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 2})
+	addVM(m, spotVM("fv-1-1"), phaseBusy, open)
+	got := m.allocate([]Need{typed, onDemand, typed}, nil)
+	want := []outcome{gotRoom, starved, starved}
+	for i := range want {
+		if got[i].outcome != want[i] {
+			t.Errorf("entry %d: outcome %d, want %d", i, got[i].outcome, want[i])
+		}
 	}
-	if len(got) != 1 || got[0] != "1 on fv-1-2" {
-		t.Errorf("leases %v, want [1 on fv-1-2]", got)
+}
+
+// A VM being set up for a need, or one its create may still bring, serves one
+// waiting job of that need; other needs don't count it.
+func TestVMsOnTheWayCoverOneJobOfTheirNeed(t *testing.T) {
+	m := newManager(t, Config{VMs: 4})
+	addVM(m, spotVM("fv-1-1"), phasePreparing, typed)
+	m.need(onDemand).pending = 1
+	got := m.allocate([]Need{typed, typed, onDemand, open}, nil)
+	want := []outcome{covered, gotRoom, covered, gotRoom}
+	for i := range want {
+		if got[i].outcome != want[i] {
+			t.Errorf("entry %d: outcome %d, want %d", i, got[i].outcome, want[i])
+		}
+	}
+}
+
+func TestShortOfRoomCountsGivenUpVMs(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 2, OnDemandCap: 1})
+	addVM(m, spotVM("fv-1-1"), phaseIdle, open)
+	addVM(m, spotVM("fv-1-2"), phaseBusy, open)
+	if starved, odVM := m.ShortOfRoom([]Need{onDemand}, nil); !starved || odVM {
+		t.Errorf("at the total cap: starved %v, onDemandVM %v; want any VM to help", starved, odVM)
+	}
+	if starved, _ := m.ShortOfRoom([]Need{onDemand}, []string{"fv-1-1"}); starved {
+		t.Error("still starved with a VM given up")
+	}
+}
+
+// With room in the pool but none on demand, only giving up an on-demand VM
+// helps an on-demand job.
+func TestShortOfOnDemandRoomAsksForAnOnDemandVM(t *testing.T) {
+	m := newManager(t, Config{VMs: 3, TotalCap: 3, OnDemandCap: 1})
+	addVM(m, odVM("fv-1-1"), phaseIdle, open)
+	addVM(m, spotVM("fv-1-2"), phaseBusy, open)
+	if starved, odVM := m.ShortOfRoom([]Need{onDemand}, nil); !starved || !odVM {
+		t.Errorf("starved %v, onDemandVM %v; want an on-demand VM to be needed", starved, odVM)
 	}
 }
 
@@ -101,26 +159,19 @@ func TestVMMadeForAPendingRequestIsNotRetiredAtTheCap(t *testing.T) {
 // counts against the caps.
 func TestRetiringVMCountsAgainstTheOnDemandCap(t *testing.T) {
 	m := newManager(t, Config{VMs: 2, TotalCap: 2, OnDemandCap: 1})
-	old := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Standard, Type: "n2-standard-4"}, "")
-	old.phase = phaseRetiring
-	m.GetOnDemandVM(Spec{Key: "1"}, func(Lease) {})
-	m.Step()
+	addVM(m, odVM("fv-1-1"), phaseRetiring, open)
+	m.Step([]Need{onDemand}, nil)
 	if m.creating != 0 {
 		t.Errorf("%d on-demand creates with a retiring on-demand VM at the cap of 1", m.creating)
 	}
 }
 
 func TestRetiringVMCountsAgainstTheTotalCap(t *testing.T) {
-	for name, spec := range map[string]Spec{
-		"any VM":         {Key: "1"},
-		"particular VMs": {Key: "1", Types: []string{"c4d-standard-4"}},
-	} {
+	for name, n := range map[string]Need{"open": open, "typed": typed} {
 		t.Run(name, func(t *testing.T) {
 			m := newManager(t, Config{VMs: 2, TotalCap: 1})
-			old := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
-			old.phase = phaseRetiring
-			m.GetBestEffortVM(spec, func(Lease) {})
-			m.Step()
+			addVM(m, spotVM("fv-1-1"), phaseRetiring, open)
+			m.Step([]Need{n}, nil)
 			if m.creating != 0 {
 				t.Errorf("%d creates with a retiring VM at the total cap of 1", m.creating)
 			}
@@ -131,49 +182,90 @@ func TestRetiringVMCountsAgainstTheTotalCap(t *testing.T) {
 // The target counts only VMs that can still take work.
 func TestRetiringVMIsReplacedBelowTheCap(t *testing.T) {
 	m := newManager(t, Config{VMs: 2, TotalCap: 4})
-	old := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
-	old.phase = phaseRetiring
-	m.GetBestEffortVM(Spec{Key: "1"}, func(Lease) {})
-	m.GetBestEffortVM(Spec{Key: "2"}, func(Lease) {})
-	m.Step()
+	addVM(m, spotVM("fv-1-1"), phaseRetiring, open)
+	m.Step([]Need{open, open}, nil)
 	if m.pendingTotal != 2 {
 		t.Errorf("%d VMs being created for a target of 2 with one retiring, want 2", m.pendingTotal)
 	}
 }
 
-func TestCancelledRequestNeverFires(t *testing.T) {
-	m := newManager(t, Config{VMs: 1})
-	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
-	fired := false
-	m.GetBestEffortVM(Spec{Key: "1"}, func(Lease) { fired = true }).Cancel()
-	m.Step()
-	if fired {
-		t.Error("a cancelled request got a VM")
+func TestOneCreatePerNeedForSeveralJobs(t *testing.T) {
+	m := newManager(t, Config{VMs: 4})
+	m.Step([]Need{open, typed, open}, nil)
+	if m.creating != 2 || m.need(open).pending != 2 || m.need(typed).pending != 1 {
+		t.Errorf("%d creates, %d open and %d typed VMs on the way; want 2, 2, 1",
+			m.creating, m.need(open).pending, m.need(typed).pending)
 	}
 }
 
-func TestCancelAfterTheCallbackIsANoOp(t *testing.T) {
+func TestStepRetiresGivenUpAndUnmatchedVMsButOneSpare(t *testing.T) {
+	m := newManager(t, Config{VMs: 4})
+	addVM(m, spotVM("fv-1-1"), phaseBusy, open)
+	addVM(m, spotVM("fv-1-2"), phaseIdle, open)
+	addVM(m, spotVM("fv-1-3"), phaseIdle, open)
+	addVM(m, spotVM("fv-1-4"), phaseIdle, open)
+	m.Step(nil, []string{"fv-1-2"})
+	if _, ok := m.vms["fv-1-2"]; ok {
+		t.Error("the given-up VM wasn't retired")
+	}
+	if _, ok := m.vms["fv-1-3"]; !ok {
+		t.Error("no warm spare kept while a job runs")
+	}
+	if _, ok := m.vms["fv-1-4"]; ok {
+		t.Error("an idle VM beyond the spare wasn't retired")
+	}
+}
+
+func TestNoWarmSpareWithNothingRunning(t *testing.T) {
 	m := newManager(t, Config{VMs: 2})
-	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
-	var leases []Lease
-	first := m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { leases = append(leases, l) })
-	m.Step()
-	if len(leases) != 1 {
-		t.Fatalf("%d leases, want 1", len(leases))
-	}
-	second := m.GetBestEffortVM(Spec{Key: "2"}, func(l Lease) { leases = append(leases, l) })
-	first.Cancel()
-	if len(m.pending) != 1 || m.pending[0] != second {
-		t.Errorf("cancelling a served request changed the pending list: %v", m.pending)
+	addVM(m, spotVM("fv-1-1"), phaseIdle, open)
+	m.Step(nil, nil)
+	if len(m.vms) != 0 {
+		t.Error("an idle VM was kept with no job running")
 	}
 }
 
-func TestSecondReleasePanics(t *testing.T) {
+// A failed on-demand create says nothing about the same types as spot.
+func TestTypesUnavailableIsPerNeed(t *testing.T) {
+	m := newManager(t, Config{VMs: 2})
+	odTyped := Need{OnDemand: true, Types: typed.Types}
+	m.learnFromCreate(createRequest{need: odTyped, count: 1, odAllowance: 1}, 0, nil)
+	if !m.TypesUnavailable(odTyped) {
+		t.Error("an on-demand create that found none didn't mark its types unavailable")
+	}
+	if m.TypesUnavailable(typed) {
+		t.Error("an on-demand failure marked the spot need's types unavailable")
+	}
+}
+
+// A create that could only try spot proves nothing about on demand.
+func TestSpotOnlyMissOnlyBacksOff(t *testing.T) {
+	now := time.Unix(0, 0)
+	m := newManager(t, Config{VMs: 2, Now: func() time.Time { return now }})
+	m.learnFromCreate(createRequest{need: typed, count: 1}, 0, nil)
+	if m.TypesUnavailable(typed) {
+		t.Error("a spot-only miss marked the types unavailable")
+	}
+	if !m.backingOff(typed, now) {
+		t.Error("a create that made nothing isn't backing off")
+	}
+	if m.backingOff(open, now) {
+		t.Error("another need is backing off")
+	}
+}
+
+func TestTakeAndReleaseGuardTheirVM(t *testing.T) {
 	m := newManager(t, Config{VMs: 1})
-	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
-	var lease Lease
-	m.GetBestEffortVM(Spec{Key: "1"}, func(l Lease) { lease = l })
-	m.Step()
+	addVM(m, spotVM("fv-1-1"), phaseIdle, open)
+	lease := m.Take("fv-1-1")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("taking a busy VM didn't panic")
+			}
+		}()
+		m.Take("fv-1-1")
+	}()
 	lease.Done()
 	m.Release(lease, true)
 	defer func() {
