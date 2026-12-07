@@ -81,7 +81,7 @@ func CheckTypes(arch string, types ...string) error {
 	return nil
 }
 
-// step is one entry of the provisioning order.
+// Step is one entry of the provisioning order.
 type Step struct {
 	Region string
 	Model  Model

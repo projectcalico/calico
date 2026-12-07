@@ -419,9 +419,9 @@ func (m *VMManager) sortedVMs() []*vmState {
 	return vs
 }
 
-// poolCounts: a retiring VM still exists, and may for minutes while its
-// console is captured again, so the caps count it; the target doesn't, so it
-// is replaced meanwhile.
+// poolCounts sizes the pool for the caps and the target.  A retiring VM still
+// exists, and may for minutes while its console is captured again, so the caps
+// count it; the target doesn't, so it is replaced meanwhile.
 type poolCounts struct {
 	live, idleOrBooting    int
 	capped, cappedOnDemand int

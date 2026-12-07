@@ -125,7 +125,7 @@ type Attempt struct {
 	PreemptedAt *time.Time `json:"preemptedAt,omitempty"`
 }
 
-// JobRecord is a job's line in vm-runner.json.
+// Record is a job's line in vm-runner.json.
 type Record struct {
 	ID       string    `json:"id"`
 	Outcome  Outcome   `json:"outcome"`
@@ -133,7 +133,7 @@ type Record struct {
 	Attempts []Attempt `json:"attempts"`
 }
 
-// jobIDForLog is the NNN of test-NNN.log: a zero-padded number, or the id
+// LogID is the NNN of test-NNN.log: a zero-padded number, or the id
 // itself.
 func LogID(id string) string {
 	var n int
@@ -143,7 +143,7 @@ func LogID(id string) string {
 	return id
 }
 
-// JobRun identifies one attempt of a job on a VM.
+// Run identifies one attempt of a job on a VM.
 type Run struct {
 	Job     Job
 	Attempt int

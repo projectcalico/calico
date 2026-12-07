@@ -28,7 +28,7 @@ var (
 	gotestsumFailedRE = regexp.MustCompile(`, [0-9]+ (failures?|errors?)`)
 )
 
-// logVerdict reads a finished run's verdict from its log: Ginkgo's final
+// LogVerdict reads a finished run's verdict from its log: Ginkgo's final
 // "SUCCESS!"/"FAIL!" line or gotestsum's "DONE <n> tests" line.  A job whose
 // command runs several suites prints one per suite, so it is finished only once
 // want of them are there; until then, and when there are none, it returns "".

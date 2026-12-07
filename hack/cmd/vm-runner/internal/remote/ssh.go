@@ -48,7 +48,7 @@ var sshOptions = []string{
 // SSH forks ssh and scp, so the setup and clean scripts share its keys and known_hosts.
 type SSH struct {
 	RunTimeout time.Duration
-	// identity is the private key whose public half is on the VMs.
+	// Identity is the private key whose public half is on the VMs.
 	Identity string
 }
 
@@ -119,16 +119,16 @@ func Quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// sshResults keeps each attempt in ~/vm-runner/<job>-<attempt>/ on the VM:
+// Results keeps each attempt in ~/vm-runner/<job>-<attempt>/ on the VM:
 // cmd, pid, log, and rc written last.
 type Results struct {
 	Remote Remote
-	// diag, if set, has each job's wrapper dump the VM's network state once
+	// Diag, if set, has each job's wrapper dump the VM's network state once
 	// the job ends, until the attempt is forgotten.
 	Diag *DiagLoop
 }
 
-// diagLoop is for VMs that lose SSH as their job ends: the serial console,
+// DiagLoop is for VMs that lose SSH as their job ends: the serial console,
 // which needs no network, then shows what sshd and the network looked like.
 // A VM that stays reachable is forgotten before the first dump.
 type DiagLoop struct {

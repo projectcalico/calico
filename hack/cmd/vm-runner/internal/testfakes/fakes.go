@@ -31,7 +31,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 )
 
-// fakeCloud is GCE in memory.  create decides each BulkCreate; by default
+// Cloud is GCE in memory.  create decides each BulkCreate; by default
 // every VM is created in zone <region>-a.
 type Cloud struct {
 	Mu          sync.Mutex
@@ -46,9 +46,9 @@ type Cloud struct {
 	serials   []time.Time
 	Simulated []string
 	Create    func(req cloud.CreateReq) (n int, err error)
-	// preemptLag is how many lookups miss a preemption before GCE lists it.
+	// PreemptLag is how many lookups miss a preemption before GCE lists it.
 	PreemptLag int
-	// preemptErrs is how many lookups fail before one succeeds.
+	// PreemptErrs is how many lookups fail before one succeeds.
 	PreemptErrs  int
 	PreemptCalls int
 	ListErr      error
@@ -151,7 +151,7 @@ func (c *Cloud) SimulatePreemption(_ context.Context, vm cloud.VM) error {
 	return nil
 }
 
-// preempt does what GCE does to a preempted spot VM with action DELETE.
+// Preempt does what GCE does to a preempted spot VM with action DELETE.
 func (c *Cloud) Preempt(vm cloud.VM) {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
@@ -159,7 +159,7 @@ func (c *Cloud) Preempt(vm cloud.VM) {
 	delete(c.VMs, vm.Name)
 }
 
-// vanish deletes a VM without a preemption record.
+// Vanish deletes a VM without a preemption record.
 func (c *Cloud) Vanish(vm cloud.VM) {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
@@ -179,7 +179,7 @@ func (c *Cloud) CreatedVMs() []cloud.VM {
 	return append([]cloud.VM(nil), c.Created...)
 }
 
-// fakeJob scripts one attempt.
+// Job scripts one attempt.
 type Job struct {
 	Polls  int // Status calls before it is done
 	RC     int
@@ -189,12 +189,12 @@ type Job struct {
 	// with the VM still up; preempt and vanish lose the VM.
 	Hang, Gone, Wedge, Preempt, Vanish bool
 	StartErr, FetchFail                bool
-	// shutdown is a preemption that kills the job before the VM goes.
+	// Shutdown is a preemption that kills the job before the VM goes.
 	Shutdown bool
-	// lateTail ends the log as the VM wedges: two polls answer, then no new
+	// LateTail ends the log as the VM wedges: two polls answer, then no new
 	// SSH connection does, so only an already-open stream sees it.
 	LateTail string
-	// afterStop is output still in the stream's pipe when it is cut.
+	// AfterStop is output still in the stream's pipe when it is cut.
 	AfterStop string
 	// followErr fails every stream, leaving the polls to read the log;
 	// flap alternates two errors; recovers alternates an error and a clean end.
@@ -392,7 +392,7 @@ func (f *Results) Forget(ctx context.Context, _ cloud.VM, _ job.Run) error {
 type Hooks struct {
 	Mu        sync.Mutex
 	SetupFail func(vm cloud.VM) bool
-	// setupHang makes a setup run until it is cancelled.
+	// SetupHang makes a setup run until it is cancelled.
 	SetupHang func(vm cloud.VM) bool
 	CleanFail func(vm cloud.VM) bool
 	Setups    int
@@ -465,7 +465,7 @@ func (m *Memo) Keys() map[string][]string {
 	return m.stored
 }
 
-// timeScale makes a virtual minute last 60 ms, so job timeouts and the
+// TimeScale makes a virtual minute last 60 ms, so job timeouts and the
 // deadline can be exercised in real minutes' units.
 const TimeScale = 1000
 
