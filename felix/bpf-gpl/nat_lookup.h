@@ -193,7 +193,12 @@ static CALI_BPF_INLINE struct calico_nat_dest* calico_nat_lookup(ipv46_addr_t *i
 	now = bpf_ktime_get_ns();
 	affval = cali_nat_aff_lookup_elem(&affkey);
 	if (affval) {
-		if (now - affval->ts <= aff_timeo * 1000000000ULL) {
+		/* Signed: another CPU sharing this entry may have refreshed ts to
+		 * a time after our now, which must read as fresh, not as a
+		 * wrapped-around, expired age.
+		 */
+		__s64 age = now - affval->ts;
+		if (age <= aff_timeo * 1000000000LL) {
 			CALI_DEBUG("NAT: using affinity backend " IP_FMT ":%d",
 					debug_ip(affval->nat_dest.addr), affval->nat_dest.port);
 			if (affinity_tmr_update) {
