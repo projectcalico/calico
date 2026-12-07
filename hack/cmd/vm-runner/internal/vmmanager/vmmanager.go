@@ -455,6 +455,10 @@ func (m *VMManager) endCreate(req createRequest, createdAny bool) {
 
 // learnFromCreate adjusts later creates for req's need to how this one went.
 func (m *VMManager) learnFromCreate(req createRequest, created int, rejected error) {
+	// Shutdown cancelled it; what it missed proves nothing.
+	if m.stopping {
+		return
+	}
 	// Types can't cause a rejection of an untyped create; and once creates
 	// have worked, a rejection is no proof they never will.
 	if rejected != nil && m.createRejected == nil && len(req.need.Types) == 0 && !m.createdAny {

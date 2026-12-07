@@ -362,3 +362,13 @@ func TestTotalCapDefaultsToOneOverThePool(t *testing.T) {
 		t.Errorf("total cap %d, on-demand cap %d; want 5 and 5", c.TotalCap, c.OnDemandCap)
 	}
 }
+
+// Shutdown cancels creates; what they missed says nothing about the types.
+func TestCreateCutShortByShutdownTeachesNothing(t *testing.T) {
+	m := newManager(t, Config{VMs: 2})
+	m.Shutdown()
+	m.learnFromCreate(createRequest{need: typed, count: 1, odAllowance: 1}, 0, nil)
+	if m.TypesUnavailable(typed) || m.capacityFailed {
+		t.Error("a create cut short by shutdown marked its types unavailable or capacity short")
+	}
+}

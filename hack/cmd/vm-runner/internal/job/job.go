@@ -170,7 +170,7 @@ const (
 const (
 	ReasonNoCapacity   = "no capacity"
 	ReasonRejected     = "VM creation rejected: "
-	ReasonSetupsFailed = "VM setup failed: "
+	ReasonSetupsFailed = "VM setup: "
 )
 
 // Parenthesised is " (reason)", or nothing for no reason, for log lines.

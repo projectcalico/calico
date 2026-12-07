@@ -233,14 +233,15 @@ func TestArtifactCacheCallsShareADeadline(t *testing.T) {
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	t.Setenv("BASH_FUNC_artifact%%", "")
 	c := artifactCache{deadline: time.Now().Add(time.Second)}
-	start := time.Now()
 	if c.HasKey("k") {
 		t.Error("a hung has_key counted as a hit")
 	}
+	// The first call spent the deadline, so this one must give up at once.
+	start := time.Now()
 	if err := c.Restore("k", t.TempDir()); err == nil {
 		t.Error("a hung restore succeeded")
 	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Errorf("hung cache calls took %v", d)
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("restore took %v after the shared deadline passed", d)
 	}
 }
