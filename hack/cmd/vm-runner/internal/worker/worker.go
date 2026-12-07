@@ -112,7 +112,7 @@ type Assignment struct {
 }
 
 // Result is an attempt's outcome.  Attempt.Outcome carries every outcome, a
-// windDownAfterStop one included; Unrun means the attempt was handed back unstarted and
+// stopped one included; Unrun means the attempt was handed back unstarted and
 // is no attempt at all.
 type Result struct {
 	Attempt job.Attempt
@@ -313,9 +313,9 @@ func (w *Worker) timedOut(ctx context.Context, ar *attemptRun) (job.Outcome, str
 	return job.OutcomeTimeout, fmt.Sprintf("no result after %v", timeout), true
 }
 
-// windDownAfterStop winds an attempt down after the runner was cancelled. CI kills a
-// cancelled step soon after, and the final sweep waits for every attempt, so
-// it is kept short.
+// windDownAfterStop winds an attempt down after the runner was cancelled.
+// CI kills a cancelled step soon after, and the final sweep waits for every
+// attempt, so it is kept short.
 func (w *Worker) windDownAfterStop(ctx context.Context, ar *attemptRun) (job.Outcome, string, bool) {
 	end := grace.Deadline(ctx)
 	sctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
@@ -579,8 +579,8 @@ func (ar *attemptRun) endStream() {
 	}
 }
 
-// endLogWithNote ends the log with a line of the runner's own; the stream is ended
-// first, so it can't split the line or land after it.
+// endLogWithNote ends the log with a line of the runner's own; the stream is
+// ended first, so it can't split the line or land after it.
 func (w *Worker) endLogWithNote(ar *attemptRun, line string) {
 	ar.endStream()
 	ar.logMu.Lock()
@@ -603,8 +603,8 @@ func (l *logWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// appendLogBytes appends the part of data, read from offset from, that lies past
-// the log's end: the stream's and the polls' reads overlap.
+// appendLogBytes appends the part of data, read from offset from, that lies
+// past the log's end: the stream's and the polls' reads overlap.
 func (w *Worker) appendLogBytes(ar *attemptRun, from int64, data []byte) {
 	ar.logMu.Lock()
 	defer ar.logMu.Unlock()

@@ -451,7 +451,10 @@ func (m *VMManager) learnFromCreate(req createRequest, created int, rejected err
 		m.logf("GCE rejected every create, not for capacity; creating no more VMs: %v", rejected)
 		m.createRejected = rejected
 	}
-	m.capacityFailed = created < req.count
+	// A short typed or on-demand create says nothing about plain capacity.
+	if req.need.plain() {
+		m.capacityFailed = created < req.count
+	}
 	if created >= req.count {
 		return
 	}
@@ -461,6 +464,9 @@ func (m *VMManager) learnFromCreate(req createRequest, created int, rejected err
 	if created == 0 && len(req.need.Types) > 0 && triedAll {
 		m.logf("No VM of %s could be created; its jobs will take any VM.", strings.Join(req.need.Types, " or "))
 		ns.typesUnavailable = true
+		if !req.need.OnDemand && req.odAllowance > 0 {
+			m.need(Need{OnDemand: true, Types: req.need.Types}).typesUnavailable = true
+		}
 		return
 	}
 	// Every step of the order came up short; asking again at once would too.
@@ -533,10 +539,12 @@ func (m *VMManager) onSetup(vm cloud.VM, ok bool) {
 		m.createRejected = fmt.Errorf("the first %d VM setups all failed; see the setup logs", m.setupFailsInARow)
 		m.logf("%v.", m.createRejected)
 	}
-	if m.failsSinceShrink >= setupFailuresToShrink {
-		m.failsSinceShrink = 0
+	if m.setupFailsInARow >= setupFailuresToShrink {
 		// Without a pause an always-failing setup would churn VMs until the deadline.
 		m.setupBackOffUntil = m.now().Add(m.cfg.CreateRetryInterval)
+	}
+	if m.failsSinceShrink >= setupFailuresToShrink {
+		m.failsSinceShrink = 0
 		if m.target > 1 {
 			m.target--
 			m.logf("Two VM setups in a row failed; the pool's target size is now %d.", m.target)

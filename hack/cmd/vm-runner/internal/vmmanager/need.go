@@ -39,6 +39,11 @@ func (n Need) Key() string {
 	return model + strings.Join(n.Types, ",")
 }
 
+// plain is the need of a job with no special requirement.
+func (n Need) plain() bool {
+	return !n.OnDemand && len(n.Types) == 0
+}
+
 func (n Need) SatisfiedBy(vm cloud.VM) bool {
 	if n.OnDemand && vm.Model != cloud.Standard {
 		return false

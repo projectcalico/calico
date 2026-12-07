@@ -193,7 +193,7 @@ func (o *Orchestrator) finished() bool {
 
 // matchJobsToVMs walks the queue in order: each job takes the idle VM that
 // costs the jobs behind it least.  A job that can't be created for lack of
-// room gives up an idle VM it can't use, so no job behind it takes the room.
+// room gives up an idle VM nobody behind it can use, to make the room.
 // It returns the unmatched jobs' needs, in queue order, and the VMs given up.
 func (o *Orchestrator) matchJobsToVMs() (demand []vmmanager.Need, givenUp []string) {
 	free := o.vms.IdleVMs()
@@ -247,19 +247,19 @@ func bestVMFor(n vmmanager.Need, free []vmmanager.IdleVM, behind []vmmanager.Nee
 	return best
 }
 
-// vmToGiveUp picks the free VM whose loss costs the jobs behind least,
-// on-demand ones only if onDemandVM; -1 if none qualifies.
+// vmToGiveUp picks a free VM no job behind can use, on-demand ones only if
+// onDemandVM; -1 if none qualifies.  A VM a job behind fits goes to that job:
+// trading a ready VM for a cold boot gains nothing.
 func vmToGiveUp(free []vmmanager.IdleVM, onDemandVM bool, behind []vmmanager.Need) int {
-	best, bestFits := -1, 0
 	for i, f := range free {
 		if onDemandVM && f.VM.Model != cloud.Standard {
 			continue
 		}
-		if fits := jobsFitting(f.VM, behind); best < 0 || fits < bestFits {
-			best, bestFits = i, fits
+		if jobsFitting(f.VM, behind) == 0 {
+			return i
 		}
 	}
-	return best
+	return -1
 }
 
 func jobsFitting(vm cloud.VM, needs []vmmanager.Need) int {

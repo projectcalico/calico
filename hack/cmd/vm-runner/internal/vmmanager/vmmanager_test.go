@@ -275,3 +275,69 @@ func TestTakeAndReleaseGuardTheirVM(t *testing.T) {
 	}()
 	m.Release(lease, true)
 }
+
+// Giving up a spot VM frees total room but no on-demand room, so it can't
+// help an on-demand job short of both.
+func TestOnDemandShortOfBothRoomsAsksForAnOnDemandVM(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 2, OnDemandCap: 1})
+	addVM(m, odVM("fv-1-1"), phaseBusy, onDemand)
+	addVM(m, spotVM("fv-1-2"), phaseIdle, open)
+	if starved, odVM := m.ShortOfRoom([]Need{onDemand}, nil); !starved || !odVM {
+		t.Errorf("starved %v, onDemandVM %v; want an on-demand VM to be needed", starved, odVM)
+	}
+}
+
+// Retries and typed jobs may use the room between --vms and --total-cap.
+func TestOnlyPlainNeedsAreBoundByTheTarget(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 4})
+	addVM(m, spotVM("fv-1-1"), phaseBusy, open)
+	addVM(m, spotVM("fv-1-2"), phaseBusy, open)
+	got := m.allocate([]Need{onDemand, typed, open}, nil)
+	want := []outcome{gotRoom, gotRoom, starved}
+	for i := range want {
+		if got[i].outcome != want[i] {
+			t.Errorf("entry %d: outcome %d, want %d", i, got[i].outcome, want[i])
+		}
+	}
+}
+
+// Without a pause after each failure an always-failing setup would churn VMs.
+func TestEveryFailedSetupAfterTheSecondBacksOff(t *testing.T) {
+	now := time.Unix(0, 0)
+	m := newManager(t, Config{VMs: 3, CreateRetryInterval: time.Minute, Now: func() time.Time { return now }})
+	for i := 1; i <= 4; i++ {
+		m.onSetup(cloud.VM{}, false)
+		if i >= 2 && !m.backingOff(open, now) {
+			t.Errorf("no back-off after failed setup %d", i)
+		}
+		now = now.Add(2 * time.Minute)
+	}
+	if m.target != 1 {
+		t.Errorf("target %d after four failed setups, want 1: it drops on every second", m.target)
+	}
+}
+
+// A short typed or on-demand create says nothing about plain capacity.
+func TestCapacityFlagFollowsPlainCreatesOnly(t *testing.T) {
+	m := newManager(t, Config{VMs: 2})
+	m.learnFromCreate(createRequest{need: typed, count: 1}, 0, nil)
+	m.learnFromCreate(createRequest{need: onDemand, count: 1, odAllowance: 1}, 0, nil)
+	if m.ShortOfCapacity() {
+		t.Error("short typed and on-demand creates reported no capacity")
+	}
+	m.learnFromCreate(createRequest{need: open, count: 1}, 0, nil)
+	m.learnFromCreate(createRequest{need: typed, count: 1}, 1, nil)
+	if !m.ShortOfCapacity() {
+		t.Error("a typed create that worked cleared a plain create's shortfall")
+	}
+}
+
+// A spot walk that reached on demand proves the types can't be had on demand
+// either.
+func TestSpotWalkThroughOnDemandMarksTheOnDemandNeed(t *testing.T) {
+	m := newManager(t, Config{VMs: 2})
+	m.learnFromCreate(createRequest{need: typed, count: 1, odAllowance: 1}, 0, nil)
+	if !m.TypesUnavailable(Need{OnDemand: true, Types: typed.Types}) {
+		t.Error("the on-demand need will retry types the spot walk found nowhere")
+	}
+}

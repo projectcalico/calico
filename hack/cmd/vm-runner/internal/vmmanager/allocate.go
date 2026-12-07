@@ -42,6 +42,10 @@ type allocation struct {
 // allocate hands out room to the demand, one entry per waiting job, in queue
 // order.  givenUp VMs count as already retired.  Creating and answering the
 // matcher both go through here, so they can't disagree.
+//
+// Only plain needs are held to the target: a retry on demand or a typed job
+// may use the headroom up to the total cap, even when failed setups have
+// shrunk the target.
 func (m *VMManager) allocate(demand []Need, givenUp []string) []allocation {
 	c := m.counts()
 	for _, name := range givenUp {
@@ -51,7 +55,8 @@ func (m *VMManager) allocate(demand []Need, givenUp []string) []allocation {
 			c.cappedOnDemand--
 		}
 	}
-	room := min(m.target-c.live, m.cfg.TotalCap-c.capped) - m.pendingTotal
+	room := m.cfg.TotalCap - c.capped - m.pendingTotal
+	poolRoom := m.target - c.live - m.pendingTotal
 	odRoom := m.onDemandCap() - c.cappedOnDemand - m.pendingOnDemand
 	coming := map[string]int{}
 	for _, v := range m.vms {
@@ -72,8 +77,9 @@ func (m *VMManager) allocate(demand []Need, givenUp []string) []allocation {
 			out[i].outcome = covered
 		case m.backingOff(n, now):
 			out[i].outcome = backingOff
-		case room >= 1 && (!n.OnDemand || odRoom >= 1):
+		case room >= 1 && (!n.plain() || poolRoom >= 1) && (!n.OnDemand || odRoom >= 1):
 			room--
+			poolRoom--
 			out[i].outcome = gotRoom
 			if odRoom >= 1 {
 				odRoom--
@@ -81,7 +87,8 @@ func (m *VMManager) allocate(demand []Need, givenUp []string) []allocation {
 			}
 		default:
 			out[i].outcome = starved
-			out[i].onDemandVM = room >= 1 && n.OnDemand
+			// A spot VM given up would free total room but no on-demand room.
+			out[i].onDemandVM = n.OnDemand && odRoom < 1
 		}
 	}
 	return out

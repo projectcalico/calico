@@ -102,9 +102,10 @@ func TestVMToGiveUp(t *testing.T) {
 		want       string
 	}{
 		{name: "the first when nothing waits behind", want: "fv-1"},
-		{name: "the one fewest jobs behind could use", behind: []vmmanager.Need{c4dNeed, odNeed}, want: "fv-1"},
+		{name: "one no job behind fits", behind: []vmmanager.Need{c4dNeed, odNeed}, want: "fv-1"},
 		{name: "spares the VM a later job fits", behind: []vmmanager.Need{{Types: []string{"c3d-standard-4"}}}, want: "fv-2"},
 		{name: "only on demand when asked", onDemandVM: true, want: "fv-3"},
+		{name: "none a job behind fits", behind: []vmmanager.Need{anyNeed}, want: "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := names(free, vmToGiveUp(free, tc.onDemandVM, tc.behind)); got != tc.want {
