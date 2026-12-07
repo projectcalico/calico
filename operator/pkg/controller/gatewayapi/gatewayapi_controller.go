@@ -71,7 +71,6 @@ type ReconcilerOptions struct {
 	Status         status.StatusManager
 	TierWatchReady *utils.ReadyFlag
 	ClusterDomain  string
-	Variant        operatorv1.ProductVariant
 	Ext            extensions.GatewayAPIExtension
 }
 
@@ -89,7 +88,6 @@ func NewReconciler(o ReconcilerOptions) *ReconcileGatewayAPI {
 		status:              o.Status,
 		tierWatchReady:      tierWatchReady,
 		clusterDomain:       o.ClusterDomain,
-		variant:             o.Variant,
 		ext:                 o.Ext,
 		newComponentHandler: utils.NewComponentHandler,
 		watchEnvoyProxy:     func(operatorv1.NamespacedName) error { return nil },
@@ -109,7 +107,6 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		Scheme:        mgr.GetScheme(),
 		Status:        status.New(mgr.GetClient(), "gatewayapi", opts.KubernetesVersion),
 		ClusterDomain: opts.ClusterDomain,
-		Variant:       opts.Variant,
 		Ext:           opts.Extensions.GatewayAPI(),
 	})
 	r.status.Run(opts.ShutdownContext)
@@ -212,7 +209,6 @@ type ReconcileGatewayAPI struct {
 	tierWatchReady      *utils.ReadyFlag
 	status              status.StatusManager
 	clusterDomain       string
-	variant             operatorv1.ProductVariant
 	ext                 extensions.GatewayAPIExtension
 	newComponentHandler func(log logr.Logger, client client.Client, scheme *runtime.Scheme, cr metav1.Object, opts ...utils.ComponentHandlerOption) utils.ComponentHandler
 	watchEnvoyProxy     func(namespacedName operatorv1.NamespacedName) error

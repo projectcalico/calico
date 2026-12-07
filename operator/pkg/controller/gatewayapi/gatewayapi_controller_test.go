@@ -118,7 +118,6 @@ var _ = Describe("Gateway API controller tests", func() {
 			client:              c,
 			scheme:              scheme,
 			status:              mockStatus,
-			variant:             operatorv1.Calico,
 			ext:                 extensions.Extensions{}.GatewayAPI(),
 			tierWatchReady:      &utils.ReadyFlag{},
 			newComponentHandler: FakeComponentHandler,

@@ -127,7 +127,6 @@ func newReconciler(
 		provider:      p,
 		status:        statusMgr,
 		clusterDomain: opts.ClusterDomain,
-		variant:       opts.Variant,
 		ext:           opts.Extensions.Goldmane(),
 	}
 	c.status.Run(opts.ShutdownContext)
@@ -144,7 +143,6 @@ type Reconciler struct {
 	provider      operatorv1.Provider
 	status        status.StatusManager
 	clusterDomain string
-	variant       operatorv1.ProductVariant
 	ext           extensions.GoldmaneExtension
 }
 
