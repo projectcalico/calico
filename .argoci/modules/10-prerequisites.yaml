@@ -190,9 +190,10 @@ steps:
       make protobuf fix-changed
       make check-dirty
 
+  # On a VM because prettier, and api's own codegen wrapper, run in containers.
   - name: check-manifests
-    requests: {cpu: 2750m, memory: 2.5Gi}
-    services: [docker]
+    checkout: true
+    goCache: read
     changes:
       in:
         - ^api/
@@ -213,18 +214,30 @@ steps:
         - ^lib\.Makefile$
         - ^metadata\.mk$
         - ^\.argoci/modules/10-prerequisites\.yaml$
-    commands: |
-      make -C lib gen-files
-      make -C api gen-files
-      make -C libcalico-go gen-files
-      make -C felix gen-files
-      make -C goldmane gen-files
-      make -C kube-controllers gen-files
-      make -C operator gen-files
-      make gen-manifests
-      make fix-changed
-      make check-ocp-no-crds
-      make check-dirty
+    runOnVM:
+      createVM:
+        # The cache disk's project and zone: a disk attaches only to a machine
+        # in both. A stockout there falls back across families.
+        machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
+        project: tigera-cc-dev
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+      project: tigera-cc-dev
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache check-manifests) || exit 1
+        eval "$go_env"
+        make -C lib gen-files
+        make -C api gen-files
+        make -C libcalico-go gen-files
+        make -C felix gen-files
+        make -C goldmane gen-files
+        make -C kube-controllers gen-files
+        make -C operator gen-files
+        make gen-manifests
+        make fix-changed
+        make check-ocp-no-crds
+        make check-dirty
 
   # A chart can change what it renders without any committed manifest changing,
   # which a diff of the tree cannot see.
