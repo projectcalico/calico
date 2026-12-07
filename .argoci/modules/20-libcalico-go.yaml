@@ -6,8 +6,6 @@ defaults:
   timeout: 1h
 
 steps:
-  # golangci-lint, not static-checks: the CRD check runs prettier in docker, and
-  # check-manifests regenerates the CRDs and checks them.
   - name: libcalico-go-ci
     useGoBuild: true
     env:
@@ -20,7 +18,7 @@ steps:
       - name: crd-v1
         env:
           - name: TARGETS
-            value: golangci-lint ut
+            value: ci-ut
       - name: v3
         env:
           - name: TARGETS
@@ -29,6 +27,8 @@ steps:
             value: projectcalico.org/v3
     commands: |
       cd libcalico-go
+      # Skipped specs would otherwise be reported as cases.
+      trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
       make ${TARGETS}
     reports: [libcalico-go/report:test-results]
 

@@ -121,6 +121,9 @@ fv-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
 
 ut-no-prereqs: ut fv-no-prereqs
 
+# Ginkgo keeps only the last --ginkgo.label-filter, so a caller's filter goes
+# here, to be combined with the docker split. No spaces: run-uts word-splits it.
+GINKGO_LABEL_FILTER ?=
 run_uts = KUBE_IMAGE=$(CALICO_BUILD) \
 		   ETCD_IMAGE=$(ETCD_IMAGE) \
 		   CALICO_API_GROUP=$(CALICO_API_GROUP) \
@@ -130,7 +133,7 @@ run_uts = KUBE_IMAGE=$(CALICO_BUILD) \
 		   KUBEBUILDER_ASSETS=$$(ls -d $(ENVTEST_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1) \
 		   GOTESTSUM=$(abspath bin/gotestsum) \
 		   TEST2JSON=$(abspath bin/test2json) \
-		   GINKGO_ARGS="$(GINKGO_ARGS) --ginkgo.label-filter=$(1)" \
+		   GINKGO_ARGS="$(GINKGO_ARGS) --ginkgo.label-filter=$(1)$(if $(GINKGO_LABEL_FILTER),&&($(GINKGO_LABEL_FILTER)))" \
 		   ./run-uts $(WHAT)
 
 # Produce test binaries for each package that needs them.
@@ -148,6 +151,10 @@ run_uts = KUBE_IMAGE=$(CALICO_BUILD) \
 ###############################################################################
 .PHONY: ci ci-no-prereqs
 ci: clean mod-download static-checks ut fv
+
+# The part of ci that needs no docker daemon.
+.PHONY: ci-ut
+ci-ut: mod-download static-checks ut
 
 # CI entry point: skips the calico image rebuild and runs static checks plus
 # the tests. The image must be preloaded from the GCS cache.

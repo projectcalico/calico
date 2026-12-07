@@ -104,11 +104,17 @@ gen-crds:
 # TODO: re-enable all linters
 LINT_ARGS += --disable unused,errcheck,ineffassign,staticcheck
 
-.PHONY: check-gen-files
-check-gen-files: $(GENERATED_FILES) fix-changed gen-crds
-	git diff --exit-code -- $(GENERATED_FILES) || (echo "The generated targets changed, please 'make gen-files' and commit the results"; exit 1)
+.PHONY: check-gen-files check-gen-go-files
+check-gen-files: check-gen-go-files gen-crds
 	@if [ "$$(git status --porcelain config/crd)" != "" ]; then \
 	echo "The following CRD file updates to be added"; git status --porcelain config/crd; exit 1; fi
+
+# Regenerated from scratch: a fresh checkout's timestamps can't say which are stale.
+# Split from the CRDs, whose prettier pass needs a docker daemon.
+check-gen-go-files:
+	rm -f $(GENERATED_FILES)
+	$(MAKE) $(GENERATED_FILES) fix-changed
+	git diff --exit-code -- $(GENERATED_FILES) || (echo "The generated targets changed, please 'make gen-files' and commit the results"; exit 1)
 
 .PHONY: check-format
 check-format:
@@ -222,6 +228,9 @@ st:
 ###############################################################################
 # CI
 ###############################################################################
-.PHONY: ci
+.PHONY: ci ci-ut
 ## Run what CI runs
 ci: clean static-checks test
+
+# The part of ci that needs no docker daemon; check-manifests checks the CRDs.
+ci-ut: check-gen-go-files golangci-lint ut

@@ -13,13 +13,13 @@ steps:
       - name: NATIVE_GO_BUILD
         value: "true"
     depends: [check-go]
-    requests: {cpu: 4000m, memory: 4Gi}
+    requests: {cpu: 5500m, memory: 4Gi}
     goCache: read
     matrix:
       - name: crd-v1
         env:
           - name: TARGETS
-            value: mod-download static-checks ut
+            value: ci-ut
       - name: v3
         env:
           - name: TARGETS
@@ -28,6 +28,8 @@ steps:
             value: projectcalico.org/v3
     commands: |
       cd kube-controllers
+      # The other half of the docker split would otherwise be reported as cases.
+      trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
       make ${TARGETS}
     reports: [kube-controllers/report:test-results]
 
@@ -62,4 +64,5 @@ steps:
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
         .argoci/scripts/load-cached-images calico
         cd kube-controllers
+        trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
         make fv-no-prereqs

@@ -204,5 +204,8 @@ stop-kubernetes-control-plane:
 ###############################################################################
 # CI
 ###############################################################################
-.PHONY: ci
+.PHONY: ci ci-ut
 ci: mod-download build static-checks test
+
+# The part of ci that needs no docker daemon.
+ci-ut: mod-download build static-checks ut

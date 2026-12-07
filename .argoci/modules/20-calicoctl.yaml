@@ -15,7 +15,7 @@ steps:
     goCache: read
     commands: |
       cd calicoctl
-      make mod-download build static-checks ut
+      make ci-ut
     reports: [calicoctl/report:test-results]
 
   # The FVs run etcd and two API servers in containers, and the STs a calico/node
