@@ -1226,11 +1226,8 @@ func (c *nodeComponent) nodeVolumes() []corev1.Volume {
 		volumes = append(volumes, corev1.Volume{Name: "cni-plugins-stage", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	}
 
-	flexVolumeHostPath, _ := c.flexVolumeDriverLocation()
-	volumes = append(volumes, corev1.Volume{
-		Name:         "flexvol-driver-host",
-		VolumeSource: corev1.VolumeSource{HostPath: flexVolumeHostPath},
-	})
+	flexVolumes, _, _ := c.flexVolumeDriverLocations()
+	volumes = append(volumes, flexVolumes...)
 	if c.cfg.BirdTemplates != nil {
 		volumes = append(volumes,
 			corev1.Volume{
@@ -1380,46 +1377,58 @@ func flexVolumeRoot(provider operatorv1.Provider) (string, string) {
 	}
 }
 
-// flexVolumeDriverLocation returns the hostPath to mount in order to remove a FlexVolume driver left behind by an
-// earlier release, and the driver directory's path inside that volume.
+// flexVolumeDriverLocations returns what the init container needs in order to remove a FlexVolume driver left
+// behind by an earlier release: the host directories to mount, and the driver directories inside those mounts.
 //
-// The driver directory's parent is mounted, not the directory itself, so that the directory can be deleted and
-// so that mounting it never creates it.
-func (c *nodeComponent) flexVolumeDriverLocation() (hostPath *corev1.HostPathVolumeSource, driverDirInVolume string) {
+// A driver directory's parent is mounted, not the directory itself, so that the directory can be deleted and so
+// that mounting it never creates it.
+func (c *nodeComponent) flexVolumeDriverLocations() (volumes []corev1.Volume, mounts []corev1.VolumeMount, driverDirs []string) {
+	addLocation := func(name, hostDir string, hostDirType corev1.HostPathType, pluginDirInVolume string) {
+		mountPath := "/host/" + name
+		volumes = append(volumes, corev1.Volume{
+			Name:         name,
+			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: hostDir, Type: &hostDirType}},
+		})
+		mounts = append(mounts, corev1.VolumeMount{MountPath: mountPath, Name: name})
+		driverDirs = append(driverDirs,
+			filepath.Join(mountPath, pluginDirInVolume, flexVolumeDriverDir),
+			// Where the driver ended up when the configured path already named the driver directory. Kubelet
+			// loads a driver from there too.
+			filepath.Join(mountPath, pluginDirInVolume, flexVolumeDriverDir+flexVolumeDriverDir),
+		)
+	}
+
+	// The provider's default plugin dir is always cleaned, because the configured path may have changed since the
+	// driver was installed.
 	root, pluginDir := flexVolumeRoot(c.cfg.Installation.KubernetesProvider)
+	addLocation("flexvol-driver-host", root, corev1.HostPathDirectory, pluginDir)
+
 	path := filepath.Clean(c.cfg.Installation.FlexVolumePath)
 	// An install migrated from manifests records the driver directory itself, not the plugin dir.
 	if filepath.Base(path) == flexVolumeDriverDir {
 		path = filepath.Dir(path)
 	}
-	if path == "." || path == "None" || path == filepath.Join(root, pluginDir) {
-		hostPathType := corev1.HostPathDirectory
-		return &corev1.HostPathVolumeSource{Path: root, Type: &hostPathType}, filepath.Join(pluginDir, flexVolumeDriverDir)
+	if path != "." && path != "None" && path != filepath.Join(root, pluginDir) {
+		// Nothing guarantees that a user-supplied plugin dir exists on every node, and a missing hostPath of type
+		// Directory would stop calico-node from starting.
+		addLocation("flexvol-driver-custom-host", path, corev1.HostPathDirectoryOrCreate, "")
 	}
-	// Nothing guarantees that a user-supplied plugin dir exists on every node, and a missing hostPath of type
-	// Directory would stop calico-node from starting.
-	hostPathType := corev1.HostPathDirectoryOrCreate
-	return &corev1.HostPathVolumeSource{Path: path, Type: &hostPathType}, flexVolumeDriverDir
+	return volumes, mounts, driverDirs
 }
 
-// flexVolumeContainer creates the init container that removes the deprecated FlexVolume driver from the host, or
-// updates it while pods still mount it.
+// flexVolumeContainer creates the init container that removes the deprecated FlexVolume driver from the host.
 func (c *nodeComponent) flexVolumeContainer() corev1.Container {
-	_, driverDirInVolume := c.flexVolumeDriverLocation()
+	_, mounts, driverDirs := c.flexVolumeDriverLocations()
+	command := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall"}
+	for _, driverDir := range driverDirs {
+		command = append(command, "--target", driverDir)
+	}
 	return corev1.Container{
-		Name:  "flexvol-driver",
-		Image: c.calicoImage,
-		Command: []string{
-			components.CalicoBinaryPath, "component", "flexvol", "uninstall",
-			"--target", filepath.Join("/host/driver", driverDirInVolume),
-			"--host-proc", "/nodeproc",
-		},
+		Name:            "flexvol-driver",
+		Image:           c.calicoImage,
+		Command:         command,
 		SecurityContext: securitycontext.NewRootContext(true),
-		VolumeMounts: []corev1.VolumeMount{
-			{MountPath: "/host/driver", Name: "flexvol-driver-host"},
-			// Leads to kubelet's pods directory, which shows whether any pod still has a FlexVolume volume.
-			{MountPath: "/nodeproc", Name: "nodeproc", ReadOnly: true},
-		},
+		VolumeMounts:    mounts,
 	}
 }
 

@@ -15,8 +15,8 @@ identity, so that the daemon can tell which pod is on the other end.
   each workload's socket, attaching the workload's identity to every call.
 - `workloadapi/`, `nodeagent/`: an example service and daemon built on the
   binder.
-- `pkg/flexvol/`: the deprecated `nodeagent/uds` FlexVolume driver. It is no longer
-  installed on new nodes, and is removed from a node once no pod there uses it.
+- `pkg/flexvol/`: removes the `nodeagent/uds` FlexVolume driver that earlier
+  releases installed on each node.
 
 ## How to set up a workload
 
@@ -35,5 +35,7 @@ identity, so that the daemon can tell which pod is on the other end.
 ## Migrating from the FlexVolume driver
 
 Replace any `flexVolume` volume that uses `driver: nodeagent/uds` with the
-`csi` volume shown above. An installed FlexVolume driver is removed from a node
-the next time calico-node starts with no pod on that node still mounting it.
+`csi` volume shown above, before upgrading. calico-node removes the FlexVolume
+driver from each node when it starts. After that, a pod that still uses the
+FlexVolume cannot start, and one that is already running cannot be cleaned up
+by kubelet when it is deleted.

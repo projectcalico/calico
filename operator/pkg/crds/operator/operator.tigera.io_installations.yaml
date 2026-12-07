@@ -7316,10 +7316,10 @@ spec:
                   type: string
                 flexVolumePath:
                   description: |-
-                    FlexVolumePath is deprecated. The FlexVolume driver is no longer installed; pods must use the
-                    csi.tigera.io CSI driver instead. This field only locates a driver installed by an earlier release so that
-                    it can be removed, which happens once no pod on the node still mounts it. If not specified or set to
-                    'None', the default path for the kubernetesProvider is used.
+                    FlexVolumePath is deprecated. It is only used to remove the FlexVolume driver that earlier releases installed
+                    on each node; pods must use the csi.tigera.io CSI driver instead. The driver is always removed from the
+                    default path for the kubernetesProvider. If kubelet's FlexVolume plugin path has been customized, set that
+                    path here so that the driver is removed from there too. 'None' is the same as leaving this unset.
                   type: string
                 imagePath:
                   description: |-
