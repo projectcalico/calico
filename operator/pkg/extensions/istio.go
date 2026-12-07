@@ -45,9 +45,10 @@ type IstioExtension interface {
 	// A root left out is withdrawn with the next bundle the operator renders,
 	// also with a Partialf error, and the peer it stands for loses mTLS. For an
 	// input it cannot read, the extension returns the roots that input last
-	// gave. While the Istio CA is invalid no bundle is rendered, so nothing is
-	// added or withdrawn until it is fixed. Roots that are not CA certificates
-	// are dropped and reported.
+	// gave. No bundle is rendered while the CA istiod signs with is invalid, or
+	// while a signer transition is paused on an unusable CA, so nothing is added
+	// or withdrawn until that is fixed. Roots that are not CA certificates are
+	// dropped and reported.
 	//
 	// instance has its defaults applied.
 	TrustRoots(ctx context.Context, ci controller.Inputs, instance *operatorv1.Istio) ([]*x509.Certificate, error)

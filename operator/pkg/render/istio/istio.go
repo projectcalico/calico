@@ -456,6 +456,7 @@ func (c *IstioComponent) cacertsSecret() *corev1.Secret {
 		annotations[k] = v
 	}
 	annotations[SignerRootsAnnotation] = Fingerprints(ca.Roots)
+	annotations[ExtraRootsAnnotation] = Fingerprints(ca.ExtraRoots)
 	if v := anchorSecretRootsAnnotation(c.cfg.AnchorSecretRoots); v != "" {
 		annotations[TrustAnchorSecretRootsAnnotation] = v
 	}

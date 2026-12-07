@@ -1342,6 +1342,27 @@ var _ = Describe("Istio controller tests", func() {
 			}))
 		})
 
+		It("withdraws an extension root while the desired CA is unusable", func() {
+			peer := newTestCert("peer-root", nil, true)
+			ext.trustRoots = []*x509.Certificate{peer.cert}
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(bundle()).To(ContainSubstring(string(peer.certPEM)))
+
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, utils.DefaultInstanceKey, current)).NotTo(HaveOccurred())
+			current.Spec.CertificateAuthority = &operatorv1.IstioCertificateAuthority{Secret: &operatorv1.IstioCASecret{Name: "absent-ca"}}
+			Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+			ext.trustRoots = nil
+			_, err = r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(bundle()).NotTo(BeEmpty())
+			Expect(bundle()).NotTo(ContainSubstring(string(peer.certPEM)))
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceValidationError,
+				mock.MatchedBy(func(msg string) bool { return strings.Contains(msg, "absent-ca") }), nil, mock.Anything)
+		})
+
 		It("leaves out an extension root that is not a CA and degrades", func() {
 			peer := newTestCert("peer-root", nil, true)
 			leaf := newTestCert("peer-leaf", peer, false)
