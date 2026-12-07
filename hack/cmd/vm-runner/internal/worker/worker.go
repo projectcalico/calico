@@ -89,7 +89,7 @@ type ResultSource interface {
 
 // Snapshotter records a VM's state after its job failed or timed out.
 type Snapshotter interface {
-	Snapshot(ctx context.Context, vm cloud.VM, logPath string) error
+	Snapshot(ctx context.Context, vm cloud.VM, run job.Run, logPath string) error
 }
 
 // Memo stores a passed job's files so a later run can skip it.
@@ -379,7 +379,7 @@ func (w *Worker) collect(ctx context.Context, ar *attemptRun, rc int) (job.Outco
 }
 
 func (w *Worker) snapshot(ctx context.Context, ar *attemptRun) {
-	if err := w.snap.Snapshot(ctx, ar.vm, w.layout.SnapshotLogPath(ar.run.Job.ID, ar.a.Attempt)); err != nil {
+	if err := w.snap.Snapshot(ctx, ar.vm, ar.run, w.layout.SnapshotLogPath(ar.run.Job.ID, ar.a.Attempt)); err != nil {
 		w.logf("%s could not snapshot %s: %v", ar.prefix, ar.vm.Name, err)
 	}
 }

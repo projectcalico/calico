@@ -318,16 +318,18 @@ func (h Scripts) Clean(ctx context.Context, vm cloud.VM, logPath string) error {
 	return runScript(ctx, h.CleanScript, h.CleanTimeout, vm, logPath)
 }
 
-func (h Scripts) Snapshot(ctx context.Context, vm cloud.VM, logPath string) error {
+// Snapshot sets VM_RUNNER_ATTEMPT_DIR to the attempt's directory on the VM,
+// relative to its home, where the job's pid and log are.
+func (h Scripts) Snapshot(ctx context.Context, vm cloud.VM, run job.Run, logPath string) error {
 	if h.SnapshotScript == "" {
 		return nil
 	}
-	return runScript(ctx, h.SnapshotScript, h.SnapshotTimeout, vm, logPath)
+	return runScript(ctx, h.SnapshotScript, h.SnapshotTimeout, vm, logPath, "VM_RUNNER_ATTEMPT_DIR="+attemptDir(run))
 }
 
 // runScript runs script with the VM's name as its argument and VM_NAME, ZONE
 // and REGION set, appending its output to logPath.
-func runScript(ctx context.Context, script string, timeout time.Duration, vm cloud.VM, logPath string) error {
+func runScript(ctx context.Context, script string, timeout time.Duration, vm cloud.VM, logPath string, env ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -337,6 +339,7 @@ func runScript(ctx context.Context, script string, timeout time.Duration, vm clo
 	defer func() { _ = f.Close() }()
 	c := command(ctx, script, vm.Name)
 	c.Env = append(os.Environ(), "VM_NAME="+vm.Name, "ZONE="+vm.Zone, "REGION="+vm.Region)
+	c.Env = append(c.Env, env...)
 	c.Stdout, c.Stderr = f, f
 	if err := c.Run(); err != nil {
 		return fmt.Errorf("%s: %w", filepath.Base(script), err)

@@ -435,6 +435,26 @@ func TestSSHResultsStartDoesNotRerunAFinishedJob(t *testing.T) {
 	}
 }
 
+// The snapshot hook runs in the pod, so it learns which attempt to inspect on
+// the VM from its environment.
+func TestSnapshotScriptGetsTheAttemptDir(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "snap")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"dir=$VM_RUNNER_ATTEMPT_DIR\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "snap.log")
+	h := Scripts{SnapshotScript: script, SnapshotTimeout: 10 * time.Second}
+	run := job.Run{Job: job.Job{ID: "7"}, Attempt: 2}
+	if err := h.Snapshot(context.Background(), cloud.VM{Name: "v"}, run, logPath); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(logPath)
+	if want := "dir=vm-runner/7-2\n"; string(got) != want {
+		t.Errorf("snapshot script saw %q, want %q", got, want)
+	}
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

@@ -427,7 +427,7 @@ func (h *Hooks) Clean(_ context.Context, vm cloud.VM, _ string) error {
 	return nil
 }
 
-func (h *Hooks) Snapshot(_ context.Context, vm cloud.VM, logPath string) error {
+func (h *Hooks) Snapshot(_ context.Context, vm cloud.VM, _ job.Run, logPath string) error {
 	h.Mu.Lock()
 	h.Snapshots = append(h.Snapshots, vm.Name)
 	on := h.OnSnapshot

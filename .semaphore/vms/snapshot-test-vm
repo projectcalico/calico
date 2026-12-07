@@ -16,10 +16,10 @@
 # snapshot-test-vm <vm name>
 #
 # Prints a test VM's diagnostic state, run from the pod with VM_NAME and ZONE
-# set.
+# set; VM_RUNNER_ATTEMPT_DIR names the attempt whose process and log to show.
 
 set -e
 
 export VM_NAME="${VM_NAME:-$1}"
 my_dir="$(dirname "$0")"
-exec "$my_dir/on-test-vm" bash "${CALICO_DIR_NAME:-calico}/.semaphore/vms/vm-snapshot"
+exec "$my_dir/on-test-vm" bash "${CALICO_DIR_NAME:-calico}/.semaphore/vms/vm-snapshot" "$(printf %q "${VM_RUNNER_ATTEMPT_DIR:-}")"

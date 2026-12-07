@@ -10,6 +10,7 @@ set -euo pipefail
 # would show up as nothing but green lanes.
 .semaphore/vms/test-batch-memo.sh
 .semaphore/vms/test-run-vm-runner.sh
+.semaphore/vms/test-vm-snapshot.sh
 felix/.semaphore/test-clean-fv-vm.sh
 
 plan=felix-fv-plan
