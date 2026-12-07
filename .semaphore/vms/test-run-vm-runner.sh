@@ -86,6 +86,7 @@ case "$cmd" in
     done
     if [ ${#left[@]} -eq 0 ]; then echo null; else (IFS=,; echo "[${left[*]}]"); fi >"${f[--out]}" ;;
   run)
+    [ -z "${STUB_JOBS_COPY:-}" ] || cp "${f[--jobs]}" "$STUB_JOBS_COPY"
     if [ -n "${STUB_READY:-}" ]; then
       # Winds down only after a TERM, as vm-runner does.
       stopped=false
@@ -160,11 +161,36 @@ check "SPOT passes the capacity scores" has "--capacity-scores" "$log"
 run_lane spotfallback VM_PROVISIONING_MODEL=SPOT VM_MACHINE_TYPES="c3-highcpu-4 n4-highcpu-4"
 check "SPOT without spot types falls back to the on-demand ones" has "--spot-types c3-highcpu-4 n4-highcpu-4 " "$log"
 
-run_lane node COMPONENT=node BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=1 VM_DISK_SIZE=80GB
+run_lane node COMPONENT=node BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=1 VM_DISK_SIZE=80GB \
+  STUB_JOBS_COPY="$work/node-jobs.json"
 check "node runs" [ "$rc" = 0 ]
 check "node's VMs aren't cleaned" lacks "clean-fv-vm" "$log"
 check "node's disk size" has "--disk-size-gb 80 " "$log"
 check "node writes no memo line" lacks "FV-MEMO" "$out"
+
+# vm-runner TERMs a timed-out job's process group; its partial reports must
+# still be collected.
+node_vm="$work/node-vm"
+mkdir -p "$node_vm/bin" "$node_vm/calico/.semaphore"
+cat >"$node_vm/bin/make" <<'STUB'
+#!/usr/bin/env bash
+trap 'exit 143' TERM
+touch "$NODE_VM/make-started"
+sleep 30 &
+wait
+STUB
+# shellcheck disable=SC2016 # expands when the stub runs
+printf '#!/usr/bin/env bash\ntouch "$NODE_VM/collected"\n' >"$node_vm/calico/.semaphore/collect-artifacts"
+chmod +x "$node_vm/bin/make" "$node_vm/calico/.semaphore/collect-artifacts"
+node_cmd="$(jq -r '.[0].command[2]' "$work/node-jobs.json")"
+(cd "$node_vm" && NODE_VM="$node_vm" PATH="$node_vm/bin:$PATH" exec setsid bash -c "$node_cmd") &
+node_pid=$!
+for _ in $(seq 50); do [ -e "$node_vm/make-started" ] && break; sleep 0.1; done
+kill -TERM -- "-$node_pid"
+node_rc=0
+wait "$node_pid" || node_rc=$?
+check "a TERMed k8s-test still collects its artifacts" [ -e "$node_vm/collected" ]
+check "a TERMed k8s-test exits 143" [ "$node_rc" = 143 ]
 
 run_lane nopool VM_POOL_SIZE=
 check "a lane without a pool size fails" [ "$rc" != 0 ]

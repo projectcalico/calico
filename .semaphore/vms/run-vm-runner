@@ -75,7 +75,7 @@ case "${COMPONENT:-felix}" in
     all_batches=(k8s-test)
     cat >"$jobs_file" <<EOF
 [{"id": "k8s-test", "timeoutMinutes": 110, "outputs": ["$calico_dir/artifacts"],
-  "command": ["bash", "-c", "make --directory=$calico_dir/node k8s-test; rc=\$?; COMPONENT=node $calico_dir/.semaphore/collect-artifacts; exit \$rc"]}]
+  "command": ["bash", "-c", "collect() { COMPONENT=node $calico_dir/.semaphore/collect-artifacts; }; trap 'collect; exit 143' TERM; make --directory=$calico_dir/node k8s-test; rc=\$?; trap - TERM; collect; exit \$rc"]}]
 EOF
     hooks=(--setup "$my_dir/configure-test-vm" --snapshot "$my_dir/snapshot-test-vm")
     ;;
