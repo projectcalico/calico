@@ -22,9 +22,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/../e2e_config.sh"
 # Per-PR runs read configs from the checkout, which PR CI already checked.
 # Other test types don't select specs with e2e configs.
 if [[ -z "${RUN_LOCAL_TESTS:-}" && "${TEST_TYPE}" == "k8s-e2e" ]]; then
-  _hashrel_url="$(e2e_hashrelease_url)"
+  # A failed lookup or download ends the lane before any cluster logs exist.
+  # Marking it analyzed stops sandcat from diagnosing the prologue's log as a
+  # build failure; the lane still fails red.
+  _hashrel_url="$(e2e_hashrelease_url)" || { touch "${HOME}/.sandcat-analyzed"; exit 1; }
   echo "[INFO] checking e2e configs against hashrelease ${_hashrel_url}"
-  e2e_fetch_config "${_hashrel_url}" "${CI_HOME}/${CI_GIT_DIR}/e2e" || exit 1
+  e2e_fetch_config "${_hashrel_url}" "${CI_HOME}/${CI_GIT_DIR}/e2e" || { touch "${HOME}/.sandcat-analyzed"; exit 1; }
 
   # The selections are space-separated lists, so they split unquoted.
   # shellcheck disable=SC2086
