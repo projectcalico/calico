@@ -17,6 +17,7 @@ package charts
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,9 +26,13 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"sigs.k8s.io/yaml"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/github"
+	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/yamledit"
@@ -121,6 +126,12 @@ func resolvesPerChart(digests map[string]string) registry.DigestResolver {
 	}
 }
 
+// resolvesAny keeps the registry out of a test that asserts on pushes rather
+// than on digests.
+func resolvesAny() registry.DigestResolver {
+	return func(string) (string, bool, error) { return "sha256:aaa", true, nil }
+}
+
 // testChart is a neutral fixture: the package takes the chart list as data, so
 // no product's real chart names belong here.
 func testChart(t *testing.T) Chart {
@@ -131,6 +142,7 @@ func testChart(t *testing.T) Chart {
 		ProductVersion: "v3.30.0",
 		Names:          []string{"chart-one", "chart-two"},
 		BaseDir:        filepath.Join(dir, "output"),
+		RepoURL:        testRepoURL,
 	}
 }
 
@@ -307,7 +319,7 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 	indexDir := filepath.Join(t.TempDir(), "index")
 
 	if err := Build(c, WithRunner(f),
-		WithIndex(testRepoURL, testChartURL, indexDir, filepath.Join(c.RepoRoot, "tmp"))); err != nil {
+		WithIndex(testChartURL, indexDir, filepath.Join(c.RepoRoot, "tmp"))); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 
@@ -359,7 +371,7 @@ func TestBuildIndexUsesUTC(t *testing.T) {
 	f := newFakeRunner(nil)
 
 	if err := Build(c, WithRunner(f),
-		WithIndex(testRepoURL, testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir())); err != nil {
+		WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir())); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	if !hasEnv(f.callsTo(helmBinary)[0].Env, "TZ=UTC") {
@@ -376,7 +388,7 @@ func TestBuildIndexIsRepeatable(t *testing.T) {
 
 	for i := range 2 {
 		if err := Build(c, WithRunner(newFakeRunner(nil)),
-			WithIndex(testRepoURL, testChartURL, indexDir, tmp)); err != nil {
+			WithIndex(testChartURL, indexDir, tmp)); err != nil {
 			t.Fatalf("Build run %d: %v", i, err)
 		}
 	}
@@ -391,7 +403,7 @@ func TestBuildIndexLogsBesideTheCharts(t *testing.T) {
 	logs := filepath.Join(t.TempDir(), "logs")
 
 	if err := Build(c, WithRunner(f), WithLogsDir(logs),
-		WithIndex(testRepoURL, testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir())); err != nil {
+		WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir())); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	want := filepath.Join(logs, buildStep, "index.log")
@@ -401,15 +413,14 @@ func TestBuildIndexLogsBesideTheCharts(t *testing.T) {
 }
 
 func TestBuildIndexRejectsMissingLocations(t *testing.T) {
-	for _, tc := range []struct{ name, repoURL, chartURL, indexDir string }{
-		{"no repo url", "", testChartURL, "index"},
-		{"no chart url", testRepoURL, "", "index"},
-		{"no index dir", testRepoURL, testChartURL, ""},
+	for _, tc := range []struct{ name, chartURL, indexDir string }{
+		{"no chart url", "", "index"},
+		{"no index dir", testChartURL, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testChart(t)
 			if err := Build(c, WithRunner(newFakeRunner(nil)),
-				WithIndex(tc.repoURL, tc.chartURL, tc.indexDir, t.TempDir())); err == nil {
+				WithIndex(tc.chartURL, tc.indexDir, t.TempDir())); err == nil {
 				t.Fatal("expected an index build missing a location to be rejected")
 			}
 		})
@@ -423,13 +434,32 @@ func publishable(t *testing.T) Chart {
 	return c
 }
 
+func TestBuilt(t *testing.T) {
+	c := testChart(t)
+
+	t.Run("names a chart that is not on disk", func(t *testing.T) {
+		writeCharts(t, c, "chart-one")
+		err := Built(c)
+		if err == nil || !strings.Contains(err.Error(), "chart chart-two not built") {
+			t.Errorf("Built() = %v, want it to name chart-two", err)
+		}
+	})
+
+	t.Run("passes once every chart is on disk", func(t *testing.T) {
+		writeCharts(t, c, c.Names...)
+		if err := Built(c); err != nil {
+			t.Errorf("Built() = %v", err)
+		}
+	})
+}
+
 // Each push names its own file: pushing one chart repeatedly would pass a
 // count-only check.
 func TestPublishPushesEveryChartToEveryRegistry(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(nil)
 
-	if err := Publish(c, []string{"quay.test/charts", "docker.test/charts"}, true, WithRunner(f)); err != nil {
+	if err := Publish(c, []string{"quay.test/charts", "docker.test/charts"}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny())); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 
@@ -448,7 +478,7 @@ func TestPublishRetriesAFailedPush(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(map[string]int{"chart-one-v3.30.0.tgz oci://quay.test/charts": 1})
 
-	if err := Publish(c, []string{"quay.test/charts"}, true, WithRunner(f)); err != nil {
+	if err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny())); err != nil {
 		t.Fatalf("expected the retry to recover the push: %v", err)
 	}
 	if got := len(f.pushes()); got != 3 {
@@ -460,7 +490,7 @@ func TestPublishReportsFailureAfterRetriesExhausted(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(map[string]int{"chart-one-v3.30.0.tgz oci://quay.test/charts": 99})
 
-	err := Publish(c, []string{"quay.test/charts"}, true, WithRunner(f))
+	err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny()))
 	if err == nil {
 		t.Fatal("expected the publish to fail")
 	}
@@ -479,7 +509,7 @@ func TestPublishFailsBeforePushingWhenAChartIsMissing(t *testing.T) {
 	}
 	f := newFakeRunner(nil)
 
-	if err := Publish(c, []string{"quay.test/charts"}, true, WithRunner(f)); err == nil {
+	if err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny())); err == nil {
 		t.Fatal("expected a publish with a missing chart to fail")
 	}
 	if got := f.pushes(); len(got) != 0 {
@@ -488,7 +518,7 @@ func TestPublishFailsBeforePushingWhenAChartIsMissing(t *testing.T) {
 }
 
 func TestPublishRejectsNoRegistries(t *testing.T) {
-	if err := Publish(publishable(t), nil, true, WithRunner(newFakeRunner(nil))); err == nil {
+	if err := Publish(publishable(t), nil, t.TempDir(), true, WithRunner(newFakeRunner(nil))); err == nil {
 		t.Fatal("expected a publish with no registries to be rejected")
 	}
 }
@@ -498,7 +528,7 @@ func TestPublishLogsPerChartAndRegistry(t *testing.T) {
 	f := newFakeRunner(nil)
 	logs := filepath.Join(t.TempDir(), "logs")
 
-	if err := Publish(c, []string{"quay.test/charts"}, true, WithRunner(f), WithLogsDir(logs)); err != nil {
+	if err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny()), WithLogsDir(logs)); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	// A chart goes to several registries, so the slug carries both.
@@ -508,31 +538,44 @@ func TestPublishLogsPerChartAndRegistry(t *testing.T) {
 	}
 }
 
-// recorder collects the refs a publish records.
-type recorder struct {
-	mu   sync.Mutex
-	refs []string
+// recordsWith returns a records directory holding refs as the publish record.
+func recordsWith(t testing.TB, refs ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if len(refs) == 0 {
+		return dir
+	}
+	w, err := outputs.NewRefsWriter(dir, PublishStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Add(refs...); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
-func (r *recorder) Add(refs ...string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.refs = append(r.refs, refs...)
-	return nil
+// recordedRefs is what a run left in dir's publish record.
+func recordedRefs(t testing.TB, dir string) []string {
+	t.Helper()
+	refs, err := outputs.ReadRefs(dir, PublishStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return refs
 }
 
 // A resolver answering every chart alike could not catch a mismatched digest.
 func TestPublishRecordsWhatItPushed(t *testing.T) {
 	c := publishable(t)
-	rec := &recorder{}
+	records := recordsWith(t)
 
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"}, records, true,
 		WithRunner(newFakeRunner(nil)),
 		WithResolver(resolvesPerChart(map[string]string{
 			"chart-one": "sha256:aaa",
 			"chart-two": "sha256:bbb",
-		})),
-		WithRecord(rec))
+		})))
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -541,26 +584,25 @@ func TestPublishRecordsWhatItPushed(t *testing.T) {
 		"quay.test/charts/chart-one:v3.30.0@sha256:aaa",
 		"quay.test/charts/chart-two:v3.30.0@sha256:bbb",
 	}
-	if !slices.Equal(rec.refs, want) {
-		t.Errorf("recorded refs:\n got %v\nwant %v", rec.refs, want)
+	if got := recordedRefs(t, records); !slices.Equal(got, want) {
+		t.Errorf("recorded refs:\n got %v\nwant %v", got, want)
 	}
 }
 
 func TestPublishDryRunPushesAndRecordsNothing(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(nil)
-	rec := &recorder{}
+	records := recordsWith(t)
 
-	if err := Publish(c, []string{"quay.test/charts"}, false,
-		WithRunner(f), WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:aaa"})),
-		WithRecord(rec)); err != nil {
+	if err := Publish(c, []string{"quay.test/charts"}, records, false,
+		WithRunner(f), WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:aaa"}))); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	if got := f.pushes(); len(got) != 0 {
 		t.Errorf("expected a dry run to push nothing, got %v", got)
 	}
-	if len(rec.refs) != 0 {
-		t.Errorf("expected a dry run to record nothing, got %v", rec.refs)
+	if got := recordedRefs(t, records); len(got) != 0 {
+		t.Errorf("expected a dry run to record nothing, got %v", got)
 	}
 }
 
@@ -568,13 +610,13 @@ func TestPublishResumeSkipsChartsAlreadyPublished(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(nil)
 
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"},
+		recordsWith(t, "quay.test/charts/chart-one@sha256:aaa"), true,
 		WithRunner(f),
 		WithResolver(resolvesPerChart(map[string]string{
 			"chart-one": "sha256:aaa",
 			"chart-two": "sha256:bbb",
-		})),
-		WithResume([]string{"quay.test/charts/chart-one@sha256:aaa"}, false))
+		})))
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -587,15 +629,70 @@ func TestPublishResumeSkipsChartsAlreadyPublished(t *testing.T) {
 	}
 }
 
+func TestPushed(t *testing.T) {
+	both := []string{"quay.test/charts/chart-one@sha256:aaa", "quay.test/charts/chart-two@sha256:bbb"}
+	for _, tc := range []struct {
+		name     string
+		digests  map[string]string
+		recorded []string
+		wantErr  []string
+	}{
+		{
+			name:     "every chart at its recorded digest is done",
+			digests:  map[string]string{"chart-one": "sha256:aaa", "chart-two": "sha256:bbb"},
+			recorded: both,
+		},
+		{
+			name:     "a chart the record does not hold is not done",
+			digests:  map[string]string{"chart-one": "sha256:aaa", "chart-two": "sha256:bbb"},
+			recorded: both[:1],
+			wantErr:  []string{"quay.test/charts/chart-two"},
+		},
+		{
+			name:     "a recorded chart missing from the registry is not done",
+			digests:  map[string]string{"chart-one": "sha256:aaa"},
+			recorded: both,
+			wantErr:  []string{"quay.test/charts/chart-two"},
+		},
+		{
+			name:     "a chart at another digest fails",
+			digests:  map[string]string{"chart-one": "sha256:zzz", "chart-two": "sha256:bbb"},
+			recorded: both,
+			wantErr:  []string{"sha256:zzz", "sha256:aaa"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeRunner(nil)
+			err := Pushed(publishable(t), []string{"quay.test/charts"}, recordsWith(t, tc.recorded...),
+				WithRunner(f),
+				WithResolver(resolvesPerChart(tc.digests)))
+			if len(tc.wantErr) == 0 && err != nil {
+				t.Fatalf("Pushed() = %v, want nil", err)
+			}
+			if len(tc.wantErr) > 0 && err == nil {
+				t.Fatal("Pushed() = nil, want an error")
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+			if calls := f.Calls(); len(calls) != 0 {
+				t.Errorf("Pushed ran commands: %v", calls)
+			}
+		})
+	}
+}
+
 // A digest disagreeing with the record means the tag moved under us.
 func TestPublishResumeFailsOnDigestMismatch(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(nil)
 
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"},
+		recordsWith(t, "quay.test/charts/chart-one@sha256:aaa"), true,
 		WithRunner(f),
-		WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:zzz"})),
-		WithResume([]string{"quay.test/charts/chart-one@sha256:aaa"}, false))
+		WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:zzz"})))
 	if err == nil {
 		t.Fatal("expected a digest mismatch to fail the publish")
 	}
@@ -613,10 +710,11 @@ func TestPublishResumeForceRepublishesOverAMismatch(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(nil)
 
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"},
+		recordsWith(t, "quay.test/charts/chart-one@sha256:aaa"), true,
 		WithRunner(f),
 		WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:zzz"})),
-		WithResume([]string{"quay.test/charts/chart-one@sha256:aaa"}, true))
+		WithForce(true))
 	if err != nil {
 		t.Fatalf("Publish with force: %v", err)
 	}
@@ -629,10 +727,9 @@ func TestPublishResumePublishesUnrecordedCharts(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(nil)
 
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"}, recordsWith(t), true,
 		WithRunner(f),
-		WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:aaa"})),
-		WithResume(nil, false))
+		WithResolver(resolvesPerChart(map[string]string{"chart-one": "sha256:aaa"})))
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -693,16 +790,15 @@ func TestPublishResumeJudgesEachChartByItsOwnDigest(t *testing.T) {
 	f := newFakeRunner(nil)
 
 	// chart-one still matches its record; chart-two has moved.
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	records := recordsWith(t,
+		"quay.test/charts/chart-one:v3.30.0@sha256:aaa",
+		"quay.test/charts/chart-two:v3.30.0@sha256:bbb")
+	err := Publish(c, []string{"quay.test/charts"}, records, true,
 		WithRunner(f),
 		WithResolver(resolvesPerChart(map[string]string{
 			"chart-one": "sha256:aaa",
 			"chart-two": "sha256:zzz",
-		})),
-		WithResume([]string{
-			"quay.test/charts/chart-one:v3.30.0@sha256:aaa",
-			"quay.test/charts/chart-two:v3.30.0@sha256:bbb",
-		}, false))
+		})))
 	if err == nil {
 		t.Fatal("expected chart-two's moved digest to fail the publish")
 	}
@@ -717,23 +813,22 @@ func TestPublishResumeJudgesEachChartByItsOwnDigest(t *testing.T) {
 // A failed lookup must not discard the charts that did land.
 func TestPublishRecordsPartialRefsWhenALookupFails(t *testing.T) {
 	c := publishable(t)
-	rec := &recorder{}
+	records := recordsWith(t)
 
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"}, records, true,
 		WithRunner(newFakeRunner(nil)),
 		WithResolver(func(ref string) (string, bool, error) {
 			if strings.Contains(ref, "chart-two") {
 				return "", false, fmt.Errorf("registry unreachable")
 			}
 			return "sha256:aaa", true, nil
-		}),
-		WithRecord(rec))
+		}))
 	if err == nil {
 		t.Fatal("expected the failed lookup to be reported")
 	}
 	want := "quay.test/charts/chart-one:v3.30.0@sha256:aaa"
-	if !slices.Contains(rec.refs, want) {
-		t.Errorf("expected %q recorded despite the failure, got %v", want, rec.refs)
+	if got := recordedRefs(t, records); !slices.Contains(got, want) {
+		t.Errorf("expected %q recorded despite the failure, got %v", want, got)
 	}
 }
 
@@ -759,7 +854,7 @@ func TestBuildLeavesTheIndexWhereAsked(t *testing.T) {
 	indexDir := filepath.Join(c.BaseDir, "charts")
 
 	if err := Build(c, WithRunner(newFakeRunner(nil)),
-		WithIndex(testRepoURL, testChartURL, indexDir, filepath.Join(c.RepoRoot, "tmp"))); err != nil {
+		WithIndex(testChartURL, indexDir, filepath.Join(c.RepoRoot, "tmp"))); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(indexDir, indexFileName)); err != nil {
@@ -813,22 +908,35 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func TestChartRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, repo, want string
+	}{
+		{name: "an unset repo is the default", want: DefaultRepoURL},
+		{name: "a set repo is kept", repo: "https://staging.example.com/charts", want: "https://staging.example.com/charts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (Chart{RepoURL: tc.repo}).Repo(); got != tc.want {
+				t.Errorf("Repo() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The digest ref must name the resolved version, not the bare suffix.
 func TestPublishRefsNameTheResolvedVersion(t *testing.T) {
 	// A suffix is what makes the resolved version differ from the product one.
 	c := testChart(t)
 	c.ChartVersion = "2"
 	writeCharts(t, c, c.Names...)
-	rec := &recorder{}
-	err := Publish(c, []string{"quay.test/charts"}, true,
+	err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true,
 		WithRunner(newFakeRunner(nil)),
 		WithResolver(func(ref string) (string, bool, error) {
 			if !strings.Contains(ref, ":"+c.Version()) {
 				t.Errorf("ref %q does not name version %q", ref, c.Version())
 			}
 			return "sha256:aaa", true, nil
-		}),
-		WithRecord(rec))
+		}))
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -855,7 +963,7 @@ func TestBuildIndexDropsStaleCharts(t *testing.T) {
 
 	f := newFakeRunner(nil)
 	if err := Build(c, WithRunner(f),
-		WithIndex(testRepoURL, testChartURL, filepath.Join(t.TempDir(), "index"), tmp)); err != nil {
+		WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), tmp)); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	if slices.Contains(f.staged, filepath.Base(stale)) {
@@ -936,7 +1044,7 @@ func TestModifyValuesFailsWhenAKeyIsMissing(t *testing.T) {
 // the chart's default registry during a release, while everything else came
 // from the release registry.
 func TestCalicoChartEditsRewriteEveryImageRegistry(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", chartsDirName, CalicoChart, valuesFileName))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", DirName, CalicoChart, valuesFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -966,7 +1074,7 @@ func TestCalicoChartEditsRewriteEveryImageRegistry(t *testing.T) {
 
 func writeChartValues(t *testing.T, root, chart, content string) string {
 	t.Helper()
-	dir := filepath.Join(root, chartsDirName, chart)
+	dir := filepath.Join(root, DirName, chart)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -988,14 +1096,7 @@ func TestMetadata(t *testing.T) {
 	unpublished := outputs.Digests{Resolve: func(string) (string, bool, error) { return "", false, nil }}
 
 	t.Run("records each chart at the registry and download URL it was published to", func(t *testing.T) {
-		dir := t.TempDir()
-		w, err := outputs.NewRefsWriter(dir, PublishStep)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Add("quay.io/calico/charts/tigera-operator:v3.30.0@" + digest); err != nil {
-			t.Fatal(err)
-		}
+		dir := recordsWith(t, "quay.io/calico/charts/tigera-operator:v3.30.0@"+digest)
 		got, err := Metadata(dir, c, at, outputs.Digests{Resolve: func(string) (string, bool, error) {
 			return "", false, errors.New("must not resolve")
 		}})
@@ -1032,6 +1133,42 @@ func TestMetadata(t *testing.T) {
 		_, err := Metadata(t.TempDir(), c, at, required)
 		if err == nil || !strings.Contains(err.Error(), "chart tigera-operator") {
 			t.Errorf("err = %v, want it to name the chart", err)
+		}
+	})
+}
+
+func TestIndexUpload(t *testing.T) {
+	dir := t.TempDir()
+	u := IndexUpload(IndexOptions{OutputDir: dir, Handler: distribution.S3{URL: url.URL{Scheme: "s3", Host: "bucket"}, Profile: "prof", DryRun: true}})
+
+	t.Run("uploads the index from the charts dir", func(t *testing.T) {
+		if want := filepath.Join(dir, DirName, indexFileName); u.Source != want {
+			t.Errorf("Source = %q, want %q", u.Source, want)
+		}
+	})
+
+	t.Run("uploads to the bucket's charts prefix", func(t *testing.T) {
+		want := distribution.S3{
+			URL:         url.URL{Scheme: "s3", Host: "bucket", Path: "/charts/"},
+			Profile:     "prof",
+			CachePolicy: distribution.MutableCachePolicy,
+			DryRun:      true,
+		}
+		sameURL := cmp.Comparer(func(a, b url.URL) bool { return a.String() == b.String() })
+		if diff := cmp.Diff(want, u.Handler, sameURL, cmpopts.IgnoreUnexported(distribution.S3{})); diff != "" {
+			t.Errorf("handler (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("waits for the images and the GitHub release", func(t *testing.T) {
+		if diff := cmp.Diff([]string{images.Step, github.ReleaseStep}, u.Requires); diff != "" {
+			t.Errorf("Requires (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("skips when asked", func(t *testing.T) {
+		if !IndexUpload(IndexOptions{Skip: true}).Skip {
+			t.Error("Skip = false, want true")
 		}
 	})
 }

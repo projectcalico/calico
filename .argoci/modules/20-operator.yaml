@@ -3,11 +3,10 @@ version: condensed-module
 
 defaults:
   timeout: 1h
-  services:
-    - docker
 
 steps:
   - name: operator-ci
+    services: [docker]
     env:
       - name: BUILD_CACHE_GROUP
         value: calico
@@ -16,15 +15,18 @@ steps:
     commands: |
       cd operator
       make ci
-    epilogue: |
-      # Epilogues don't inherit the commands' `cd` or exports.
-      cd "${CI_HOME}/${CI_GIT_DIR}/operator"
-      artifact push job report --destination test-results || true
+    reports: [operator/report:test-results]
 
   # Pure Go, so cross-compiling is all the per-architecture coverage it needs.
+  # go-cache's builds are amd64, so these take only its modules.
   - name: operator-build
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     depends: [check-go]
     requests: {cpu: 5000m, memory: 8Gi}
+    goCache: read
     matrix:
       - name: arm64
         env: [{name: ARCH, value: arm64}]
@@ -38,20 +40,39 @@ steps:
 
   # Every image the FV installs must reach the local registry first; a missing
   # producer shows up as calico-node stuck in Init.
+  # A kind cluster needs a docker daemon of its own, so it gets a machine.
   - name: operator-fv
-    env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
     depends: [build-calico-image, build-node-image, build-whisker-image, check-go]
     timeout: 1h
-    requests: {cpu: 3500m, memory: 7Gi}
-    commands: |
-      # The Makefiles call the kubectl they download by full path; the scripts
-      # underneath call it by name.
-      export PATH="$(pwd)/hack/test/kind:${PATH}"
-      .argoci/scripts/load-cached-images calico node whisker
-      cd operator
-      make fv
-    epilogue: |
-      cd "${CI_HOME}/${CI_GIT_DIR}/operator"
-      artifact push job report --destination test-results || true
+    cache:
+      - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
+    checkout: true
+    goCache: read
+    reports: [operator/report:test-results]
+    runOnVM:
+      createVM:
+        # The cache disk's project and zone: a disk attaches only to a machine
+        # in both. A stockout there falls back across families.
+        machineTypes: [e2-standard-8, n2d-standard-8, n2-standard-8, c2d-standard-8]
+        project: tigera-cc-dev
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+        # A preempted run reruns once on demand.
+        spot: true
+      project: tigera-cc-dev
+      put:
+        - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache operator-fv) || exit 1
+        eval "$go_env"
+        # The Makefiles call the kubectl they download by full path; the scripts
+        # underneath call it by name.
+        export PATH="$(pwd)/hack/test/kind:${PATH}"
+        export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
+        .argoci/scripts/load-cached-images calico node whisker
+        cd operator
+        make fv

@@ -33,6 +33,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -65,6 +67,22 @@ type hepScenario struct {
 
 	// Only applies to tables-based dataplanes (iptables/nftables).
 	tablesDataplaneOnly bool
+
+	// podCrossNode marks a deny that acts on pod traffic between nodes, which an
+	// encrypted overlay can carry past the host endpoint's interface.
+	podCrossNode bool
+}
+
+// requires names what the cluster needs for the deny to be observable.
+func (s hepScenario) requires(applyOnForward bool) []capability.Capability {
+	applies := s.aofFalsePolicyApplies
+	if applyOnForward {
+		applies = s.aofTruePolicyApplies
+	}
+	if s.podCrossNode && applies {
+		return []capability.Capability{capability.HostEndpointCrossNode}
+	}
+	return nil
 }
 
 // hepScenarioTable defines all HEP test scenarios.
@@ -90,6 +108,7 @@ var hepScenarioTable = []hepScenario{
 		name: "ingress-2-1", srcPod: 2, dstPod: 1,
 		accessType: "podIP", policyDirection: "ingress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod2 → NodePort → pod1 (forwarded via NodePort)
 	{
@@ -112,18 +131,21 @@ var hepScenarioTable = []hepScenario{
 		name: "egress-1-2", srcPod: 1, dstPod: 2,
 		accessType: "podIP", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod1 → clusterIP → pod2 (forwarded)
 	{
 		name: "egress-1C2", srcPod: 1, dstPod: 2,
 		accessType: "clusterIP", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod1 → NodePort → pod2 (forwarded)
 	{
 		name: "egress-1N2", srcPod: 1, dstPod: 2,
 		accessType: "nodePort", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → pod IP → pod2 (host egress)
 	{
@@ -131,6 +153,7 @@ var hepScenarioTable = []hepScenario{
 		srcHostNetworked: true,
 		accessType:       "podIP", policyDirection: "egress",
 		aofFalsePolicyApplies: true, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → clusterIP → pod2 (host egress via service)
 	{
@@ -138,6 +161,7 @@ var hepScenarioTable = []hepScenario{
 		srcHostNetworked: true,
 		accessType:       "clusterIP", policyDirection: "egress",
 		aofFalsePolicyApplies: true, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → NodePort → pod2 (host egress via NodePort)
 	{
@@ -145,6 +169,7 @@ var hepScenarioTable = []hepScenario{
 		srcHostNetworked: true,
 		accessType:       "nodePort", policyDirection: "egress",
 		aofFalsePolicyApplies: true, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → clusterIP → pod3* (host-to-host via service)
 	{
@@ -166,6 +191,7 @@ var hepScenarioTable = []hepScenario{
 		accessType: "nodePort", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
 		tablesDataplaneOnly: true,
+		podCrossNode:        true,
 	},
 	// pod2 → NodePort → pod1 (forwarded, policy never applies for egress)
 	{
@@ -177,9 +203,9 @@ var hepScenarioTable = []hepScenario{
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Host-Protection"),
+	describe.Covers(area.HostProtection),
+	describe.RunsAnywhere(),
 	describe.WithSerial(), // Creates cluster-scoped HEPs and GNPs.
-	describe.WithCategory(describe.Networking),
 	"Host Endpoint Datapath",
 	func() {
 		// Topology:
@@ -200,10 +226,11 @@ var _ = describe.CalicoDescribe(
 		var (
 			cli         ctrlclient.Client
 			dp          utils.ClusterDataplane
-			encapIface  string
+			encapIfaces map[utils.IPFamily]string
 			nodeNames   []string
-			nodeIPs     []string
+			nodeIPs     map[utils.IPFamily][]string
 			calicoNames []string
+			families    []utils.IPFamily
 		)
 
 		// Pod index → node index mapping.
@@ -214,25 +241,20 @@ var _ = describe.CalicoDescribe(
 			cli, err = client.New(f.ClientConfig())
 			Expect(err).NotTo(HaveOccurred())
 
-			nodesInfo := utils.AwaitReadySchedulableNodesInfo(f, 2, false)
-			allNames := nodesInfo.GetNames()
-			allIPs := nodesInfo.GetIPv4s()
-			Expect(len(allIPs)).To(BeNumerically(">=", 2),
-				"HEP datapath tests require at least 2 nodes with IPv4 addresses, found %d", len(allIPs))
-			nodeNames = allNames[:2]
-			nodeIPs = allIPs[:2]
-			calicoNames = nodesInfo.GetCalicoNames()[:2]
-			logrus.Infof("HEP nodes: %v IPs: %v calico: %v", nodeNames, nodeIPs, calicoNames)
+			nodes := utils.AwaitFamilyNodes(f, cli, 2)
+			families, nodeNames, nodeIPs, calicoNames = nodes.Families, nodes.Names, nodes.IPs, nodes.CalicoNames
+			logrus.Infof("HEP nodes: %v families: %v IPs: %v calico: %v", nodeNames, families, nodeIPs, calicoNames)
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
-			encapIface = detectEncapInterface(cli)
-			logrus.Infof("Encap interface: %q", encapIface)
+			encapIfaces = nodes.EncapDevices
+			logrus.Infof("Encap interfaces: %v", encapIfaces)
 		})
 
 		// hepInterfaceName returns the interface name to use for the HEP based on
 		// the scenario and encapsulation mode. On tunnel-based dataplanes, forwarded
 		// traffic traverses the tunnel device rather than eth0.
-		hepInterfaceName := func(s hepScenario) string {
+		hepInterfaceName := func(s hepScenario, fam utils.IPFamily) string {
+			encapIface := encapIfaces[fam]
 			if s.dstHostNetworked {
 				// Traffic to a host-networked pod goes directly to the host — use default.
 				return ""
@@ -314,22 +336,25 @@ var _ = describe.CalicoDescribe(
 			// Build the target based on access type. Use HTTP with /clientip
 			// so checkConnection can parse the source IP for SNAT detection.
 			clientIPOpt := conncheck.WithHTTP("GET", "/clientip", nil)
-			var target conncheck.Target
+			targets := map[utils.IPFamily]conncheck.Target{}
 			expectSNAT := false
-			switch s.accessType {
-			case "podIP":
-				target = conncheck.NewTarget(server.Pod().Status.PodIP, conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(80)
-			case "clusterIP":
-				// TODO: Also test IPv6 ClusterIP on dual-stack clusters.
-				target = server.ClusterIPv4(clientIPOpt).Port(80)
-				if s.dstHostNetworked {
+			for _, fam := range families {
+				switch s.accessType {
+				case "podIP":
+					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(80)
+				case "clusterIP":
+					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(80)
+					if s.dstHostNetworked {
+						expectSNAT = true
+					}
+				case "nodePort":
 					expectSNAT = true
+
+					// The HEP is on node0.
+					targets[fam] = server.NodePort(nodeIPs[fam][0], clientIPOpt)
+				default:
+					Fail(fmt.Sprintf("unhandled accessType: %s", s.accessType))
 				}
-			case "nodePort":
-				expectSNAT = true
-				target = server.NodePort(nodeIPs[0], clientIPOpt) // HEP is on node0
-			default:
-				Fail(fmt.Sprintf("unhandled accessType: %s", s.accessType))
 			}
 
 			baseline := reachableNoSNAT
@@ -338,7 +363,7 @@ var _ = describe.CalicoDescribe(
 			}
 
 			By("Verifying connectivity with no HEP")
-			checkConnection(ct, clientPod, target, baseline)
+			checkFamilies(ct, clientPod, targets, baseline)
 
 			// Create a GNP allowing kubectl exec to port 10250 on the HEP node.
 			// This must exist before the HEP to avoid breaking kubectl exec.
@@ -354,42 +379,52 @@ var _ = describe.CalicoDescribe(
 				}
 			})
 
-			// Create the HostEndpoint on node0.
-			By("Creating HostEndpoint on node0")
-			hep := &v3.HostEndpoint{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:   utils.GenerateRandomName("hep"),
-					Labels: map[string]string{"hep": "node0"},
-				},
-				Spec: v3.HostEndpointSpec{
-					Node:        calicoNames[0],
-					ExpectedIPs: []string{nodeIPs[0]},
-				},
-			}
-			ifaceName := hepInterfaceName(s)
-			if ifaceName != "" {
-				hep.Spec.InterfaceName = ifaceName
-			}
-			hepCtx, hepCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer hepCancel()
-			Expect(cli.Create(hepCtx, hep)).To(Succeed())
-			DeferCleanup(func() {
-				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cleanupCancel()
-				if err := cli.Delete(cleanupCtx, hep); err != nil && !apierrors.IsNotFound(err) {
-					framework.Logf("WARNING: failed to delete HEP: %v", err)
+			// Each family's traffic may cross a different device (vxlan.calico vs
+			// vxlan-v6.calico), so families sharing an interface share one HEP.
+			hepIPsByIface := map[string][]string{}
+			var ifaces []string
+			for _, fam := range families {
+				iface := hepInterfaceName(s, fam)
+				if _, ok := hepIPsByIface[iface]; !ok {
+					ifaces = append(ifaces, iface)
 				}
-			})
+				hepIPsByIface[iface] = append(hepIPsByIface[iface], nodeIPs[fam][0])
+			}
+			for _, iface := range ifaces {
+				By(fmt.Sprintf("Creating HostEndpoint on node0 (interface %q, expectedIPs %v)", iface, hepIPsByIface[iface]))
+				hep := &v3.HostEndpoint{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   utils.GenerateRandomName("hep"),
+						Labels: map[string]string{"hep": "node0"},
+					},
+					Spec: v3.HostEndpointSpec{
+						Node:          calicoNames[0],
+						InterfaceName: iface,
+						ExpectedIPs:   hepIPsByIface[iface],
+					},
+				}
+				hepCtx, hepCancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := cli.Create(hepCtx, hep)
+				hepCancel()
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(func() {
+					cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cleanupCancel()
+					if err := cli.Delete(cleanupCtx, hep); err != nil && !apierrors.IsNotFound(err) {
+						framework.Logf("WARNING: failed to delete HEP: %v", err)
+					}
+				})
+			}
 
 			// Check whether the HEP causes default deny.
 			isDefaultDeny := (s.dstHostNetworked && s.policyDirection == "ingress") ||
 				(s.srcHostNetworked && s.policyDirection == "egress")
 			if isDefaultDeny {
 				By("Verifying HEP default-denies traffic to/from host-networked pod")
-				checkConnection(ct, clientPod, target, unreachable)
+				checkFamilies(ct, clientPod, targets, unreachable)
 			} else {
 				By("Verifying HEP does not block forwarded traffic without AOF policy")
-				checkConnection(ct, clientPod, target, baseline)
+				checkFamilies(ct, clientPod, targets, baseline)
 			}
 
 			if applyOnForward {
@@ -430,7 +465,7 @@ var _ = describe.CalicoDescribe(
 			})
 
 			By("Verifying traffic is allowed after allow policy")
-			checkConnection(ct, clientPod, target, baseline)
+			checkFamilies(ct, clientPod, targets, baseline)
 
 			// Create the deny GNP with higher priority (order 200).
 			By("Creating deny GNP with lower order (higher priority)")
@@ -454,10 +489,10 @@ var _ = describe.CalicoDescribe(
 
 			if policyApplies {
 				By("Verifying deny policy blocks traffic (policy applies)")
-				checkConnection(ct, clientPod, target, unreachable)
+				checkFamilies(ct, clientPod, targets, unreachable)
 			} else {
 				By("Verifying deny policy does NOT block traffic (policy does not apply to forwarded traffic)")
-				checkConnection(ct, clientPod, target, baseline)
+				checkFamilies(ct, clientPod, targets, baseline)
 			}
 		}
 
@@ -467,37 +502,37 @@ var _ = describe.CalicoDescribe(
 			}
 			s := scenario // capture
 			Context(s.name, func() {
-				It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), func() {
+				It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), append(requirements(s.requires(false)), func() {
 					runHEPScenario(s, false)
-				})
+				})...)
 
-				It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), func() {
+				It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), append(requirements(s.requires(true)), func() {
 					runHEPScenario(s, true)
-				})
+				})...)
 			})
 		}
 
 		// Xtables-only scenarios — only valid on iptables/nftables dataplanes.
-		framework.Context("xtables-only", describe.RequiresXtables(), func() {
+		framework.Context("xtables-only", describe.Requires(capability.Xtables), func() {
 			for _, scenario := range hepScenarioTable {
 				if !scenario.tablesDataplaneOnly {
 					continue
 				}
 				s := scenario // capture
 				Context(s.name, func() {
-					It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), func() {
+					It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), append(requirements(s.requires(false)), func() {
 						if dp.IsBPF() || dp.IsVPP() {
 							Fail("This scenario only applies to xtables-based dataplanes (iptables/nftables)")
 						}
 						runHEPScenario(s, false)
-					})
+					})...)
 
-					It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), func() {
+					It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), append(requirements(s.requires(true)), func() {
 						if dp.IsBPF() || dp.IsVPP() {
 							Fail("This scenario only applies to xtables-based dataplanes (iptables/nftables)")
 						}
 						runHEPScenario(s, true)
-					})
+					})...)
 				})
 			}
 		})
