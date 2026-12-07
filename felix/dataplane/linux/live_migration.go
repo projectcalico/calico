@@ -718,12 +718,13 @@ func (f *liveMigrationFSM) startIPAMOwnerSwap() {
 // are retried with backoff.  This runs in a goroutine to avoid blocking the
 // dataplane main loop.
 func (f *liveMigrationFSM) doIPAMOwnerSwap() {
-	vmiName := f.monitor.wepData[f.id].vmiName
+	wepData := f.monitor.wepData[f.id]
+	vmiName := wepData.vmiName
 	if vmiName == "" {
 		f.logCtx.Debug("No VMI name available, skipping IPAM owner swap")
 		return
 	}
-	ips := f.monitor.wepData[f.id].ips
+	ips := wepData.ips
 	if len(ips) == 0 {
 		f.logCtx.Info("No IPs recorded for workload endpoint, skipping IPAM owner swap")
 		return
