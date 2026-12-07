@@ -191,8 +191,12 @@ steps:
       make check-dirty
 
   - name: check-manifests
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     requests: {cpu: 2750m, memory: 2.5Gi}
-    services: [docker]
+    useGoBuild: true
+    goCache: read
     changes:
       in:
         - ^api/

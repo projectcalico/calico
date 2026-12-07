@@ -60,7 +60,7 @@ gen-crds:
 	# Add K8S ClusterNetworkPolicy CRD
 	$(call fetch_file,$(NETPOL_CNP_CRD_URL)/$(NETPOL_CNP_CRD),./config/crd/$(NETPOL_CNP_CRD))
 	# Run prettier to fix indentation
-	docker run --rm --user $(id -u):$(id -g) -v $(CURDIR)/config/crd/:/work/config/crd/ tmknom/prettier --write --parser=yaml "/work/config/crd/*.yaml"
+	$(call prettier_yaml,config/crd)
 
 ./lib/apis/internalapi/zz_generated.deepcopy.go: $(APIS_SRCS)
 	$(DOCKER_GO_BUILD) sh -c 'deepcopy-gen \
@@ -110,7 +110,6 @@ check-gen-files: check-gen-go-files gen-crds
 	echo "The following CRD file updates to be added"; git status --porcelain config/crd; exit 1; fi
 
 # Regenerated from scratch: a fresh checkout's timestamps can't say which are stale.
-# Split from the CRDs, whose prettier pass needs a docker daemon.
 check-gen-go-files:
 	rm -f $(GENERATED_FILES)
 	$(MAKE) $(GENERATED_FILES) fix-changed
