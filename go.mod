@@ -29,7 +29,7 @@ require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/docopt/docopt-go v0.0.0-20180111231733-ee0de3bc6815
 	github.com/elastic/cloud-on-k8s/v2 v2.0.0-20250129010100-648f902d9807
-	github.com/envoyproxy/gateway v1.9.1
+	github.com/envoyproxy/gateway v1.10.0
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gavv/monotime v0.0.0-20190418164738-30dba4353424
@@ -142,7 +142,7 @@ require (
 	kubevirt.io/api v1.10.0
 	kubevirt.io/client-go v1.10.0
 	modernc.org/memory v1.13.1
-	sigs.k8s.io/controller-runtime v0.25.1-0.20261116153404-aa5ca99b22ff
+	sigs.k8s.io/controller-runtime v0.25.2
 	sigs.k8s.io/gateway-api v1.6.1
 	sigs.k8s.io/gateway-api/conformance v1.6.1
 	sigs.k8s.io/kind v0.33.0
@@ -465,6 +465,10 @@ replace (
 	k8s.io/mount-utils => k8s.io/mount-utils v0.38.0-beta.0
 	k8s.io/pod-security-admission => k8s.io/pod-security-admission v0.38.0-beta.0
 	k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.38.0-beta.0
+
+	// Envoy Gateway requires v0.25.2, which does not compile against k8s.io/apimachinery v0.38:
+	// its fake client still uses structured-merge-diff v6.
+	sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.1-0.20261116153404-aa5ca99b22ff
 )
 
 replace github.com/projectcalico/calico/operator/api => ./operator/api
