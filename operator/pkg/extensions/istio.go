@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/projectcalico/calico/operator/pkg/controller"
+	"github.com/projectcalico/calico/operator/pkg/ctrlruntime"
 	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
@@ -29,9 +30,13 @@ type IstioExtension interface {
 	// socket, which the istio controller shares the FelixConfiguration field with.
 	PolicySyncRequired(ctx context.Context, c client.Client) (bool, error)
 
-	// Images overrides the images the istio render resolves.
+	// Watches registers the watches the extension needs, so a change to an input
+	// only the extension reads reconciles the Istio CR.
+	Watches(c ctrlruntime.Controller) error
 
 	// ExtendInputs resolves what the modifier needs but cannot read for itself.
+	// ci.Status is set, for warnings. An error from Partialf leaves the returned
+	// inputs usable: the controller renders with them, then degrades.
 	ExtendInputs(ctx context.Context, ci controller.Inputs) (controller.Inputs, error)
 
 	// Modify layers the variant onto a component the controller rendered.
@@ -43,6 +48,10 @@ type noopIstio struct{}
 
 func (noopIstio) PolicySyncRequired(context.Context, client.Client) (bool, error) {
 	return false, nil
+}
+
+func (noopIstio) Watches(ctrlruntime.Controller) error {
+	return nil
 }
 
 func (noopIstio) ExtendInputs(_ context.Context, ci controller.Inputs) (controller.Inputs, error) {
