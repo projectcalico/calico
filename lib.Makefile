@@ -555,6 +555,9 @@ CALICO_CONTROLLER_GEN_STAMP := $(GO_BUILD_VER)-$(CONTROLLER_TOOLS_VERSION)-$(CAL
 # invoke it from inside the build containers.
 CALICO_CONTROLLER_GEN_BIN := $(LOCAL_GO_PKG_CACHE)/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
 CALICO_CONTROLLER_GEN     := /go-cache/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
+ifeq ($(NATIVE_GO_BUILD),true)
+CALICO_CONTROLLER_GEN := $(CALICO_CONTROLLER_GEN_BIN)
+endif
 
 # Real file target (not .PHONY): Make skips it entirely — no container spin-up —
 # when the binary already exists. Patch edits and version-pin bumps both land in
@@ -935,6 +938,14 @@ ifeq ($(NATIVE_GO_BUILD),true)
 run_with_env = env $(1) $(2)
 else
 run_with_env = $(DOCKER_RUN) $(addprefix -e ,$(1)) $(CALICO_BUILD) $(2)
+endif
+
+# $(call prettier_yaml,dir): format the YAML files in dir in place. go-build ships
+# prettier, so under NATIVE_GO_BUILD it needs no docker daemon.
+ifeq ($(NATIVE_GO_BUILD),true)
+prettier_yaml = prettier --write --parser=yaml "$(1)/*.yaml"
+else
+prettier_yaml = docker run --rm --user $$(id -u):$$(id -g) -v $(CURDIR)/$(1)/:/work/ tmknom/prettier --write --parser=yaml "/work/*.yaml"
 endif
 
 .PHONY: fix-all go-fmt-all goimports-all
