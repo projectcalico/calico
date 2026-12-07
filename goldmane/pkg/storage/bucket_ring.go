@@ -230,7 +230,7 @@ func extractPolicyFields(getField func(*proto.PolicyHit) string) policyValueFunc
 
 // eitherSideValues returns a value function that emits the source value, the destination value, or
 // both, depending on which sides of the flow match the filter's either entries.
-func eitherSideValues(filter *proto.Filter, source, dest func(*types.FlowKey) string) func(*types.FlowKey) []string {
+func eitherSideValues(filter *proto.Filter, source, dest func(*types.FlowKey) string) flowKeyValueFunc {
 	return func(key *types.FlowKey) []string {
 		var values []string
 		matchSource, matchDest := types.MatchingSides(filter, key)
@@ -246,7 +246,7 @@ func eitherSideValues(filter *proto.Filter, source, dest func(*types.FlowKey) st
 
 func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *types.ListMeta, error) {
 	var sortBy proto.SortBy
-	var valueFunc policyValueFunc
+	var source hintValueSource
 	switch req.Type {
 	case proto.FilterType_FilterTypeDestName:
 		sortBy = proto.SortBy_DestName
@@ -257,33 +257,33 @@ func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *type
 	case proto.FilterType_FilterTypeSourceNamespace:
 		sortBy = proto.SortBy_SourceNamespace
 	case proto.FilterType_FilterTypePolicyTier:
-		valueFunc = extractPolicyFields(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Tier
 			},
 		)
 	case proto.FilterType_FilterTypePolicyName:
-		valueFunc = extractPolicyFields(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Name
 			},
 		)
 	case proto.FilterType_FilterTypePolicyKind:
-		valueFunc = extractPolicyFields(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Kind.String()
 			},
 		)
 	case proto.FilterType_FilterTypePolicyNamespace:
-		valueFunc = extractPolicyFields(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Namespace
 			},
 		)
 	case proto.FilterType_FilterTypeNamespace:
-		valueFunc = eitherSideValues(req.Filter, (*types.FlowKey).SourceNamespace, (*types.FlowKey).DestNamespace)
+		source.fromFlowKey = eitherSideValues(req.Filter, (*types.FlowKey).SourceNamespace, (*types.FlowKey).DestNamespace)
 	case proto.FilterType_FilterTypeName:
-		valueFunc = eitherSideValues(req.Filter, (*types.FlowKey).SourceName, (*types.FlowKey).DestName)
+		source.fromFlowKey = eitherSideValues(req.Filter, (*types.FlowKey).SourceName, (*types.FlowKey).DestName)
 	default:
 		return nil, nil, fmt.Errorf("unsupported filter type '%s'", req.Type.String())
 	}
@@ -299,8 +299,8 @@ func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *type
 			page:        req.Page,
 			filter:      req.Filter,
 		})
-	} else if valueFunc != nil {
-		values, meta = r.defaultIndex.FilterValueSet(valueFunc, IndexFindOpts{
+	} else if source.fromPolicies != nil || source.fromFlowKey != nil {
+		values, meta = r.defaultIndex.FilterValueSet(source, IndexFindOpts{
 			startTimeGt: req.StartTimeGte,
 			startTimeLt: req.StartTimeLt,
 			pageSize:    req.PageSize,
