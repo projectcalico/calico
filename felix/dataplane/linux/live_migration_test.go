@@ -378,8 +378,7 @@ func TestMonitorOnUpdate(t *testing.T) {
 		// Target + Deleted → Base
 		g.Expect(updates[0].routeMode).To(Equal(wepRouteModeNormal))
 		// Role and iface name should be cleaned up.
-		g.Expect(m.roles).NotTo(HaveKey(wepID1))
-		g.Expect(m.ifaceNames).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
 	t.Run("WorkloadEndpointRemove for unknown WEP is safe", func(t *testing.T) {
@@ -395,7 +394,7 @@ func TestMonitorOnUpdate(t *testing.T) {
 		g := NewWithT(t)
 		m := newTestMonitor(t, testConvergenceTime)
 		m.OnUpdate(wepUpdate(wepID1, proto.LiveMigrationRole_TARGET))
-		g.Expect(m.ifaceNames[wepID1]).To(Equal("cali" + wepID1.EndpointId))
+		g.Expect(m.wepData[wepID1].ifaceName).To(Equal("cali" + wepID1.EndpointId))
 	})
 }
 
@@ -1408,7 +1407,7 @@ func TestVMINameTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithVMIName(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi"))
-		g.Expect(m.vmiNames[wepID1]).To(Equal("my-vmi"))
+		g.Expect(m.wepData[wepID1].vmiName).To(Equal("my-vmi"))
 	})
 
 	t.Run("VMI name cleaned up on WEP remove", func(t *testing.T) {
@@ -1416,10 +1415,10 @@ func TestVMINameTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithVMIName(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi"))
-		g.Expect(m.vmiNames).To(HaveKey(wepID1))
+		g.Expect(m.wepData).To(HaveKey(wepID1))
 
 		m.OnUpdate(wepRemove(wepID1))
-		g.Expect(m.vmiNames).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
 	t.Run("empty VMI name is not stored", func(t *testing.T) {
@@ -1427,7 +1426,7 @@ func TestVMINameTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdate(wepID1, proto.LiveMigrationRole_TARGET))
-		g.Expect(m.vmiNames).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData[wepID1].vmiName).To(BeZero())
 	})
 
 	t.Run("IPAM swap skipped when no VMI name", func(t *testing.T) {
@@ -1529,7 +1528,7 @@ func TestWEPIPTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithIPs(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32", "fd00::5/128"))
-		g.Expect(m.wepIPs[wepID1]).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
+		g.Expect(m.wepData[wepID1].ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
 	})
 
 	t.Run("WEP IPs cleaned up on WEP remove", func(t *testing.T) {
@@ -1537,10 +1536,10 @@ func TestWEPIPTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithIPs(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32"))
-		g.Expect(m.wepIPs).To(HaveKey(wepID1))
+		g.Expect(m.wepData).To(HaveKey(wepID1))
 
 		m.OnUpdate(wepRemove(wepID1))
-		g.Expect(m.wepIPs).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
 	t.Run("only /32 and /128 addresses are recorded", func(t *testing.T) {
@@ -1549,7 +1548,7 @@ func TestWEPIPTracking(t *testing.T) {
 
 		m.OnUpdate(wepUpdateWithIPs(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi",
 			"10.0.0.5/32", "10.0.1.0/24", "fd00::5/128", "fd00:1::/64"))
-		g.Expect(m.wepIPs[wepID1]).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
+		g.Expect(m.wepData[wepID1].ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
 	})
 
 	t.Run("IPAM swap skipped when the WEP has no IPs", func(t *testing.T) {
