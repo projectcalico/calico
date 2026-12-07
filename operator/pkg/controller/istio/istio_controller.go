@@ -16,8 +16,10 @@ package istio
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +61,10 @@ const fieldOwner = "operator.tigera.io/istio"
 
 const dataPlaneHoldWarningKey = "istio-data-plane-hold"
 
+const extensionRootsWarningKey = "istio-extension-trust-roots"
+
+const trustRollHoldWarningKey = "istio-trust-roll-hold"
+
 var (
 	// blank assignment to verify that ReconcileIstio implements reconcile.Reconciler
 	_ reconcile.Reconciler = &ReconcileIstio{}
@@ -78,9 +84,13 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to create istio-controller: %w", err)
 	}
+	return addWatches(c, r)
+}
 
+func addWatches(c ctrlruntime.Controller, r *ReconcileIstio) error {
 	// Watch for changes to TigeraStatus.
-	if err = utils.AddTigeraStatusWatch(c, IstioName); err != nil {
+	err := utils.AddTigeraStatusWatch(c, IstioName)
+	if err != nil {
 		return fmt.Errorf("istio-controller failed to watch calico Tigerastatus: %w", err)
 	}
 
@@ -116,13 +126,18 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 	if err = utils.AddConfigMapWatch(c, istio.TrustExportConfigMapName, istio.IstioNamespace, &handler.EnqueueRequestForObject{}); err != nil {
 		return fmt.Errorf("istio-controller failed to watch ConfigMap %s/%s: %w", istio.IstioNamespace, istio.TrustExportConfigMapName, err)
 	}
-	// The data plane and a CA signer transition wait for istiod to finish its rollout.
+	// The data plane, a CA signer transition and a ztunnel trust roll wait for
+	// istiod to finish its rollout.
 	if err = c.WatchObject(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{}, istiodRolloutPredicate()); err != nil {
 		return fmt.Errorf("istio-controller failed to watch Deployment %s/%s: %w", istio.IstioNamespace, istio.IstioIstiodDeploymentName, err)
 	}
 
 	if err = utils.AddPeriodicReconcile(c, utils.PeriodicReconcileTime, &handler.EnqueueRequestForObject{}); err != nil {
 		return fmt.Errorf("istio-controller failed to create periodic reconcile watch: %w", err)
+	}
+
+	if err = r.ext.Istio().Watches(c); err != nil {
+		return fmt.Errorf("istio-controller failed to add the extension watches: %w", err)
 	}
 
 	return nil
@@ -291,10 +306,47 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error reading the Istio certificate authority and trust anchors", err, reqLogger)
 		return reconcile.Result{}, err
 	}
+
 	if trust.notice != "" {
 		r.status.SetWarning(caWarningKey, trust.notice)
 	} else {
 		r.status.ClearWarning(caWarningKey)
+	}
+
+	ci := controller.Inputs{
+		RenderInputs: render.Inputs{Installation: installationSpec},
+		Client:       r.Client,
+		Status:       r.status,
+	}
+	var partials []error
+	ci, err = r.ext.Istio().ExtendInputs(ctx, ci)
+	if extensions.IsPartial(err) {
+		partials, err = append(partials, err), nil
+	}
+	if err != nil {
+		r.degradeForExtension(err, operatorv1.ResourceCreateError, "Error preparing Istio extension", reqLogger)
+		return reconcile.Result{}, err
+	}
+
+	extensionRoots, err := r.ext.Istio().TrustRoots(ctx, ci, instance)
+	if extensions.IsPartial(err) {
+		partials, err = append(partials, err), nil
+	}
+	if err != nil {
+		r.degradeForExtension(err, operatorv1.ResourceReadError, "Error reading the Istio extension's trust roots", reqLogger)
+		return reconcile.Result{}, err
+	}
+	extensionRoots, rejected := caCertificates(extensionRoots)
+	if rejected > 0 {
+		partials = append(partials, extensions.Partialf(operatorv1.ResourceValidationError,
+			"the Istio extension returned %d trust roots that are not CA certificates; they are not trusted", rejected))
+	}
+
+	if trust.userCACerts && len(extensionRoots) > 0 {
+		r.status.SetWarning(extensionRootsWarningKey, fmt.Sprintf("Secret %s/%s was not created by the operator, so the trust roots the extension adds do not apply. %s",
+			istio.IstioNamespace, istio.CACertsSecretName, handOverCACerts()))
+	} else {
+		r.status.ClearWarning(extensionRootsWarningKey)
 	}
 
 	// Render resources for Istio support
@@ -309,7 +361,7 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 		LocalCA:           trust.localCA,
 		CASource:          trust.source,
 		Transition:        trust.transition,
-		AdditionalRoots:   trust.additional,
+		AdditionalRoots:   append(slices.Clip(trust.additional), extensionRoots...),
 		AnchorSecretRoots: trust.anchorSecretRoots,
 		OwnRoots:          trust.ownRoots,
 		CurrentCACerts:    trust.current,
@@ -317,20 +369,6 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	istioComponentCRDs, istioComponent, err := istio.Istio(istioCfg)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error initializing Istio components", err, reqLogger)
-		return reconcile.Result{}, err
-	}
-
-	ci := controller.Inputs{
-		RenderInputs: render.Inputs{Installation: installationSpec},
-		Client:       r.Client,
-	}
-	ci, err = r.ext.Istio().ExtendInputs(ctx, ci)
-	if err != nil {
-		if reason, ok := extensions.DegradedReason(err); ok {
-			r.status.SetDegraded(reason, err.Error(), nil, reqLogger)
-			return reconcile.Result{}, err
-		}
-		r.status.SetDegraded(operatorv1.ResourceCreateError, "Error preparing Istio extension", err, reqLogger)
 		return reconcile.Result{}, err
 	}
 
@@ -367,6 +405,12 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	} else {
 		r.status.ClearWarning(dataPlaneHoldWarningKey)
 	}
+	if hold := istioComponent.TrustRollHold(); hold != "" {
+		reqLogger.Info(hold)
+		r.status.SetWarning(trustRollHoldWarningKey, hold)
+	} else {
+		r.status.ClearWarning(trustRollHoldWarningKey)
+	}
 
 	_, err = utils.PatchFelixConfiguration(ctx, r.Client, fieldOwner, func(fc *v3.FelixConfiguration) (bool, error) {
 		return r.setIstioFelixConfiguration(ctx, instance, fc, false)
@@ -391,11 +435,29 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	// to see istiod roll, or for a phase deadline.
 	result := reconcile.Result{RequeueAfter: trust.requeueAfter}
 
-	// Invalid CA or trust anchor input is excluded, not fatal: the rest rendered,
-	// and the watches reconcile again once the named Secret or field is fixed.
-	if len(trust.problems) > 0 {
-		r.status.SetDegraded(operatorv1.ResourceValidationError,
-			"Istio certificate authority or trust anchors need attention: "+strings.Join(trust.problems, "; "), nil, reqLogger)
+	// Invalid CA or trust anchor input, and input the extension left out, are
+	// excluded, not fatal: the rest rendered, and the watches reconcile again
+	// once the input is fixed. They share one Degraded condition, so both are
+	// reported together rather than one hiding the other.
+	if len(trust.problems) > 0 || len(partials) > 0 {
+		reason := operatorv1.ResourceValidationError
+		var messages []string
+		if len(trust.problems) > 0 {
+			messages = append(messages, "Istio certificate authority or trust anchors need attention: "+strings.Join(trust.problems, "; "))
+		} else {
+			reason, _ = extensions.DegradedReason(partials[0])
+		}
+		for _, p := range partials {
+			messages = append(messages, p.Error())
+			// No watch fires when an input the extension failed to read becomes
+			// readable again. Invalid input is fixed by a change the watches see.
+			if partialReason, _ := extensions.DegradedReason(p); partialReason != operatorv1.ResourceValidationError {
+				if result.RequeueAfter == 0 || result.RequeueAfter > utils.StandardRetry {
+					result.RequeueAfter = utils.StandardRetry
+				}
+			}
+		}
+		r.status.SetDegraded(reason, strings.Join(messages, "; "), nil, reqLogger)
 		return result, nil
 	}
 
@@ -403,6 +465,28 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	r.status.ClearDegraded()
 
 	return result, nil
+}
+
+func (r *ReconcileIstio) degradeForExtension(err error, reason operatorv1.TigeraStatusReason, msg string, reqLogger logr.Logger) {
+	if typed, ok := extensions.DegradedReason(err); ok {
+		r.status.SetDegraded(typed, err.Error(), nil, reqLogger)
+		return
+	}
+	r.status.SetDegraded(reason, msg, err, reqLogger)
+}
+
+// caCertificates drops what cannot be a trust root and counts it. Istio
+// trusts whatever is in the bundle, so a leaf certificate there would be
+// trusted as an issuer by anything that ignores basic constraints.
+func caCertificates(certs []*x509.Certificate) (cas []*x509.Certificate, rejected int) {
+	for _, c := range certs {
+		if c == nil || !c.BasicConstraintsValid || !c.IsCA {
+			rejected++
+			continue
+		}
+		cas = append(cas, c)
+	}
+	return cas, rejected
 }
 
 // istiodRolloutPredicate passes status updates too, because an istiod rollout
@@ -416,18 +500,16 @@ func istiodRolloutPredicate() predicate.Predicate {
 	)
 }
 
-// liveWorkloads returns nil when there is no istiod to wait for. An istiod the
-// user told the operator to ignore never gets the new image, so waiting on it
-// would hold the data plane forever. A missing istiod is not ignored: the
+// liveWorkloads reads the workloads a rollout waits on. An istiod the user told
+// the operator to ignore never gets the new image, so it is marked: waiting on
+// it would hold the data plane forever. A missing istiod is not ignored: the
 // operator creates it, and the data plane waits for its rollout.
 func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkloads, error) {
 	live := &istio.LiveWorkloads{}
 	istiod := &appsv1.Deployment{}
 	if err := r.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, istiod); err == nil {
-		if utils.IgnoreObject(istiod) {
-			return nil, nil
-		}
 		live.Istiod = istiod
+		live.IstiodIgnored = utils.IgnoreObject(istiod)
 	} else if !errors.IsNotFound(err) {
 		return nil, err
 	}
@@ -438,6 +520,7 @@ func (r *ReconcileIstio) liveWorkloads(ctx context.Context) (*istio.LiveWorkload
 	if live.ZTunnel, err = r.getDaemonSet(ctx, istio.IstioZTunnelDaemonSetName); err != nil {
 		return nil, err
 	}
+	live.ZTunnelIgnored = live.ZTunnel != nil && utils.IgnoreObject(live.ZTunnel)
 	return live, nil
 }
 

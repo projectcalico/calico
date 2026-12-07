@@ -58,6 +58,10 @@ const (
 	// subject and key with one of them verifies the signer as well, so the
 	// signer's own roots cannot be told apart from root-cert.pem alone.
 	SignerRootsAnnotation = "operator.tigera.io/istio-ca-signer-roots"
+	// ExtraRootsAnnotation names, in the same form, the roots supplied beside
+	// the signer in its CA Secret. With the record, a bundle can be composed
+	// again around the signer while that Secret cannot be read.
+	ExtraRootsAnnotation = "operator.tigera.io/istio-ca-extra-roots"
 	// TrustAnchorSecretRootsAnnotation maps, as JSON, each spec.trustAnchors
 	// Secret to the fingerprints, in the same form, of the roots it put in
 	// root-cert.pem, so a Secret that stops resolving keeps its own roots and
@@ -203,6 +207,21 @@ func SignerRoots(cacerts *corev1.Secret) []*x509.Certificate {
 	}
 	roots, _ := ParseCertificates(cacerts.Data[RootCertKey])
 	return selectByFingerprint(roots, cacerts.Annotations[SignerRootsAnnotation])
+}
+
+// ExtraRoots are the roots of root-cert.pem that cacerts records as supplied
+// with its signer's CA Secret. recorded is false for a cacerts that carries no
+// record, where they cannot be told from the other roots in the bundle.
+func ExtraRoots(cacerts *corev1.Secret) (extra []*x509.Certificate, recorded bool) {
+	if cacerts == nil {
+		return nil, false
+	}
+	fingerprints, recorded := cacerts.Annotations[ExtraRootsAnnotation]
+	if !recorded {
+		return nil, false
+	}
+	roots, _ := ParseCertificates(cacerts.Data[RootCertKey])
+	return selectByFingerprint(roots, fingerprints), true
 }
 
 // TrustAnchorSecretRoots are the roots cacerts holds for each spec.trustAnchors
