@@ -95,6 +95,11 @@ steps:
           echo "go-cache: go mod download in $(dirname "$mod")"
           ( cd "$(dirname "$mod")" && go mod download )
         done
+        # Tools installed by version, which no go.mod lists.
+        for tool in $(make -s --no-print-directory print-go-tools); do
+          echo "go-cache: go install ${tool}"
+          GOBIN=$(mktemp -d) go install "$tool"
+        done
       ) &
       downloads=$!
       # The package build prints nothing, so a count of what it has compiled.
