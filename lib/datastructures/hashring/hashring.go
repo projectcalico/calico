@@ -30,6 +30,7 @@ package hashring
 import (
 	"cmp"
 	"encoding/binary"
+	"iter"
 	"slices"
 
 	"github.com/zeebo/xxh3"
@@ -184,6 +185,21 @@ func (r *Ring[V]) Len() int {
 	return len(r.members) - len(r.deletedKeys)
 }
 
+// All returns an iterator over the live members' keys and values, in
+// no particular order.
+func (r *Ring[V]) All() iter.Seq2[string, V] {
+	return func(yield func(string, V) bool) {
+		for k, v := range r.members {
+			if _, dead := r.deletedKeys[k]; dead {
+				continue
+			}
+			if !yield(k, v) {
+				return
+			}
+		}
+	}
+}
+
 // Lookup returns the member that owns key. The boolean is false
 // (and the returned value is the zero V) iff the ring has no live
 // members. Lookup may sort and/or sweep the underlying entry table
@@ -203,7 +219,8 @@ func (r *Ring[V]) Lookup(key string) (V, bool) {
 // the returned value is the zero V) iff no live member is accepted.
 //
 // accept is called with member values, possibly several times per
-// member.
+// member. When it accepts no member, LookupFunc visits every virtual
+// node.
 func (r *Ring[V]) LookupFunc(key string, accept func(member V) bool) (V, bool) {
 	var zero V
 	if r.Len() == 0 {
@@ -247,6 +264,8 @@ func (r *Ring[V]) LookupFunc(key string, accept func(member V) bool) (V, bool) {
 			if accept != nil && !accept(r.members[r.entries[idx].key]) {
 				continue
 			}
+			// Unsigned subtraction gives the clockwise distance, also
+			// across the wrap.
 			if dist := r.entries[idx].hash - probe; bestIdx < 0 || dist < bestDist {
 				bestDist = dist
 				bestIdx = idx

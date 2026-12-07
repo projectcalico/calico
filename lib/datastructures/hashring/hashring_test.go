@@ -17,6 +17,7 @@ package hashring
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sort"
@@ -217,6 +218,25 @@ func TestRemove_IsDeferredUntilLookup(t *testing.T) {
 	}
 	if len(r.entries) != 10 {
 		t.Fatalf("entries=%d after sweep, want 10 (just b's replicas)", len(r.entries))
+	}
+}
+
+// TestAll_SkipsQueuedRemovals checks All yields live members only, before and
+// after the sweep.
+func TestAll_SkipsQueuedRemovals(t *testing.T) {
+	r := newRing[string](10, 1)
+	r.Insert("a", "a-v")
+	r.Insert("b", "b-v")
+	r.Insert("c", "c-v")
+	r.Remove("b")
+
+	want := map[string]string{"a": "a-v", "c": "c-v"}
+	if got := maps.Collect(r.All()); !maps.Equal(got, want) {
+		t.Fatalf("before sweep: got %v, want %v", got, want)
+	}
+	_, _ = r.Lookup("sweep")
+	if got := maps.Collect(r.All()); !maps.Equal(got, want) {
+		t.Fatalf("after sweep: got %v, want %v", got, want)
 	}
 }
 
