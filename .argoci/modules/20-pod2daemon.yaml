@@ -1,5 +1,5 @@
 # pod2daemon `make ci`. On a VM because the CSI driver tests mount filesystems,
-# which needs a privileged container.
+# which needs a privileged container running as root.
 version: condensed-module
 
 defaults:
@@ -25,4 +25,5 @@ steps:
         go_env=$(.argoci/scripts/vm-go-cache pod2daemon-ci) || exit 1
         eval "$go_env"
         cd pod2daemon
-        make ci
+        make clean mod-download build clean-registrar static-checks
+        EXTRA_DOCKER_ARGS="${EXTRA_DOCKER_ARGS} -e RUN_AS_ROOT=true" make ut

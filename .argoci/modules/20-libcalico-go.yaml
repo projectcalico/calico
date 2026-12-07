@@ -6,19 +6,21 @@ defaults:
   timeout: 1h
 
 steps:
+  # golangci-lint, not static-checks: the CRD check runs prettier in docker, and
+  # check-manifests regenerates the CRDs and checks them.
   - name: libcalico-go-ci
     useGoBuild: true
     env:
       - name: NATIVE_GO_BUILD
         value: "true"
-    depends: [check-go]
+    depends: [check-go, check-manifests]
     requests: {cpu: 4000m, memory: 4Gi}
     goCache: read
     matrix:
       - name: crd-v1
         env:
           - name: TARGETS
-            value: static-checks ut
+            value: golangci-lint ut
       - name: v3
         env:
           - name: TARGETS
