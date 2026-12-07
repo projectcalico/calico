@@ -44,6 +44,29 @@ func Build(o Operator, variants []Variant, hashrelease bool, opts ...BuildOption
 	})
 }
 
+func Built(o Operator, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, o, validateBuild(false), opts)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, v := range variants {
+		for _, t := range s.tags(v) {
+			// Only an amd64 build gets the bare version tag.
+			if t.tag == s.Version && len(s.arches) > 0 && !slices.Contains(s.arches, "amd64") {
+				continue
+			}
+			if _, err := s.Runner().Run("docker", []string{"image", "inspect", "--format", "{{.Id}}", t.ref()}); err != nil {
+				missing = append(missing, t.ref())
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not built: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func Publish(o Operator, variants []Variant, recordsDir string, hashrelease bool, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {
@@ -107,6 +130,24 @@ func Published(o Operator, variants []Variant, recordsDir string, opts ...Publis
 	}
 	if len(missing) > 0 {
 		return s.Errorf("not published: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// CanPublish checks the version label of the image a publish pushes: a tag
+// can name an image built for another version.
+func CanPublish(o Operator, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, o, validatePublish, opts)
+	if err != nil {
+		return err
+	}
+	img := fmt.Sprintf("%s/%s:%s", Registry(o), o.Image, o.Version)
+	out, err := s.Runner().Run("docker", []string{"inspect", `--format='{{ index .Config.Labels "org.opencontainers.image.version" }}'`, img})
+	if err != nil {
+		return s.Errorf("get version from operator image %s: %w", img, err)
+	}
+	if !strings.Contains(out, o.Version) {
+		return s.Errorf("version does not match for image %s", img)
 	}
 	return nil
 }
@@ -236,7 +277,8 @@ var productEnv = func(o Operator) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		vars = append(vars,
+		vars = append(
+			vars,
 			env.Var(env.CalicoRegistry, reg),
 			env.Var(env.CalicoImagePath, imagePath),
 		)
@@ -245,7 +287,8 @@ var productEnv = func(o Operator) ([]string, error) {
 		vars = append(vars, env.Var(env.CalicoVersion, o.ProductVersion))
 	}
 	if opReg, opPath, err := registryParts(Registry(o)); err == nil {
-		vars = append(vars,
+		vars = append(
+			vars,
 			env.Var(env.OperatorImageRegistry, opReg),
 			env.Var(env.OperatorImagePath, opPath),
 		)
@@ -324,7 +367,8 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 		}
 		return false, s.Errorf(
 			"%s is published at %s; this release recorded %s. Pass --force to publish anyway",
-			t.ref(), got, strings.Join(slices.Sorted(maps.Keys(digests)), ", "))
+			t.ref(), got, strings.Join(slices.Sorted(maps.Keys(digests)), ", "),
+		)
 	}
 	return true, nil
 }
