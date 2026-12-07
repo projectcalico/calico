@@ -16,7 +16,6 @@ package vmmanager
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log"
 	"testing"
@@ -351,38 +350,6 @@ func TestOnDemandNeedsGetOnDemandRoomBeforeAllowances(t *testing.T) {
 	got := m.allocate([]Need{typed, onDemand}, []string{"fv-1-1"})
 	if got[1].outcome != gotRoom || got[0].odAllowance != 0 {
 		t.Errorf("on-demand entry %d, typed allowance %d; want gotRoom and 0", got[1].outcome, got[0].odAllowance)
-	}
-}
-
-// Once nothing runs and nothing waits, a create in flight only holds the run
-// open: under a stockout GCE can take minutes to answer.
-func TestCreateNobodyNeedsIsCancelled(t *testing.T) {
-	m := newManager(t, Config{VMs: 2})
-	m.Step([]Need{open}, nil)
-	if len(m.creates) != 1 {
-		t.Fatalf("%d creates in flight, want 1", len(m.creates))
-	}
-	cancelled := false
-	for id, c := range m.creates {
-		m.creates[id] = func() { cancelled = true; c() }
-	}
-	m.Step(nil, nil)
-	if !cancelled {
-		t.Error("the create nobody needs was left running")
-	}
-}
-
-// A cancelled create's error is no rejection, and its VMs aren't wanted.
-func TestCancelledCreateTeachesNothing(t *testing.T) {
-	m := newManager(t, Config{VMs: 2})
-	req := createRequest{need: open, count: 2}
-	m.creating, m.pendingTotal, m.need(open).pending = 1, 2, 2
-	m.onCreated(req, []cloud.VM{spotVM("fv-1-9")}, errors.New("context canceled"), true)
-	if m.createRejected != nil || m.backingOff(open, m.now()) {
-		t.Errorf("a cancelled create left the pool rejected (%v) or backing off", m.createRejected)
-	}
-	if len(m.vms) != 0 || m.creating != 0 {
-		t.Errorf("%d VMs kept and %d creates counted after a cancelled create", len(m.vms), m.creating)
 	}
 }
 

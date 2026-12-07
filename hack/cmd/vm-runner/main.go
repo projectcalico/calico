@@ -86,7 +86,7 @@ func felixJobsCmd(args []string) error {
 
 	var cached []string
 	if *memoPrefix != "" {
-		jobs, cached = skipCached(jobs, *artifacts, artifactCache{timeout: 5 * time.Minute})
+		jobs, cached = skipCached(jobs, *artifacts, artifactCache{deadline: time.Now().Add(15 * time.Minute)})
 		fmt.Printf("Batch memo: %d of %d jobs already passed (%s); running %d.\n",
 			len(cached), len(cached)+len(jobs), orNone(cached), len(jobs))
 	}
@@ -280,15 +280,22 @@ func restoreJob(cache cacheCLI, key, dir, id string) error {
 	return os.Rename(filepath.Join(tmp, id), filepath.Join(dir, id))
 }
 
-// artifactCache bounds each call: they run before the lane has a deadline,
-// so a hung CLI would stall it until the step timeout.  A timed-out lookup
-// is a miss.
+// artifactCache's calls run before the lane has a deadline, so a hung CLI
+// would stall it until the step timeout; deadline, when set, bounds them all
+// together, and a lookup cut short is a miss.
 type artifactCache struct {
-	timeout time.Duration
+	deadline time.Time
+}
+
+func (a artifactCache) ctx() (context.Context, context.CancelFunc) {
+	if a.deadline.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), a.deadline)
 }
 
 func (a artifactCache) HasKey(key string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), a.timeout)
+	ctx, cancel := a.ctx()
 	defer cancel()
 	return remote.ArtifactCommand(ctx, "cache", "has_key", key).Run() == nil
 }
@@ -297,7 +304,7 @@ func (a artifactCache) Restore(key, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), a.timeout)
+	ctx, cancel := a.ctx()
 	defer cancel()
 	c := remote.ArtifactCommand(ctx, "cache", "restore", key)
 	c.Dir = dir

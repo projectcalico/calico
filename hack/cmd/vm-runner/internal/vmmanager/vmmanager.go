@@ -153,9 +153,6 @@ type VMManager struct {
 
 	needs map[string]*needState
 	vms   map[string]*vmState
-	// creates holds each create in flight's cancel, by id.
-	creates      map[int]context.CancelFunc
-	nextCreateID int
 	// setupFailsInARow counts failed setups since the last that worked.
 	setupFailsInARow int
 	setupEverOK      bool
@@ -179,8 +176,7 @@ func New(cfg Config, c cloud.Cloud, h Hooks, layout job.Layout, l *loop.Loop, lo
 	cfg.SetDefaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &VMManager{cfg: cfg, cloud: c, hooks: h, layout: layout, loop: l, log: log, ctx: ctx, cancel: cancel,
-		needs: map[string]*needState{}, vms: map[string]*vmState{}, creates: map[int]context.CancelFunc{},
-		target: max(1, cfg.VMs)}
+		needs: map[string]*needState{}, vms: map[string]*vmState{}, target: max(1, cfg.VMs)}
 }
 
 // Start deletes the VMs an earlier attempt of the step left under the prefix,
@@ -343,9 +339,6 @@ func (m *VMManager) Step(demand []Need, givenUp []string) {
 func (m *VMManager) retireUnneededVMs(demanded bool) {
 	busy := m.anyBusy()
 	if !busy && !demanded {
-		for _, cancel := range m.creates {
-			cancel()
-		}
 		for _, v := range m.vms {
 			if v.phase == phasePreparing {
 				v.phase = phaseRetiring
@@ -423,36 +416,21 @@ func (m *VMManager) need(n Need) *needState {
 }
 
 func (m *VMManager) startCreate(req createRequest) {
-	ctx, cancel := context.WithCancel(m.ctx)
-	id := m.nextCreateID
-	m.nextCreateID++
-	m.creates[id] = cancel
+	ctx := m.ctx
 	m.creating++
 	m.pendingTotal += req.count
 	m.pendingOnDemand += req.odAllowance
 	m.need(req.need).pending += req.count
 	m.loop.Go(func() {
 		vms, rejected := m.create(ctx, req)
-		cancelled := ctx.Err() != nil
-		m.loop.Post(func() {
-			delete(m.creates, id)
-			cancel()
-			m.onCreated(req, vms, rejected, cancelled)
-		})
+		m.loop.Post(func() { m.onCreated(req, vms, rejected) })
 	})
 }
 
 // onCreated takes a create's VMs; rejected is set when every step refused it
 // for a reason other than capacity, such as a bad image or service account.
-func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error, cancelled bool) {
+func (m *VMManager) onCreated(req createRequest, vms []cloud.VM, rejected error) {
 	m.endCreate(req, len(vms) > 0)
-	if cancelled {
-		// Nothing wants its VMs, and its error is the cancellation's.
-		for _, vm := range vms {
-			m.deleteVM(vm)
-		}
-		return
-	}
 	m.learnFromCreate(req, len(vms), rejected)
 	m.setUpCreatedVMs(req.need, vms)
 }

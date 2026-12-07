@@ -207,13 +207,13 @@ func TestArtifactCLIAsFunctionOrBinary(t *testing.T) {
 			if err := (remote.ArtifactMemo{}).Store(context.Background(), "k/batch-1", dir, []string{"1", "2"}); err != nil {
 				t.Fatalf("Store: %v", err)
 			}
-			if !(artifactCache{timeout: time.Minute}).HasKey("hit") {
+			if !(artifactCache{}).HasKey("hit") {
 				t.Error("HasKey missed a stored key")
 			}
-			if (artifactCache{timeout: time.Minute}).HasKey("miss") {
+			if (artifactCache{}).HasKey("miss") {
 				t.Error("HasKey found a key never stored")
 			}
-			if err := (artifactCache{timeout: time.Minute}).Restore("k/batch-1", filepath.Join(dir, "r")); err != nil {
+			if err := (artifactCache{}).Restore("k/batch-1", filepath.Join(dir, "r")); err != nil {
 				t.Fatalf("Restore: %v", err)
 			}
 			want := "cache store k/batch-1 1 2\ncache has_key hit\ncache has_key miss\ncache restore k/batch-1\n"
@@ -225,14 +225,14 @@ func TestArtifactCLIAsFunctionOrBinary(t *testing.T) {
 }
 
 // A hung cache CLI would stall the lane before any deadline applies.
-func TestArtifactCacheCallsTimeOut(t *testing.T) {
+func TestArtifactCacheCallsShareADeadline(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "artifact"), []byte("#!/bin/bash\nsleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	t.Setenv("BASH_FUNC_artifact%%", "")
-	c := artifactCache{timeout: 200 * time.Millisecond}
+	c := artifactCache{deadline: time.Now().Add(time.Second)}
 	start := time.Now()
 	if c.HasKey("k") {
 		t.Error("a hung has_key counted as a hit")
