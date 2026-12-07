@@ -64,7 +64,7 @@ func TestStalledMemoStoreIsBounded(t *testing.T) {
 	}
 }
 
-// Log mining parses the source as workflow@sha, as the bash helper writes it.
+// Log mining parses the source as workflow@sha, both always present.
 func TestMemoSourceOutsideCINamesNeither(t *testing.T) {
 	t.Setenv("CI_WORKFLOW_NAME", "")
 	t.Setenv("CI_GIT_SHA", "")

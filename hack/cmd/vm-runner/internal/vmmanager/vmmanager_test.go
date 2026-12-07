@@ -110,6 +110,37 @@ func TestRetiringVMCountsAgainstTheOnDemandCap(t *testing.T) {
 	}
 }
 
+func TestRetiringVMCountsAgainstTheTotalCap(t *testing.T) {
+	for name, spec := range map[string]Spec{
+		"any VM":         {Key: "1"},
+		"particular VMs": {Key: "1", Types: []string{"c4d-standard-4"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newManager(t, Config{VMs: 2, TotalCap: 1})
+			old := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
+			old.phase = phaseRetiring
+			m.GetBestEffortVM(spec, func(Lease) {})
+			m.Step()
+			if m.creating != 0 {
+				t.Errorf("%d creates with a retiring VM at the total cap of 1", m.creating)
+			}
+		})
+	}
+}
+
+// The target counts only VMs that can still take work.
+func TestRetiringVMIsReplacedBelowTheCap(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 4})
+	old := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
+	old.phase = phaseRetiring
+	m.GetBestEffortVM(Spec{Key: "1"}, func(Lease) {})
+	m.GetBestEffortVM(Spec{Key: "2"}, func(Lease) {})
+	m.Step()
+	if m.pendingTotal != 2 {
+		t.Errorf("%d VMs being created for a target of 2 with one retiring, want 2", m.pendingTotal)
+	}
+}
+
 func TestCancelledRequestNeverFires(t *testing.T) {
 	m := newManager(t, Config{VMs: 1})
 	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")
