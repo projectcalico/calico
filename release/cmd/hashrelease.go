@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
@@ -223,6 +224,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 		if err != nil {
 			return err
 		}
+		onlyLatestOfLongLivedStreams(hashrel)
 
 		// Check if the hashrelease has already been published.
 		serverCfg := hashreleaseServerConfig(c)
@@ -315,6 +317,15 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			}
 		}
 		return nil
+	}
+}
+
+// onlyLatestOfLongLivedStreams still publishes a branch stream's hashrelease, but
+// never as latest: that would leave a latest pointer nothing removes.
+func onlyLatestOfLongLivedStreams(hashrel *hashreleaseserver.Hashrelease) {
+	if hashrel.Latest && !branch.IsLongLivedStream(hashrel.Stream) {
+		logrus.WithField("stream", hashrel.Stream).Info("Not setting the hashrelease as latest: its stream is its branch's own")
+		hashrel.Latest = false
 	}
 }
 

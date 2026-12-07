@@ -4,11 +4,6 @@
 # shellcheck source=.argoci/scripts/release/hashrelease_setup.sh
 source "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/hashrelease_setup.sh"
 
-# A PR shares its base branch's stream. A merge build has a PR number too.
-if [ "${CI_GIT_REF_TYPE}" = PR ]; then
-  export LATEST=false
-fi
-
 echo "$QUAY_TOKEN" | docker login --username "$QUAY_USER" --password-stdin quay.io
 if [ -n "${DOCKER_USER:-}" ]; then
   echo "$DOCKER_TOKEN" | docker login --username "$DOCKER_USER" --password-stdin
