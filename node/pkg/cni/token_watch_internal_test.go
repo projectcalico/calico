@@ -296,6 +296,74 @@ func TestTokenRefresher_RecoversAfterTransientUpdateTokenError(t *testing.T) {
 	}
 }
 
+// TestTokenRefresher_RefreshesAfterSuspend simulates a host suspend: the wall
+// clock jumps past the token's expiry while the monotonic clock (which drives
+// Go timers) barely moves. The loop must notice the jump on its next
+// wall-clock check rather than waiting out the rest of a multi-hour timer.
+func TestTokenRefresher_RefreshesAfterSuspend(t *testing.T) {
+	var wallClock atomic.Pointer[time.Time]
+	start := time.Now().Round(0)
+	wallClock.Store(&start)
+	now := func() time.Time { return *wallClock.Load() }
+
+	var callCount int32
+	fakeClient := fake.NewSimpleClientset()
+	fakeClient.PrependReactor("create", "serviceaccounts", func(action ktesting.Action) (bool, runtime.Object, error) {
+		createAction, ok := action.(ktesting.CreateAction)
+		if !ok || createAction.GetSubresource() != "token" {
+			return false, nil, nil
+		}
+		atomic.AddInt32(&callCount, 1)
+		return true, &authv1.TokenRequest{
+			Status: authv1.TokenRequestStatus{
+				Token:               "fake-token",
+				ExpirationTimestamp: metav1.NewTime(now().Add(24 * time.Hour)),
+			},
+		}, nil
+	})
+
+	tr := NewTokenRefresher(fakeClient, "kube-system", "calico-cni-plugin")
+	tr.notifier = noopFileNotifier{}
+	tr.now = now
+	tr.wallClockCheckInterval = 10 * time.Millisecond
+
+	stopDrain := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-tr.TokenChan():
+			case <-stopDrain:
+				return
+			}
+		}
+	})
+	defer func() {
+		tr.Stop()
+		close(stopDrain)
+		wg.Wait()
+	}()
+
+	go tr.Run()
+
+	if err := waitForCalls(&callCount, 1, 2*time.Second); err != nil {
+		t.Fatalf("initial UpdateToken did not fire: %v", err)
+	}
+	// Give the loop time to make several wall-clock checks; none should
+	// trigger a refresh before the clock jumps.
+	time.Sleep(100 * time.Millisecond)
+	if got := atomic.LoadInt32(&callCount); got != 1 {
+		t.Fatalf("expected no refresh before the wall clock jumps, got %d UpdateToken calls", got)
+	}
+
+	resumed := start.Add(25 * time.Hour)
+	wallClock.Store(&resumed)
+
+	if err := waitForCalls(&callCount, 2, 2*time.Second); err != nil {
+		t.Fatalf("refresh loop did not notice wall-clock jump past token expiry: %v", err)
+	}
+}
+
 // skipIfNotKubeletPosix skips tests that depend on the Linux/POSIX branch
 // of kubelet's atomic-writer (os.Rename over an existing symlink, plus
 // unprivileged os.Symlink). On Windows kubelet uses a Remove+Symlink+Remove
