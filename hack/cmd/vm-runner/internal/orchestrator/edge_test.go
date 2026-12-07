@@ -359,14 +359,17 @@ func TestStarvedHeadJobIsNotQueuedBehindPlainJobs(t *testing.T) {
 	fv := fvJobs(12)
 	jobs := append(append(fv[:2:2], ut), fv[2:]...)
 	recs := byID(h.run(jobs))
-	utStart := recs["ut"].Attempts[0].Start
+	ut0 := recs["ut"]
+	if ut0.Outcome != job.OutcomePass || len(ut0.Attempts) == 0 {
+		t.Fatalf("ut %s after %d attempts, want pass", ut0.Outcome, len(ut0.Attempts))
+	}
 	later := 0
 	for id, r := range recs {
-		if id != "ut" && r.Attempts[0].Start.After(utStart) {
+		if id != "ut" && r.Attempts[0].Start.After(ut0.Attempts[0].Start) {
 			later++
 		}
 	}
-	if recs["ut"].Outcome != job.OutcomePass || later == 0 {
-		t.Errorf("ut %s, started after every FV batch: it waited for the queue to drain", recs["ut"].Outcome)
+	if later == 0 {
+		t.Error("ut started after every FV batch: it waited for the queue to drain")
 	}
 }
