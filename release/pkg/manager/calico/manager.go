@@ -382,7 +382,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 	nodes := []plan.Node{
 		{
 			Name: prepBuildStep,
-			Validate: func() error {
+			Preflight: func() error {
 				if err := r.mustBuildValidation(); err != nil {
 					return err
 				}
@@ -431,10 +431,10 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 		nodes,
 		r.operatorNode(),
 		plan.Node{
-			Name:     images.Step,
-			When:     func() bool { return r.images },
-			Validate: r.checkReleaseRegistries,
-			Do:       r.buildContainerImages,
+			Name:      images.Step,
+			When:      func() bool { return r.images },
+			Preflight: r.checkReleaseRegistries,
+			Do:        r.buildContainerImages,
 			Done: func() error {
 				return images.Built(
 					r.repoRoot, r.calicoVersion.String(),
@@ -468,7 +468,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 			When: func() bool {
 				return (r.isHashRelease && r.manifests) || r.ocpBundle
 			},
-			Validate: func() error {
+			Preflight: func() error {
 				if r.validate && r.isHashRelease && r.ocpBundle && !r.manifests {
 					return fmt.Errorf("cannot build OCP bundle without manifests")
 				}
@@ -487,7 +487,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 			Name:     archives.Step,
 			When:     func() bool { return r.tarball },
 			Requires: r.releaseArchiveRequires(),
-			Validate: func() error {
+			Preflight: func() error {
 				_, err := r.archiveSources()
 				return err
 			},
@@ -501,7 +501,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 func (r *CalicoManager) createTagNode() plan.Node {
 	return plan.Node{
 		Name: branch.CreateTagStep,
-		Validate: func() error {
+		Preflight: func() error {
 			if !r.validate {
 				return nil
 			}
@@ -531,11 +531,11 @@ func (r *CalicoManager) createTagNode() plan.Node {
 
 func (r *CalicoManager) operatorNode() plan.Node {
 	return plan.Node{
-		Name:     operator.Step,
-		Validate: r.operator.Validate,
-		Do:       func() error { return r.operator.Do() },
-		When:     func() bool { return r.operator.Do != nil },
-		Done:     r.operator.Done,
+		Name:      operator.Step,
+		Preflight: r.operator.Preflight,
+		Do:        func() error { return r.operator.Do() },
+		When:      func() bool { return r.operator.Do != nil },
+		Done:      r.operator.Done,
 	}
 }
 
@@ -876,7 +876,7 @@ func (r *CalicoManager) PublishRelease() error {
 
 func (r *CalicoManager) publishPlan() []plan.Node {
 	nodes := []plan.Node{
-		{Name: prepPublishStep, Validate: r.publishPrereqs},
+		{Name: prepPublishStep, Preflight: r.publishPrereqs},
 		r.operatorNode(),
 	}
 	checks := map[string]func() error{
@@ -886,8 +886,8 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 	for _, u := range r.uploads() {
 		n := distribution.Node(u, distribution.WithRunner(r.runner))
 		if check, ok := checks[n.Name]; ok {
-			own := n.Validate
-			n.Validate = func() error { return errors.Join(own(), check()) }
+			own := n.Preflight
+			n.Preflight = func() error { return errors.Join(own(), check()) }
 		}
 		nodes = append(nodes, n)
 	}

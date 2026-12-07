@@ -473,8 +473,8 @@ func TestCheckReleaseRegistries(t *testing.T) {
 			if n.Name != images.Step {
 				continue
 			}
-			if n.Validate == nil || n.Validate() == nil {
-				t.Error("images build node Validate passed a non-default registry")
+			if n.Preflight == nil || n.Preflight() == nil {
+				t.Error("images build node Preflight passed a non-default registry")
 			}
 			return
 		}
@@ -500,8 +500,8 @@ func TestCreateTagNode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &CalicoManager{runner: tc.runner, calicoVersion: testVersion(t, ver), validate: tc.validate}
-			if err := r.createTagNode().Validate(); (err != nil) != tc.wantErr {
-				t.Errorf("create tag Validate = %v, want error %v", err, tc.wantErr)
+			if err := r.createTagNode().Preflight(); (err != nil) != tc.wantErr {
+				t.Errorf("create tag Preflight = %v, want error %v", err, tc.wantErr)
 			}
 		})
 	}
@@ -512,7 +512,7 @@ func TestPublishPlan(t *testing.T) {
 		t.Helper()
 		for _, n := range r.publishPlan() {
 			if n.Name == distribution.HashreleasePublishStep {
-				return n.Validate()
+				return n.Preflight()
 			}
 		}
 		t.Fatal("no hashrelease publish node")
@@ -533,28 +533,28 @@ func TestPublishPlan(t *testing.T) {
 			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashreleaseConfig: hashreleaseserver.Config{BucketName: tc.bucket}}
 			err := hashreleaseCheck(r)
 			if got := err != nil && strings.Contains(err.Error(), missing); got != tc.wantErr {
-				t.Errorf("hashrelease publish Validate = %v, want %q %v", err, missing, tc.wantErr)
+				t.Errorf("hashrelease publish Preflight = %v, want %q %v", err, missing, tc.wantErr)
 			}
 		})
 	}
 
-	t.Run("the operator node runs the driver's Validate", func(t *testing.T) {
+	t.Run("the operator node runs the driver's Preflight", func(t *testing.T) {
 		want := errors.New("operator check")
 		r := &CalicoManager{
 			runner:        newFakeRunner(),
 			calicoVersion: testVersion(t, "v3.30.0"),
 			outputDir:     t.TempDir(),
 			operator: operator.Driver{
-				Validate: func() error { return want },
-				Do:       func() error { return nil },
+				Preflight: func() error { return want },
+				Do:        func() error { return nil },
 			},
 		}
 		for _, n := range r.publishPlan() {
 			if n.Name != operator.Step {
 				continue
 			}
-			if n.Validate == nil || !errors.Is(n.Validate(), want) {
-				t.Error("publish plan's operator node does not run the driver's Validate")
+			if n.Preflight == nil || !errors.Is(n.Preflight(), want) {
+				t.Error("publish plan's operator node does not run the driver's Preflight")
 			}
 			return
 		}
@@ -583,8 +583,8 @@ func TestCheckTagAtHEAD(t *testing.T) {
 	t.Run("the tag push node runs it", func(t *testing.T) {
 		for _, n := range r.publishPlan() {
 			if n.Name == branch.PushTagStep {
-				if err := n.Validate(); err == nil || !strings.Contains(err.Error(), otherSHA) {
-					t.Errorf("tag push node Validate = %v, want the conflict", err)
+				if err := n.Preflight(); err == nil || !strings.Contains(err.Error(), otherSHA) {
+					t.Errorf("tag push node Preflight = %v, want the conflict", err)
 				}
 				return
 			}
@@ -1110,8 +1110,8 @@ func TestBuildNodes(t *testing.T) {
 			r := &CalicoManager{isHashRelease: tc.hashrelease, ocpBundle: true, manifests: tc.manifests, validate: tc.validate}
 			for _, n := range r.buildPlan() {
 				if n.Name == manifests.Step {
-					if err := n.Validate(); (err != nil) != tc.wantErr {
-						t.Errorf("%s: manifests node Validate = %v, want error %v", tc.name, err, tc.wantErr)
+					if err := n.Preflight(); (err != nil) != tc.wantErr {
+						t.Errorf("%s: manifests node Preflight = %v, want error %v", tc.name, err, tc.wantErr)
 					}
 				}
 			}
@@ -1638,7 +1638,7 @@ func TestResolveContainerImages(t *testing.T) {
 		}
 		for _, n := range m.publishPlan() {
 			if n.Name == distribution.HashreleasePublishStep {
-				_ = n.Validate()
+				_ = n.Preflight()
 			}
 		}
 		if lookups != 0 {

@@ -229,8 +229,8 @@ changing the steps.
   node's own output.
 - Do name in `Requires` every node whose output a node reads, so a skipped
   producer is checked before anything runs.
-- Do check flags and destinations in the node's own `Validate`, or in a
-  distribution handler's `Check`. `Validate` runs before any `Do`, so it can't
+- Do check flags and destinations in the node's own `Preflight`, or in a
+  distribution handler's `Check`. `Preflight` runs before any `Do`, so it can't
   see another node's output: name that node in `Requires` and let its `Done`
   check it. The prep node should only do checks for the whole run.
 - Don't turn a node off with an early return in `Do`. Use `When` or an upload's

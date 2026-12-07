@@ -35,8 +35,8 @@ type Node struct {
 	// with a passing Done and no requirement on in this run.
 	Requires []string
 
-	// Validate runs for every node that is on, before any node's Do.
-	Validate func() error
+	// Preflight runs for every node that is on, before any node's Do.
+	Preflight func() error
 
 	// Do may be nil for a node that only checks.
 	Do func() error
@@ -50,7 +50,7 @@ type Node struct {
 }
 
 type Options struct {
-	// Preview runs every Validate, but no Do, and logs what would run.
+	// Preview runs every Preflight, but no Do, and logs what would run.
 	Preview bool
 	// Local skips Done: a dry run publishes nothing to check.
 	Local bool
@@ -76,7 +76,7 @@ func New(opts Options, nodes ...Node) (*Plan, error) {
 			errs = append(errs, fmt.Errorf("node %d has no name", i))
 		case dup:
 			errs = append(errs, fmt.Errorf("node %q appears more than once", n.Name))
-		case n.Do == nil && n.Validate == nil:
+		case n.Do == nil && n.Preflight == nil:
 			errs = append(errs, fmt.Errorf("node %q has nothing to do", n.Name))
 		}
 		named[n.Name] = n
@@ -108,7 +108,7 @@ func Remove(nodes []Node, name string) ([]Node, error) {
 	return slices.Delete(slices.Clone(nodes), i, i+1), nil
 }
 
-// Run reports every Validate failure together, so one run names all of them.
+// Run reports every Preflight failure together, so one run names all of them.
 func (p *Plan) Run() (err error) {
 	var errs []error
 	failed := map[string][]error{}
@@ -148,10 +148,10 @@ func (p *Plan) Run() (err error) {
 		before[n.Name] = true
 	}
 	for _, n := range p.nodes {
-		if !p.on[n.Name] || n.Validate == nil {
+		if !p.on[n.Name] || n.Preflight == nil {
 			continue
 		}
-		if err := n.Validate(); err != nil {
+		if err := n.Preflight(); err != nil {
 			failed[n.Name] = append(failed[n.Name], err)
 			errs = append(errs, fmt.Errorf("%s: %w", n.Name, err))
 		}
