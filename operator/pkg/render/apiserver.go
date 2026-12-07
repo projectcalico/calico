@@ -71,8 +71,7 @@ const (
 	deprecatedAPIServerServiceAccountName = "tigera-apiserver"
 	deprecatedAPIServerNamespace          = "tigera-system"
 
-	APIServerSecretsRBACName            = "calico-extension-apiserver-secrets-access"
-	ManagedClustersWatchClusterRoleName = "calico-managed-cluster-watch"
+	APIServerSecretsRBACName = "calico-extension-apiserver-secrets-access"
 )
 
 var (
