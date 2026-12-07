@@ -725,7 +725,7 @@ func requireExternalNodeIPs(ext *externalnode.Client, families []utils.IPFamily)
 			framework.Failf("could not read external node %s's %s addresses: %v", ext.SSHIP(), fam, err)
 		}
 		if len(got) == 0 {
-			framework.Failf("external node %s has no %s address, but the cluster's IP pools include %s", ext.SSHIP(), fam, fam)
+			framework.Failf("external node %s has no %s address, but pods get %s addresses", ext.SSHIP(), fam, fam)
 		}
 		ips = append(ips, got...)
 	}
