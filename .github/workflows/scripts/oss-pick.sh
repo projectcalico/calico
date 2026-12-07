@@ -410,7 +410,7 @@ EOF
   local carried=""
   if [ "$CARRY_SOURCE_LABELS" = "true" ]; then
     carried="$(printf '%s\n' "$labels" | sort -u | grep '.' \
-      | grep -vxE 'cherry-pick-candidate|skip-bot-cherry-pick' | paste -sd, || true)"
+      | grep -vxE 'cherry-pick-candidate|skip-bot-cherry-pick|basic-ci' | paste -sd, || true)"
   fi
   PR_LABELS_OUT="$carried"
   if [ -n "$EXTRA_LABELS" ]; then
@@ -495,6 +495,27 @@ do_apply() {
   echo "$pr_url"
   emit "pr_url=$pr_url"
   assign_pr "$pr_url"
+  drop_basic_ci "$pr_url"
+}
+
+# ArgoCI adds basic-ci a few seconds after a PR opens. A pick carries real code
+# for review, so it runs the full suite. Best effort: never fails the step.
+drop_basic_ci() {
+  local pr_url="$1" n="${1##*/}" waited=0 labels
+  while [ "$waited" -lt "${BASIC_CI_WAIT_SECS:-60}" ]; do
+    sleep 3; waited=$((waited + 3))
+    labels="$(gh api "repos/${TARGET_REPO}/issues/${n}/labels" --jq '.[].name')" || continue
+    grep -qxF basic-ci <<<"$labels" || continue
+    # One-label DELETE, so it cannot race other label edits on the PR.
+    if gh api --method DELETE "repos/${TARGET_REPO}/issues/${n}/labels/basic-ci" >/dev/null; then
+      echo "removed basic-ci from ${pr_url}"
+    else
+      echo "::warning::could not remove basic-ci from ${pr_url}"
+    fi
+    return 0
+  done
+  echo "::notice::basic-ci never appeared on ${pr_url}"
+  return 0
 }
 
 # The bot opens the PR, so the assignee is what marks its human owner. Runs
