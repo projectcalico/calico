@@ -21,6 +21,7 @@ import (
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/controller"
+	"github.com/projectcalico/calico/operator/pkg/ctrlruntime"
 	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
@@ -31,9 +32,15 @@ type IstioExtension interface {
 	// field for. istio is the Istio CR being applied, or nil while it is removed.
 	PolicySyncRequired(ctx context.Context, c client.Client, istio *operatorv1.Istio) (bool, error)
 
-	// Images overrides the images the istio render resolves.
+	// Watches registers the watches the extension needs, so a change to an input
+	// only the extension reads reconciles the Istio CR.
+	Watches(c ctrlruntime.Controller) error
 
 	// ExtendInputs resolves what the modifier needs but cannot read for itself.
+	// ci.Status is set, for warnings. An error from Partialf leaves the returned
+	// inputs usable: the controller renders with them, then degrades. It retries
+	// by itself unless the reason is ResourceValidationError, which the
+	// extension's watches must cover.
 	ExtendInputs(ctx context.Context, ci controller.Inputs) (controller.Inputs, error)
 
 	// Modify layers the variant onto a component the controller rendered.
@@ -46,6 +53,10 @@ type noopIstio struct{}
 // PolicySyncRequired reports false, since the core istio render needs no socket.
 func (noopIstio) PolicySyncRequired(context.Context, client.Client, *operatorv1.Istio) (bool, error) {
 	return false, nil
+}
+
+func (noopIstio) Watches(ctrlruntime.Controller) error {
+	return nil
 }
 
 func (noopIstio) ExtendInputs(_ context.Context, ci controller.Inputs) (controller.Inputs, error) {
