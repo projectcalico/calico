@@ -209,17 +209,13 @@ var _ = Describe("Rendering tests", func() {
 		Expect(componentCount(c)).To(Equal(5 + 3 + 2 + 4 + 1 + 6 + 6 + 1 + 2))
 	})
 
-	It("should render all resources when variant is Tigera Secure", func() {
-		// For this scenario, we expect the basic resources plus the following for Tigera Secure.
-		// The calico/node and Windows calico/node metrics Services are added by the
-		// enterprise modifiers at the componentHandler, not by Objects(), so they do
-		// not appear in this render-only aggregation.
+	It("should also render the node metrics Service when NodeMetricsPort is set", func() {
+		// NodeMetricsPort turns Felix metrics on, which adds calico-node-metrics to the basic resources.
 		var nodeMetricsPort int32 = 9081
-		instance.Variant = operatorv1.CalicoEnterprise
 		instance.NodeMetricsPort = &nodeMetricsPort
 		c, err := allCalicoComponents(k8sServiceEp, instance, nil, nil, typhaNodeTLS, nil, false, "", dns.DefaultClusterDomain, 9094, nil)
 		Expect(err).To(BeNil(), "Expected Calico to create successfully %s", err)
-		Expect(componentCount(c)).To(Equal(5 + 3 + 2 + 4 + 1 + 6 + 6 + 1 + 2))
+		Expect(componentCount(c)).To(Equal(5 + 3 + 2 + 4 + 1 + 6 + 6 + 1 + 2 + 1))
 	})
 
 	It("should render calico with a apparmor profile if annotation is present in installation", func() {

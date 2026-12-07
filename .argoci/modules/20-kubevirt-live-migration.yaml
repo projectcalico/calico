@@ -13,13 +13,26 @@ steps:
     depends:
       - build-calico-image
       - build-node-image
+      - build-whisker-image
       - build-operator-image
       - build-third-party-images
       - build-e2e-binaries
       - check-go
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/kind/kubevirt.yaml
+        value: >-
+          ci-base.yaml
+          suite/kubevirt.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/kind.yaml
+          cluster/ip-family/dual-stack.yaml
+          cluster/capability/mock-virt.yaml
       # Route-priority propagation here is built on confd and BIRD programming
       # the cluster routes, and IPIP will not gain Felix-programmed live
       # migration — so the mode is pinned rather than defaulted.
@@ -31,6 +44,7 @@ steps:
         value: bird-bgp-peer
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
     checkout: true
     goCache: read
     reports: [report:test-results]
@@ -47,6 +61,7 @@ steps:
       project: tigera-cc-dev
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
       source: |
         set -euo pipefail
         finish() {
@@ -71,7 +86,8 @@ steps:
         # script and the tests' connection tester call it by name.
         export PATH="$(pwd)/hack/test/kind:${PATH}"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
-        .argoci/scripts/load-cached-images calico node
+        export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
+        .argoci/scripts/load-cached-images calico node whisker
         .argoci/scripts/load-e2e-binaries
         make kind-up
         for f in ci-deploy-kind.sh kubevirt-operator.yaml kubevirt-cr.yaml; do

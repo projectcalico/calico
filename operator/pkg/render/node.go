@@ -55,6 +55,10 @@ const (
 	// FelixConfiguration does not say.
 	DefaultFelixHealthPort = 9099
 
+	// DefaultFelixMetricsPort is the port Felix serves Prometheus metrics on when
+	// neither the Installation nor FelixConfiguration says.
+	DefaultFelixMetricsPort = 9091
+
 	nodeCniConfigAnnotation   = "hash.operator.tigera.io/cni-config"
 	bgpLayoutHashAnnotation   = "hash.operator.tigera.io/bgp-layout"
 	bgpBindModeHashAnnotation = "hash.operator.tigera.io/bgp-bind-mode"
@@ -168,6 +172,22 @@ func felixHealthPort(fc *v3.FelixConfiguration) int {
 	return *fc.Spec.HealthPort
 }
 
+// felixMetricsPort returns the port Felix serves Prometheus metrics on, and whether metrics are
+// enabled. A nodeMetricsPort on the Installation turns metrics on at that port and wins over
+// FelixConfiguration, matching the env vars the node container gets.
+func felixMetricsPort(install *operatorv1.InstallationSpec, fc *v3.FelixConfiguration) (int, bool) {
+	if install.NodeMetricsPort != nil {
+		return int(*install.NodeMetricsPort), true
+	}
+	if fc == nil || fc.Spec.PrometheusMetricsEnabled == nil || !*fc.Spec.PrometheusMetricsEnabled {
+		return 0, false
+	}
+	if fc.Spec.PrometheusMetricsPort != nil {
+		return *fc.Spec.PrometheusMetricsPort, true
+	}
+	return DefaultFelixMetricsPort, true
+}
+
 // felixCgroupV2Path returns the cgroup v2 mount path override, or the empty string.
 func felixCgroupV2Path(fc *v3.FelixConfiguration) string {
 	if fc == nil {
@@ -205,6 +225,29 @@ func (c *nodeComponent) ResolveImages(is *operatorv1.ImageSet) error {
 		return fmt.Errorf("%s", strings.Join(errMsgs, ","))
 	}
 	return nil
+}
+
+// nodeMetricsService creates the headless Service for scraping Felix's Prometheus metrics from
+// calico/node, carrying only Felix's port.
+func (c *nodeComponent) nodeMetricsService(felixPort int) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      CalicoNodeMetricsService,
+			Namespace: common.CalicoNamespace,
+			Labels:    map[string]string{"k8s-app": CalicoNodeObjectName},
+		},
+		Spec: corev1.ServiceSpec{
+			Selector:  map[string]string{"k8s-app": CalicoNodeObjectName},
+			ClusterIP: "None",
+			Ports: []corev1.ServicePort{{
+				Name:       "felix-metrics-port",
+				Port:       int32(felixPort),
+				TargetPort: intstr.FromInt32(int32(felixPort)),
+				Protocol:   corev1.ProtocolTCP,
+			}},
+		},
+	}
 }
 
 func (c *nodeComponent) NodeConfig() *NodeConfiguration {
@@ -252,6 +295,13 @@ func (c *nodeComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obje
 		objsToDelete = append(objsToDelete, c.awsVPCAnnotationsRole(), c.awsVPCAnnotationsRoleBinding())
 	} else {
 		objs = append(objs, c.awsVPCAnnotationsRole(), c.awsVPCAnnotationsRoleBinding())
+	}
+
+	// Expose Felix's metrics port through a Service while Felix metrics are on, and delete it when off.
+	if port, enabled := felixMetricsPort(c.cfg.Installation, c.cfg.FelixConfiguration); enabled {
+		objs = append(objs, c.nodeMetricsService(port))
+	} else {
+		objsToDelete = append(objsToDelete, c.nodeMetricsService(port))
 	}
 
 	// These are objects to keep even when we're terminating. They will be deleted by the Kubernetes

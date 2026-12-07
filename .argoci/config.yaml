@@ -19,6 +19,11 @@ goBuildCheckoutDir: /go/src/github.com/projectcalico/calico
 # account, the one that can attach the cache disk.
 vmToolImage: calico/scratch-utils:v0.10
 
+notifications:
+  webhook:
+    - secret: ci-notifier-webhook
+      project: calico
+
 # New PRs start on `basic-ci`, which skips the costly VM suites. The label holds
 # a pending status, so removing it to run the full suite is what unblocks merge.
 tiers:
