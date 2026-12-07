@@ -84,10 +84,6 @@ const (
 )
 
 var (
-	// NodeBGPReporterPort is the port used by calico/node to report Calico Enterprise BGP metrics.
-	// This is currently not intended to be user configurable.
-	NodeBGPReporterPort int32 = 9900
-
 	NodeTLSSecretName               = "node-certs"
 	NodeTLSSecretNameNonClusterHost = NodeTLSSecretName + TyphaNonClusterHostSuffix
 )
@@ -1141,8 +1137,6 @@ func (c *nodeComponent) nodeDaemonset(cniCfgMap *corev1.ConfigMap) *appsv1.Daemo
 		}
 	}
 
-	// Determine the name to use for the calico/node daemonset. For mixed-mode, we run the enterprise DaemonSet
-	// with its own name so as to not conflict.
 	ds := appsv1.DaemonSet{
 		TypeMeta: metav1.TypeMeta{Kind: "DaemonSet", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -1556,8 +1550,8 @@ func (c *nodeComponent) nodeVolumeMounts() []corev1.VolumeMount {
 	if c.vppDataplaneEnabled() {
 		nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/usr/local/bin/felix-plugins", Name: "felix-plugins", ReadOnly: true})
 	}
-	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory
-	// and, on the enterprise variant, Felix writes its flow/DNS logs here too.
+
+	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory.
 	nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/var/log/calico", Name: "var-log-calico"})
 
 	if c.cfg.Installation.CNI.Type == operatorv1.PluginCalico {

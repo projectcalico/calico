@@ -207,7 +207,6 @@ local:operator/pkg/render/common/helm
 local:operator/pkg/render/common/meta
 local:operator/pkg/render/common/networkpolicy
 local:operator/pkg/render/common/podaffinity
-local:operator/pkg/render/common/rbacmanagement
 local:operator/pkg/render/common/resourcequota
 local:operator/pkg/render/common/secret
 local:operator/pkg/render/common/securitycontext

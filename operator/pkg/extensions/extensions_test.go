@@ -33,6 +33,12 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant operatorv1.ProductVariant = "Extended"
+
+// extendedAlias is a second spelling of the extended variant's product.
+const extendedAlias operatorv1.ProductVariant = "ExtendedAlias"
+
 func configMap(name string) client.Object {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
@@ -51,7 +57,7 @@ func addConfigMap(create, del []client.Object) ([]client.Object, []client.Object
 
 var _ = Describe("Decorate", func() {
 	It("runs the modifier over what the component rendered", func() {
-		c := extensions.Decorate(baseComponent(), inputsFor(operatorv1.CalicoEnterprise), operatorv1.CalicoEnterprise, addConfigMap)
+		c := extensions.Decorate(baseComponent(), inputsFor(extendedVariant), extensions.Is(extendedVariant), addConfigMap)
 
 		create, _ := c.Objects()
 		Expect(create).To(HaveLen(2))
@@ -59,23 +65,29 @@ var _ = Describe("Decorate", func() {
 		Expect(ok).To(BeTrue())
 	})
 
-	It("runs the modifier for the deprecated Enterprise spelling", func() {
-		//nolint:staticcheck // SA1019: the deprecated spelling is what this covers
-		c := extensions.Decorate(baseComponent(), inputsFor(operatorv1.TigeraSecureEnterprise), operatorv1.CalicoEnterprise, addConfigMap)
-
-		create, _ := c.Objects()
-		Expect(create).To(HaveLen(2))
-	})
-
 	It("leaves the component alone when the Installation asks for another variant", func() {
-		c := extensions.Decorate(baseComponent(), inputsFor(operatorv1.Calico), operatorv1.CalicoEnterprise, addConfigMap)
+		c := extensions.Decorate(baseComponent(), inputsFor(operatorv1.Calico), extensions.Is(extendedVariant), addConfigMap)
 
 		create, _ := c.Objects()
 		Expect(create).To(HaveLen(1))
 	})
 
+	// An extension whose product has two spellings keeps decorating when the Installation
+	// is respelled, which is what keeps a respelling from rendering the base alone.
+	It("runs the modifier for every variant the matcher accepts", func() {
+		eitherSpelling := func(v operatorv1.ProductVariant) bool { return v == extendedVariant || v == extendedAlias }
+		for _, v := range []operatorv1.ProductVariant{extendedVariant, extendedAlias} {
+			create, _ := extensions.Decorate(baseComponent(), inputsFor(v), eitherSpelling, addConfigMap).Objects()
+			Expect(create).To(HaveLen(2), "variant %s", v)
+		}
+
+		// Is accepts only the one value, so the other spelling gets the base alone.
+		create, _ := extensions.Decorate(baseComponent(), inputsFor(extendedAlias), extensions.Is(extendedVariant), addConfigMap).Objects()
+		Expect(create).To(HaveLen(1))
+	})
+
 	It("leaves the component alone when there is no Installation", func() {
-		c := extensions.Decorate(baseComponent(), render.Inputs{}, operatorv1.CalicoEnterprise, addConfigMap)
+		c := extensions.Decorate(baseComponent(), render.Inputs{}, extensions.Is(extendedVariant), addConfigMap)
 
 		create, _ := c.Objects()
 		Expect(create).To(HaveLen(1))
@@ -119,6 +131,13 @@ var _ = Describe("the zero value Extensions", func() {
 		Expect(e.Startup().Controllers()).To(BeEmpty())
 	})
 
+	It("treats only identical variant values as the same product", func() {
+		var e extensions.Extensions
+
+		Expect(e.Startup().SameVariant(extendedVariant, extendedVariant)).To(BeTrue())
+		Expect(e.Startup().SameVariant(extendedVariant, extendedAlias)).To(BeFalse())
+	})
+
 	// Registering an empty build leaves ImageFor on the images this build ships, which
 	// is what an operator running no variant has to resolve.
 	It("supplies no images of its own, leaving the build's own", func() {
@@ -148,20 +167,20 @@ var _ = Describe("the base Whisker validation", func() {
 var _ = Describe("the base ManagementClusterConnection validation", func() {
 	var e extensions.Extensions
 
-	It("accepts a connection that uses none of the Enterprise fields", func() {
+	It("accepts a connection that uses none of the fields only an extension honors", func() {
 		cr := &operatorv1.ManagementClusterConnection{}
 		Expect(e.ClusterConnection().ValidateAndDefault(cr)).NotTo(HaveOccurred())
 		Expect(cr.Spec.Impersonation).To(BeNil())
 	})
 
-	It("rejects impersonation, which only Enterprise Voltron honors", func() {
+	It("rejects impersonation, which only an extension honors", func() {
 		cr := &operatorv1.ManagementClusterConnection{
 			Spec: operatorv1.ManagementClusterConnectionSpec{Impersonation: &operatorv1.Impersonation{}},
 		}
 		Expect(e.ClusterConnection().ValidateAndDefault(cr)).To(MatchError(ContainSubstring("Impersonation must be unset")))
 	})
 
-	It("rejects a public CA, since only Enterprise guardian trusts the system bundle", func() {
+	It("rejects a public CA, which only an extension trusts", func() {
 		cr := &operatorv1.ManagementClusterConnection{
 			Spec: operatorv1.ManagementClusterConnectionSpec{
 				TLS: &operatorv1.ManagementClusterTLS{CA: operatorv1.CATypePublic},

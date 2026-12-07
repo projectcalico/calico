@@ -27,6 +27,9 @@ import (
 	opv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant opv1.ProductVariant = "Extended"
+
 // The real test here is simply calling these functions will result in a panic if any of the CRDs cannot be parsed
 
 var _ = Describe("test crds pkg", func() {
@@ -50,7 +53,7 @@ var _ = Describe("test crds pkg", func() {
 		})
 
 		It(fmt.Sprintf("includes the CRDs a variant registers (v3=%t)", v3), func() {
-			RegisterVariantCRDs(opv1.CalicoEnterprise, func(bool) map[string][]byte {
+			RegisterVariantCRDs(extendedVariant, func(bool) map[string][]byte {
 				return map[string][]byte{"waf_0": []byte(wafPolicyCRD)}
 			})
 			DeferCleanup(func() {
@@ -59,7 +62,7 @@ var _ = Describe("test crds pkg", func() {
 			})
 
 			crdNames := map[string]bool{}
-			for _, crd := range GetCRDs(opv1.CalicoEnterprise, v3) {
+			for _, crd := range GetCRDs(extendedVariant, v3) {
 				crdNames[crd.Name] = true
 			}
 			Expect(crdNames).To(HaveKey("wafpolicies.applicationlayer.projectcalico.org"))
