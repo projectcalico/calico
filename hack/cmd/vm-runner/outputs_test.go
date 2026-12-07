@@ -73,6 +73,7 @@ func TestPreemptOutcomesAreDocumented(t *testing.T) {
 		{ID: "retried-fail", Outcome: job.OutcomeFail, Attempts: []job.Attempt{lost, {Outcome: job.OutcomeFail}}},
 		{ID: "no-capacity", Outcome: job.OutcomeNotRun, Reason: job.ReasonNoCapacity, Attempts: []job.Attempt{lost}},
 		{ID: "no-time", Outcome: job.OutcomeNotRun, Reason: "deadline", Attempts: []job.Attempt{lost}},
+		{ID: "setup-failed", Outcome: job.OutcomeNotRun, Reason: job.ReasonSetupsFailed + "x", Attempts: []job.Attempt{lost}},
 	}
 	for _, l := range preemptLines("run", "lane", recs) {
 		if o := l[strings.LastIndex(l, "outcome=")+len("outcome="):]; !documented[o] {
@@ -99,5 +100,12 @@ func TestOutputsFiles(t *testing.T) {
 		if !exists(filepath.Join(h.cfg.Artifacts, f)) {
 			t.Errorf("no %s", f)
 		}
+	}
+}
+
+// A broken setup script must not read as a capacity shortage to log mining.
+func TestSetupGiveUpIsNotNoCapacity(t *testing.T) {
+	if o := notRunOutcome(job.ReasonSetupsFailed + "the first 6 VM setups all failed"); o != "setup-failed" {
+		t.Errorf("outcome %q, want setup-failed", o)
 	}
 }

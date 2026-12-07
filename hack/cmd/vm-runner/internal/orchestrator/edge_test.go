@@ -261,7 +261,8 @@ func TestSetupThatAlwaysFailsGivesUp(t *testing.T) {
 	h.hooks.SetupFail = func(cloud.VM) bool { return true }
 	start := time.Now()
 	for _, r := range h.run(fvJobs(3)) {
-		if r.Outcome != job.OutcomeNotRun || !strings.Contains(r.Reason, "setups all failed") {
+		// A broken setup script must not read as a capacity shortage.
+		if r.Outcome != job.OutcomeNotRun || !strings.HasPrefix(r.Reason, job.ReasonSetupsFailed) {
 			t.Errorf("job %s: %s (%s)", r.ID, r.Outcome, r.Reason)
 		}
 	}

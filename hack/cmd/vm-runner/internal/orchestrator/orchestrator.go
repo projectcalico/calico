@@ -18,6 +18,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -388,7 +389,11 @@ func (o *Orchestrator) expireUnrunnableJobs() {
 			continue
 		}
 		if err := o.vms.Rejected(); err != nil {
-			o.finishJob(js, job.OutcomeNotRun, job.ReasonRejected+err.Error())
+			prefix := job.ReasonRejected
+			if _, ok := errors.AsType[*vmmanager.SetupsFailedError](err); ok {
+				prefix = job.ReasonSetupsFailed
+			}
+			o.finishJob(js, job.OutcomeNotRun, prefix+err.Error())
 			continue
 		}
 		if !o.fitsBeforeDeadline(js, now) {

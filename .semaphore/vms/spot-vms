@@ -23,8 +23,9 @@
 #   FV-PREEMPT run=<id> lane=<l> batch=<b> vm=<name> type=<t> zone=<z>
 #     at=<time> outcome=<retried-pass|retried-fail|no-time|no-capacity|
 #     delete-timeout|genuine-fail|retries-off|check-failed|watchdog|
-#     passed-uncollected|lost>
+#     passed-uncollected|lost|setup-failed>
 #   lost: the batch lost its VM on every attempt it was allowed.
+#   setup-failed: not rerun because no VM could be set up.
 
 spot_run_id() { echo "${CI_WORKFLOW_NAME:-${SEMAPHORE_WORKFLOW_ID:-unknown}}"; }
 spot_lane_id() { echo "${BATCH_MEMO_LANE:-${CI_JOB_LABEL:-unknown}}"; }

@@ -291,6 +291,14 @@ func (m *VMManager) Release(l Lease, retire bool) {
 	})
 }
 
+// SetupsFailedError is why the pool gave up when no VM ever set up: the
+// fault is the setup script's or the image's, not GCE's.
+type SetupsFailedError struct{ N int }
+
+func (e *SetupsFailedError) Error() string {
+	return fmt.Sprintf("the first %d VM setups all failed; see the setup logs", e.N)
+}
+
 // Rejected is why no job can be served: GCE refused every create, or the
 // first setups all failed, and no VM or create is left that might serve one.
 func (m *VMManager) Rejected() error {
@@ -538,7 +546,7 @@ func (m *VMManager) onSetup(vm cloud.VM, ok bool) {
 	m.failsSinceShrink++
 	if !m.setupEverOK && m.setupFailsInARow >= SetupFailuresToGiveUp && m.createRejected == nil &&
 		m.now().Sub(m.firstSetupFailAt) >= 2*m.cfg.CreateRetryInterval {
-		m.createRejected = fmt.Errorf("the first %d VM setups all failed; see the setup logs", m.setupFailsInARow)
+		m.createRejected = &SetupsFailedError{N: m.setupFailsInARow}
 		m.logf("%v.", m.createRejected)
 	}
 	if m.setupFailsInARow >= setupFailuresToShrink {
