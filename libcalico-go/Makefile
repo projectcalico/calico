@@ -135,8 +135,8 @@ GINKGO_SKIP?=
 ## Run the fast set of unit tests in a container.
 ut:
 	mkdir -p report
-	$(DOCKER_RUN) --privileged $(CALICO_BUILD) \
-		sh -c 'cd /go/src/$(PACKAGE_NAME) && ginkgo -r --junit-report=libcalico_go_ut.xml --output-dir=report/ --skip "\[Datastore\]" --focus="$(GINKGO_FOCUS)" $(GINKGO_ARGS) $(WHAT)'
+	$(DOCKER_GO_BUILD) \
+		sh -c 'CALICO_API_GROUP=$(CALICO_API_GROUP) ginkgo -r --junit-report=libcalico_go_ut.xml --output-dir=report/ --skip "\[Datastore\]" --focus="$(GINKGO_FOCUS)" $(GINKGO_ARGS) $(WHAT)'
 
 BENCH?=.
 BENCHTIME?=1s
