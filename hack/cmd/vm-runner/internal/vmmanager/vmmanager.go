@@ -419,20 +419,30 @@ func (m *VMManager) sortedVMs() []*vmState {
 	return vs
 }
 
-func (m *VMManager) counts() (live, liveOnDemand, idleOrBooting int) {
+// poolCounts: a retiring VM still exists, and may for minutes while its
+// console is captured again, so the caps count it; the target doesn't, so it
+// is replaced meanwhile.
+type poolCounts struct {
+	live, idleOrBooting    int
+	capped, cappedOnDemand int
+}
+
+func (m *VMManager) counts() poolCounts {
+	var c poolCounts
 	for _, v := range m.vms {
+		c.capped++
+		if v.vm.Model == cloud.Standard {
+			c.cappedOnDemand++
+		}
 		if v.phase == phaseRetiring {
 			continue
 		}
-		live++
-		if v.vm.Model == cloud.Standard {
-			liveOnDemand++
-		}
+		c.live++
 		if (v.phase == phaseIdle || v.phase == phasePreparing) && m.reservedFor(v) == nil {
-			idleOrBooting++
+			c.idleOrBooting++
 		}
 	}
-	return
+	return c
 }
 
 // reservedFor is the pending request v was created for, if it can run on v.
@@ -477,14 +487,14 @@ func (m *VMManager) blockedByCap() []*Request {
 	if m.stopping || m.createRejected != nil {
 		return nil
 	}
-	live, liveOD, _ := m.counts()
-	if live+m.pendingTotal < m.cfg.TotalCap {
+	c := m.counts()
+	if c.capped+m.pendingTotal < m.cfg.TotalCap {
 		return nil
 	}
 	var out []*Request
 	taken := map[string]bool{}
 	for _, r := range m.pending {
-		if m.wantsOwnCreate(r, taken) && (!r.onDemand || liveOD+m.pendingOnDemand < m.onDemandCap()) {
+		if m.wantsOwnCreate(r, taken) && (!r.onDemand || c.cappedOnDemand+m.pendingOnDemand < m.onDemandCap()) {
 			out = append(out, r)
 		}
 	}
@@ -508,21 +518,21 @@ func (m *VMManager) provision() {
 // createForRequests starts a create for each request that needs a VM of its
 // own: on demand, or of particular types.
 func (m *VMManager) createForRequests() {
-	live, liveOD, _ := m.counts()
+	c := m.counts()
 	taken := map[string]bool{}
 
 	for _, r := range m.pending {
 		if !m.wantsOwnCreate(r, taken) {
 			continue
 		}
-		if r.onDemand && liveOD+m.pendingOnDemand >= m.onDemandCap() {
+		if r.onDemand && c.cappedOnDemand+m.pendingOnDemand >= m.onDemandCap() {
 			continue // Waits for an on-demand VM to free up.
 		}
-		if live+m.pendingTotal >= m.cfg.TotalCap {
+		if c.capped+m.pendingTotal >= m.cfg.TotalCap {
 			if !m.retireOneIdle(func(vm cloud.VM) bool { return !m.eligible(r, vm) }) {
 				continue
 			}
-			live--
+			c = m.counts()
 		}
 		ks := m.keys[r.key]
 		req := createRequest{count: 1, onDemandOnly: r.onDemand, forKey: r.key}
@@ -532,7 +542,7 @@ func (m *VMManager) createForRequests() {
 		if r.onDemand || !m.cfg.Profile.SpotEnabled() {
 			req.odAllowance = 1
 		} else {
-			req.odAllowance = min(1, max(0, m.onDemandCap()-liveOD-m.pendingOnDemand))
+			req.odAllowance = min(1, max(0, m.onDemandCap()-c.cappedOnDemand-m.pendingOnDemand))
 		}
 		ks.createPending = true
 		m.startCreate(req)
@@ -541,11 +551,11 @@ func (m *VMManager) createForRequests() {
 
 // topUp grows the pool toward its target for the requests any VM can serve.
 func (m *VMManager) topUp(now time.Time) {
-	live, liveOD, idleOrBooting := m.counts()
+	c := m.counts()
 	if now.Before(m.createBlockedTil) {
 		return
 	}
-	if live == 0 && m.pendingTotal == 0 && m.target == 0 && len(m.pending) > 0 {
+	if c.live == 0 && m.pendingTotal == 0 && m.target == 0 && len(m.pending) > 0 {
 		m.target = 1 // An empty pool still retries.
 	}
 	want := 0
@@ -554,13 +564,13 @@ func (m *VMManager) topUp(now time.Time) {
 			want++
 		}
 	}
-	want -= idleOrBooting + m.pendingTotal - m.pendingForKeys
-	room := min(m.target, m.cfg.TotalCap) - live - m.pendingTotal
+	want -= c.idleOrBooting + m.pendingTotal - m.pendingForKeys
+	room := min(m.target-c.live, m.cfg.TotalCap-c.capped) - m.pendingTotal
 	n := min(want, room)
 	if n <= 0 {
 		return
 	}
-	od := max(0, min(n, m.onDemandCap()-liveOD-m.pendingOnDemand))
+	od := max(0, min(n, m.onDemandCap()-c.cappedOnDemand-m.pendingOnDemand))
 	m.startCreate(createRequest{count: n, odAllowance: od})
 }
 

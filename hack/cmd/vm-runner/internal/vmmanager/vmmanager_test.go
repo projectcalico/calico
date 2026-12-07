@@ -97,6 +97,19 @@ func TestVMMadeForAPendingRequestIsNotRetiredAtTheCap(t *testing.T) {
 	}
 }
 
+// A retired VM lives on while its console is captured again, so it still
+// counts against the caps.
+func TestRetiringVMCountsAgainstTheOnDemandCap(t *testing.T) {
+	m := newManager(t, Config{VMs: 2, TotalCap: 2, OnDemandCap: 1})
+	old := idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Standard, Type: "n2-standard-4"}, "")
+	old.phase = phaseRetiring
+	m.GetOnDemandVM(Spec{Key: "1"}, func(Lease) {})
+	m.Step()
+	if m.creating != 0 {
+		t.Errorf("%d on-demand creates with a retiring on-demand VM at the cap of 1", m.creating)
+	}
+}
+
 func TestCancelledRequestNeverFires(t *testing.T) {
 	m := newManager(t, Config{VMs: 1})
 	idleVM(m, cloud.VM{Name: "fv-1-1", Model: cloud.Spot, Type: "c3d-standard-4"}, "")

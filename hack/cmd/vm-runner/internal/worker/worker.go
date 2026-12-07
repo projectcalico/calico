@@ -639,7 +639,8 @@ func (w *Worker) captureSerial(ctx context.Context, ar *attemptRun) {
 
 // captureLateSerial saves a retired VM's console again once the kernel has had
 // time to report a hung task, which it does only minutes after the task
-// blocks.  The job's verdict is already in; only the VM's delete waits.
+// blocks.  The job's verdict is already in, but the VM's delete and the
+// lane's end both wait for this.
 func (w *Worker) captureLateSerial(ctx context.Context, ar *attemptRun) {
 	if !ar.serialCaptured || w.now().Sub(ar.lastOK) < w.cfg.PollRetryWindow {
 		return
