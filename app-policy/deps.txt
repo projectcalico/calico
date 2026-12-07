@@ -13,7 +13,7 @@ github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
 github.com/coreos/go-semver v0.3.1
 github.com/coreos/go-systemd/v22 v22.7.0
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
-github.com/envoyproxy/go-control-plane v0.14.1-0.20260729145720-a2d8c7492908
+github.com/envoyproxy/go-control-plane v0.14.1-0.20260927022543-fc8912c55e30
 github.com/envoyproxy/go-control-plane/envoy v1.40.0
 github.com/envoyproxy/protoc-gen-validate v1.3.3
 github.com/fxamacker/cbor/v2 v2.10.0
@@ -22,7 +22,7 @@ github.com/go-logfmt/logfmt v0.6.1
 github.com/go-logr/logr v1.4.4
 github.com/go-openapi/jsonpointer v1.0.3
 github.com/go-openapi/jsonreference v1.0.3
-github.com/go-openapi/swag v0.28.0
+github.com/go-openapi/swag v0.29.2
 github.com/go-openapi/swag/conv v0.29.3
 github.com/go-openapi/swag/jsonutils v0.29.3
 github.com/go-openapi/swag/pools v0.29.3
