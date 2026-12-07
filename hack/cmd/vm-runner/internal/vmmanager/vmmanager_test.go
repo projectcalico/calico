@@ -19,6 +19,7 @@ import (
 	"io"
 	"log"
 	"testing"
+	"time"
 
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
@@ -54,6 +55,24 @@ func TestPoolTargetRegrowsAfterSetupRecovers(t *testing.T) {
 	}
 	if m.target != 3 {
 		t.Errorf("target %d after setups recovered, want 3", m.target)
+	}
+}
+
+// A VM still setting up when the give-up threshold is reached shows the setup
+// works, so the pool must keep creating.
+func TestSetupThatWorksAfterTheGiveUpRevivesThePool(t *testing.T) {
+	now := time.Unix(0, 0)
+	m := newManager(t, Config{VMs: 2, Now: func() time.Time { return now }})
+	for i := 0; i < SetupFailuresToGiveUp; i++ {
+		m.onSetup(cloud.VM{}, false)
+		now = now.Add(time.Minute)
+	}
+	if m.createRejected == nil {
+		t.Fatal("the pool didn't give up after its first setups all failed")
+	}
+	m.onSetup(cloud.VM{}, true)
+	if m.createRejected != nil {
+		t.Errorf("a setup that worked left the pool given up: %v", m.createRejected)
 	}
 }
 

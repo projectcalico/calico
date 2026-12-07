@@ -678,6 +678,8 @@ func (m *VMManager) onSetup(vm cloud.VM, ok bool) {
 		m.failsSinceShrink = 0
 		m.setupFailsInARow = 0
 		m.setupEverOK = true
+		// A VM that was still setting up when the pool gave up proves it can.
+		m.createRejected = nil
 		// Failures are often passing (preempted while booting, a short outage).
 		if m.target < m.cfg.VMs {
 			m.target++
