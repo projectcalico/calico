@@ -35,7 +35,7 @@ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 github.com/elastic/cloud-on-k8s/v2 v2.0.0-20250129010100-648f902d9807
 github.com/elastic/go-sysinfo v1.16.0
 github.com/elastic/go-ucfg v0.9.3
-github.com/envoyproxy/gateway v1.9.1
+github.com/envoyproxy/gateway v1.10.0
 github.com/evanphx/json-patch v5.9.11+incompatible
 github.com/evanphx/json-patch/v5 v5.9.11
 github.com/fsnotify/fsnotify v1.10.1
@@ -44,7 +44,7 @@ github.com/go-logr/logr v1.4.4
 github.com/go-logr/zapr v1.3.0
 github.com/go-openapi/jsonpointer v1.0.3
 github.com/go-openapi/jsonreference v1.0.3
-github.com/go-openapi/swag v0.28.0
+github.com/go-openapi/swag v0.29.2
 github.com/go-openapi/swag/conv v0.29.3
 github.com/go-openapi/swag/jsonutils v0.29.3
 github.com/go-openapi/swag/pools v0.29.3
