@@ -67,6 +67,18 @@ func compareRanked(x, y rankedFlow) int {
 // trace lets FilterValueSet compute the values once per distinct trace.
 type policyValueFunc func(policies unique.Handle[string]) []string
 
+// flowKeyValueFunc returns the filter hint values for a whole flow key, for hints such as an
+// endpoint's namespace that differ between flows sharing a policy trace.
+type flowKeyValueFunc func(key *types.FlowKey) []string
+
+// hintValueSource says where FilterValueSet reads a hint's values from. Exactly one field is set.
+// A policy hint sets fromPolicies, so flows sharing a trace are read once; an endpoint hint sets
+// fromFlowKey and reads every matching flow.
+type hintValueSource struct {
+	fromPolicies policyValueFunc
+	fromFlowKey  flowKeyValueFunc
+}
+
 // List returns one page of the flows in the time range, newest first, and how many match. It runs
 // on the main loop, which also ingests flows, so its time is time ingest waits. Sorting every match
 // to cut one page out would mostly order flows nobody asked for, so a topk.Keeper holds only those
@@ -126,27 +138,38 @@ func (a *RingIndex) SortValueSet(opts IndexFindOpts) ([]int64, types.ListMeta) {
 	panic("SortValueSet is not supported by the ring index")
 }
 
-// FilterValueSet returns the distinct policy values (names, namespaces or tiers, per valueFunc)
-// of flows in the time range that match the filter.
-func (a *RingIndex) FilterValueSet(valueFunc policyValueFunc, opts IndexFindOpts) ([]string, types.ListMeta) {
+// FilterValueSet returns the distinct hint values (policy names, tiers, endpoint namespaces and so
+// on, per source) of flows in the time range that match the filter.
+func (a *RingIndex) FilterValueSet(source hintValueSource, opts IndexFindOpts) ([]string, types.ListMeta) {
 	logrus.WithFields(logrus.Fields{
 		"opts": opts,
 	}).Debug("Listing flows from time sorted index")
 
 	candidates, _ := a.agg.Flows(opts.startTimeGt, opts.startTimeLt)
 
-	// Flows that share a policy trace share their values, so once one of them has matched the
-	// rest can be skipped without checking.
 	var values []string
 	seen := set.New[string]()
 	seenPolicies := set.New[unique.Handle[string]]()
 	for d := range candidates {
 		policies := d.Key.Policies()
-		if seenPolicies.Contains(policies) || !d.Matches(opts.filter, opts.startTimeGt, opts.startTimeLt) {
+
+		// For a policy hint, flows that share a policy trace share their values, so once one of
+		// them has matched the rest can be skipped without checking.
+		if source.fromPolicies != nil && seenPolicies.Contains(policies) {
 			continue
 		}
-		seenPolicies.Add(policies)
-		for _, val := range valueFunc(policies) {
+		if !d.Matches(opts.filter, opts.startTimeGt, opts.startTimeLt) {
+			continue
+		}
+
+		var flowValues []string
+		if source.fromPolicies != nil {
+			seenPolicies.Add(policies)
+			flowValues = source.fromPolicies(policies)
+		} else {
+			flowValues = source.fromFlowKey(&d.Key)
+		}
+		for _, val := range flowValues {
 			if !seen.Contains(val) {
 				seen.Add(val)
 				values = append(values, val)
