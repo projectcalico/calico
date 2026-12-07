@@ -15,7 +15,7 @@ steps:
       createVM:
         # The cache disk's project and zone: a disk attaches only to a machine
         # in both. A stockout there falls back across families.
-        machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
+        machineTypes: [e2-standard-2, n2d-standard-2, n2-standard-2, c2d-standard-2]
         project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
