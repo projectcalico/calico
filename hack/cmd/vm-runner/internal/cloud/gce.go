@@ -334,7 +334,7 @@ func (g *GCE) deleteByName(ctx context.Context, region string, names []string) e
 	return g.Delete(ctx, vms...)
 }
 
-// errPartialList means a listing is missing the zones GCE couldn't reach; the
+// ErrPartialList means a listing is missing the zones GCE couldn't reach; the
 // VMs it did list are still returned.
 var ErrPartialList = errors.New("listing incomplete: zones unreachable")
 
