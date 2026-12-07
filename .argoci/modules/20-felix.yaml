@@ -200,8 +200,9 @@ steps:
   #
   # The timeout leaves room for a preempted spot batch to rerun in full on
   # demand, after one spot pass and up to 15 minutes of on-demand creation
-  # retries.  The fleet's own watchdog fires first, so it can capture a hung
-  # VM's console.
+  # retries.  vm-runner's job timeouts and --deadline (or the bash fleet's
+  # watchdog) fire first, so a hung VM's console is captured and what ran is
+  # collected.
   - name: felix-fv
     tiers: []
     depends: [felix-build, build-vm-runner]

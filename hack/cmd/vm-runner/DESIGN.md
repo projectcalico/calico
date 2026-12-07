@@ -71,8 +71,8 @@ a drop-in for the bash fleet `run-tests-on-vms`; a lane picks it with
   `publish-reports`, fv-tests-guru and log mining read them by name. A job
   with no real report gets a synthetic `<prefix>vm-runner_<outcome>_<NNN>.xml`, and
   its presence keeps the lane's pass out of the batch memo.
-- **CI-agnostic.** It reads no Argo- or Semaphore-specific state, so it runs
-  under either.
+- **CI-agnostic.** It runs under Argo, Semaphore or neither. The CI state it
+  reads only names things: the `--run-id` default and the batch memo's source.
 
 ## Boundaries
 

@@ -20,7 +20,7 @@
 # The "VM" is the local machine: on-test-vm runs the remote script here, with
 # docker, sudo and systemctl stubbed.  The docker stub holds containers in a
 # file, one "<id> live|ghost" per line; a ghost is listed by `ps` but `rm`
-# cannot find it, as Docker 20.10 does after some FV runs.
+# cannot find it, as dockerd can after some FV runs.
 set -u
 semaphore_dir="$(cd "$(dirname "$0")" && pwd)"
 fails=0
