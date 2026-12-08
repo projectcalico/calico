@@ -19,6 +19,7 @@ from collections import namedtuple
 
 import mock
 
+from neutron.agent.dhcp import agent as dhcp_agent_module
 from neutron.agent.dhcp.agent import DhcpAgent
 from neutron.agent.dhcp.agent import NetworkCache
 from neutron.agent.dhcp_agent import register_options
@@ -108,6 +109,15 @@ class TestDhcpAgent(base.BaseTestCase):
         self.mock_makedirs = self.mock_makedirs_p.start()
         self.hostname = socket.gethostname()
         cfg.CONF.host = self.hostname
+
+        # Neutron's NetworkCache starts a looping call to clean up deleted ports.  From
+        # Neutron 2026.1 that runs in a real, non-daemon thread, which nothing here
+        # stops, and which would then keep the test process from exiting.
+        looping_call_p = mock.patch.object(
+            dhcp_agent_module.loopingcall, "FixedIntervalLoopingCall"
+        )
+        looping_call_p.start()
+        self.addCleanup(looping_call_p.stop)
 
     def test_mainline(self):
         # Create the DHCP agent.
