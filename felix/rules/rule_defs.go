@@ -338,6 +338,7 @@ type RuleRenderer interface {
 	WireguardIncomingMarkChain() *generictables.Chain
 
 	IptablesFilterDenyAction() generictables.Action
+	NonFilterDenyAction() generictables.Action
 
 	FilterInputChainAllowWG(ipVersion uint8, c Config, allowAction generictables.Action) []generictables.Rule
 	ICMPv6Filter(action generictables.Action) []generictables.Rule
@@ -369,10 +370,20 @@ type DefaultRuleRenderer struct {
 
 	// nft is true if we are generating NFTables rules.
 	nft bool
+
+	// nonFilterTableRenderer renders chains for the raw and mangle tables.
+	nonFilterTableRenderer *DefaultRuleRenderer
 }
 
 func (r *DefaultRuleRenderer) IptablesFilterDenyAction() generictables.Action {
 	return r.iptablesFilterDenyAction
+}
+
+// NonFilterDenyAction returns the action that denies a packet in the raw and mangle tables. It is
+// always DROP, because REJECT is not a valid target outside the filter table. Callers that copy
+// filter chains into raw or mangle swap IptablesFilterDenyAction for this one.
+func (r *DefaultRuleRenderer) NonFilterDenyAction() generictables.Action {
+	return r.nonFilterTableRenderer.iptablesFilterDenyAction
 }
 
 func (r *DefaultRuleRenderer) ipSetConfig(ipVersion uint8) *ipsets.IPVersionConfig {
@@ -626,7 +637,7 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 		matchCapabilities = nftrender.MatchCapabilities
 	}
 
-	return &DefaultRuleRenderer{
+	renderer := &DefaultRuleRenderer{
 		Config:                   config,
 		ActionFactory:            actions,
 		NewMatch:                 newMatchFn,
@@ -641,4 +652,12 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 		CombineMatches:           combineMatches,
 		nft:                      nft,
 	}
+	renderer.nonFilterTableRenderer = renderer
+	if iptablesFilterDenyAction != drop {
+		nonFilter := *renderer
+		nonFilter.iptablesFilterDenyAction = drop
+		nonFilter.nonFilterTableRenderer = &nonFilter
+		renderer.nonFilterTableRenderer = &nonFilter
+	}
+	return renderer
 }

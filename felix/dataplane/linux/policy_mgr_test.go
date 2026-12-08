@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -23,6 +23,8 @@ import (
 
 	"github.com/projectcalico/calico/felix/generictables"
 	"github.com/projectcalico/calico/felix/ipsets"
+	"github.com/projectcalico/calico/felix/iptables"
+	"github.com/projectcalico/calico/felix/nftables/nftrender"
 	"github.com/projectcalico/calico/felix/proto"
 	"github.com/projectcalico/calico/felix/rules"
 	"github.com/projectcalico/calico/felix/types"
@@ -267,6 +269,109 @@ var _ = Describe("Policy manager IPv6", policyManagerTests(6, false))
 
 var _ = Describe("Policy manager IPv6 with flowlogs", policyManagerTests(6, true))
 
+var _ = Describe("Policy manager deny action per table", func() {
+	for _, nft := range []bool{false, true} {
+		var reject, drop generictables.Action = iptables.RejectAction{}, iptables.DropAction{}
+		if nft {
+			reject, drop = nftrender.RejectAction{}, nftrender.DropAction{}
+		}
+
+		Describe(fmt.Sprintf("nftables=%v", nft), func() {
+			var (
+				policyMgr   *policyManager
+				rawTable    *mockTable
+				mangleTable *mockTable
+				filterTable *mockTable
+			)
+
+			setUp := func(filterDenyAction string) {
+				rawTable = newMockTable("raw")
+				mangleTable = newMockTable("mangle")
+				filterTable = newMockTable("filter")
+				ruleRenderer := rules.NewRenderer(rules.Config{
+					IPSetConfigV4:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil),
+					IPSetConfigV6:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV6, "cali", nil, nil),
+					MarkAccept:          0x8,
+					MarkPass:            0x10,
+					MarkScratch0:        0x20,
+					MarkScratch1:        0x40,
+					MarkDrop:            0x80,
+					MarkEndpoint:        0xff00,
+					MarkNonCaliEndpoint: 0x0100,
+					FilterDenyAction:    filterDenyAction,
+				}, nft)
+				policyMgr = newPolicyManager(rawTable, mangleTable, filterTable, ruleRenderer, 4, nft)
+			}
+
+			// sendPolicyAndProfile programs a policy and a profile whose rules all use ruleAction.
+			sendPolicyAndProfile := func(ruleAction string) {
+				policyMgr.OnUpdate(&proto.ActivePolicyUpdate{
+					Id: &proto.PolicyID{Name: "pol1", Kind: v3.KindGlobalNetworkPolicy},
+					Policy: &proto.Policy{
+						Tier:          "default",
+						InboundRules:  []*proto.Rule{{Action: ruleAction}},
+						OutboundRules: []*proto.Rule{{Action: ruleAction}},
+					},
+				})
+				policyMgr.OnUpdate(&proto.ActiveProfileUpdate{
+					Id: &proto.ProfileID{Name: "prof1"},
+					Profile: &proto.Profile{
+						OutboundRules: []*proto.Rule{{Action: ruleAction}},
+					},
+				})
+			}
+
+			ruleActions := func(t *mockTable) []generictables.Action {
+				var actions []generictables.Action
+				for _, chain := range t.currentChains {
+					for _, rule := range chain.Rules {
+						actions = append(actions, rule.Action)
+					}
+				}
+				return actions
+			}
+
+			// expectSharedWithFilter checks that every chain in t is the filter table's chain of the
+			// same name, not a second copy.
+			expectSharedWithFilter := func(t *mockTable) {
+				Expect(t.currentChains).NotTo(BeEmpty(), t.Table)
+				for name, chain := range t.currentChains {
+					Expect(chain).To(BeIdenticalTo(filterTable.currentChains[name]), t.Table+" "+name)
+				}
+			}
+
+			It("should render REJECT in the filter table but DROP in raw and mangle", func() {
+				setUp("REJECT")
+				sendPolicyAndProfile("deny")
+				Expect(ruleActions(filterTable)).To(ContainElement(reject))
+				Expect(ruleActions(filterTable)).NotTo(ContainElement(drop))
+				for _, t := range []*mockTable{rawTable, mangleTable} {
+					Expect(ruleActions(t)).To(ContainElement(drop), t.Table)
+					Expect(ruleActions(t)).NotTo(ContainElement(reject), t.Table)
+				}
+			})
+
+			It("should share allow-only chains with the filter table when the deny action is REJECT", func() {
+				setUp("REJECT")
+				sendPolicyAndProfile("allow")
+				expectSharedWithFilter(rawTable)
+				expectSharedWithFilter(mangleTable)
+			})
+
+			It("should render DROP in every table and share the chains when the deny action is DROP", func() {
+				setUp("DROP")
+				sendPolicyAndProfile("deny")
+				for _, t := range []*mockTable{rawTable, mangleTable, filterTable} {
+					Expect(ruleActions(t)).To(ContainElement(drop), t.Table)
+					Expect(ruleActions(t)).NotTo(ContainElement(reject), t.Table)
+				}
+				expectSharedWithFilter(rawTable)
+				expectSharedWithFilter(mangleTable)
+			})
+		})
+	}
+})
+
 var _ = Describe("Raw egress policy manager", func() {
 	var (
 		policyMgr        *policyManager
@@ -446,6 +551,16 @@ func (r *mockPolRenderer) ProfileToIptablesChains(
 		Name: rules.ProfileChainName(rules.ProfileOutboundPfx, profID, false),
 	}
 	return
+}
+
+// IptablesFilterDenyAction and NonFilterDenyAction both return DROP, so the policy manager programs
+// the mock's chains into every table unchanged.
+func (r *mockPolRenderer) IptablesFilterDenyAction() generictables.Action {
+	return iptables.DropAction{}
+}
+
+func (r *mockPolRenderer) NonFilterDenyAction() generictables.Action {
+	return iptables.DropAction{}
 }
 
 func newMockPolRenderer() *mockPolRenderer {
