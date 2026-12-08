@@ -17,8 +17,6 @@ import logging
 import socket
 from collections import namedtuple
 
-import eventlet
-
 import mock
 
 from neutron.agent.dhcp_agent import register_options
@@ -403,11 +401,13 @@ class TestDhcpAgent(base.BaseTestCase):
         # EtcdWatcher.start throw an exception.
         loop_fn.side_effect = Exception("from test_kill_agent")
 
-        # Create the DHCP agent and allow it to start the SubnetWatcher loop.
+        # Create the DHCP agent and run the SubnetWatcher loop, which should re-raise
+        # the exception.
         agent = CalicoDhcpAgent()
         agent.etcd._stopped = False
-        eventlet.spawn(agent.etcd.subnet_watcher.start)
-        eventlet.sleep(0.2)
+        self.assertRaisesRegex(
+            Exception, "from test_kill_agent", agent.etcd.subnet_watcher.start
+        )
 
         # Check that exception handling caused the endpoint watcher to be
         # marked as stopped.
