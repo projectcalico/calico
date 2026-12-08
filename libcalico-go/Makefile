@@ -59,8 +59,7 @@ gen-crds:
 	$(DOCKER_GO_BUILD) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
 	# Add K8S ClusterNetworkPolicy CRD
 	$(call fetch_file,$(NETPOL_CNP_CRD_URL)/$(NETPOL_CNP_CRD),./config/crd/$(NETPOL_CNP_CRD))
-	# Run prettier to fix indentation
-	$(call prettier_yaml,config/crd)
+	$(call format_crd_yaml,config/crd)
 
 ./lib/apis/internalapi/zz_generated.deepcopy.go: $(APIS_SRCS)
 	$(DOCKER_GO_BUILD) sh -c 'deepcopy-gen \

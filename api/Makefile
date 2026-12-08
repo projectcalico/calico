@@ -68,8 +68,7 @@ gen-files .generate_files: lint-cache-dir clean-generated
 	$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(GIT_CONFIG_SSH) $(CALICO_CONTROLLER_GEN) crd:allowDangerousTypes=true,crdVersions=v1 paths=./pkg/apis/... output:crd:dir=config/crd/'
 	# Remove the first yaml separator line.
 	$(DOCKER_GO_BUILD_RECURSIVE) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
-	# Run prettier to fix indentation
-	$(call prettier_yaml,config/crd)
+	$(call format_crd_yaml,config/crd)
 	# Remove the profiles CRD. Profiles are backed by Namespaces in Kubernetes and the CRD is not needed.
 	rm -f config/crd/*.orig config/crd/projectcalico.org_profiles.yaml
 

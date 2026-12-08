@@ -940,13 +940,27 @@ else
 run_with_env = $(DOCKER_RUN) $(addprefix -e ,$(1)) $(CALICO_BUILD) $(2)
 endif
 
-# $(call prettier_yaml,dir): format the YAML files in dir in place. go-build ships
-# prettier, so under NATIVE_GO_BUILD it needs no docker daemon.
+# $(call format_crd_yaml,dir): format the CRD YAML files in dir in place, as
+# prettier would. The binary lives in the Go build cache, like
+# calico-controller-gen, because api/'s container mounts that but not the repo
+# root. Its source hash is in the name, as checkouts share the cache.
+FORMAT_CRD_YAML_HASH := $(shell cat $(REPO_ROOT)/hack/cmd/format-crd-yaml/main.go 2>/dev/null | sha256sum | cut -c1-12)
+FORMAT_CRD_YAML_BIN := $(LOCAL_GO_PKG_CACHE)/bin/format-crd-yaml-$(GO_BUILD_VER)-$(FORMAT_CRD_YAML_HASH)
+FORMAT_CRD_YAML     := /go-cache/bin/format-crd-yaml-$(GO_BUILD_VER)-$(FORMAT_CRD_YAML_HASH)
 ifeq ($(NATIVE_GO_BUILD),true)
-prettier_yaml = prettier --write --parser=yaml "$(1)/*.yaml"
-else
-prettier_yaml = docker run --rm --user $$(id -u):$$(id -g) -v $(CURDIR)/$(1)/:/work/ tmknom/prettier --write --parser=yaml "/work/*.yaml"
+FORMAT_CRD_YAML := $(FORMAT_CRD_YAML_BIN)
 endif
+
+# Built for the container it runs in, whatever GOOS/GOARCH the host passes, and
+# renamed into place so a concurrent build never truncates a running binary.
+$(FORMAT_CRD_YAML_BIN):
+	$(DOCKER_GO_BUILD) sh -c 'mkdir -p $(dir $(FORMAT_CRD_YAML)) && \
+		tmp=$$(mktemp $(FORMAT_CRD_YAML).tmp.XXXXXXXX) && \
+		GOOS= GOARCH= go build -o $$tmp ./hack/cmd/format-crd-yaml && \
+		chmod 0755 $$tmp && mv -f $$tmp $(FORMAT_CRD_YAML)'
+
+format_crd_yaml = $(MAKE) -C $(REPO_ROOT) $(FORMAT_CRD_YAML_BIN) && \
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(FORMAT_CRD_YAML) $(1)/*.yaml'
 
 .PHONY: fix-all go-fmt-all goimports-all
 # $(DOCKER_GO_BUILD) is empty under NATIVE_GO_BUILD, so this runs the formatter directly.
