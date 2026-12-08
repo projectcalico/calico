@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2021 Tigera, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -314,6 +314,7 @@ func (m *InterfaceMonitor) unmaskInterface(ifaceName string, remainingIdx int, l
 		"ifIndex":   remainingIdx,
 		"state":     remainingInfo.State,
 	}).Debug("Notifying previously-deferred interface after conflict resolved.")
+
 	// Read the addresses before the state callback, so that the netlink read can't race
 	// with a change made after the callback.
 	var addrs set.Set[string]

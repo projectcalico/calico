@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2021 Tigera, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -75,6 +75,10 @@ type mockDataplane struct {
 	linkC chan linkUpdate
 	addrC chan addrState
 	syncC chan inSyncupdate
+
+	// onLinkCb, if set, runs inside the link state callback, on the monitor's goroutine,
+	// before the update is handed to the test.
+	onLinkCb func(ifaceName string, ifaceState ifacemonitor.State)
 }
 
 func (nl *netlinkTest) addLink(name string) {
@@ -327,6 +331,9 @@ func (nl *netlinkTest) AddrList(link netlink.Link, family int) ([]netlink.Addr, 
 
 func (dp *mockDataplane) linkStateCallback(ifaceName string, ifaceState ifacemonitor.State, idx int) {
 	log.WithFields(log.Fields{"name": ifaceName, "state": ifaceState}).Info("CALLBACK LINK")
+	if dp.onLinkCb != nil {
+		dp.onLinkCb(ifaceName, ifaceState)
+	}
 	dp.linkC <- linkUpdate{
 		name:  ifaceName,
 		state: ifaceState,
@@ -670,6 +677,29 @@ var _ = Describe("ifacemonitor", func() {
 		resyncC <- time.Time{}
 
 		Expect(fatalErrC).ToNot(BeClosed())
+	})
+
+	It("should read link addresses before the link state callback", func() {
+		// Add a link with an address.
+		idx1 := nl.nextIndex
+		nl.addLink("eth0")
+		resyncC <- time.Time{}
+		dp.expectLinkStateCb("eth0", ifacemonitor.StateDown, idx1)
+		dp.expectAddrStateCb("eth0", "", true)
+		nl.addAddr("eth0", "10.0.240.10/24")
+		dp.expectAddrStateCb("eth0", "10.0.240.10", true)
+
+		// Inside the StateUp callback, replace eth0 in the stub with a new, empty link.
+		// The monitor must already have read idx1's addresses, so it sends no address
+		// callback.
+		dp.onLinkCb = func(name string, state ifacemonitor.State) {
+			if name == "eth0" && state == ifacemonitor.StateUp {
+				nl.addLinkNoSignal("eth0")
+			}
+		}
+		nl.changeLinkState("eth0", "up")
+		dp.expectLinkStateCb("eth0", ifacemonitor.StateUp, idx1)
+		dp.notExpectAddrStateCb()
 	})
 
 	It("should handle out of order interface delete and add", func() {
