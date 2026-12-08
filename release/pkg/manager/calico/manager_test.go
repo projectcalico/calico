@@ -812,6 +812,40 @@ func TestRequireOnMainBranch(t *testing.T) {
 	}
 }
 
+// A release-branch look-alike would publish into that release's stream.
+func TestPreHashreleaseValidate(t *testing.T) {
+	for _, tc := range []struct {
+		branch         string
+		validateBranch bool
+		wantErr        string
+	}{
+		{branch: "master", validateBranch: true},
+		{branch: "release-v3.23", validateBranch: true},
+		{branch: "pr-14445", validateBranch: true},
+		{branch: "hotfix-foo-v3.23", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "MASTER", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "HEAD", validateBranch: true, wantErr: "detached HEAD"},
+		{branch: "HEAD"},
+	} {
+		t.Run(fmt.Sprintf("%s validateBranch=%v", tc.branch, tc.validateBranch), func(t *testing.T) {
+			f := newFakeRunner().
+				on("git rev-parse --abbrev-ref HEAD", tc.branch, nil).
+				on("git describe", "v3.23.0-0.dev-3-gabcdef012345", nil)
+			m := &CalicoManager{runner: f, repoRoot: "/repo", releaseBranchPrefix: "release", validateBranch: tc.validateBranch}
+			err := m.PreHashreleaseValidate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("PreHashreleaseValidate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("PreHashreleaseValidate() = %v, want an error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // envForDir returns the environment of the first recorded make call in a
 // component directory.
 func (f *fakeRunner) envForDir(dir string) []string {
