@@ -417,7 +417,7 @@ manifests:
 	rm -f pkg/crds/operator/*.yaml
 	$(DOCKER_GO_BUILD) sh -c 'controller-gen crd paths="./api/..." output:crd:artifacts:config=pkg/crds/operator'
 	for x in $$(find pkg/crds/operator/*); do sed -i -e '/creationTimestamp: null/d' -e '/^---/d' -e '/^\s*$$/d' $$x; done
-	@docker run --rm --user $(id -u):$(id -g) -v $(CURDIR)/pkg/crds/operator/:/work/crds/operator/ tmknom/prettier --write --parser=yaml /work
+	@$(call format_crd_yaml,pkg/crds/operator)
 
 # Run go fmt against code
 fmt:

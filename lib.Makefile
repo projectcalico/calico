@@ -555,6 +555,9 @@ CALICO_CONTROLLER_GEN_STAMP := $(GO_BUILD_VER)-$(CONTROLLER_TOOLS_VERSION)-$(CAL
 # invoke it from inside the build containers.
 CALICO_CONTROLLER_GEN_BIN := $(LOCAL_GO_PKG_CACHE)/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
 CALICO_CONTROLLER_GEN     := /go-cache/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
+ifeq ($(NATIVE_GO_BUILD),true)
+CALICO_CONTROLLER_GEN := $(CALICO_CONTROLLER_GEN_BIN)
+endif
 
 # Real file target (not .PHONY): Make skips it entirely — no container spin-up —
 # when the binary already exists. Patch edits and version-pin bumps both land in
@@ -936,6 +939,28 @@ run_with_env = env $(1) $(2)
 else
 run_with_env = $(DOCKER_RUN) $(addprefix -e ,$(1)) $(CALICO_BUILD) $(2)
 endif
+
+# $(call format_crd_yaml,dir): format the CRD YAML files in dir in place, as
+# prettier would. The binary lives in the Go build cache, like
+# calico-controller-gen, because api/'s container mounts that but not the repo
+# root. Its source hash is in the name, as checkouts share the cache.
+FORMAT_CRD_YAML_HASH := $(shell cat $(REPO_ROOT)/hack/cmd/format-crd-yaml/main.go 2>/dev/null | sha256sum | cut -c1-12)
+FORMAT_CRD_YAML_BIN := $(LOCAL_GO_PKG_CACHE)/bin/format-crd-yaml-$(GO_BUILD_VER)-$(FORMAT_CRD_YAML_HASH)
+FORMAT_CRD_YAML     := /go-cache/bin/format-crd-yaml-$(GO_BUILD_VER)-$(FORMAT_CRD_YAML_HASH)
+ifeq ($(NATIVE_GO_BUILD),true)
+FORMAT_CRD_YAML := $(FORMAT_CRD_YAML_BIN)
+endif
+
+# Built for the container it runs in, whatever GOOS/GOARCH the host passes, and
+# renamed into place so a concurrent build never truncates a running binary.
+$(FORMAT_CRD_YAML_BIN):
+	$(DOCKER_GO_BUILD) sh -c 'mkdir -p $(dir $(FORMAT_CRD_YAML)) && \
+		tmp=$$(mktemp $(FORMAT_CRD_YAML).tmp.XXXXXXXX) && \
+		GOOS= GOARCH= go build -o $$tmp ./hack/cmd/format-crd-yaml && \
+		chmod 0755 $$tmp && mv -f $$tmp $(FORMAT_CRD_YAML)'
+
+format_crd_yaml = $(MAKE) -C $(REPO_ROOT) $(FORMAT_CRD_YAML_BIN) && \
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(FORMAT_CRD_YAML) $(1)/*.yaml'
 
 .PHONY: fix-all go-fmt-all goimports-all
 # $(DOCKER_GO_BUILD) is empty under NATIVE_GO_BUILD, so this runs the formatter directly.
@@ -2081,7 +2106,7 @@ $(ENVTEST_ASSETS_MARKER):
 		case "$(K8S_VERSION)" in \
 			*-alpha*) echo "K8S_VERSION $(K8S_VERSION) is an alpha; envtest does not pin to alphas." >&2; exit 1;; \
 		esac; \
-		if go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest \
+		if go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION) \
 			use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_K8S_VERSION); then \
 			exit 0; \
 		fi; \
@@ -2122,7 +2147,7 @@ $(ENVTEST_MIN_ASSETS_MARKER):
 	@echo "Setting up envtest binaries for minimum K8s $(ENVTEST_MIN_K8S_VERSION)..."
 	mkdir -p $(ENVTEST_DIR)
 	$(DOCKER_GO_BUILD) sh -c \
-		'go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest \
+		'go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION) \
 		use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_MIN_K8S_VERSION)'
 	touch $@
 

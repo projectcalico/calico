@@ -83,8 +83,20 @@ go-compile-all: operator-charts
 	$(DOCKER_GO_BUILD) sh -c "$(GO_COMPILE_CGO_FLAGS) go list --tags fvtests -export -test -deps ./..." >/dev/null
 	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 go list -e -export -deps ./...' >/dev/null
 	$(DOCKER_GO_BUILD) sh -c "$(GO_COMPILE_CGO_FLAGS) go list -race -export -test -deps ./..." >/dev/null
+	# Test builds whose flags differ from the passes above, so share none of their
+	# keys: kube-controllers builds without cgo, and these FVs without libbpf's flags.
+	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 go list -e -export -test -deps ./kube-controllers/...' >/dev/null
+	$(DOCKER_GO_BUILD) sh -c 'go list -e -export -test -deps ./libcalico-go/... ./calicoctl/...' >/dev/null
 	# Its own module, built into the calico image.
 	$(MAKE) -C pod2daemon compile-registrar
+
+# Tools the tests `go install` or `go run` by version, which no go.mod lists, for
+# the go-cache step to fetch.
+.PHONY: print-go-tools
+print-go-tools:
+	@echo gotest.tools/gotestsum@$(GOTESTSUM_VERSION) \
+		sigs.k8s.io/kind@$(KIND_VERSION) \
+		sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 
 update-x-libraries:
 	$(DOCKER_GO_BUILD) sh -c "go get golang.org/x/... && go mod tidy"

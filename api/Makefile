@@ -65,11 +65,10 @@ gen-files .generate_files: lint-cache-dir clean-generated
 	rm -f config/crd/*.yaml
 	# Generate CRDs using the in-repo Calico-patched controller-gen.
 	$(MAKE) -C $(REPO_ROOT) $(CALICO_CONTROLLER_GEN_BIN)
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) $(CALICO_CONTROLLER_GEN) crd:allowDangerousTypes=true,crdVersions=v1 paths=./pkg/apis/... output:crd:dir=config/crd/'
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(GIT_CONFIG_SSH) $(CALICO_CONTROLLER_GEN) crd:allowDangerousTypes=true,crdVersions=v1 paths=./pkg/apis/... output:crd:dir=config/crd/'
 	# Remove the first yaml separator line.
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
-	# Run prettier to fix indentation
-	docker run --rm --user $(id -u):$(id -g) -v $(CURDIR)/config/crd/:/work/config/crd/ tmknom/prettier --write --parser=yaml "/work/config/crd/*.yaml"
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
+	$(call format_crd_yaml,config/crd)
 	# Remove the profiles CRD. Profiles are backed by Namespaces in Kubernetes and the CRD is not needed.
 	rm -f config/crd/*.orig config/crd/projectcalico.org_profiles.yaml
 
@@ -78,7 +77,7 @@ gen-files .generate_files: lint-cache-dir clean-generated
 	# can be shared with the standalone projectcalico/api and tigera/api repos,
 	# which mirror build/ but keep their own Makefile. CRD generation stays above
 	# because it uses the monorepo-only Calico-patched controller-gen.
-	$(DOCKER_RUN) -e PACKAGE_NAME=$(PACKAGE_NAME) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) $(BUILD_DIR)/codegen.sh'
+	$(DOCKER_GO_BUILD_RECURSIVE) env PACKAGE_NAME=$(PACKAGE_NAME) $(if $(filter true,$(NATIVE_GO_BUILD)),API_ROOT=$(CURDIR)) sh -c '$(GIT_CONFIG_SSH) $(BUILD_DIR)/codegen.sh'
 
 	touch .generate_files
 	$(MAKE) fix
@@ -87,7 +86,7 @@ gen-files .generate_files: lint-cache-dir clean-generated
 # once the API package is exported to its own repo, the monorepo's scripts are
 # not available.
 fix:
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'find . -iname "*.go" ! -wholename "./vendor/*" | xargs goimports -w -local github.com/projectcalico/calico/'
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c 'find . -iname "*.go" ! -wholename "./vendor/*" | xargs goimports -w -local github.com/projectcalico/calico/'
 
 
 .PHONY: lint-cache-dir
