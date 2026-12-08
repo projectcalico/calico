@@ -498,8 +498,8 @@ do_apply() {
   drop_basic_ci "$pr_url"
 }
 
-# ArgoCI adds basic-ci a few seconds after a PR opens. A pick carries real code
-# for review, so it runs the full suite. Best effort: never fails the step.
+# Picks are already-reviewed code, so CI must run the full suite. ArgoCI adds
+# basic-ci shortly after open.
 drop_basic_ci() {
   local pr_url="$1" n="${1##*/}" waited=0 labels
   while [ "$waited" -lt "${BASIC_CI_WAIT_SECS:-60}" ]; do
