@@ -54,7 +54,6 @@ func TestGitHubRelease(t *testing.T) {
 	t.Run("check release assets", func(t *testing.T) {
 		expectedAssets := append(calicoctlBinaryList(),
 			metadataFileName,
-			"install-calico-windows.ps1",
 			fmt.Sprintf("calico-windows-%s.zip", releaseVersion),
 			fmt.Sprintf("release-%s.tgz", releaseVersion),
 			"SHA256SUMS",
