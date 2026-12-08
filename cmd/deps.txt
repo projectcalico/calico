@@ -42,7 +42,7 @@ github.com/distribution/reference v0.6.0
 github.com/docopt/docopt-go v0.0.0-20180111231733-ee0de3bc6815
 github.com/emicklei/go-restful v2.15.0+incompatible
 github.com/emicklei/go-restful/v3 v3.14.0
-github.com/envoyproxy/go-control-plane v0.14.1-0.20260729145720-a2d8c7492908
+github.com/envoyproxy/go-control-plane v0.14.1-0.20260927022543-fc8912c55e30
 github.com/envoyproxy/go-control-plane/envoy v1.40.0
 github.com/envoyproxy/protoc-gen-validate v1.3.3
 github.com/evanphx/json-patch v5.9.11+incompatible
@@ -60,7 +60,7 @@ github.com/go-logr/logr v1.4.4
 github.com/go-logr/stdr v1.2.2
 github.com/go-openapi/jsonpointer v1.0.3
 github.com/go-openapi/jsonreference v1.0.3
-github.com/go-openapi/swag v0.28.0
+github.com/go-openapi/swag v0.29.2
 github.com/go-openapi/swag/conv v0.29.3
 github.com/go-openapi/swag/jsonutils v0.29.3
 github.com/go-openapi/swag/pools v0.29.3
