@@ -47,7 +47,7 @@ func MetadataUpload(dir string, build func() error, requires ...string) distribu
 	return distribution.Upload{
 		Handler:  distribution.Preparer{Kind: MetadataStep, Action: build},
 		Requires: requires,
-		Done:     func() error { return fsutil.FilePresent(filepath.Join(dir, MetadataFileName)) },
+		Verify:   func() error { return fsutil.FilePresent(filepath.Join(dir, MetadataFileName)) },
 	}
 }
 
