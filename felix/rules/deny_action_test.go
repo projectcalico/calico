@@ -101,37 +101,31 @@ var _ = Describe("Deny action outside the filter table", func() {
 				Expect(actions).NotTo(ContainElement(reject))
 			})
 
-			It("should render policy deny rules as DROP only with the non-filter table renderer", func() {
+			// The policy manager copies these chains into raw and mangle, swapping the filter deny
+			// action for NonFilterDenyAction, so each deny must be a rule carrying the filter action.
+			It("should render policy and profile deny rules with the filter deny action", func() {
 				policyID := &types.PolicyID{Name: "a", Kind: v3.KindGlobalNetworkPolicy}
 				policy := &proto.Policy{
 					InboundRules:  []*proto.Rule{{Action: "deny"}},
 					OutboundRules: []*proto.Rule{{Action: "deny"}},
 				}
+				policyActions := chainActions(renderer.PolicyToIptablesChains(policyID, policy, 4)...)
+				Expect(policyActions).To(ContainElement(reject))
+				Expect(policyActions).NotTo(ContainElement(drop))
 
-				filterActions := chainActions(renderer.PolicyToIptablesChains(policyID, policy, 4)...)
-				Expect(filterActions).To(ContainElement(reject))
-				Expect(filterActions).NotTo(ContainElement(drop))
-
-				nonFilterActions := chainActions(renderer.NonFilterTableRenderer().PolicyToIptablesChains(policyID, policy, 4)...)
-				Expect(nonFilterActions).To(ContainElement(drop))
-				Expect(nonFilterActions).NotTo(ContainElement(reject))
-			})
-
-			It("should render profile deny rules as DROP only with the non-filter table renderer", func() {
 				profileID := &types.ProfileID{Name: "prof1"}
 				profile := &proto.Profile{OutboundRules: []*proto.Rule{{Action: "deny"}}}
-
-				_, filterOutbound := renderer.ProfileToIptablesChains(profileID, profile, 4)
-				Expect(chainActions(filterOutbound)).To(ContainElement(reject))
-
-				_, nonFilterOutbound := renderer.NonFilterTableRenderer().ProfileToIptablesChains(profileID, profile, 4)
-				Expect(chainActions(nonFilterOutbound)).To(ContainElement(drop))
-				Expect(chainActions(nonFilterOutbound)).NotTo(ContainElement(reject))
+				_, profileOutbound := renderer.ProfileToIptablesChains(profileID, profile, 4)
+				Expect(chainActions(profileOutbound)).To(ContainElement(reject))
 			})
 
-			It("should use the same renderer for every table when the deny action is already DROP", func() {
+			It("should deny with DROP outside the filter table", func() {
+				Expect(renderer.IptablesFilterDenyAction()).To(Equal(reject))
+				Expect(renderer.NonFilterDenyAction()).To(Equal(drop))
+
 				renderer = NewRenderer(denyActionTestConfig("DROP"), nft)
-				Expect(renderer.NonFilterTableRenderer()).To(BeIdenticalTo(renderer))
+				Expect(renderer.IptablesFilterDenyAction()).To(Equal(drop))
+				Expect(renderer.NonFilterDenyAction()).To(Equal(drop))
 			})
 		})
 	}
