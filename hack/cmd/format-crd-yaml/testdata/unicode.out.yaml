@@ -8,3 +8,8 @@ spec:
     and this line continues it.
   éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé: |-
     a block whose header fits by width but not by bytes
+  emoji:
+    ™ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    and this line continues it.
+  emojifit: ™ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    and this line continues it.

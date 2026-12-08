@@ -95,6 +95,8 @@ steps:
           echo "go-cache: go mod download in $(dirname "$mod")"
           ( cd "$(dirname "$mod")" && go mod download )
         done
+        # GOAMD64 is in every package's cache key, and make builds with v2.
+        export GOAMD64=v2
         # Tools installed by version, which no go.mod lists.
         for tool in $(make -s --no-print-directory print-go-tools); do
           echo "go-cache: go install ${tool}"

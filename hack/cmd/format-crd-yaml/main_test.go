@@ -64,6 +64,9 @@ func TestRejects(t *testing.T) {
 		"indent indicator": "a: |2-\n    b\n",
 		"not a mapping":    "- a\n",
 		"second document":  "a: 1\n---\nb: 2\n",
+		"document marker":  "---\na: 1\n",
+		"empty mapping":    "{}\n",
+		"emoji sequence":   "a: \u2764\ufe0f\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if out, err := format([]byte(src)); err == nil {

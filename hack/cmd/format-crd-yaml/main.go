@@ -27,10 +27,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"golang.org/x/text/width"
 	"gopkg.in/yaml.v3"
 )
 
@@ -51,6 +51,7 @@ func main() {
 	}
 }
 
+// formatFile formats the file at path, rewriting it only if that changes it.
 func formatFile(path string) error {
 	in, err := os.ReadFile(path)
 	if err != nil {
@@ -66,13 +67,23 @@ func formatFile(path string) error {
 	return os.WriteFile(path, out, 0o644)
 }
 
+// printer accumulates the formatted output.
 type printer struct {
 	// The source, by line, for the line breaks and quoting the parsed nodes lose.
 	src [][]byte
 	out bytes.Buffer
 }
 
+var errNotSingleMapping = errors.New("want a single mapping document")
+
+// format returns in as prettier would lay it out. It fails on anything it
+// does not support, and when re-parsing its output shows the data changed.
 func format(in []byte) ([]byte, error) {
+	// yaml.v3 doesn't expose a document marker, so the printer would drop it.
+	if bytes.HasPrefix(in, []byte("---")) {
+		return nil, errors.New("document markers are not supported")
+	}
+
 	// Unmarshal reads only the first document, which would drop the rest.
 	dec := yaml.NewDecoder(bytes.NewReader(in))
 	var doc, next yaml.Node
@@ -80,10 +91,10 @@ func format(in []byte) ([]byte, error) {
 		return nil, err
 	}
 	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("want a single mapping document")
+		return nil, errNotSingleMapping
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("want a single mapping document")
+		return nil, errNotSingleMapping
 	}
 	if err := noComments(&doc); err != nil {
 		return nil, err
@@ -99,6 +110,9 @@ func format(in []byte) ([]byte, error) {
 	if err := yaml.Unmarshal(out, &back); err != nil {
 		return nil, fmt.Errorf("formatted output does not parse: %w", err)
 	}
+	if len(back.Content) != 1 {
+		return nil, errors.New("formatted output is empty")
+	}
 	if err := sameData(doc.Content[0], back.Content[0]); err != nil {
 		return nil, fmt.Errorf("formatting changed the data: %w", err)
 	}
@@ -106,12 +120,12 @@ func format(in []byte) ([]byte, error) {
 }
 
 // noComments rejects comments, which the printer would drop.
-func noComments(n *yaml.Node) error {
-	if n.HeadComment != "" || n.LineComment != "" || n.FootComment != "" {
-		return fmt.Errorf("line %d: comments are not supported", n.Line)
+func noComments(node *yaml.Node) error {
+	if node.HeadComment != "" || node.LineComment != "" || node.FootComment != "" {
+		return fmt.Errorf("line %d: comments are not supported", node.Line)
 	}
-	for _, c := range n.Content {
-		if err := noComments(c); err != nil {
+	for _, child := range node.Content {
+		if err := noComments(child); err != nil {
 			return err
 		}
 	}
@@ -126,15 +140,15 @@ func (p *printer) mapping(m *yaml.Node, indent int, inItem bool) error {
 		if !inItem || i > 0 {
 			p.out.WriteString(strings.Repeat(" ", indent))
 		}
-		k, err := p.flowLines(key, key.Column-1)
+		keyLines, err := p.flowLines(key, key.Column-1)
 		if err != nil {
 			return err
 		}
-		if len(k) != 1 {
+		if len(keyLines) != 1 {
 			return fmt.Errorf("line %d: multi-line key", key.Line)
 		}
-		p.out.WriteString(k[0] + ":")
-		if err := p.value(val, indent, indent+stringWidth(k[0])+1, key.Column-1); err != nil {
+		p.out.WriteString(keyLines[0] + ":")
+		if err := p.value(val, indent, indent+stringWidth(keyLines[0])+1, key.Column-1); err != nil {
 			return err
 		}
 	}
@@ -157,21 +171,22 @@ func (p *printer) value(val *yaml.Node, indent, col, srcCol int) error {
 		if err != nil {
 			return err
 		}
-		// A wrapped value whose first line would overflow starts on the next
-		// line; a single-line one stays put however long.
-		if len(lines) == 1 || col+1+stringWidth(lines[0]) <= printWidth {
+
+		// prettier moves a wrapped value whose first line would overflow to the
+		// next line, but leaves a single-line one put however long.
+		if len(lines) == 1 || fits(col, lines[0]) {
 			p.out.WriteString(" " + lines[0] + "\n")
 			lines = lines[1:]
 		} else {
 			p.out.WriteString("\n")
 		}
-		for _, l := range lines {
-			p.line(indent+2, l)
+		for _, line := range lines {
+			p.line(indent+2, line)
 		}
 		return nil
 	case yaml.MappingNode:
 		if len(val.Content) == 0 {
-			p.out.WriteString(" {}\n")
+			p.empty(indent, col, "{}")
 			return nil
 		}
 		if val.Style&yaml.FlowStyle != 0 {
@@ -181,7 +196,7 @@ func (p *printer) value(val *yaml.Node, indent, col, srcCol int) error {
 		return p.mapping(val, indent+2, false)
 	case yaml.SequenceNode:
 		if len(val.Content) == 0 {
-			p.out.WriteString(" []\n")
+			p.empty(indent, col, "[]")
 			return nil
 		}
 		if val.Style&yaml.FlowStyle != 0 {
@@ -193,6 +208,23 @@ func (p *printer) value(val *yaml.Node, indent, col, srcCol int) error {
 	return fmt.Errorf("line %d: unsupported node", val.Line)
 }
 
+// empty prints an empty collection after the key ending at col, moving it to
+// the next line if it would overflow, as prettier does.
+func (p *printer) empty(indent, col int, text string) {
+	if fits(col, text) {
+		p.out.WriteString(" " + text + "\n")
+		return
+	}
+	p.out.WriteString("\n")
+	p.line(indent+2, text)
+}
+
+// fits reports whether text fits on the line after the key ending at col.
+func fits(col int, text string) bool {
+	return col+1+stringWidth(text) <= printWidth
+}
+
+// sequence prints s's items at indent.
 func (p *printer) sequence(s *yaml.Node, indent int) error {
 	for _, item := range s.Content {
 		if isImplicitNull(item) {
@@ -208,8 +240,8 @@ func (p *printer) sequence(s *yaml.Node, indent int) error {
 				return err
 			}
 			p.out.WriteString(lines[0] + "\n")
-			for _, l := range lines[1:] {
-				p.line(indent+2, l)
+			for _, line := range lines[1:] {
+				p.line(indent+2, line)
 			}
 		case item.Kind == yaml.MappingNode && len(item.Content) == 0:
 			p.out.WriteString("{}\n")
@@ -226,26 +258,57 @@ func (p *printer) sequence(s *yaml.Node, indent int) error {
 
 // isImplicitNull reports an empty value, which prettier prints as nothing at
 // all, not even the space after "key:".
-func isImplicitNull(n *yaml.Node) bool {
-	return n.Kind == yaml.ScalarNode && n.Style&^yaml.TaggedStyle == 0 && n.Value == "" && n.ShortTag() == "!!null"
+func isImplicitNull(node *yaml.Node) bool {
+	return node.Kind == yaml.ScalarNode && node.Style&^yaml.TaggedStyle == 0 && node.Value == "" && node.ShortTag() == "!!null"
 }
 
-// stringWidth is the columns prettier counts for s: East Asian wide and
-// fullwidth characters take two, and controls and combining marks none.
+// stringWidth is the columns prettier's getStringWidth counts for s.
 func stringWidth(s string) int {
-	w := 0
-	for _, r := range s {
-		switch {
-		case r <= 0x1f, r >= 0x7f && r <= 0x9f, r >= 0x300 && r <= 0x36f:
-		case width.LookupRune(r).Kind() == width.EastAsianWide, width.LookupRune(r).Kind() == width.EastAsianFullwidth:
-			w += 2
-		default:
-			w++
+	// prettier counts printable ASCII by length, and DEL along with it.
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7f {
+			ascii = false
+			break
 		}
 	}
-	return w
+	if ascii {
+		return len(s)
+	}
+	columns := 0
+	for _, r := range s {
+		switch {
+		case inRanges(zeroWidth, r):
+		case inRanges(doubleWidth, r):
+			columns += 2
+		default:
+			columns++
+		}
+	}
+	return columns
 }
 
+func inRanges(ranges [][2]rune, r rune) bool {
+	i := sort.Search(len(ranges), func(i int) bool { return ranges[i][1] >= r })
+	return i < len(ranges) && ranges[i][0] <= r
+}
+
+// isEmojiSequencePart reports the runes that join emoji into sequences, which
+// prettier counts as two columns for the whole sequence, not per rune.
+func isEmojiSequencePart(r rune) bool {
+	switch {
+	case r == 0x200D, // zero width joiner
+		r == 0x20E3,              // combining enclosing keycap
+		r == 0xFE0E, r == 0xFE0F, // variation selectors
+		r >= 0x1F1E6 && r <= 0x1F1FF, // regional indicators, paired into flags
+		r >= 0x1F3FB && r <= 0x1F3FF, // skin tone modifiers
+		r >= 0xE0020 && r <= 0xE007F: // tag characters
+		return true
+	}
+	return false
+}
+
+// line writes s at indent, or only the newline for an empty line.
 func (p *printer) line(indent int, s string) {
 	if s != "" {
 		p.out.WriteString(strings.Repeat(" ", indent) + s)
@@ -256,39 +319,41 @@ func (p *printer) line(indent int, s string) {
 // block prints a literal or folded scalar, its content at indent. Each line
 // keeps its indentation relative to the first. col is where the "key:" before
 // it ends.
-func (p *printer) block(n *yaml.Node, indent, col int) error {
-	row := n.Line - 1
-	header := strings.TrimSpace(string(p.src[row][p.offset(n):]))
+func (p *printer) block(node *yaml.Node, indent, col int) error {
+	row := node.Line - 1
+	header := strings.TrimSpace(string(p.src[row][p.offset(node):]))
 	if strings.ContainsAny(header, "0123456789") {
-		return fmt.Errorf("line %d: block scalar indentation indicators are not supported", n.Line)
+		return fmt.Errorf("line %d: block scalar indentation indicators are not supported", node.Line)
 	}
-	if col+1+stringWidth(header) > printWidth {
-		p.out.WriteString("\n" + strings.Repeat(" ", indent) + header + "\n")
-	} else {
+
+	// A header that would overflow moves to its own line, as prettier does.
+	if fits(col, header) {
 		p.out.WriteString(" " + header + "\n")
+	} else {
+		p.out.WriteString("\n" + strings.Repeat(" ", indent) + header + "\n")
 	}
 	var lines []string
 	base := -1
-	for r := row + 1; r < len(p.src); r++ {
-		l := string(p.src[r])
-		if strings.TrimSpace(l) == "" {
+	for srcRow := row + 1; srcRow < len(p.src); srcRow++ {
+		line := string(p.src[srcRow])
+		if strings.TrimSpace(line) == "" {
 			lines = append(lines, "")
 			continue
 		}
-		ind := len(l) - len(strings.TrimLeft(l, " "))
+		lineIndent := len(line) - len(strings.TrimLeft(line, " "))
 		if base < 0 {
-			base = ind
+			base = lineIndent
 		}
-		if ind < base {
+		if lineIndent < base {
 			break
 		}
-		lines = append(lines, l[base:])
+		lines = append(lines, line[base:])
 	}
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	for _, l := range lines {
-		p.line(indent, l)
+	for _, line := range lines {
+		p.line(indent, line)
 	}
 	return nil
 }
@@ -296,75 +361,89 @@ func (p *printer) block(n *yaml.Node, indent, col int) error {
 // flowLines returns a plain or quoted scalar as the lines the source broke it
 // into, quoted as prettier would. A plain scalar's continuation lines are those
 // indented past srcCol, the source column of its key or "- ".
-func (p *printer) flowLines(n *yaml.Node, srcCol int) ([]string, error) {
-	row, col := n.Line-1, p.offset(n)
+func (p *printer) flowLines(node *yaml.Node, srcCol int) ([]string, error) {
+	lines, err := p.sourceLines(node, srcCol)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range lines {
+		if strings.IndexFunc(line, isEmojiSequencePart) >= 0 {
+			return nil, fmt.Errorf("line %d: emoji sequences are not supported", node.Line)
+		}
+	}
+	return lines, nil
+}
+
+func (p *printer) sourceLines(node *yaml.Node, srcCol int) ([]string, error) {
+	row, col := node.Line-1, p.offset(node)
 	switch {
-	case n.Style&yaml.SingleQuotedStyle != 0:
+	case node.Style&yaml.SingleQuotedStyle != 0:
 		raw, err := p.quoted(row, col, '\'')
 		if err != nil {
 			return nil, err
 		}
 		return requote(raw, '\''), nil
-	case n.Style&yaml.DoubleQuotedStyle != 0:
+	case node.Style&yaml.DoubleQuotedStyle != 0:
 		raw, err := p.quoted(row, col, '"')
 		if err != nil {
 			return nil, err
 		}
 		return requote(raw, '"'), nil
-	case n.Style&^yaml.TaggedStyle != 0:
-		return nil, fmt.Errorf("line %d: unsupported scalar style", n.Line)
+	case node.Style&^yaml.TaggedStyle != 0:
+		return nil, fmt.Errorf("line %d: unsupported scalar style", node.Line)
 	}
 	first := string(p.src[row][col:])
+
 	// A key, or a value that fits on its line; the line may go on past it.
-	if n.Value != "" && strings.HasPrefix(first, n.Value) {
-		return []string{n.Value}, nil
+	if node.Value != "" && strings.HasPrefix(first, node.Value) {
+		return []string{node.Value}, nil
 	}
 	lines := []string{strings.TrimRight(first, " ")}
-	for r := row + 1; r < len(p.src); r++ {
-		l := string(p.src[r])
-		ind := len(l) - len(strings.TrimLeft(l, " "))
-		if strings.TrimSpace(l) == "" || ind <= srcCol {
+	for srcRow := row + 1; srcRow < len(p.src); srcRow++ {
+		line := string(p.src[srcRow])
+		lineIndent := len(line) - len(strings.TrimLeft(line, " "))
+		if strings.TrimSpace(line) == "" || lineIndent <= srcCol {
 			break
 		}
-		lines = append(lines, strings.TrimSpace(l))
+		lines = append(lines, strings.TrimSpace(line))
 	}
-	if strings.Join(lines, " ") != n.Value {
-		return nil, fmt.Errorf("line %d: could not find the source of %q", n.Line, n.Value)
+	if strings.Join(lines, " ") != node.Value {
+		return nil, fmt.Errorf("line %d: could not find the source of %q", node.Line, node.Value)
 	}
 	return lines, nil
 }
 
-// offset is n's byte offset in its source line; yaml.v3 counts columns in
+// offset is node's byte offset in its source line; yaml.v3 counts columns in
 // characters.
-func (p *printer) offset(n *yaml.Node) int {
-	l := p.src[n.Line-1]
+func (p *printer) offset(node *yaml.Node) int {
+	line := p.src[node.Line-1]
 	off := 0
-	for range n.Column - 1 {
-		_, size := utf8.DecodeRune(l[off:])
+	for range node.Column - 1 {
+		_, size := utf8.DecodeRune(line[off:])
 		off += size
 	}
 	return off
 }
 
 // quoted returns the source between the quote at row, col and its closing one.
-func (p *printer) quoted(row, col int, q byte) (string, error) {
-	var b strings.Builder
-	for r, c := row, col+1; r < len(p.src); r, c = r+1, 0 {
-		l := p.src[r]
-		for ; c < len(l); c++ {
+func (p *printer) quoted(row, col int, quote byte) (string, error) {
+	var raw strings.Builder
+	for srcRow, pos := row, col+1; srcRow < len(p.src); srcRow, pos = srcRow+1, 0 {
+		line := p.src[srcRow]
+		for ; pos < len(line); pos++ {
 			switch {
-			case q == '\'' && l[c] == '\'' && c+1 < len(l) && l[c+1] == '\'',
-				q == '"' && l[c] == '\\' && c+1 < len(l):
+			case quote == '\'' && line[pos] == '\'' && pos+1 < len(line) && line[pos+1] == '\'',
+				quote == '"' && line[pos] == '\\' && pos+1 < len(line):
 				// An escape, whose second character is not the closing quote.
-				b.Write(l[c : c+2])
-				c++
+				raw.Write(line[pos : pos+2])
+				pos++
 				continue
-			case l[c] == q:
-				return b.String(), nil
+			case line[pos] == quote:
+				return raw.String(), nil
 			}
-			b.WriteByte(l[c])
+			raw.WriteByte(line[pos])
 		}
-		b.WriteByte('\n')
+		raw.WriteByte('\n')
 	}
 	return "", fmt.Errorf("line %d: unterminated quoted scalar", row+1)
 }
@@ -388,6 +467,9 @@ func requote(raw string, orig byte) []string {
 	case orig == '\'':
 		body = strings.ReplaceAll(raw, "''", "'")
 	}
+
+	// prettier trims the whitespace around a multi-line scalar's line breaks,
+	// which folding discards anyway.
 	lines := strings.Split(body, "\n")
 	if len(lines) > 1 {
 		for i := range lines {
@@ -418,21 +500,22 @@ func hasEscapeOtherThanQuote(raw string) bool {
 	return false
 }
 
-func sameData(a, b *yaml.Node) error {
-	if a.Kind != b.Kind {
-		return fmt.Errorf("line %d: node kind changed", a.Line)
+// sameData reports the first difference in data between two parsed trees.
+func sameData(want, got *yaml.Node) error {
+	if want.Kind != got.Kind {
+		return fmt.Errorf("line %d: node kind changed", want.Line)
 	}
-	if a.Kind == yaml.ScalarNode {
-		if a.Value != b.Value || a.ShortTag() != b.ShortTag() {
-			return fmt.Errorf("line %d: %s %q became %s %q", a.Line, a.ShortTag(), a.Value, b.ShortTag(), b.Value)
+	if want.Kind == yaml.ScalarNode {
+		if want.Value != got.Value || want.ShortTag() != got.ShortTag() {
+			return fmt.Errorf("line %d: %s %q became %s %q", want.Line, want.ShortTag(), want.Value, got.ShortTag(), got.Value)
 		}
 		return nil
 	}
-	if len(a.Content) != len(b.Content) {
-		return fmt.Errorf("line %d: %d children became %d", a.Line, len(a.Content), len(b.Content))
+	if len(want.Content) != len(got.Content) {
+		return fmt.Errorf("line %d: %d children became %d", want.Line, len(want.Content), len(got.Content))
 	}
-	for i := range a.Content {
-		if err := sameData(a.Content[i], b.Content[i]); err != nil {
+	for i := range want.Content {
+		if err := sameData(want.Content[i], got.Content[i]); err != nil {
 			return err
 		}
 	}
