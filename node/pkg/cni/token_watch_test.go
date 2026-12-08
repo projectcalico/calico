@@ -67,13 +67,20 @@ var _ = Describe("FV tests", func() {
 		// kube-apiserver does not allow smaller validity periods than 10 minutes
 		const tokenValiditySeconds = 600
 
-		tr := cni.NewTokenRefresherWithCustomTiming(clientset, namespace, serviceAccountName, tokenValiditySeconds, 1*time.Nanosecond, 600000)
+		tr := cni.NewTokenRefresherWithCustomTiming(clientset, namespace, serviceAccountName, tokenValiditySeconds, 10*time.Millisecond, 600000)
 		tokenChan := tr.TokenChan()
 		go tr.Run()
 		defer tr.Stop()
 		for range iterations {
+			// Block on the channel rather than polling it with Eventually: at
+			// this refresh rate the refresher is mostly busy fetching the next
+			// token, so non-blocking reads rarely catch it offering one.
 			var receivedToken cni.TokenUpdate
-			Eventually(tokenChan, 5*time.Second).Should(Receive(&receivedToken))
+			select {
+			case receivedToken = <-tokenChan:
+			case <-time.After(5 * time.Second):
+				Fail("Timed out waiting for a token")
+			}
 			Expect(receivedToken.Token).NotTo(BeEmpty())
 		}
 	})
