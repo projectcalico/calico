@@ -113,9 +113,10 @@ type EntryScannerSynced interface {
 }
 
 // Scanner iterates over a provided conntrack map and call a set of EntryScanner
-// functions on each entry in the order as they were passed to NewScanner. If
-// any of the EntryScanner returns ScanVerdictDelete, it deletes the entry, does
-// not call any other EntryScanner and continues the iteration.
+// functions on each entry in the order as they were passed to NewScanner.
+//
+// An entry deleted outright skips the remaining EntryScanners. One queued for
+// the BPF cleaner does not, since traffic may revive it.
 //
 // It provides a delete-save iteration over the conntrack table for multiple
 // evaluation functions, to keep their implementation simpler.
