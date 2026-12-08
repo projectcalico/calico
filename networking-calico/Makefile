@@ -54,7 +54,7 @@ else
 TEST_CODE_DIR := /code
 
 build-test-container:
-	docker build -t networking-calico-test \
+	docker build --quiet -t networking-calico-test \
 		--build-arg PYTHON_VERSION=$(TEST_PYTHON_VERSION) \
 		--build-arg TOX_VERSION=$(TEST_TOX_VERSION) \
 		--build-arg ETCD_VERSION=$(TEST_ETCD_VERSION) .
