@@ -83,8 +83,18 @@ go-compile-all: operator-charts
 	$(DOCKER_GO_BUILD) sh -c "$(GO_COMPILE_CGO_FLAGS) go list --tags fvtests -export -test -deps ./..." >/dev/null
 	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 go list -e -export -deps ./...' >/dev/null
 	$(DOCKER_GO_BUILD) sh -c "$(GO_COMPILE_CGO_FLAGS) go list -race -export -test -deps ./..." >/dev/null
+	# Test builds whose flags differ from the passes above, so share none of their
+	# keys: kube-controllers builds without cgo, and these FVs without libbpf's flags.
+	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 go list -e -export -test -deps ./kube-controllers/...' >/dev/null
+	$(DOCKER_GO_BUILD) sh -c 'go list -e -export -test -deps ./libcalico-go/... ./calicoctl/...' >/dev/null
 	# Its own module, built into the calico image.
 	$(MAKE) -C pod2daemon compile-registrar
+
+# Tools the tests `go install` by version, for the go-cache step to fetch. kind
+# can't be a go.mod tool: the library go.mod uses is newer than KIND_VERSION.
+.PHONY: print-go-tools
+print-go-tools:
+	@echo sigs.k8s.io/kind@$(KIND_VERSION)
 
 update-x-libraries:
 	$(DOCKER_GO_BUILD) sh -c "go get golang.org/x/... && go mod tidy"
@@ -736,7 +746,7 @@ endif
 # Post-release validation
 ###############################################################################
 bin/gotestsum:
-	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum
 
 postrelease-checks release-validate: release/bin/release bin/gotestsum
 	@release/bin/release release validate

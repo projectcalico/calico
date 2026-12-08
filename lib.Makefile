@@ -555,6 +555,9 @@ CALICO_CONTROLLER_GEN_STAMP := $(GO_BUILD_VER)-$(CONTROLLER_TOOLS_VERSION)-$(CAL
 # invoke it from inside the build containers.
 CALICO_CONTROLLER_GEN_BIN := $(LOCAL_GO_PKG_CACHE)/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
 CALICO_CONTROLLER_GEN     := /go-cache/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
+ifeq ($(NATIVE_GO_BUILD),true)
+CALICO_CONTROLLER_GEN := $(CALICO_CONTROLLER_GEN_BIN)
+endif
 
 # Real file target (not .PHONY): Make skips it entirely — no container spin-up —
 # when the binary already exists. Patch edits and version-pin bumps both land in
@@ -936,6 +939,12 @@ run_with_env = env $(1) $(2)
 else
 run_with_env = $(DOCKER_RUN) $(addprefix -e ,$(1)) $(CALICO_BUILD) $(2)
 endif
+
+# $(call format_crd_yaml,dir): format the CRD YAML files in dir in place, as
+# prettier would. -C because api/ is a module of its own; GOOS/GOARCH cleared so
+# the tool builds for where it runs.
+format_crd_yaml = $(DOCKER_GO_BUILD) sh -c 'GOOS= GOARCH= go -C $(BUILD_REPO_ROOT) tool format-crd-yaml \
+	$(BUILD_REPO_ROOT)/$(patsubst $(REPO_ROOT)/%,%,$(CURDIR))/$(1)/*.yaml'
 
 .PHONY: fix-all go-fmt-all goimports-all
 # $(DOCKER_GO_BUILD) is empty under NATIVE_GO_BUILD, so this runs the formatter directly.
@@ -2081,7 +2090,7 @@ $(ENVTEST_ASSETS_MARKER):
 		case "$(K8S_VERSION)" in \
 			*-alpha*) echo "K8S_VERSION $(K8S_VERSION) is an alpha; envtest does not pin to alphas." >&2; exit 1;; \
 		esac; \
-		if go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest \
+		if go -C $(BUILD_REPO_ROOT) tool setup-envtest \
 			use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_K8S_VERSION); then \
 			exit 0; \
 		fi; \
@@ -2122,7 +2131,7 @@ $(ENVTEST_MIN_ASSETS_MARKER):
 	@echo "Setting up envtest binaries for minimum K8s $(ENVTEST_MIN_K8S_VERSION)..."
 	mkdir -p $(ENVTEST_DIR)
 	$(DOCKER_GO_BUILD) sh -c \
-		'go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest \
+		'go -C $(BUILD_REPO_ROOT) tool setup-envtest \
 		use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_MIN_K8S_VERSION)'
 	touch $@
 
