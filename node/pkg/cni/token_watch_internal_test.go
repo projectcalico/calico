@@ -365,10 +365,9 @@ func startRefresherWithClock(t *testing.T, clock *fakeWallClock, onTokenRequest 
 		}, nil
 	})
 
-	tr := NewTokenRefresher(fakeClient, "kube-system", "calico-cni-plugin")
+	tr := NewTokenRefresherWithCustomTiming(fakeClient, "kube-system", "calico-cni-plugin", defaultCNITokenValiditySeconds, 10*time.Millisecond, defaultRefreshFraction)
 	tr.notifier = noopFileNotifier{}
-	tr.now = clock.Now
-	tr.wallClockCheckInterval = 10 * time.Millisecond
+	tr.nowWallTime = clock.Now
 
 	stopDrain := make(chan struct{})
 	var wg sync.WaitGroup
