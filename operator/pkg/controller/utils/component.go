@@ -385,7 +385,6 @@ func (c *componentHandler) createOrUpdateObject(ctx context.Context, obj client.
 			curSecret := cur.(*v1.Secret)
 			// Secret types are immutable, we need to delete the old version if the type has changed. If the
 			// object type is unset, it will result in SecretTypeOpaque, so this difference can be excluded.
-			//nolint:staticcheck // Ignore QF1001 could apply De Morgan's law
 			if objSecret.Type != curSecret.Type &&
 				!(len(objSecret.Type) == 0 && curSecret.Type == v1.SecretTypeOpaque) {
 				if err := c.delete(ctx, obj); err != nil {
