@@ -99,6 +99,12 @@ type EntryScanner interface {
 	Check(KeyInterface, ValueInterface, EntryGet) (ScanVerdict, int64)
 }
 
+// queuedEntrySkipper is an EntryScanner that must not see an entry this scan
+// has already queued for the BPF cleaner.
+type queuedEntrySkipper interface {
+	skipsEntriesQueuedForCleanup()
+}
+
 // EntryScannerSynced is a scanner synchronized with the iteration start/end.
 type EntryScannerSynced interface {
 	EntryScanner
@@ -302,7 +308,11 @@ func (s *Scanner) Scan() {
 			}
 		}
 
+		queued := false
 		for _, scanner := range s.scanners {
+			if _, ok := scanner.(queuedEntrySkipper); ok && queued {
+				continue
+			}
 			verdict, ts := scanner.Check(ctKey, ctVal, s.get)
 			switch verdict {
 			case ScanVerdictOK:
@@ -367,11 +377,7 @@ func (s *Scanner) Scan() {
 				dummy := s.versionHelper.dummyKey()
 				s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
 			}
-			// Later scanners must not see an entry queued for the BPF cleaner:
-			// the connlimit recount would write back the slot the purge frees.
-			// If traffic revives the entry the cleaner keeps it, and it goes
-			// uncounted until the next scan.
-			break
+			queued = true
 		}
 		if s.bpfCleaner != nil && s.ctCleanupMap.Desired().Len() >= cleanupBatchSize {
 			cleaned += s.runBPFCleaner()

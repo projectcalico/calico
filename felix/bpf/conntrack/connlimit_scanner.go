@@ -102,6 +102,9 @@ func NewConnLimitScanner(
 	}
 }
 
+// The purge of a queued entry frees its slot; counting it would take it back.
+func (s *ConnLimitScanner) skipsEntriesQueuedForCleanup() {}
+
 // IterationStart satisfies EntryScannerSynced. Downsamples the recount to run
 // on iterations 1, 1+N, 1+2N, ... so a recount fires on the first CT scan
 // after Felix starts (rather than waiting for the Nth scan).
