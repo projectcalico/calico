@@ -45,7 +45,7 @@ workflows:
     runWhen:
       alwaysRunOnMerge: true
 
-  # Also a promotion button, for packaging a branch or PR.
+  # Also a promotion button, for rerunning a merge's packaging.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
     runWhen:
