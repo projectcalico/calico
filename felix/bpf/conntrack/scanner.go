@@ -99,6 +99,12 @@ type EntryScanner interface {
 	Check(KeyInterface, ValueInterface, EntryGet) (ScanVerdict, int64)
 }
 
+// queuedEntrySkipper is an EntryScanner that must not see an entry this scan
+// has already queued for the BPF cleaner.
+type queuedEntrySkipper interface {
+	skipsEntriesQueuedForCleanup()
+}
+
 // EntryScannerSynced is a scanner synchronized with the iteration start/end.
 type EntryScannerSynced interface {
 	EntryScanner
@@ -107,9 +113,10 @@ type EntryScannerSynced interface {
 }
 
 // Scanner iterates over a provided conntrack map and call a set of EntryScanner
-// functions on each entry in the order as they were passed to NewScanner. If
-// any of the EntryScanner returns ScanVerdictDelete, it deletes the entry, does
-// not call any other EntryScanner and continues the iteration.
+// functions on each entry in the order as they were passed to NewScanner.
+//
+// An entry deleted outright skips the remaining EntryScanners. One queued for
+// the BPF cleaner does not, since traffic may revive it.
 //
 // It provides a delete-save iteration over the conntrack table for multiple
 // evaluation functions, to keep their implementation simpler.
@@ -302,7 +309,11 @@ func (s *Scanner) Scan() {
 			}
 		}
 
+		queued := false
 		for _, scanner := range s.scanners {
+			if _, ok := scanner.(queuedEntrySkipper); ok && queued {
+				continue
+			}
 			verdict, ts := scanner.Check(ctKey, ctVal, s.get)
 			switch verdict {
 			case ScanVerdictOK:
@@ -363,10 +374,11 @@ func (s *Scanner) Scan() {
 			// NAT entry has expired.
 			if ctVal.Type() != TypeNormal {
 				s.handleNATEntries(ctKey, ctVal, uint64(ts))
-				continue
+			} else {
+				dummy := s.versionHelper.dummyKey()
+				s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
 			}
-			dummy := s.versionHelper.dummyKey()
-			s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
+			queued = true
 		}
 		if s.bpfCleaner != nil && s.ctCleanupMap.Desired().Len() >= cleanupBatchSize {
 			cleaned += s.runBPFCleaner()

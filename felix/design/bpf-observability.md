@@ -315,7 +315,9 @@ on connection close.
   TCP CT entries once per CT scan and overwrites `current_count` in
   `cali_qos_conn` via `BPF_F_LOCK` batch updates. It skips a close
   both endpoints agreed on — either FIN bit — which the fast path has
-  already accounted for, and nothing else.
+  already accounted for, and an entry the same scan queues for the BPF
+  cleaner, which returns that slot; nothing else. An entry that traffic
+  revives before the cleaner runs goes uncounted for that one scan.
 
 **An RST releases no slot.** One RST is a single packet from either
 side, so a pod holding only `CAP_NET_RAW` could forge one per
