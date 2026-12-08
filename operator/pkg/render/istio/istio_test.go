@@ -856,6 +856,27 @@ var _ = Describe("Istio Component Rendering", func() {
 				Expect(ztunnelHash()).To(Equal(want), "a new istiod starts on the new bundle")
 			})
 
+			It("rolls a ztunnel created beside a new istiod that started on an ignored cacerts without the new roots", func() {
+				cfg.CurrentCACerts = cacertsOf(renderObjects())
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				cfg.CACertsIgnored = true
+				cfg.Live = &istio.LiveWorkloads{}
+
+				objs := renderObjects()
+				created := ztunnelOf(objs)
+				Expect(trustHold()).To(ContainSubstring("the operator does not write a Secret it is told to ignore"))
+
+				cfg.CACertsIgnored = false
+				cfg.CurrentCACerts = cacertsOf(objs)
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: created}
+				Expect(ztunnelHash()).NotTo(Equal(created.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]))
+				Expect(trustHold()).To(BeEmpty())
+			})
+
 			It("keeps the running hash without a local CA", func() {
 				ztunnel := ztunnelOf(renderObjects()).DeepCopy()
 				if ztunnel.Spec.Template.Annotations == nil {
