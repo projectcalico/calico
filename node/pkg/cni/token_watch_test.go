@@ -72,8 +72,15 @@ var _ = Describe("FV tests", func() {
 		go tr.Run()
 		defer tr.Stop()
 		for range iterations {
+			// Block on the channel rather than polling it with Eventually: at
+			// this refresh rate the refresher is mostly busy fetching the next
+			// token, so non-blocking reads rarely catch it offering one.
 			var receivedToken cni.TokenUpdate
-			Eventually(tokenChan, 5*time.Second).Should(Receive(&receivedToken))
+			select {
+			case receivedToken = <-tokenChan:
+			case <-time.After(5 * time.Second):
+				Fail("Timed out waiting for a token")
+			}
 			Expect(receivedToken.Token).NotTo(BeEmpty())
 		}
 	})
