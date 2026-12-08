@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -166,10 +167,12 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 					ActiveOwnerAttrs: map[string]string{
 						ipam.AttributePod:       "virt-launcher-source",
 						ipam.AttributeNamespace: "test-ns",
+						ipam.AttributeVMIName:   "test-vm",
 					},
 					AlternateOwnerAttrs: map[string]string{
 						ipam.AttributePod:       "virt-launcher-target",
 						ipam.AttributeNamespace: "test-ns",
+						ipam.AttributeVMIName:   "test-vm",
 					},
 				}, nil)
 				Expect(err).NotTo(HaveOccurred())
@@ -179,8 +182,7 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 		It("should promote target to active owner on all IPs", func() {
 			ctx := context.Background()
 
-			err := EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
 
 			for _, ip := range allocatedIPs {
 				allocAttr, err := ic.GetAssignmentAttributes(ctx, ip)
@@ -196,12 +198,10 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 		It("should be idempotent - second call succeeds when target is already active", func() {
 			ctx := context.Background()
 
-			err := EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
 
-			// Call again - should succeed (idempotent)
-			err = EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).NotTo(HaveOccurred())
+			// Call again - should succeed (idempotent) but return false.
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeFalse())
 
 			for _, ip := range allocatedIPs {
 				allocAttr, err := ic.GetAssignmentAttributes(ctx, ip)
@@ -210,7 +210,7 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 			}
 		})
 
-		It("should return ErrAlternateOwnerEmpty when alternate is cleared before swap", func() {
+		It("should leave the allocation unchanged when alternate is cleared before swap", func() {
 			ctx := context.Background()
 
 			// Clear alternate owner on all IPs (simulates target pod deleted before swap)
@@ -221,10 +221,12 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 				Expect(err).NotTo(HaveOccurred())
 			}
 
-			err := EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).To(HaveOccurred())
-			Expect(errors.Is(err, ErrAlternateOwnerEmpty)).To(BeTrue(),
-				fmt.Sprintf("Expected ErrAlternateOwnerEmpty, got: %v", err))
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeFalse())
+			for _, ip := range allocatedIPs {
+				allocAttr, err := ic.GetAssignmentAttributes(ctx, ip)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(allocAttr.ActiveOwnerAttrs[ipam.AttributePod]).To(Equal("virt-launcher-source"))
+			}
 		})
 
 		It("should return ErrAlternateOwnerMismatch when alternate is a different pod", func() {
@@ -236,27 +238,104 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 					AlternateOwnerAttrs: map[string]string{
 						ipam.AttributePod:       "virt-launcher-unexpected",
 						ipam.AttributeNamespace: "test-ns",
+						ipam.AttributeVMIName:   "test-vm",
 					},
 				}, nil)
 				Expect(err).NotTo(HaveOccurred())
 			}
 
-			err := EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
+			_, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)
 			Expect(err).To(HaveOccurred())
 			Expect(errors.Is(err, ErrAlternateOwnerMismatch)).To(BeTrue(),
 				fmt.Sprintf("Expected ErrAlternateOwnerMismatch, got: %v", err))
 		})
 
-		It("should fail when no IPs are allocated to the handle", func() {
+		It("should skip IPs that are no longer allocated", func() {
 			ctx := context.Background()
 
 			// Release all IPs
 			err := ic.ReleaseByHandle(ctx, handle)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("failed to get IPs for handle"))
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeFalse())
+		})
+
+		It("should skip an IP that is not in any pool", func() {
+			ctx := context.Background()
+			noPoolIP := cnet.IP{IP: net.ParseIP("192.168.99.1").To4()}
+
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, []cnet.IP{noPoolIP}, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeFalse())
+
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, append([]cnet.IP{noPoolIP}, allocatedIPs...), "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
+		})
+
+		It("should succeed with no IPs", func() {
+			Expect(EnsureActiveVMOwnerAttrs(context.Background(), ic, nil, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeFalse())
+		})
+
+		It("should trust owner attributes naming the VMI when the handle does not match", func() {
+			ctx := context.Background()
+
+			// A handle no reconstruction can produce for this VMI, with owner
+			// attributes that name it.
+			oddHandle := "renamed-nad.vmi.other-ns.other-vm"
+			v4ia, _, err := ic.AutoAssign(ctx, ipam.AutoAssignArgs{
+				Num4:        1,
+				HandleID:    &oddHandle,
+				Hostname:    hostname,
+				IntendedUse: v3.IPPoolAllowedUseWorkload,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			oddIP := cnet.IP{IP: v4ia.IPs[0].IP}
+
+			err = ic.SetOwnerAttributes(ctx, oddIP, oddHandle, &ipam.OwnerAttributeUpdates{
+				ActiveOwnerAttrs: map[string]string{
+					ipam.AttributePod:       "virt-launcher-source",
+					ipam.AttributeNamespace: "test-ns",
+					ipam.AttributeVMIName:   "test-vm",
+				},
+				AlternateOwnerAttrs: map[string]string{
+					ipam.AttributePod:       "virt-launcher-target",
+					ipam.AttributeNamespace: "test-ns",
+					ipam.AttributeVMIName:   "test-vm",
+				},
+			}, nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, []cnet.IP{oddIP}, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
+
+			allocAttr, err := ic.GetAssignmentAttributes(ctx, oddIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allocAttr.ActiveOwnerAttrs[ipam.AttributePod]).To(Equal("virt-launcher-target"))
+		})
+
+		It("should skip an IP that is not the VMI's, leaving it untouched", func() {
+			ctx := context.Background()
+
+			// Allocate an IP under a pod (container ID) handle.
+			podHandle := "k8s-pod-network.0123456789abcdef"
+			v4ia, _, err := ic.AutoAssign(ctx, ipam.AutoAssignArgs{
+				Num4:        1,
+				HandleID:    &podHandle,
+				Hostname:    hostname,
+				IntendedUse: v3.IPPoolAllowedUseWorkload,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			podIP := cnet.IP{IP: v4ia.IPs[0].IP}
+
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, []cnet.IP{podIP}, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeFalse())
+
+			allocAttr, err := ic.GetAssignmentAttributes(ctx, podIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allocAttr.ActiveOwnerAttrs).To(BeEmpty())
+			Expect(allocAttr.AlternateOwnerAttrs).To(BeEmpty())
+
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, append([]cnet.IP{podIP}, allocatedIPs...), "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
+			for _, ip := range allocatedIPs {
+				allocAttr, err := ic.GetAssignmentAttributes(ctx, ip)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(allocAttr.ActiveOwnerAttrs[ipam.AttributePod]).To(Equal("virt-launcher-target"))
+			}
 		})
 
 		It("should succeed when source was already deleted but target is in alternate", func() {
@@ -271,8 +350,7 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 			}
 
 			// Swap should still succeed - it only verifies alternate
-			err := EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
 
 			for _, ip := range allocatedIPs {
 				allocAttr, err := ic.GetAssignmentAttributes(ctx, ip)
@@ -302,16 +380,17 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 				ActiveOwnerAttrs: map[string]string{
 					ipam.AttributePod:       "virt-launcher-source",
 					ipam.AttributeNamespace: "test-ns",
+					ipam.AttributeVMIName:   "test-vm",
 				},
 				AlternateOwnerAttrs: map[string]string{
 					ipam.AttributePod:       "virt-launcher-target",
 					ipam.AttributeNamespace: "test-ns",
+					ipam.AttributeVMIName:   "test-vm",
 				},
 			}, nil)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = EnsureActiveVMOwnerAttrs(ctx, ic, "multus-net1", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, []cnet.IP{customIP}, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
 
 			allocAttr, err := ic.GetAssignmentAttributes(ctx, customIP)
 			Expect(err).NotTo(HaveOccurred())
@@ -327,17 +406,18 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 				ActiveOwnerAttrs: map[string]string{
 					ipam.AttributePod:       "virt-launcher-target",
 					ipam.AttributeNamespace: "test-ns",
+					ipam.AttributeVMIName:   "test-vm",
 				},
 				AlternateOwnerAttrs: map[string]string{
 					ipam.AttributePod:       "virt-launcher-source",
 					ipam.AttributeNamespace: "test-ns",
+					ipam.AttributeVMIName:   "test-vm",
 				},
 			}, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Now call the function - first IP should be skipped, second IP should be swapped
-			err = EnsureActiveVMOwnerAttrs(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", false)).To(BeTrue())
 
 			// Both IPs should now have target as active
 			for _, ip := range allocatedIPs {
@@ -347,7 +427,7 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 			}
 		})
 
-		Context("PromoteAlternateVMOwnerIfActiveEmpty", func() {
+		Context("requireActiveEmpty", func() {
 			clearActiveOwner := func() {
 				for _, ip := range allocatedIPs {
 					err := ic.SetOwnerAttributes(context.Background(), ip, handle, &ipam.OwnerAttributeUpdates{
@@ -360,7 +440,7 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 			It("should leave both owners alone while the source is still active", func() {
 				ctx := context.Background()
 
-				promoted, err := PromoteAlternateVMOwnerIfActiveEmpty(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
+				promoted, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", true)
 				Expect(errors.Is(err, ErrActiveOwnerPresent)).To(BeTrue(),
 					fmt.Sprintf("Expected ErrActiveOwnerPresent, got: %v", err))
 				Expect(promoted).To(BeFalse())
@@ -377,7 +457,7 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 				ctx := context.Background()
 				clearActiveOwner()
 
-				promoted, err := PromoteAlternateVMOwnerIfActiveEmpty(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
+				promoted, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", true)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(promoted).To(BeTrue())
 
@@ -393,10 +473,10 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 				ctx := context.Background()
 				clearActiveOwner()
 
-				_, err := PromoteAlternateVMOwnerIfActiveEmpty(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
+				_, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", true)
 				Expect(err).NotTo(HaveOccurred())
 
-				promoted, err := PromoteAlternateVMOwnerIfActiveEmpty(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
+				promoted, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", true)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(promoted).To(BeFalse())
 			})
@@ -405,19 +485,19 @@ var _ = testutils.E2eDatastoreDescribe("VM IPAM tests", testutils.DatastoreAll, 
 				ctx := context.Background()
 				clearActiveOwner()
 
-				promoted, err := PromoteAlternateVMOwnerIfActiveEmpty(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-other")
+				promoted, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-other", true)
 				Expect(errors.Is(err, ErrAlternateOwnerMismatch)).To(BeTrue(),
 					fmt.Sprintf("Expected ErrAlternateOwnerMismatch, got: %v", err))
 				Expect(promoted).To(BeFalse())
 			})
 
-			It("should return ErrNoVMAddresses when the handle has been released", func() {
+			It("should return nil when the handle has been released", func() {
 				ctx := context.Background()
 				Expect(ic.ReleaseByHandle(ctx, handle)).To(Succeed())
 
-				_, err := PromoteAlternateVMOwnerIfActiveEmpty(ctx, ic, "", "test-ns", "test-vm", "virt-launcher-target")
-				Expect(errors.Is(err, ErrNoVMAddresses)).To(BeTrue(),
-					fmt.Sprintf("Expected ErrNoVMAddresses, got: %v", err))
+				promoted, err := EnsureActiveVMOwnerAttrs(ctx, ic, allocatedIPs, "test-ns", "test-vm", "virt-launcher-target", true)
+				Expect(promoted).To(BeFalse())
+				Expect(err).To(BeNil())
 			})
 		})
 	})

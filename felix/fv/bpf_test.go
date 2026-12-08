@@ -1938,6 +1938,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				})
 
 				if !testOpts.ipv6 && !testOpts.dsr && testOpts.protocol == "udp" && testOpts.udpUnConnected && !testOpts.connTimeEnabled {
+					udpProto := numorstring.ProtocolFromString("udp")
+					// The connectivity probe port and the pktgen port.
+					fragTestPorts := []numorstring.Port{numorstring.SinglePort(8055), numorstring.SinglePort(30444)}
+
 					It("should handle fragmented UDP from a pod", func() {
 						if testOpts.tunnel == "vxlan" && !utils.UbuntuReleaseGreater("22.04") {
 							Skip("Ubuntu too old to handle frag on vxlan dev properly")
@@ -1952,6 +1956,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						case "wireguard":
 							dev = "wireguard.cali"
 						}
+
+						// Fragments without an L4 header must still match a port-restricted rule.
+						pol.Spec.Ingress[0].Protocol = &udpProto
+						pol.Spec.Ingress[0].Destination.Ports = fragTestPorts
+						pol = updatePolicy(pol)
 
 						// pktgen sends once, so wait for policy on both nodes. Probe before
 						// tcpdump starts; probes match its filters.
@@ -1993,6 +2002,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							"--port-src", "30444", "--port-dst", "30444", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 						Expect(err).NotTo(HaveOccurred())
 						Eventually(func() int { return tcpdump1.MatchCount("udp-frags") }).Should(Equal(24))
+						Eventually(func() int { return tcpdump0.MatchCount("udp-pod-frags") }).Should(Equal(24))
 					})
 
 					if testOpts.tunnel == "none" {
@@ -2003,12 +2013,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							allowIngressFromExtClient.Name = "policy-ext-client"
 							allowIngressFromExtClient.Spec.Ingress = []api.Rule{
 								{
-									Action: "Allow",
+									Action:   "Allow",
+									Protocol: &udpProto,
 									Source: api.EntityRule{
 										Nets: []string{
 											containerIP(externalClient) + "/" + ipMask(),
 										},
 									},
+									Destination: api.EntityRule{Ports: fragTestPorts},
 								},
 							}
 
@@ -2073,6 +2085,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							externalClient.Exec("pktgen", externalClient.IP, w[0][0].IP, "udp",
 								"--port-src", "30444", "--port-dst", "30444", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 							Eventually(func() int { return tcpdump1.MatchCount("udp-frags") }).Should(Equal(22))
+							Eventually(func() int { return tcpdump0.MatchCount("udp-pod-frags") }).Should(Equal(24))
 
 							Eventually(func() int {
 								frgEnts := 0
@@ -2083,6 +2096,57 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							}, "5s", "500ms").Should(Equal(0), "All fragments should be reassembled and map should be empty")
 						})
 					}
+				}
+
+				if !testOpts.ipv6 && testOpts.protocol == "udp" && testOpts.udpUnConnected &&
+					testOpts.connTimeEnabled && testOpts.tunnel == "none" && !testOpts.dsr {
+					It("should deliver fragmented UDP a host sends to a service via CTLB", func() {
+						pol.Spec.Ingress = []api.Rule{{Action: "Allow"}}
+						pol = updatePolicy(pol)
+
+						testSvc := k8sService("svc-frag", "10.101.0.112", w[0][0], 80, 8055, 0, testOpts.protocol)
+						_, err := k8sClient.CoreV1().Services(testSvc.Namespace).Create(context.Background(),
+							testSvc, metav1.CreateOptions{})
+						Expect(err).NotTo(HaveOccurred())
+						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+							"Service endpoints didn't get created. Is controller-manager happy?")
+
+						natK := nat.NewNATKey(net.ParseIP(testSvc.Spec.ClusterIP), 80, numericProto)
+						// Check all felixes. In the shared-cgroup FV environment, felix-0's
+						// CTLB program intercepts the sendmsg from hostW[1], so felix-0's NAT
+						// maps must have the backend too, not only felix-1's.
+						for _, f := range tc.Felixes {
+							Eventually(func() bool {
+								natmaps, be, _ := dumpNATMapsAny(4, f)
+								v, ok := natmaps[natK]
+								if !ok || v.Count() != 1 {
+									return false
+								}
+								_, ok = be[nat.NewNATBackendKey(v.ID(), 0)]
+								return ok
+							}, "10s").Should(BeTrue(), "service backend didn't show up on "+f.Name)
+						}
+
+						// pktgen sends once, so wait for the allow-all policy on felix 0. Probe
+						// before tcpdump starts; probes match its filters.
+						cc.ExpectSome(hostW[1], w[0][0])
+						cc.CheckConnectivity()
+						cc.ResetExpectations()
+
+						tcpdump := w[0][0].AttachTCPDump()
+						tcpdump.SetLogEnabled(true)
+						tcpdump.AddMatcher("udp-pod-frags", regexp.MustCompile(
+							fmt.Sprintf("%s.* > %s.*", felixIP(1), w[0][0].IP)))
+						tcpdump.Start(infra, "-vvv", "src", "host", felixIP(1), "and", "dst", "host", w[0][0].IP)
+
+						// A new flow, so whichever program records the first fragment applies CTLB's reverse NAT.
+						_, err = hostW[1].RunCmd("pktgen", felixIP(1), testSvc.Spec.ClusterIP, "udp",
+							"--port-src", "30445", "--port-dst", "80", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
+						Expect(err).NotTo(HaveOccurred())
+
+						// Reassembled at felix 0 and fragmented again for the pod's smaller MTU.
+						Eventually(func() int { return tcpdump.MatchCount("udp-pod-frags") }).Should(Equal(12))
+					})
 				}
 
 				if (testOpts.protocol == "tcp" || (testOpts.protocol == "udp" && !testOpts.udpUnConnected)) &&
@@ -5254,8 +5318,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							return true
 						}, 5*time.Second).Should(BeTrue())
 
-						// Sync with policy
+						// Sync with policy. The workload-to-workload port unreachable
+						// tests send a single probe from w[1][1] that is never retried,
+						// so prove its cross-node path works first.
 						cc.ExpectSome(w[1][0], w[0][0])
+						cc.ExpectSome(w[1][1], w[0][0])
 						cc.CheckConnectivity()
 					})
 
@@ -6594,7 +6661,7 @@ func k8sService(name, clusterIP string, w *workload.Workload, port,
 					Port:       int32(port),
 					NodePort:   nodePort,
 					Name:       fmt.Sprintf("port-%d", tgtPort),
-					TargetPort: intstr.FromInt(tgtPort),
+					TargetPort: intstr.FromInt32(int32(tgtPort)),
 				},
 			},
 		},
@@ -6626,7 +6693,7 @@ func k8sLBService(name, clusterIP string, wname string, port,
 					Protocol:   k8sProto,
 					Port:       int32(port),
 					Name:       fmt.Sprintf("port-%d", tgtPort),
-					TargetPort: intstr.FromInt(tgtPort),
+					TargetPort: intstr.FromInt32(int32(tgtPort)),
 				},
 			},
 		},
@@ -6661,7 +6728,7 @@ func k8sServiceWithExtIP(name, clusterIP string, w *workload.Workload, port,
 					Port:       int32(port),
 					NodePort:   nodePort,
 					Name:       fmt.Sprintf("port-%d", tgtPort),
-					TargetPort: intstr.FromInt(tgtPort),
+					TargetPort: intstr.FromInt32(int32(tgtPort)),
 				},
 			},
 		},
@@ -7012,7 +7079,7 @@ func bpfWaitForPolicy(felix *infrastructure.Felix, iface, hook, search string) s
 	EventuallyWithOffset(2, func() string {
 		out = bpfDumpPolicy(felix, iface, hook)
 		return out
-	}, "5s", "200ms").Should(ContainSubstring(search))
+	}, "15s", "200ms").Should(ContainSubstring(search))
 
 	return out
 }

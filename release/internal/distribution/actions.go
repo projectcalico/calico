@@ -20,12 +20,10 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
-
-const filePerms = 0o644
 
 func Publish(pipeline []Upload, opts ...Option) error {
 	s, err := newSettings(artifactsStep, opts)
@@ -64,6 +62,7 @@ func Node(u Upload, opts ...Option) plan.Node {
 		Name:     u.label(),
 		When:     func() bool { return !u.Skip },
 		Requires: u.Requires,
+		Done:     u.Done,
 		Validate: u.validate,
 		Do: func() error {
 			s, err := newSettings(artifactsStep, opts)
@@ -100,7 +99,7 @@ func (s settings) publishOne(u Upload) error {
 	// Checked here rather than up front: an earlier upload in the list may
 	// be what creates this source.
 	if u.Source != "" {
-		exists, err := utils.PathExists(u.Source)
+		exists, err := fsutil.PathExists(u.Source)
 		if err != nil {
 			return s.Errorf("reading %s source (%s): %w", u.label(), u.Source, err)
 		}

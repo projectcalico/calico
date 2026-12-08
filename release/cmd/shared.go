@@ -35,9 +35,10 @@ import (
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/slack"
-	"github.com/projectcalico/calico/release/internal/utils"
 	"github.com/projectcalico/calico/release/internal/version"
 )
+
+const releaseDirName = "release"
 
 var (
 	// debug controls whether or not to emit debug level logging.
@@ -45,9 +46,9 @@ var (
 
 	// releaseOutputPath is the directory where all outputs are stored
 	// relative to the repo root
-	releaseOutputPath = []string{utils.ReleaseFolderName, "_output"}
+	releaseOutputPath = []string{releaseDirName, "_output"}
 
-	commandRunner          command.CommandRunner = &command.RealCommandRunner{}
+	commandRunner          command.CommandRunner = command.RealRunner
 	registryDigestResolver                       = registry.ResolveDigest
 )
 
@@ -165,7 +166,7 @@ var (
 	}
 	pinForBuild        = loadPin
 	builtPin    pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
-		pin, err := pinnedversion.Load(pinnedversion.FileLoader{Dir: cfg.TmpDir, RootDir: cfg.RepoRootDir})
+		pin, err := pinnedversion.Load(pinnedversion.FileLoader{Dir: cfg.TmpDir, RootDir: cfg.RepoRootDir, Runner: commandRunner})
 		// A planned build writes no pin, so a plan of build then publish has none to load.
 		if errors.Is(err, fs.ErrNotExist) && c != nil && c.Bool(planFlag.Name) {
 			logrus.WithError(err).Warn("No built pin, planning against the pin a build would write")
@@ -205,7 +206,7 @@ func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
 // releaseVersion is the version being released. A hashrelease is versioned from git.
 var releaseVersion = func(cfg *Config, c *cli.Command) (*version.Version, error) {
 	if c.Bool(hashreleaseFlag.Name) {
-		v, err := command.GitVersion(cfg.RepoRootDir, true)
+		v, err := command.Git(commandRunner).In(cfg.RepoRootDir).Version(true)
 		if err != nil {
 			return nil, fmt.Errorf("git version: %w", err)
 		}
@@ -250,19 +251,4 @@ func recordsDir(cfg *Config, c *cli.Command, pin pinned, version string) (string
 		return "", err
 	}
 	return outputs.RecordsDir(cfg.OutputDir, p.Hash), nil
-}
-
-func publishRecord(recordsDir, step string, confirm bool) ([]string, *outputs.RefsWriter, error) {
-	published, err := outputs.ReadRefs(recordsDir, step)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !confirm {
-		return published, nil, nil
-	}
-	w, err := outputs.NewRefsWriter(recordsDir, step)
-	if err != nil {
-		return nil, nil, err
-	}
-	return published, w, nil
 }

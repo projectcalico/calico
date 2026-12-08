@@ -28,22 +28,31 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/apis"
 	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/components"
+	"github.com/projectcalico/calico/operator/pkg/controller"
 	"github.com/projectcalico/calico/operator/pkg/controller/certificatemanager"
 	"github.com/projectcalico/calico/operator/pkg/controller/status"
+	"github.com/projectcalico/calico/operator/pkg/controller/utils"
+	"github.com/projectcalico/calico/operator/pkg/ctrlruntime"
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
+	"github.com/projectcalico/calico/operator/pkg/extensions"
+	"github.com/projectcalico/calico/operator/pkg/render"
 	"github.com/projectcalico/calico/operator/pkg/render/istio"
 	"github.com/projectcalico/calico/operator/test"
 )
@@ -398,6 +407,158 @@ var _ = Describe("Istio controller tests", func() {
 		})
 	})
 
+	Context("Upgrade order", func() {
+		const oldImage = "registry.example/old:1"
+
+		var r *ReconcileIstio
+
+		reconcileOnce := func() {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		key := func(name string) types.NamespacedName {
+			return types.NamespacedName{Name: name, Namespace: istio.IstioNamespace}
+		}
+		getIstiod := func() *appsv1.Deployment {
+			d := &appsv1.Deployment{}
+			Expect(cli.Get(ctx, key(istio.IstioIstiodDeploymentName), d)).To(Succeed())
+			return d
+		}
+		getZTunnel := func() *appsv1.DaemonSet {
+			ds := &appsv1.DaemonSet{}
+			Expect(cli.Get(ctx, key(istio.IstioZTunnelDaemonSetName), ds)).To(Succeed())
+			return ds
+		}
+		markRolledOut := func() {
+			d := getIstiod()
+			n := ptr.Deref(d.Spec.Replicas, 1)
+			d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: n, UpdatedReplicas: n, AvailableReplicas: n}
+			Expect(cli.Status().Update(ctx, d)).To(Succeed())
+		}
+		// downgradeTo makes the cluster look like an install of an older Istio
+		// that has finished rolling out.
+		downgradeTo := func(image string, annotations map[string]string) {
+			d := getIstiod()
+			d.Spec.Template.Spec.Containers[0].Image = image
+			d.Annotations = map[string]string{istio.RenderedImageAnnotation: image}
+			for k, v := range annotations {
+				d.Annotations[k] = v
+			}
+			Expect(cli.Update(ctx, d)).To(Succeed())
+			markRolledOut()
+			ds := getZTunnel()
+			ds.Spec.Template.Spec.Containers[0].Image = image
+			ds.Annotations[istio.RenderedImageAnnotation] = image
+			Expect(cli.Update(ctx, ds)).To(Succeed())
+		}
+
+		BeforeEach(func() {
+			createResources()
+			r = &ReconcileIstio{
+				Client:   cli,
+				scheme:   scheme,
+				provider: operatorv1.ProviderNone,
+				status:   mockStatus,
+			}
+			reconcileOnce()
+		})
+
+		It("upgrades ztunnel only after istiod has rolled out the new image", func() {
+			newZTunnel := getZTunnel().Spec.Template.Spec.Containers[0].Image
+			downgradeTo(oldImage, nil)
+
+			reconcileOnce()
+			Expect(getIstiod().Spec.Template.Spec.Containers[0].Image).NotTo(Equal(oldImage))
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+
+			markRolledOut()
+			reconcileOnce()
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(newZTunnel))
+		})
+
+		holdWarning := func() string {
+			msg := ""
+			for _, call := range mockStatus.Calls {
+				switch {
+				case call.Method == "SetWarning" && call.Arguments.String(0) == dataPlaneHoldWarningKey:
+					msg = call.Arguments.String(1)
+				case call.Method == "ClearWarning" && call.Arguments.String(0) == dataPlaneHoldWarningKey:
+					msg = ""
+				}
+			}
+			return msg
+		}
+
+		It("warns while istiod holds the data plane, and clears the warning once it has rolled out", func() {
+			downgradeTo(oldImage, nil)
+			// The surge pod of the new ReplicaSet cannot schedule, so the old pod
+			// stays available and nothing reports as unavailable.
+			reconcileOnce()
+			d := getIstiod()
+			d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 1}
+			Expect(cli.Status().Update(ctx, d)).To(Succeed())
+
+			reconcileOnce()
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+			Expect(holdWarning()).To(And(ContainSubstring(istio.IstioZTunnelDaemonSetName), ContainSubstring("1 of 1 replicas updated, 1 available, 2 running in total")))
+
+			markRolledOut()
+			reconcileOnce()
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).NotTo(Equal(oldImage))
+			Expect(holdWarning()).To(BeEmpty())
+		})
+
+		It("does not hold the data plane when a webhook rewrites the live istiod image", func() {
+			downgradeTo(oldImage, nil)
+			reconcileOnce()
+			d := getIstiod()
+			d.Spec.Template.Spec.Containers[0].Image = "registry.example/pilot@sha256:0123"
+			Expect(cli.Update(ctx, d)).To(Succeed())
+			markRolledOut()
+
+			reconcileOnce()
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).NotTo(Equal(oldImage))
+			Expect(holdWarning()).To(BeEmpty())
+		})
+
+		It("does not wait for an istiod the operator ignores", func() {
+			newZTunnel := getZTunnel().Spec.Template.Spec.Containers[0].Image
+			downgradeTo(oldImage, map[string]string{"unsupported.operator.tigera.io/ignore": "true"})
+
+			reconcileOnce()
+			Expect(getIstiod().Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(newZTunnel))
+		})
+
+		It("holds ztunnel while a deleted istiod is created again", func() {
+			newZTunnel := getZTunnel().Spec.Template.Spec.Containers[0].Image
+			downgradeTo(oldImage, nil)
+			Expect(cli.Delete(ctx, getIstiod())).To(Succeed())
+
+			reconcileOnce()
+			Expect(getIstiod().Spec.Template.Spec.Containers[0].Image).NotTo(Equal(oldImage))
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+
+			markRolledOut()
+			reconcileOnce()
+			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(newZTunnel))
+		})
+
+		It("reconciles on an istiod status update that keeps the generation", func() {
+			pred := istiodRolloutPredicate()
+			deployment := func(name, rv string, available int32) *appsv1.Deployment {
+				return &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: istio.IstioNamespace, Generation: 2, ResourceVersion: rv},
+					Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, AvailableReplicas: available},
+				}
+			}
+			name := istio.IstioIstiodDeploymentName
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: deployment(name, "1", 0), ObjectNew: deployment(name, "2", 1)})).To(BeTrue())
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: deployment(name, "2", 1), ObjectNew: deployment(name, "2", 1)})).To(BeFalse())
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: deployment("other", "1", 0), ObjectNew: deployment("other", "2", 1)})).To(BeFalse())
+		})
+	})
+
 	Context("Provider-specific tests", func() {
 		DescribeTable("should handle different providers correctly",
 			func(provider operatorv1.Provider) {
@@ -466,6 +627,7 @@ var _ = Describe("Istio controller tests", func() {
 				return errors.IsNotFound(err)
 			}).Should(BeTrue())
 		})
+
 		// After an operator restart the first reconcile can already see a deleting
 		// CR, and a dormant status manager would not report how its cleanup goes.
 		It("enables the status while the CR is deleting", func() {
@@ -653,22 +815,30 @@ var _ = Describe("Istio controller tests", func() {
 		})
 
 		Context("policySyncPathPrefix coordination", func() {
-			// All tests in this block run with Enterprise variant: the L7
-			// waypoint feature that makes Istio claim policySyncPathPrefix
-			// is Enterprise-only. The parent Context's BeforeEach has
-			// already created the Installation as Calico, so we re-read and
-			// patch it to Enterprise here.
+			// The core needs no policy-sync socket itself, so these tests give the
+			// reconciler an extension whose feature needs it while an Istio CR is applied.
+			var stub *policySyncStub
+			var claimingExt extensions.Extensions
+
 			BeforeEach(func() {
-				inst := &operatorv1.Installation{}
-				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, inst)).NotTo(HaveOccurred())
-				inst.Spec.Variant = operatorv1.CalicoEnterprise
-				inst.Status.Variant = operatorv1.CalicoEnterprise
-				Expect(cli.Update(ctx, inst)).NotTo(HaveOccurred())
-				inst.Status.Computed = inst.Spec.DeepCopy()
-				Expect(cli.Status().Update(ctx, inst)).NotTo(HaveOccurred())
+				stub = &policySyncStub{IstioExtension: extensions.Extensions{}.Istio()}
+				claimingExt = extensions.New(extensions.Set{Istio: stub})
 			})
 
-			It("sets policySyncPathPrefix to the operator default when no AL is present", func() {
+			It("sets policySyncPathPrefix to the operator default when the extension needs it", func() {
+				fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
+
+				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus, ext: claimingExt}
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
+				Expect(err).ShouldNot(HaveOccurred())
+
+				patched := &v3.FelixConfiguration{}
+				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, patched)).NotTo(HaveOccurred())
+				Expect(patched.Spec.PolicySyncPathPrefix).To(Equal("/var/run/nodeagent"))
+			})
+
+			It("leaves policySyncPathPrefix empty when no extension needs it", func() {
 				fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
 
@@ -678,7 +848,7 @@ var _ = Describe("Istio controller tests", func() {
 
 				patched := &v3.FelixConfiguration{}
 				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, patched)).NotTo(HaveOccurred())
-				Expect(patched.Spec.PolicySyncPathPrefix).To(Equal("/var/run/nodeagent"))
+				Expect(patched.Spec.PolicySyncPathPrefix).To(BeEmpty())
 			})
 
 			It("does not stomp a customer override on policySyncPathPrefix", func() {
@@ -688,7 +858,7 @@ var _ = Describe("Istio controller tests", func() {
 				}
 				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
 
-				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus}
+				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus, ext: claimingExt}
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
 				Expect(err).ShouldNot(HaveOccurred())
 
@@ -697,19 +867,22 @@ var _ = Describe("Istio controller tests", func() {
 				Expect(patched.Spec.PolicySyncPathPrefix).To(Equal("/var/run/customer"))
 			})
 
-			It("leaves policySyncPathPrefix set on Istio deletion when ApplicationLayer is absent", func() {
+			It("hands the extension no Istio CR while it is removed, and keeps policySyncPathPrefix set", func() {
 				fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
 
-				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus}
+				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus, ext: claimingExt}
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
 				Expect(err).ShouldNot(HaveOccurred())
+				Expect(stub.seen).NotTo(BeEmpty())
+				Expect(stub.seen[len(stub.seen)-1]).NotTo(BeNil())
 
 				updated := &operatorv1.Istio{}
 				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, updated)).NotTo(HaveOccurred())
 				Expect(cli.Delete(ctx, updated)).NotTo(HaveOccurred())
 				_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
 				Expect(err).ShouldNot(HaveOccurred())
+				Expect(stub.seen[len(stub.seen)-1]).To(BeNil())
 
 				cleaned := &v3.FelixConfiguration{}
 				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, cleaned)).NotTo(HaveOccurred())
@@ -1009,6 +1182,109 @@ var _ = Describe("Istio controller tests", func() {
 			Entry("underscore", "a_b", "must match"),
 		)
 	})
+
+	Context("Extension hooks", func() {
+		var (
+			ext *fakeIstioExtension
+			r   *ReconcileIstio
+			fc  *v3.FelixConfiguration
+			req = reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}}
+		)
+
+		BeforeEach(func() {
+			createResources()
+			fc = &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+			Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
+
+			ext = &fakeIstioExtension{}
+			r = &ReconcileIstio{
+				Client:   cli,
+				scheme:   scheme,
+				provider: operatorv1.ProviderNone,
+				status:   mockStatus,
+				ext:      extensions.New(extensions.Set{Istio: ext}),
+			}
+		})
+
+		getFelixConfiguration := func() *v3.FelixConfiguration {
+			got := &v3.FelixConfiguration{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, got)).NotTo(HaveOccurred())
+			return got
+		}
+
+		It("hands the extension the controller to register its watches on", func() {
+			c := acceptingController{}
+			Expect(addWatches(c, r)).NotTo(HaveOccurred())
+			Expect(ext.watched).To(Equal(ctrlruntime.Controller(c)))
+		})
+
+		It("fails to register when the extension's watches fail", func() {
+			ext.watchesErr = errors.NewBadRequest("watch refused")
+			err := addWatches(acceptingController{}, r)
+			Expect(err).To(MatchError(ContainSubstring("watch refused")))
+		})
+
+		It("hands ExtendInputs the status and its payload to Modify", func() {
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(ext.extendInputs.Status).To(BeIdenticalTo(mockStatus))
+			Expect(cli.Get(ctx, types.NamespacedName{Name: extensionConfigMapName, Namespace: istio.IstioNamespace}, &corev1.ConfigMap{})).To(Succeed())
+			mockStatus.AssertCalled(GinkgoT(), "ClearDegraded")
+		})
+
+		It("renders everything after a partial ExtendInputs, then degrades with its reason", func() {
+			ext.extendErr = extensions.Partialf(operatorv1.ResourceValidationError, "peer left out")
+
+			result, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(cli.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, &appsv1.Deployment{})).To(Succeed())
+			Expect(cli.Get(ctx, types.NamespacedName{Name: extensionConfigMapName, Namespace: istio.IstioNamespace}, &corev1.ConfigMap{})).To(Succeed())
+			Expect(getFelixConfiguration().Spec.IstioAmbientMode).NotTo(BeNil())
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceValidationError, "peer left out", nil, mock.Anything)
+			mockStatus.AssertNotCalled(GinkgoT(), "ClearDegraded")
+			Expect(result.RequeueAfter).To(BeZero(), "invalid input waits for a watch")
+		})
+
+		It("retries a partial ExtendInputs that could not read an input", func() {
+			ext.extendErr = extensions.Partialf(operatorv1.ResourceReadError, "peer unreadable")
+
+			result, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(result.RequeueAfter).To(Equal(utils.StandardRetry))
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceReadError, "peer unreadable", nil, mock.Anything)
+		})
+
+		It("reports a CA problem and a partial ExtendInputs in one Degraded message", func() {
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, utils.DefaultInstanceKey, current)).NotTo(HaveOccurred())
+			current.Spec.CertificateAuthority = &operatorv1.IstioCertificateAuthority{Secret: &operatorv1.IstioCASecret{Name: "absent-ca"}}
+			Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+			ext.extendErr = extensions.Partialf(operatorv1.ResourceReadError, "peer left out")
+
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceValidationError,
+				mock.MatchedBy(func(msg string) bool {
+					return strings.Contains(msg, "absent-ca") && strings.Contains(msg, "peer left out")
+				}), nil, mock.Anything)
+			mockStatus.AssertNotCalled(GinkgoT(), "ClearDegraded")
+		})
+
+		It("renders nothing after a fatal ExtendInputs", func() {
+			ext.extendErr = extensions.Degradedf(operatorv1.ResourceReadError, "cannot read")
+
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).To(MatchError("cannot read"))
+
+			err = cli.Get(ctx, types.NamespacedName{Name: istio.IstioIstiodDeploymentName, Namespace: istio.IstioNamespace}, &appsv1.Deployment{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceReadError, "cannot read", nil, mock.Anything)
+		})
+	})
 })
 
 var _ = DescribeTable("validateClusterGUID",
@@ -1036,3 +1312,76 @@ var _ = DescribeTable("validateClusterGUID",
 	Entry("space", "a b", false),
 	Entry("slash", "a/b", false),
 )
+
+// policySyncStub is an Istio extension whose feature needs the policy-sync socket while
+// an Istio CR is applied. It records the Istio CR each call was handed.
+type policySyncStub struct {
+	extensions.IstioExtension
+	seen []*operatorv1.Istio
+}
+
+// PolicySyncRequired claims the socket whenever the controller hands it an Istio CR.
+func (s *policySyncStub) PolicySyncRequired(_ context.Context, _ client.Client, istio *operatorv1.Istio) (bool, error) {
+	s.seen = append(s.seen, istio)
+	return istio != nil, nil
+}
+
+// extensionConfigMapName is the object the fake extension's modifier adds, named
+// from the payload ExtendInputs produced.
+const extensionConfigMapName = "istio-extension-payload"
+
+// fakeIstioExtension records what the controller hands each hook.
+type fakeIstioExtension struct {
+	extendErr  error
+	watchesErr error
+
+	extendInputs controller.Inputs
+	watched      ctrlruntime.Controller
+}
+
+func (*fakeIstioExtension) PolicySyncRequired(context.Context, client.Client, *operatorv1.Istio) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeIstioExtension) Watches(c ctrlruntime.Controller) error {
+	f.watched = c
+	return f.watchesErr
+}
+
+// acceptingController accepts every watch without a manager behind it.
+type acceptingController struct {
+	ctrlruntime.Controller
+}
+
+func (acceptingController) WatchObject(client.Object, handler.EventHandler, ...predicate.Predicate) error {
+	return nil
+}
+
+func (acceptingController) Watch(source.Source) error {
+	return nil
+}
+
+func (f *fakeIstioExtension) ExtendInputs(_ context.Context, ci controller.Inputs) (controller.Inputs, error) {
+	f.extendInputs = ci
+	ci.RenderInputs.Extension = extensionConfigMapName
+	return ci, f.extendErr
+}
+
+func (*fakeIstioExtension) Modify(c render.Component, ri render.Inputs) render.Component {
+	if _, ok := c.(istio.ConfiguredComponent); !ok {
+		return c
+	}
+	name := render.ExtractExtensionData[string](ri)
+	return withObject{Component: c, obj: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: istio.IstioNamespace}}}
+}
+
+// withObject adds one object to what a component creates.
+type withObject struct {
+	render.Component
+	obj client.Object
+}
+
+func (w withObject) Objects() ([]client.Object, []client.Object) {
+	create, del := w.Component.Objects()
+	return append(create, w.obj), del
+}

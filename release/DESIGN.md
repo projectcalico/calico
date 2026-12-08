@@ -40,11 +40,10 @@ in [`RELEASING.md`](RELEASING.md).
 
 ## Model: steps, verbs, and the flow
 
-A **step** is a package under `internal/` that owns one kind of output:
-`images`, `charts`, `operator`, `binaries`, `archives`, `manifests`,
-`distribution`. Its **verbs** are package functions, and each step has only the
-verbs it needs. For example, `images` has `Build`, `Publish` and `Resolve`,
-while `archives` only builds.
+A **step** is a package under `internal/` that owns one kind of output, such as
+`images` or `charts`. Its **verbs** are package functions, and each step has
+only the verbs it needs. For example, `images` has `Build`, `Publish` and
+`Resolve`, while `archives` only builds.
 
 - A verb takes a value that describes the output (an `Archive`, a `Chart`, an
   `Operator`) and options. It checks the value before it runs any command, and
@@ -57,17 +56,24 @@ while `archives` only builds.
   directory, a registry, a URL), not as a hashrelease flag. Some verbs predate
   this rule and still take one, such as `operator.Build` and `operator.Publish`.
 - Every step embeds `steps.Step`, which carries the command runner, working dir,
-  step name and logs dir. The zero value runs real commands. Tests swap the
-  runner.
+  step name and logs dir.
+- git and make go through `command.Git(r)` and `command.Make(r, dir)`, not a
+  raw `Run("git", ...)`, so their shared logic stays in one place.
+- Unit tests use a fake runner and never call a real binary. A test that needs
+  the binary (e.g., git, make or gpg) is an fv test: a `_fv_test.go` file with
+  the `fv` build tag.
 - Log lines carry the step name. Each command a step runs logs to
   `<logsDir>/<step>/<slug>.log`, so a failed component's log can be found
   without reading the whole run.
 
 The **flow** (`pkg/manager/calico`) builds step values from flags into a plan of
 named nodes (`internal/plan`). Every node validates before any node runs, a
-failure rolls back the finished nodes newest first, and a node runs only after
-the nodes it `Requires`. `--plan` lists the nodes and runs only their checks,
-warning on a failure rather than exiting.
+failure rolls back the finished nodes newest first, and a node runs only once
+the nodes it `Requires` are done: earlier in this run, or, when off, by an
+earlier run its `Done` check confirms. An off node is stale, not done, when a
+node it requires runs in this run. Outside `--local`, a node's `Done` must also
+pass straight after its own `Do`; under `--local` no `Done` runs. `--plan` lists
+the nodes and runs only their checks, warning on a failure rather than exiting.
 The manager predates the step packages and still does some work itself.
 New behaviour goes into a step package; the manager keeps only building
 values and choosing order.
@@ -178,13 +184,11 @@ A setting resolves in this order: flag, then environment variable, then
 `metadata.mk`, then a fallback var in `internal/defaults`. `make build` embeds
 the repo's `metadata.mk` in the binary (build tag `with_embed`). Without the
 tag, as in `go test` or `go run`, the binary reads `metadata.mk` from the git
-root at run time. `internal/defaults` must not import `internal/utils`: an
-`init()` that sets its vars may import `utils`, and the cycle would break that
-build, not this one.
+root at run time.
 
-Org, repo, registries, image dirs, make targets and validation funcs live in
-package-level vars, so a fork or a test can change them without editing the code
-that reads them. The rules:
+Registries, image dirs, make targets and validation funcs live in package-level
+vars, so a fork or a test can change them without editing the code that reads
+them. The rules:
 
 - Declare the var in the file that uses it, with this repo's value. Code reads
   the var. Never inline the literal.
@@ -196,6 +200,8 @@ that reads them. The rules:
   shared backing array.
 - Removing, renaming or re-typing one changes behaviour for whatever sets it.
   Find those first and decide the change on purpose.
+- Behaviour meant only for projectcalico/calico compares against that repo, not
+  the defaults: in a fork the defaults name the fork.
 
 ## Concurrency and retries
 
@@ -230,3 +236,5 @@ changing the steps.
   re-type a swap-point var before finding who sets it (Defaults and swap
   points).
 - Don't add a retry around a step, or a per-step dry-run flag, without a reason.
+- Don't add a catch-all `util` or `utils` package. A shared helper goes in a
+  package named for its domain, like `internal/env` or `internal/fsutil`.

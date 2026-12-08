@@ -347,6 +347,7 @@ components:
       - ^calicoctl/calicoctl/util/yaml/[^/]*\.go$
       - ^cmd/
       - ^cni-plugin/internal/pkg/azure/[^/]*\.go$
+      - ^cni-plugin/internal/pkg/k8sclient/[^/]*\.go$
       - ^cni-plugin/internal/pkg/utils/[^/]*\.go$
       - ^cni-plugin/internal/pkg/utils/cri/[^/]*\.go$
       - ^cni-plugin/pkg/dataplane/[^/]*\.go$
@@ -480,6 +481,7 @@ components:
       - ^goldmane/pkg/emitter/[^/]*\.go$
       - ^goldmane/pkg/goldmane/[^/]*\.go$
       - ^goldmane/pkg/internal/flowcache/[^/]*\.go$
+      - ^goldmane/pkg/internal/topk/[^/]*\.go$
       - ^goldmane/pkg/internal/utils/[^/]*\.go$
       - ^goldmane/pkg/server/[^/]*\.go$
       - ^goldmane/pkg/storage/[^/]*\.go$
@@ -853,6 +855,7 @@ components:
       - ^felix/labelindex/ipsetmember/[^/]*\.go$
       - ^felix/netlinkshim/[^/]*\.go$
       - ^felix/proto/[^/]*\.go$
+      - ^felix/timeshim/[^/]*\.go$
       - ^felix/types/[^/]*\.go$
       - ^goldmane/proto/[^/]*\.go$
       - ^hack/test/certs/
@@ -932,6 +935,7 @@ components:
       - ^goldmane/pkg/client/[^/]*\.go$
       - ^goldmane/pkg/goldmane/[^/]*\.go$
       - ^goldmane/pkg/internal/flowcache/[^/]*\.go$
+      - ^goldmane/pkg/internal/topk/[^/]*\.go$
       - ^goldmane/pkg/server/[^/]*\.go$
       - ^goldmane/pkg/storage/[^/]*\.go$
       - ^goldmane/pkg/stream/[^/]*\.go$
@@ -1379,6 +1383,7 @@ components:
       - ^app-policy/policystore/[^/]*\.go$
       - ^app-policy/types/[^/]*\.go$
       - ^cni-plugin/internal/pkg/azure/[^/]*\.go$
+      - ^cni-plugin/internal/pkg/k8sclient/[^/]*\.go$
       - ^cni-plugin/internal/pkg/utils/[^/]*\.go$
       - ^cni-plugin/internal/pkg/utils/cri/[^/]*\.go$
       - ^cni-plugin/pkg/dataplane/[^/]*\.go$
@@ -1511,6 +1516,7 @@ components:
       - ^goldmane/pkg/client/[^/]*\.go$
       - ^goldmane/pkg/goldmane/[^/]*\.go$
       - ^goldmane/pkg/internal/flowcache/[^/]*\.go$
+      - ^goldmane/pkg/internal/topk/[^/]*\.go$
       - ^goldmane/pkg/server/[^/]*\.go$
       - ^goldmane/pkg/storage/[^/]*\.go$
       - ^goldmane/pkg/stream/[^/]*\.go$

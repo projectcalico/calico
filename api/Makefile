@@ -15,7 +15,6 @@ LOCAL_CHECKS     = lint-cache-dir check-copyright
 BINDIR ?= bin
 BUILD_DIR ?= build
 TOP_SRC_DIRS = pkg
-KIND_CONFIG = $(KIND_DIR)/kind-single.config
 
 ##############################################################################
 # Download and include ../lib.Makefile before anything else
@@ -125,28 +124,20 @@ WHAT?=.
 GINKGO_FOCUS?=.*
 
 .PHONY:ut
-ut: kind-cluster-create
+ut:
 	mkdir -p report
-	$(DOCKER_RUN) \
-		--privileged \
-		-e KUBECONFIG=/kubeconfig.yaml \
-		-v $(KIND_KUBECONFIG):/kubeconfig.yaml \
-		$(CALICO_BUILD) \
-		sh -c 'cd /go/src/$(PACKAGE_NAME) && ginkgo -r --junit-report=api_ut.xml --output-dir=report/ -focus="$(GINKGO_FOCUS)" $(WHAT)'
+	$(DOCKER_GO_BUILD) sh -c 'cd $(BUILD_REPO_ROOT)/api && ginkgo -r --junit-report=api_ut.xml --output-dir=report/ -focus="$(GINKGO_FOCUS)" $(WHAT)'
 
 ## Run CRD validation tests using envtest (no kind cluster required)
 .PHONY: ut-validation
 ut-validation: setup-envtest
-	$(DOCKER_RUN) \
-		-v $$(ls -d $(ENVTEST_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1):/envtest:ro \
-		-e KUBEBUILDER_ASSETS=/envtest \
-		$(CALICO_BUILD) \
-		sh -c 'go test -count=1 ./...'
+	$(DOCKER_GO_BUILD) sh -c 'cd $(BUILD_REPO_ROOT)/api && KUBEBUILDER_ASSETS=$$(ls -d $(ENVTEST_CONTAINER_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1) \
+		go test -count=1 ./...'
 
 ## Check if generated files are out of date
 .PHONY: check-generated-files
 check-generated-files: .generate_files
-	if (git describe --tags --dirty | grep -c dirty >/dev/null); then \
+	if ! git diff --quiet HEAD; then \
 	  echo "Generated files are out of date."; \
 	  false; \
 	else \

@@ -55,6 +55,10 @@ const (
 	// FelixConfiguration does not say.
 	DefaultFelixHealthPort = 9099
 
+	// DefaultFelixMetricsPort is the port Felix serves Prometheus metrics on when
+	// neither the Installation nor FelixConfiguration says.
+	DefaultFelixMetricsPort = 9091
+
 	nodeCniConfigAnnotation   = "hash.operator.tigera.io/cni-config"
 	bgpLayoutHashAnnotation   = "hash.operator.tigera.io/bgp-layout"
 	bgpBindModeHashAnnotation = "hash.operator.tigera.io/bgp-bind-mode"
@@ -80,10 +84,6 @@ const (
 )
 
 var (
-	// NodeBGPReporterPort is the port used by calico/node to report Calico Enterprise BGP metrics.
-	// This is currently not intended to be user configurable.
-	NodeBGPReporterPort int32 = 9900
-
 	NodeTLSSecretName               = "node-certs"
 	NodeTLSSecretNameNonClusterHost = NodeTLSSecretName + TyphaNonClusterHostSuffix
 )
@@ -168,6 +168,22 @@ func felixHealthPort(fc *v3.FelixConfiguration) int {
 	return *fc.Spec.HealthPort
 }
 
+// felixMetricsPort returns the port Felix serves Prometheus metrics on, and whether metrics are
+// enabled. A nodeMetricsPort on the Installation turns metrics on at that port and wins over
+// FelixConfiguration, matching the env vars the node container gets.
+func felixMetricsPort(install *operatorv1.InstallationSpec, fc *v3.FelixConfiguration) (int, bool) {
+	if install.NodeMetricsPort != nil {
+		return int(*install.NodeMetricsPort), true
+	}
+	if fc == nil || fc.Spec.PrometheusMetricsEnabled == nil || !*fc.Spec.PrometheusMetricsEnabled {
+		return 0, false
+	}
+	if fc.Spec.PrometheusMetricsPort != nil {
+		return *fc.Spec.PrometheusMetricsPort, true
+	}
+	return DefaultFelixMetricsPort, true
+}
+
 // felixCgroupV2Path returns the cgroup v2 mount path override, or the empty string.
 func felixCgroupV2Path(fc *v3.FelixConfiguration) string {
 	if fc == nil {
@@ -205,6 +221,29 @@ func (c *nodeComponent) ResolveImages(is *operatorv1.ImageSet) error {
 		return fmt.Errorf("%s", strings.Join(errMsgs, ","))
 	}
 	return nil
+}
+
+// nodeMetricsService creates the headless Service for scraping Felix's Prometheus metrics from
+// calico/node, carrying only Felix's port.
+func (c *nodeComponent) nodeMetricsService(felixPort int) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      CalicoNodeMetricsService,
+			Namespace: common.CalicoNamespace,
+			Labels:    map[string]string{"k8s-app": CalicoNodeObjectName},
+		},
+		Spec: corev1.ServiceSpec{
+			Selector:  map[string]string{"k8s-app": CalicoNodeObjectName},
+			ClusterIP: "None",
+			Ports: []corev1.ServicePort{{
+				Name:       "felix-metrics-port",
+				Port:       int32(felixPort),
+				TargetPort: intstr.FromInt32(int32(felixPort)),
+				Protocol:   corev1.ProtocolTCP,
+			}},
+		},
+	}
 }
 
 func (c *nodeComponent) NodeConfig() *NodeConfiguration {
@@ -252,6 +291,13 @@ func (c *nodeComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obje
 		objsToDelete = append(objsToDelete, c.awsVPCAnnotationsRole(), c.awsVPCAnnotationsRoleBinding())
 	} else {
 		objs = append(objs, c.awsVPCAnnotationsRole(), c.awsVPCAnnotationsRoleBinding())
+	}
+
+	// Expose Felix's metrics port through a Service while Felix metrics are on, and delete it when off.
+	if port, enabled := felixMetricsPort(c.cfg.Installation, c.cfg.FelixConfiguration); enabled {
+		objs = append(objs, c.nodeMetricsService(port))
+	} else {
+		objsToDelete = append(objsToDelete, c.nodeMetricsService(port))
 	}
 
 	// These are objects to keep even when we're terminating. They will be deleted by the Kubernetes
@@ -695,11 +741,17 @@ func (c *nodeComponent) cniPluginRole() *rbacv1.ClusterRole {
 					"ipamhandles",
 					"ipamconfigurations",
 					"ipamconfigs",
-					"clusterinformations",
 					"ippools",
 					"ipreservations",
 				},
 				Verbs: []string{"get", "list", "create", "update", "delete"},
+			},
+			{
+				// The CNI plugin only reads ClusterInformation, to check the datastore is ready. It must not
+				// write it, since flipping datastoreReady locks the whole cluster and this token sits on every node.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"clusterinformations"},
+				Verbs:     []string{"get"},
 			},
 			{
 				// The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
@@ -834,6 +886,10 @@ func (c *nodeComponent) createPortmapPlugin() map[string]any {
 		"capabilities": map[string]bool{
 			"portMappings": true,
 		},
+	}
+
+	if c.cfg.Installation.IsNftables() {
+		portmapPlugin["backend"] = "nftables"
 	}
 
 	return portmapPlugin
@@ -1081,8 +1137,6 @@ func (c *nodeComponent) nodeDaemonset(cniCfgMap *corev1.ConfigMap) *appsv1.Daemo
 		}
 	}
 
-	// Determine the name to use for the calico/node daemonset. For mixed-mode, we run the enterprise DaemonSet
-	// with its own name so as to not conflict.
 	ds := appsv1.DaemonSet{
 		TypeMeta: metav1.TypeMeta{Kind: "DaemonSet", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -1496,8 +1550,8 @@ func (c *nodeComponent) nodeVolumeMounts() []corev1.VolumeMount {
 	if c.vppDataplaneEnabled() {
 		nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/usr/local/bin/felix-plugins", Name: "felix-plugins", ReadOnly: true})
 	}
-	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory
-	// and, on the enterprise variant, Felix writes its flow/DNS logs here too.
+
+	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory.
 	nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/var/log/calico", Name: "var-log-calico"})
 
 	if c.cfg.Installation.CNI.Type == operatorv1.PluginCalico {
@@ -1814,7 +1868,7 @@ func (c *nodeComponent) nodeLifecycle() *corev1.Lifecycle {
 // nodeProbes creates calico/node health probes. It returns in order: startupProbe, livenessProbe, readinessProbe
 func (c *nodeComponent) nodeProbes() (*corev1.Probe, *corev1.Probe, *corev1.Probe) {
 	// Determine liveness and readiness configuration for node.
-	livenessPort := intstr.FromInt(felixHealthPort(c.cfg.FelixConfiguration))
+	livenessPort := intstr.FromInt32(int32(felixHealthPort(c.cfg.FelixConfiguration)))
 	var readinessCmd []string
 
 	readinessCmd = []string{components.CalicoBinaryPath, "component", "node", "health", "--bird-ready", "--felix-ready"}

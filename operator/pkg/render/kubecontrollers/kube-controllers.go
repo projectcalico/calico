@@ -50,10 +50,7 @@ const (
 	KubeControllerMetrics           = "calico-kube-controllers-metrics"
 	KubeControllerNetworkPolicyName = networkpolicy.CalicoComponentPolicyPrefix + "kube-controller-access"
 
-	// ManagedClustersWatchRoleBindingName binds kube-controllers to the managed-cluster
-	// watch ClusterRole. Used by both calico-kube-controllers (in a management cluster)
-	// and the enterprise es-calico-kube-controllers, so the binding stays generic here.
-	ManagedClustersWatchRoleBindingName = "es-calico-kube-controllers-managed-cluster-watch"
+	ocpFederationRoleBindingName = "calico-kube-controllers-endpoint-controller"
 
 	KubeControllerPrometheusTLSSecret = "calico-kube-controllers-metrics-tls"
 
@@ -67,10 +64,6 @@ type KubeControllersConfiguration struct {
 	K8sServiceEpPodNetwork k8sapi.ServiceEndpoint
 
 	Installation *operatorv1.InstallationSpec
-
-	// ManagedClusterWatchBinding binds kube-controllers to the managed-cluster watch
-	// ClusterRole. The assemblers set it; multi-cluster management is not a core feature.
-	ManagedClusterWatchBinding bool
 
 	ClusterDomain string
 	MetricsPort   int
@@ -100,9 +93,8 @@ type KubeControllersConfiguration struct {
 	BindingNamespaces []string
 
 	// The fields below parameterize the generic kube-controllers component. The
-	// variant assemblers (NewCalicoKubeControllers, the enterprise es builder)
-	// fill them; the component renders them without any variant or component-name
-	// branching.
+	// variant assemblers, such as NewCalicoKubeControllers, fill them, and the
+	// component renders them without any variant or component-name branching.
 
 	// Name is the deployment / pod / container name (and the value the metrics
 	// Service selects on).
@@ -129,9 +121,9 @@ type KubeControllersConfiguration struct {
 	DisableConfigAPI bool
 }
 
-// The calico-kube-controllers components expose an extension point. The
-// es-calico-kube-controllers deployment shares the underlying type but not these
-// wrappers, so a variant never sees it.
+// The calico-kube-controllers components expose an extension point. An extension that
+// builds its own deployment from the underlying type doesn't get these wrappers, so
+// modifiers never see that deployment.
 type (
 	CalicoComponent interface {
 		render.Component
@@ -190,9 +182,9 @@ func NewCalicoKubeControllersPolicy(cfg *KubeControllersConfiguration, defaultDe
 }
 
 // NewKubeControllers builds a kube-controllers component from a fully-populated
-// configuration. Callers (NewCalicoKubeControllers, the enterprise es-kube-controllers
-// builder) fill the generic Name/Rules/EnabledControllers/ExtraEnv/NetworkPolicy fields;
-// the component renders them with no variant branching.
+// configuration. Callers such as NewCalicoKubeControllers fill the generic
+// Name/Rules/EnabledControllers/ExtraEnv/NetworkPolicy fields, and the component
+// renders them with no variant branching.
 func NewKubeControllers(cfg *KubeControllersConfiguration) render.Component {
 	return &kubeControllersComponent{cfg: cfg}
 }
@@ -264,7 +256,6 @@ func (c *kubeControllersComponent) ObjectsBeforeOverrides() ([]client.Object, []
 		c.controllersClusterRole(),
 		c.controllersClusterRoleBinding(),
 	)
-	objectsToCreate = append(objectsToCreate, c.managedClusterRoleBindings()...)
 
 	if len(c.cfg.EnabledControllers) > 0 {
 		// There's something to run, so create the deployment.
@@ -283,6 +274,8 @@ func (c *kubeControllersComponent) ObjectsBeforeOverrides() ([]client.Object, []
 		objectsToDelete = append(objectsToDelete, c.prometheusService())
 	}
 
+	// A terminating installation removes everything this component would create. An
+	// extension that shares some of these objects pulls them back out of the delete list.
 	if c.cfg.Terminating {
 		objectsToDelete = append(objectsToDelete, objectsToCreate...)
 		objectsToCreate = nil
@@ -452,7 +445,7 @@ func (c *kubeControllersComponent) controllersOCPFederationRoleBinding() *rbacv1
 	return &rbacv1.ClusterRoleBinding{
 		TypeMeta: metav1.TypeMeta{Kind: "ClusterRoleBinding", APIVersion: "rbac.authorization.k8s.io/v1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   "calico-kube-controllers-endpoint-controller",
+			Name:   ocpFederationRoleBindingName,
 			Labels: map[string]string{},
 		},
 		RoleRef: rbacv1.RoleRef{
@@ -611,15 +604,6 @@ func (c *kubeControllersComponent) controllersClusterRoleBinding() *rbacv1.Clust
 	}
 }
 
-func (c *kubeControllersComponent) managedClusterRoleBindings() []client.Object {
-	if c.cfg.ManagedClusterWatchBinding {
-		return []client.Object{
-			rcomp.ClusterRoleBinding(ManagedClustersWatchRoleBindingName, render.ManagedClustersWatchClusterRoleName, KubeControllerServiceAccount, []string{c.cfg.Namespace}),
-		}
-	}
-	return []client.Object{}
-}
-
 // prometheusService creates a Service which exposes an endpoint on kube-controllers for
 // reporting Prometheus metrics.
 func (c *kubeControllersComponent) prometheusService() *corev1.Service {
@@ -643,7 +627,7 @@ func (c *kubeControllersComponent) prometheusService() *corev1.Service {
 				{
 					Name:       "metrics-port",
 					Port:       int32(c.cfg.MetricsPort),
-					TargetPort: intstr.FromInt(int(c.cfg.MetricsPort)),
+					TargetPort: intstr.FromInt32(int32(c.cfg.MetricsPort)),
 					Protocol:   corev1.ProtocolTCP,
 				},
 			},

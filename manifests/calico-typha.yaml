@@ -261,13 +261,13 @@ spec:
                       properties:
                         key:
                           description:
-                            The key of the secret to select from.  Must be
-                            a valid secret key.
+                            key is the key of the secret to select from.  Must
+                            be a valid secret key.
                           type: string
                         name:
                           default: ""
                           description: |-
-                            Name of the referent.
+                            name of the referent.
                             This field is effectively required, but due to backwards compatibility is
                             allowed to be empty. Instances of this type with an empty value here are
                             almost certainly wrong.
@@ -275,8 +275,8 @@ spec:
                           type: string
                         optional:
                           description:
-                            Specify whether the Secret or its key must be
-                            defined
+                            optional specifies whether the Secret or its
+                            key must be defined
                           type: boolean
                       required:
                         - key
@@ -1500,13 +1500,13 @@ spec:
                       properties:
                         key:
                           description:
-                            The key of the secret to select from.  Must be
-                            a valid secret key.
+                            key is the key of the secret to select from.  Must
+                            be a valid secret key.
                           type: string
                         name:
                           default: ""
                           description: |-
-                            Name of the referent.
+                            name of the referent.
                             This field is effectively required, but due to backwards compatibility is
                             allowed to be empty. Instances of this type with an empty value here are
                             almost certainly wrong.
@@ -1514,8 +1514,8 @@ spec:
                           type: string
                         optional:
                           description:
-                            Specify whether the Secret or its key must be
-                            defined
+                            optional specifies whether the Secret or its
+                            key must be defined
                           type: boolean
                       required:
                         - key
@@ -3919,19 +3919,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -4049,6 +4062,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -4086,6 +4100,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -4246,19 +4267,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -4376,6 +4410,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -4413,6 +4448,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -4502,6 +4544,13 @@ spec:
                   maxItems: 1024
                   type: array
                   x-kubernetes-list-type: atomic
+                  x-kubernetes-validations:
+                    - message: services in a global policy must specify a namespace
+                      reason: FieldValueRequired
+                      rule:
+                        self.all(r, !has(r.destination) || !has(r.destination.services)
+                        || (has(r.destination.services.namespace) && size(r.destination.services.namespace)
+                        > 0))
                 ingress:
                   description: |-
                     The ordered set of ingress rules.  Each rule contains a set of packet match criteria and
@@ -4550,19 +4599,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -4680,6 +4742,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -4717,6 +4780,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -4877,19 +4947,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -5007,6 +5090,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -5044,6 +5128,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -5133,6 +5224,12 @@ spec:
                   maxItems: 1024
                   type: array
                   x-kubernetes-list-type: atomic
+                  x-kubernetes-validations:
+                    - message: services in a global policy must specify a namespace
+                      reason: FieldValueRequired
+                      rule:
+                        self.all(r, !has(r.source) || !has(r.source.services) || (has(r.source.services.namespace)
+                        && size(r.source.services.namespace) > 0))
                 namespaceSelector:
                   description:
                     NamespaceSelector is an optional field for an expression
@@ -5267,6 +5364,17 @@ spec:
                 - message: global() can only be used in an EntityRule namespaceSelector
                   reason: FieldValueInvalid
                   rule: "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')"
+                - message: services are not allowed in an egress rule source
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.source) || !has(r.source.services))"
+                - message: services are not allowed in an ingress rule destination
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.ingress) || self.ingress.all(r, !has(r.destination)
+                    || !has(r.destination.services))"
+                - message: HTTP match is not allowed in egress rules
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.http))"
           type: object
       served: true
       storage: true
@@ -5990,6 +6098,7 @@ spec:
                         format: date-time
                         type: string
                       message:
+                        default: ""
                         description: |-
                           message is a human readable message indicating details about the transition.
                           This may be an empty string.
@@ -6028,7 +6137,6 @@ spec:
                         type: string
                     required:
                       - lastTransitionTime
-                      - message
                       - reason
                       - status
                       - type
@@ -6719,19 +6827,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -6849,6 +6970,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -6886,6 +7008,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -7046,19 +7175,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -7176,6 +7318,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -7213,6 +7356,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -7350,19 +7500,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -7480,6 +7643,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -7517,6 +7681,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -7677,19 +7848,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -7807,6 +7991,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -7844,6 +8029,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -8030,6 +8222,17 @@ spec:
                 - message: global() can only be used in an EntityRule namespaceSelector
                   reason: FieldValueInvalid
                   rule: "!has(self.serviceAccountSelector) || !self.serviceAccountSelector.contains('global(')"
+                - message: services are not allowed in an egress rule source
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.source) || !has(r.source.services))"
+                - message: services are not allowed in an ingress rule destination
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.ingress) || self.ingress.all(r, !has(r.destination)
+                    || !has(r.destination.services))"
+                - message: HTTP match is not allowed in egress rules
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.http))"
           type: object
       served: true
       storage: true
@@ -8195,19 +8398,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -8325,6 +8541,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -8362,6 +8579,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -8522,19 +8746,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -8652,6 +8889,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -8689,6 +8927,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -8778,6 +9023,13 @@ spec:
                   maxItems: 1024
                   type: array
                   x-kubernetes-list-type: atomic
+                  x-kubernetes-validations:
+                    - message: services in a global policy must specify a namespace
+                      reason: FieldValueRequired
+                      rule:
+                        self.all(r, !has(r.destination) || !has(r.destination.services)
+                        || (has(r.destination.services.namespace) && size(r.destination.services.namespace)
+                        > 0))
                 ingress:
                   description: |-
                     The ordered set of ingress rules.  Each rule contains a set of packet match criteria and
@@ -8826,19 +9078,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -8956,6 +9221,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -8993,6 +9259,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -9153,19 +9426,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -9283,6 +9569,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -9320,6 +9607,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -9409,6 +9703,12 @@ spec:
                   maxItems: 1024
                   type: array
                   x-kubernetes-list-type: atomic
+                  x-kubernetes-validations:
+                    - message: services in a global policy must specify a namespace
+                      reason: FieldValueRequired
+                      rule:
+                        self.all(r, !has(r.source) || !has(r.source.services) || (has(r.source.services.namespace)
+                        && size(r.source.services.namespace) > 0))
                 namespaceSelector:
                   description:
                     NamespaceSelector is an optional field for an expression
@@ -9553,6 +9853,31 @@ spec:
                 - message: global() can only be used in an EntityRule namespaceSelector
                   reason: FieldValueInvalid
                   rule: "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')"
+                - message: services are not allowed in an egress rule source
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.source) || !has(r.source.services))"
+                - message: services are not allowed in an ingress rule destination
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.ingress) || self.ingress.all(r, !has(r.destination)
+                    || !has(r.destination.services))"
+                - message: HTTP match is not allowed in egress rules
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.http))"
+                - message:
+                    spec fields other than tier must be empty when stagedAction
+                    is Delete
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.stagedAction) || self.stagedAction != 'Delete' ||
+                    (!has(self.order) && (!has(self.ingress) || size(self.ingress) ==
+                    0) && (!has(self.egress) || size(self.egress) == 0) && (!has(self.selector)
+                    || size(self.selector) == 0) && (!has(self.serviceAccountSelector)
+                    || size(self.serviceAccountSelector) == 0) && (!has(self.performanceHints)
+                    || size(self.performanceHints) == 0) && (!has(self.doNotTrack) ||
+                    !self.doNotTrack) && (!has(self.preDNAT) || !self.preDNAT) && (!has(self.applyOnForward)
+                    || !self.applyOnForward) && (!has(self.namespaceSelector) || size(self.namespaceSelector)
+                    == 0))"
           type: object
       served: true
       storage: true
@@ -10084,6 +10409,15 @@ spec:
                     - Ignore
                   type: string
               type: object
+              x-kubernetes-validations:
+                - message: spec fields must be empty when stagedAction is Delete
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.stagedAction) || self.stagedAction != 'Delete' ||
+                    ((!has(self.ingress) || size(self.ingress) == 0) && (!has(self.egress)
+                    || size(self.egress) == 0) && (!has(self.podSelector) || ((!has(self.podSelector.matchLabels)
+                    || size(self.podSelector.matchLabels) == 0) && (!has(self.podSelector.matchExpressions)
+                    || size(self.podSelector.matchExpressions) == 0))))"
           type: object
       served: true
       storage: true
@@ -10175,19 +10509,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -10305,6 +10652,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -10342,6 +10690,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -10502,19 +10857,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -10632,6 +11000,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -10669,6 +11038,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -10806,19 +11182,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -10936,6 +11325,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -10973,6 +11363,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                       http:
                         description:
                           HTTP contains match criteria that apply to HTTP
@@ -11133,19 +11530,32 @@ spec:
                               Nets is an optional field that restricts the rule to only apply to traffic that
                               originates from (or terminates at) IP addresses in any of the given subnets.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: nets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
                           notNets:
                             description:
                               NotNets is the negated version of the Nets
                               field.
                             items:
+                              maxLength: 49
                               type: string
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                            x-kubernetes-validations:
+                              - message: notNets entries must be CIDRs
+                                reason: FieldValueInvalid
+                                rule: self.all(n, isCIDR(n))
+                              - message: a catch-all CIDR in notNets matches no traffic
+                                reason: FieldValueInvalid
+                                rule: self.all(n, n != '0.0.0.0/0' && n != '::/0')
                           notPorts:
                             description: |-
                               NotPorts is the negated version of the Ports field.
@@ -11263,6 +11673,7 @@ spec:
                                   Namespace specifies the namespace of the given Service. If left empty, the rule
                                   will match within this policy's namespace.
                                 maxLength: 253
+                                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                                 type: string
                             type: object
                         type: object
@@ -11300,6 +11711,13 @@ spec:
                             rule:
                               "!has(self.services) || (!has(self.nets) || size(self.nets)
                               == 0) && (!has(self.notNets) || size(self.notNets) == 0)"
+                          - message:
+                              a namespaceSelector that uses global() must be exactly
+                              global()
+                            reason: FieldValueInvalid
+                            rule:
+                              "!has(self.namespaceSelector) || !self.namespaceSelector.contains('global(')
+                              || self.namespaceSelector.matches('^ *global[(] *[)] *$')"
                     required:
                       - action
                     type: object
@@ -11497,6 +11915,28 @@ spec:
                 - message: global() can only be used in an EntityRule namespaceSelector
                   reason: FieldValueInvalid
                   rule: "!has(self.serviceAccountSelector) || !self.serviceAccountSelector.contains('global(')"
+                - message: services are not allowed in an egress rule source
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.source) || !has(r.source.services))"
+                - message: services are not allowed in an ingress rule destination
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.ingress) || self.ingress.all(r, !has(r.destination)
+                    || !has(r.destination.services))"
+                - message: HTTP match is not allowed in egress rules
+                  reason: FieldValueForbidden
+                  rule: "!has(self.egress) || self.egress.all(r, !has(r.http))"
+                - message:
+                    spec fields other than tier must be empty when stagedAction
+                    is Delete
+                  reason: FieldValueForbidden
+                  rule:
+                    "!has(self.stagedAction) || self.stagedAction != 'Delete' ||
+                    (!has(self.order) && (!has(self.ingress) || size(self.ingress) ==
+                    0) && (!has(self.egress) || size(self.egress) == 0) && (!has(self.selector)
+                    || size(self.selector) == 0) && (!has(self.serviceAccountSelector)
+                    || size(self.serviceAccountSelector) == 0) && (!has(self.performanceHints)
+                    || size(self.performanceHints) == 0))"
           type: object
       served: true
       storage: true
@@ -11587,6 +12027,7 @@ spec:
                         format: date-time
                         type: string
                       message:
+                        default: ""
                         description: |-
                           message is a human readable message indicating details about the transition.
                           This may be an empty string.
@@ -11625,7 +12066,6 @@ spec:
                         type: string
                     required:
                       - lastTransitionTime
-                      - message
                       - reason
                       - status
                       - type
@@ -11670,6 +12110,12 @@ spec:
               rule:
                 self.metadata.name != 'kube-baseline' || (has(self.spec.order) &&
                 self.spec.order == 10000000.0)
+            - message:
+                tier name must be a DNS label of at most 63 characters, with no
+                dots
+              optionalOldSelf: true
+              reason: FieldValueInvalid
+              rule: oldSelf.hasValue() || (size(self.metadata.name) <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
       served: true
       storage: true
       subresources:
@@ -11681,7 +12127,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/network-policy-api/pull/347
-    policy.networking.k8s.io/bundle-version: v0.3.0
+    policy.networking.k8s.io/bundle-version: v0.3.1
     policy.networking.k8s.io/channel: standard
   name: clusternetworkpolicies.policy.networking.k8s.io
 spec:
@@ -11690,8 +12136,6 @@ spec:
     kind: ClusterNetworkPolicy
     listKind: ClusterNetworkPolicyList
     plural: clusternetworkpolicies
-    shortNames:
-      - cnp
     singular: clusternetworkpolicy
   scope: Cluster
   versions:
@@ -14189,6 +14633,7 @@ rules:
       - list
       - watch
       - create
+      - update
       - delete
   # Migration controller: read v1 resources and write v3 resources.
   - apiGroups: ["projectcalico.org"]
@@ -14450,7 +14895,6 @@ rules:
       - blockaffinities
       - ipamblocks
       - ipamhandles
-      - clusterinformations
       - ippools
       - ipreservations
       - ipamconfigurations
@@ -14461,6 +14905,13 @@ rules:
       - create
       - update
       - delete
+  # The CNI plugin only reads ClusterInformation, to check the datastore is ready. It must not
+  # write it, since flipping datastoreReady locks the whole cluster and this token sits on every node.
+  - apiGroups: ["projectcalico.org", "crd.projectcalico.org"]
+    resources:
+      - clusterinformations
+    verbs:
+      - get
   # The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
   - apiGroups: ["kubevirt.io"]
     resources:

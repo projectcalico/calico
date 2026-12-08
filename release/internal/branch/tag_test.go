@@ -15,129 +15,241 @@
 package branch
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/distribution"
 )
 
-// tagReleased tags HEAD as a release, then commits past it so the tag is not main's head.
-func tagReleased(t *testing.T, root, tagName string, push bool) string {
-	t.Helper()
-	run := func(args ...string) string {
-		out, err := command.GitInDir(root, args...)
-		require.NoError(t, err, "git %v", args)
-		return strings.TrimSpace(out)
-	}
-	run("config", "tag.gpgsign", "false")
-	run("tag", "-a", tagName, "-m", "Release "+tagName)
-	if push {
-		run("push", "-q", "origin", tagName)
-	}
-	sha := run("rev-parse", tagName+"^{commit}")
-	run("commit", "-q", "--allow-empty", "-m", "after the release")
-	return sha
+const (
+	testTag   = "v3.30.0"
+	localSHA  = "1111111111111111111111111111111111111111"
+	remoteSHA = "2222222222222222222222222222222222222222"
+)
+
+// replyRunner answers each git command from replies; one with no reply fails
+// as a missing ref.
+func replyRunner(replies map[string]string) *command.Recorder {
+	return &command.Recorder{Reply: func(c command.Call) (string, error) {
+		out, ok := replies[callString(c)]
+		if !ok {
+			return "", errNoRef
+		}
+		return out, nil
+	}}
 }
 
-// A cut from a released tag branches at the tag, never touches main, and pushes
-// only the derived branch.
-func TestCutFromTag(t *testing.T) {
-	root := initGitRepo(t)
-	remote := initGitRemote(t, root)
-	released := tagReleased(t, root, "v3.23.1", true)
-	mainBefore, err := command.GitInDir(root, "rev-parse", "master")
-	require.NoError(t, err)
+func callString(c command.Call) string {
+	return strings.Join(append([]string{c.Name}, c.Args...), " ")
+}
 
-	derived := "release-v3.23.1-hotfix"
-	d := newTestDriver(t, Driver{
-		RepoRoot: root,
-		Validate: true,
-		Publish:  true,
-		PrepareDerived: func(string) ([]string, error) {
-			writeFile(t, root, "metadata.mk", "MANAGER_BRANCH ?= "+derived+"\n")
-			return []string{"metadata.mk"}, nil
+func gitCalls(rec *command.Recorder) []string {
+	var out []string
+	for _, c := range rec.Calls() {
+		out = append(out, callString(c))
+	}
+	return out
+}
+
+func TestCreateTag(t *testing.T) {
+	resolveTag := fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", testTag)
+	annotated := fmt.Sprintf("git tag -a -m Release %s %s", testTag, testTag)
+	lightweight := "git tag --no-sign " + testTag
+	moved := "git tag -f --no-sign " + testTag
+	atCommit := fmt.Sprintf("git tag --no-sign %s %s", testTag, remoteSHA)
+
+	for _, tc := range []struct {
+		name        string
+		tagCommit   string // empty: the tag is missing
+		opts        []TagOption
+		want        string // the git tag command run, if any
+		errContains []string
+	}{
+		{name: "a missing tag is created lightweight", want: lightweight},
+		{name: "a message makes an annotated tag", opts: []TagOption{TagMessage("Release " + testTag)}, want: annotated},
+		{name: "a tag at HEAD is kept", tagCommit: localSHA},
+		{name: "a tag at another commit fails", tagCommit: remoteSHA, errContains: []string{localSHA, remoteSHA}},
+		{name: "a moved tag at another commit is retagged", tagCommit: remoteSHA, opts: []TagOption{MoveTag()}, want: moved},
+		{name: "a missing tag is created at the given commit", opts: []TagOption{TagCommit(remoteSHA)}, want: atCommit},
+		{name: "a tag at the given commit is kept", tagCommit: remoteSHA, opts: []TagOption{TagCommit(remoteSHA)}},
+		{name: "a tag off the given commit fails", tagCommit: localSHA, opts: []TagOption{TagCommit(remoteSHA)}, errContains: []string{localSHA, remoteSHA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replies := map[string]string{"git rev-parse --verify --quiet HEAD^{commit}": localSHA, "git rev-parse --verify --quiet " + remoteSHA + "^{commit}": remoteSHA, annotated: "", lightweight: "", moved: "", atCommit: ""}
+			if tc.tagCommit != "" {
+				replies[resolveTag] = tc.tagCommit
+			}
+			rec := replyRunner(replies)
+			err := CreateTag(command.Git(rec), testTag, tc.opts...)
+			if len(tc.errContains) > 0 {
+				if err == nil {
+					t.Fatal("CreateTag() = nil, want an error")
+				}
+				for _, sub := range tc.errContains {
+					if !strings.Contains(err.Error(), sub) {
+						t.Errorf("error %q does not contain %q", err, sub)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateTag: %v", err)
+			}
+			var got string
+			for _, c := range gitCalls(rec) {
+				if strings.HasPrefix(c, "git tag ") {
+					got = c
+				}
+			}
+			if got != tc.want {
+				t.Errorf("ran %q, want %q (ran %v)", got, tc.want, gitCalls(rec))
+			}
+		})
+	}
+}
+
+func TestTagUpload(t *testing.T) {
+	const (
+		remote    = "origin"
+		tagObjSHA = "3333333333333333333333333333333333333333"
+	)
+	ref := tagRefPrefix + testTag
+	lsRemote := fmt.Sprintf("git ls-remote %s %s %s^{}", remote, ref, ref)
+	resolveTag := fmt.Sprintf("git rev-parse --verify --quiet %s^{commit}", ref)
+	push := fmt.Sprintf("git push %s %s", remote, ref)
+
+	upload := func(o PushTagOptions, replies map[string]string) (distribution.Upload, *command.Recorder) {
+		rec := replyRunner(replies)
+		o.Tag, o.Remote, o.Runner = testTag, remote, rec
+		return TagUpload(o), rec
+	}
+
+	for _, tc := range []struct {
+		name        string
+		lsRemote    string
+		wantPush    bool
+		errContains []string
+	}{
+		{name: "a tag missing on the remote is pushed", wantPush: true},
+		{name: "a remote tag at the local commit is skipped", lsRemote: fmt.Sprintf("%s\t%s", localSHA, ref)},
+		{
+			name:        "a remote tag at another commit fails",
+			lsRemote:    fmt.Sprintf("%s\t%s", remoteSHA, ref),
+			errContains: []string{localSHA, remoteSHA},
 		},
+		{
+			name:     "an annotated remote tag is compared by its commit",
+			lsRemote: fmt.Sprintf("%s\t%s\n%s\t%s^{}", tagObjSHA, ref, localSHA, ref),
+		},
+		{
+			name:        "an annotated remote tag at another commit fails",
+			lsRemote:    fmt.Sprintf("%s\t%s\n%s\t%s^{}", tagObjSHA, ref, remoteSHA, ref),
+			errContains: []string{localSHA, remoteSHA},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, rec := upload(PushTagOptions{}, map[string]string{lsRemote: tc.lsRemote, resolveTag: localSHA, push: ""})
+			err := u.Handler.Publish(context.Background(), "")
+			if len(tc.errContains) > 0 {
+				if err == nil {
+					t.Fatal("Publish() = nil, want an error")
+				}
+				for _, sub := range tc.errContains {
+					if !strings.Contains(err.Error(), sub) {
+						t.Errorf("error %q does not contain %q", err, sub)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			if got := slices.Contains(gitCalls(rec), push); got != tc.wantPush {
+				t.Errorf("pushed = %v, want %v (ran %v)", got, tc.wantPush, gitCalls(rec))
+			}
+		})
+	}
+
+	t.Run("a skipped push owes no tag, so is done without asking the remote", func(t *testing.T) {
+		u, rec := upload(PushTagOptions{Skip: true}, map[string]string{})
+		if err := u.Done(); err != nil {
+			t.Fatalf("Done() = %v, want nil", err)
+		}
+		if calls := gitCalls(rec); len(calls) != 0 {
+			t.Errorf("Done ran %v, want nothing", calls)
+		}
 	})
-	require.NoError(t, d.CutReleaseBranch(&CutPlan{Derived: derived, Source: TagSource("v3.23.1"), Remote: "origin"}))
 
-	// The derived branch is the tag plus the edits commit.
-	parent, err := command.GitInDir(root, "rev-parse", derived+"^")
-	require.NoError(t, err)
-	require.Equal(t, released, strings.TrimSpace(parent))
-	require.Equal(t, "Updates for "+derived+" release branch", gitHeadSubject(t, root, derived))
-
-	// It is on the remote; main is untouched and no dev tag was made.
-	onRemote, err := command.GitInDir(remote, "rev-parse", derived)
-	require.NoError(t, err)
-	local, err := command.GitInDir(root, "rev-parse", derived)
-	require.NoError(t, err)
-	require.Equal(t, strings.TrimSpace(local), strings.TrimSpace(onRemote))
-	mainAfter, err := command.GitInDir(root, "rev-parse", "master")
-	require.NoError(t, err)
-	require.Equal(t, mainBefore, mainAfter)
-	tags, err := command.GitInDir(remote, "tag", "--list")
-	require.NoError(t, err)
-	require.Equal(t, "v3.23.1", strings.TrimSpace(tags))
-}
-
-// Only a tag the remote released can be cut from.
-func TestCheckTagOnRemote(t *testing.T) {
-	root := initGitRepo(t)
-	initGitRemote(t, root)
-	g := gitIn(root)
-
-	tagReleased(t, root, "v3.23.1", true)
-	require.NoError(t, checkTagOnRemote(g, "v3.23.1", "origin", false))
-
-	require.ErrorContains(t, checkTagOnRemote(g, "v3.23.9", "origin", false), "does not exist locally")
-
-	tagReleased(t, root, "v3.23.2", false)
-	require.ErrorContains(t, checkTagOnRemote(g, "v3.23.2", "origin", false), "is not on origin")
-	// Plan mode previews the cut with a warning instead.
-	require.NoError(t, checkTagOnRemote(g, "v3.23.2", "origin", true))
-
-	// A local tag that moved from what was released is rejected.
-	_, err := command.GitInDir(root, "tag", "-f", "-a", "v3.23.1", "-m", "moved")
-	require.NoError(t, err)
-	require.ErrorContains(t, checkTagOnRemote(g, "v3.23.1", "origin", false), "does not match")
-	require.NoError(t, checkTagOnRemote(g, "v3.23.1", "origin", true))
-
-	// A remote that cannot be queried fails even in plan mode.
-	require.ErrorContains(t, checkTagOnRemote(g, "v3.23.1", "no-such-remote", true), "checking refs/tags/v3.23.1 on no-such-remote")
-}
-
-// A cut from a tag never advances main, so a plan that would is rejected.
-func TestCutFromTagRejectsMainTarget(t *testing.T) {
-	root := initGitRepo(t)
-	initGitRemote(t, root)
-	tagReleased(t, root, "v3.23.1", true)
-	mainBefore, err := command.GitInDir(root, "rev-parse", "master")
-	require.NoError(t, err)
-
-	d := newTestDriver(t, Driver{RepoRoot: root, Validate: true, Publish: true})
-	err = d.CutReleaseBranch(&CutPlan{
-		Derived:    "release-v3.23.1-hotfix",
-		Source:     TagSource("v3.23.1"),
-		Remote:     "origin",
-		TagTargets: []TagTarget{{Branch: "master", DevTag: "v3.24.0-0.dev"}},
+	t.Run("done", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			lsRemote string
+			wantErr  string
+		}{
+			{name: "a tag missing on the remote is not done", wantErr: "not on " + remote},
+			{name: "a remote tag at the local commit is done", lsRemote: fmt.Sprintf("%s\t%s", localSHA, ref)},
+			{name: "a remote tag at another commit is not done", lsRemote: fmt.Sprintf("%s\t%s", remoteSHA, ref), wantErr: remoteSHA},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				u, rec := upload(PushTagOptions{}, map[string]string{lsRemote: tc.lsRemote, resolveTag: localSHA, push: ""})
+				err := u.Done()
+				if tc.wantErr == "" && err != nil {
+					t.Fatalf("Done() = %v, want nil", err)
+				}
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Fatalf("Done() = %v, want an error containing %q", err, tc.wantErr)
+				}
+				if slices.Contains(gitCalls(rec), push) {
+					t.Errorf("Done pushed (ran %v)", gitCalls(rec))
+				}
+			})
+		}
 	})
-	require.ErrorContains(t, err, "a cut from v3.23.1 cannot advance master")
 
-	require.False(t, localBranchExists(gitIn(root), "release-v3.23.1-hotfix"))
-	mainAfter, err := command.GitInDir(root, "rev-parse", "master")
-	require.NoError(t, err)
-	require.Equal(t, mainBefore, mainAfter)
-}
+	t.Run("a failed remote query pushes nothing", func(t *testing.T) {
+		u, rec := upload(PushTagOptions{}, map[string]string{push: ""})
+		if err := u.Handler.Publish(context.Background(), ""); err == nil {
+			t.Fatal("Publish() = nil, want an error")
+		}
+		if slices.Contains(gitCalls(rec), push) {
+			t.Errorf("pushed after a failed remote query (ran %v)", gitCalls(rec))
+		}
+	})
 
-// A plan-mode preview of a cut from an unreleased tag warns and makes no branch.
-func TestCutFromTagPlan(t *testing.T) {
-	root := initGitRepo(t)
-	initGitRemote(t, root)
-	tagReleased(t, root, "v3.23.2", false)
+	t.Run("a dry run previews the push", func(t *testing.T) {
+		dryPush := fmt.Sprintf("git push %s --dry-run %s", remote, ref)
+		u, rec := upload(PushTagOptions{DryRun: true}, map[string]string{lsRemote: "", dryPush: ""})
+		if err := u.Handler.Publish(context.Background(), ""); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+		if !slices.Contains(gitCalls(rec), dryPush) {
+			t.Errorf("ran %v, want a previewed push", gitCalls(rec))
+		}
+	})
 
-	d := newTestDriver(t, Driver{RepoRoot: root, Validate: true, Plan: true})
-	require.NoError(t, d.CutReleaseBranch(&CutPlan{Derived: "release-v3.23.2-hotfix", Source: TagSource("v3.23.2"), Remote: "origin"}))
-	require.False(t, localBranchExists(gitIn(root), "release-v3.23.2-hotfix"))
+	t.Run("a missing local tag fails validation", func(t *testing.T) {
+		u, _ := upload(PushTagOptions{}, nil)
+		if err := u.Handler.(distribution.Validator).Validate(u); err == nil {
+			t.Error("Validate() = nil, want an error")
+		}
+	})
+
+	t.Run("a tag without a remote fails validation", func(t *testing.T) {
+		rec := &command.Recorder{Reply: func(command.Call) (string, error) { return localSHA, nil }}
+		u := TagUpload(PushTagOptions{Tag: testTag, Runner: rec})
+		if err := u.Handler.(distribution.Validator).Validate(u); err == nil || !strings.Contains(err.Error(), "remote") {
+			t.Errorf("Validate() = %v, want a missing-remote error", err)
+		}
+	})
+
+	t.Run("passes the step name and skip through", func(t *testing.T) {
+		u, _ := upload(PushTagOptions{Skip: true}, nil)
+		if u.Name != PushTagStep || !u.Skip {
+			t.Errorf("Name, Skip = %q, %v, want %q, true", u.Name, u.Skip, PushTagStep)
+		}
+	})
 }
