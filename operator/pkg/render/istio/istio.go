@@ -513,7 +513,7 @@ func (c *IstioComponent) ztunnelTrustRoll() (trustRoll, string) {
 			state.pending = true
 		}
 		return state, current
-	case live.Istiod == nil:
+	case live.Istiod == nil && !c.cacertsWithheld():
 		// A new istiod starts on the new bundle.
 		return state, c.servedZTunnelTrustHash(state.count)
 	}
@@ -529,6 +529,13 @@ func (c *IstioComponent) ztunnelTrustRoll() (trustRoll, string) {
 func (c *IstioComponent) cacertsApplied() bool {
 	current := c.cfg.CurrentCACerts
 	return current != nil && rmeta.SecretsAnnotationHash(current) == rmeta.SecretsAnnotationHash(c.cacertsSecret())
+}
+
+// cacertsWithheld reports whether the cluster keeps a cacerts without the
+// rendered bundle because the operator is told to ignore it. A new istiod then
+// starts on that Secret, not on the rendered one.
+func (c *IstioComponent) cacertsWithheld() bool {
+	return c.cfg.CACertsIgnored && c.cfg.CurrentCACerts != nil && !c.cacertsApplied()
 }
 
 // servedZTunnelTrustHash is the trust hash of the rendered bundle after count
@@ -563,9 +570,9 @@ func (c *IstioComponent) TrustRollHold() string {
 		}
 		return ""
 	}
-	if c.cfg.CurrentCACerts != nil && !c.cacertsApplied() && IstiodRolledOut(live.Istiod, c.cacertsSecret()) {
-		// istiod has rolled, yet onto a Secret that was not written, which
-		// lasts when the operator is told to ignore that Secret.
+	if c.cfg.CurrentCACerts != nil && !c.cacertsApplied() && (live.Istiod == nil || IstiodRolledOut(live.Istiod, c.cacertsSecret())) {
+		// istiod has nothing left to roll onto, yet the Secret was not
+		// written, which lasts when the operator is told to ignore that Secret.
 		return fmt.Sprintf("The ztunnel restart that applies changed Istio trust anchors waits for Secret %s/%s to hold them; the operator does not write a Secret it is told to ignore",
 			IstioNamespace, CACertsSecretName)
 	}
