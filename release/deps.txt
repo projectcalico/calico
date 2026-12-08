@@ -108,10 +108,10 @@ gopkg.in/inf.v0 v0.9.1
 gopkg.in/natefinch/lumberjack.v2 v2.2.1
 gopkg.in/yaml.v3 v3.0.1
 helm.sh/helm/v3 v3.22.1
-k8s.io/api v0.38.0-beta.0
-k8s.io/apiextensions-api v0.38.0-beta.0
-k8s.io/apiextensions-apiserver v0.38.0-beta.0
-k8s.io/apimachinery v0.38.0-beta.0
+k8s.io/api v0.38.0-rc.0
+k8s.io/apiextensions-api v0.38.0-rc.0
+k8s.io/apiextensions-apiserver v0.38.0-rc.0
+k8s.io/apimachinery v0.38.0-rc.0
 k8s.io/klog v0.2.0
 k8s.io/klog/v2 v2.140.0
 k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603

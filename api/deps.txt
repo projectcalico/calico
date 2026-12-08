@@ -39,10 +39,10 @@ golang.org/x/tools v0.53.1-0.20261126161324-9b1bd87ef490
 google.golang.org/protobuf v1.36.12
 gopkg.in/evanphx/json-patch.v4 v4.13.0
 gopkg.in/inf.v0 v0.9.1
-k8s.io/api v0.38.0-beta.0
-k8s.io/apiextensions-api v0.38.0-beta.0
-k8s.io/apimachinery v0.38.0-beta.0
-k8s.io/client-go v0.38.0-beta.0
+k8s.io/api v0.38.0-rc.0
+k8s.io/apiextensions-api v0.38.0-rc.0
+k8s.io/apimachinery v0.38.0-rc.0
+k8s.io/client-go v0.38.0-rc.0
 k8s.io/klog v0.2.0
 k8s.io/klog/v2 v2.140.0
 k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603
