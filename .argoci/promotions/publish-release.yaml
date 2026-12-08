@@ -47,7 +47,7 @@ steps:
     timeout: 1h
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
-      - name: oss-release-publisher
+      - name: oss-openstack-publisher
         keys:
           - name: argoci-oss-openstack-sa.json
             localFile: /root/secrets/gcp-sa.json
