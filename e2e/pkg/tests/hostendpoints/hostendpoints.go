@@ -412,7 +412,17 @@ var _ = describe.CalicoDescribe(
 					}
 				}
 
-				// The GlobalNetworkSet needed to list the source addresses needed by the following GNP
+				// An external node with multiple IPs (e.g. on AWS) may source probes from any of them.
+				fam, ok := utils.FamilyOf(serverHostIP)
+				Expect(ok).To(BeTrue(), "server host IP %q is not an IP", serverHostIP)
+				extIPs, err := extClient.AddressesOf(fam)
+				Expect(err).NotTo(HaveOccurred(), "reading external node %s addresses", fam)
+				Expect(extIPs).NotTo(BeEmpty(), "external node has no %s address", fam)
+				var denyNets []string
+				for _, ip := range extIPs {
+					denyNets = append(denyNets, fmt.Sprintf("%s/%d", ip, fam.HostBits()))
+				}
+
 				globalNetworkSetDOS := &v3.GlobalNetworkSet{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "dos-mitigation",
@@ -421,9 +431,7 @@ var _ = describe.CalicoDescribe(
 						},
 					},
 					Spec: v3.GlobalNetworkSetSpec{
-						Nets: []string{
-							fmt.Sprintf("%s/32", extClient.IP()),
-						},
+						Nets: denyNets,
 					},
 				}
 
