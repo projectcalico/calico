@@ -80,6 +80,9 @@ tox-fv-%: upper-constraints-%.txt
 upper-constraints-caracal.txt:
 	../hack/fetch-file https://raw.githubusercontent.com/openstack/requirements/refs/heads/$$(./infer-openstack-branch.sh caracal requirements)/upper-constraints.txt $@
 
+upper-constraints-gazpacho.txt:
+	../hack/fetch-file https://raw.githubusercontent.com/openstack/requirements/refs/heads/$$(./infer-openstack-branch.sh gazpacho requirements)/upper-constraints.txt $@
+
 fmtpy: build-test-container
 	$(RUN_TEST_CONTAINER) tox -e black
 
