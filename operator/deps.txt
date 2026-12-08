@@ -1,7 +1,7 @@
 !!! GENERATED FILE, DO NOT EDIT !!!
 Run 'make gen-deps-files' to regenerate.
 
-go 1.27.4
+go 1.27.5
 al.essio.dev/pkg/shellescape v1.6.1
 dario.cat/mergo v1.0.2
 github.com/BurntSushi/toml v1.6.0
