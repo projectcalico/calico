@@ -7,16 +7,15 @@ include ../metadata.mk
 export BUILDKIT_PROGRESS=plain
 
 # The test environment, for both the container and a native run.
-TEST_PYTHON_VERSION := 3.8
+TEST_PYTHON_VERSION := 3.10
 TEST_TOX_VERSION := 3.28.0
 TEST_ETCD_VERSION := v3.6.0
 
 # NATIVE_PYTHON=true runs tox on this machine rather than in a container, with
-# the same interpreter, tox and etcd. tox reformats with an unpinned black, whose
-# newest release depends on the interpreter, so the interpreter is pinned too
-# rather than taken from the host. Only executables and a stamp land under bin/;
-# uv keeps the interpreter and tox outside the checkout. Both are named for their
-# versions, so bumping one replaces what an earlier run installed.
+# the same interpreter, tox and etcd, so that the two kinds of run test the same
+# thing.  Only executables and a stamp land under bin/; uv keeps the interpreter
+# and tox outside the checkout.  Both are named for their versions, so bumping
+# one replaces what an earlier run installed.
 ifeq ($(NATIVE_PYTHON),true)
 TEST_CODE_DIR := $(CURDIR)
 NATIVE_BIN := $(CURDIR)/bin
@@ -64,7 +63,7 @@ RUN_TEST_CONTAINER = docker run -i --user `id -u`:`id -g` -v `pwd`:/code -w /cod
 endif
 
 tox: build-test-container
-	$(RUN_TEST_CONTAINER) tox -e py38
+	$(RUN_TEST_CONTAINER) tox -e py310
 
 tox-%: upper-constraints-%.txt
 	$(MAKE) tox PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt
