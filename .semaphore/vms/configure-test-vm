@@ -97,3 +97,7 @@ fi
 
 # Login using the VM's service account.
 "${ssh_cmd[@]}" 'gcloud auth configure-docker gcr.io --quiet'
+
+# Cleaning between jobs on a reused VM keeps /tmp entries older than
+# this, the FV artifacts loaded above.
+"${ssh_cmd[@]}" 'sudo touch /var/tmp/vm-runner-setup-done'

@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# run-vm-runner <vm prefix>
+#
+# Runs a lane on a reused VM pool.  It reads the same env, and leaves the same
+# artifacts and memo entries, as the one-VM-per-batch runner, so the epilogue
+# can't tell which ran.  VM_POOL_SIZE sets the
+# pool; COMPONENT picks felix's FV batches or node's kind test.
+
+set -eo pipefail
+
+my_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_dir="$(cd "$my_dir/../.." && pwd)"
+# vm-runner sweeps <prefix>-<n>; the epilogue's unanchored match on the
+# dashed form must not also catch a lane whose tag extends this one's.
+vm_prefix="${1%-}"
+artifacts_dir="$repo_dir/artifacts"
+calico_dir="${CALICO_DIR_NAME:-calico}"
+
+# FV_STEP_TIMEOUT_MINUTES counts from here.
+start=$(date +%s)
+
+source "$my_dir/spot-vms"
+source "$my_dir/vm-labels"
+if [ -n "${BATCH_MEMO_LANE:-}" ]; then
+  source "$my_dir/batch-memo"
+fi
+
+: "${VM_POOL_SIZE:?VM_POOL_SIZE must be set}"
+export VM_PROVISIONING_MODEL="${VM_PROVISIONING_MODEL:-STANDARD}"
+
+runner="${VM_RUNNER_BIN:-$repo_dir/vm-runner}"
+if [ ! -x "$runner" ]; then
+  (cd "$repo_dir" && artifact pull workflow vm-runner)
+  chmod +x "$runner"
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+jobs_file="$work/jobs.json"
+cached_file="$work/cached"
+: >"$cached_file"
+mkdir -p "$artifacts_dir"
+
+case "${COMPONENT:-felix}" in
+  felix)
+    ut=()
+    all_batches=()
+    if [ "${RUN_UT:-}" = true ]; then
+      ut=(--ut)
+      all_batches=(ut)
+    fi
+    read -ra fv_batches < <(seq 1 "${NUM_FV_BATCHES:-8}" | xargs)
+    all_batches+=("${fv_batches[@]}")
+    "$runner" felix-jobs --batches "${NUM_FV_BATCHES:-8}" "${ut[@]}" \
+      --ut-machine-types "${UT_MACHINE_TYPES:-}" --memo-prefix "${BATCH_MEMO_PREFIX:-}" \
+      --artifacts "$artifacts_dir" --out "$jobs_file" --cached-out "$cached_file"
+    hooks=(--setup "$my_dir/configure-test-vm" --clean "$repo_dir/felix/.semaphore/clean-fv-vm"
+      --snapshot "$my_dir/snapshot-test-vm")
+    ;;
+  node)
+    all_batches=(k8s-test)
+    cat >"$jobs_file" <<EOF
+[{"id": "k8s-test", "timeoutMinutes": 110, "outputs": ["$calico_dir/artifacts"],
+  "command": ["bash", "-c", "collect() { COMPONENT=node $calico_dir/.semaphore/collect-artifacts; }; trap 'collect; exit 143' TERM; make --directory=$calico_dir/node k8s-test; rc=\$?; trap - TERM; collect; exit \$rc"]}]
+EOF
+    hooks=(--setup "$my_dir/configure-test-vm" --snapshot "$my_dir/snapshot-test-vm")
+    ;;
+  *)
+    echo "run-vm-runner: no jobs for COMPONENT=${COMPONENT}" >&2
+    exit 2
+    ;;
+esac
+
+rc=0
+if ! grep -q '"id"' "$jobs_file"; then
+  echo "Every batch passed on an earlier run with the same inputs; nothing to run."
+else
+  ondemand_types="${VM_MACHINE_TYPES:-n4-standard-4}"
+  # vm-runner reads an empty spot list as spot off, so fall back here.
+  spot_types="${VM_SPOT_MACHINE_TYPES:-$ondemand_types}"
+  scores=()
+  if [ "$VM_PROVISIONING_MODEL" = SPOT ]; then
+    # shellcheck disable=SC2086 # a space-separated list
+    record_capacity_scores "${REGION:-europe-west3}" "$VM_POOL_SIZE" "$artifacts_dir/.capacity-scores" \
+      $spot_types
+    scores=(--capacity-scores "$artifacts_dir/.capacity-scores")
+  fi
+  disk="${VM_DISK_SIZE:-20GB}"
+  # The step's last 15 minutes are left for collection and the epilogue.
+  deadline="$(date -u -d "@$((start + (${FV_STEP_TIMEOUT_MINUTES:-135} - 15) * 60))" +%Y-%m-%dT%H:%M:%SZ)"
+  "$runner" run --jobs "$jobs_file" --prefix "$vm_prefix" \
+    --vms "$VM_POOL_SIZE" --ondemand-cap "$(((VM_POOL_SIZE + 1) / 2))" \
+    --profile "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" \
+    --image-family "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" --disk-size-gb "${disk%GB}" \
+    --spot-types "$spot_types" --ondemand-types "$ondemand_types" \
+    --regions "${REGION:-europe-west3} ${VM_FALLBACK_REGIONS:-}" \
+    --startup-script "$my_dir/vm-bootstrap.sh" "${hooks[@]}" \
+    --deadline "$deadline" --artifacts "$artifacts_dir" --labels "$(vm_labels)" \
+    --lane-id "$(spot_lane_id)" --simulate-preempt "${FV_SIMULATE_PREEMPT_BATCHES:-}" \
+    "${scores[@]}" &
+  runner_pid=$!
+  # A stop TERMs the whole process group, more than once; vm-runner winds
+  # down on the first, and this shell must outlive it to report the lane.
+  trap 'kill -TERM "$runner_pid" 2>/dev/null || true' TERM
+  while kill -0 "$runner_pid" 2>/dev/null; do
+    wait "$runner_pid" || true
+  done
+  wait "$runner_pid" || rc=$?
+fi
+# Later TERMs of the same stop would cut the lane's report short.
+trap '' TERM
+
+if [ -n "${GCS_WORKFLOW_DIR:-}" ] && compgen -G "$artifacts_dir/test-*-FAILED.log" >/dev/null; then
+  gcloud storage cp "$artifacts_dir"/test-*-FAILED.log \
+    "${GCS_WORKFLOW_DIR}/${COMPONENT:-felix}/failed-fv-logs${JOB_TAG:+/$JOB_TAG}/" || true
+fi
+
+if [ -n "${BATCH_MEMO_LANE:-}" ]; then
+  mapfile -t BATCH_MEMO_CACHED <"$cached_file"
+  # A *vm-runner_*.xml stands in for reports that never came back, so the
+  # lane's pass can't be replayed whole.
+  if [ "$rc" = 0 ] && [ -n "${BATCH_MEMO_PREFIX:-}" ] &&
+    ! compgen -G "$artifacts_dir/*/report/*vm-runner_*.xml" >/dev/null; then
+    batch_memo_record_lane "$artifacts_dir" "${all_batches[@]}"
+  fi
+  batch_memo_report "$artifacts_dir" "${#all_batches[@]}" "$rc"
+fi
+
+echo "===== Done, exiting with RC=$rc ====="
+exit "$rc"
