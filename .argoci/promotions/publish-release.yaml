@@ -31,10 +31,10 @@ includes:
             as: GITHUB_TOKEN
           - name: AWS_PROFILE
           - name: S3_BUCKET
-          - name: config
+          - name: aws-config
             localFile: /root/.aws/config
             env: false
-          - name: credentials
+          - name: aws-credentials
             localFile: /root/.aws/credentials
             env: false
           - name: argoci-oss-release-sa.json
