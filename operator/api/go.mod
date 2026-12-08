@@ -5,8 +5,8 @@ go 1.27.4
 require (
 	github.com/envoyproxy/gateway v1.7.4
 	github.com/projectcalico/api v0.0.0-20260303210141-543421943355
-	k8s.io/api v0.38.0-beta.0
-	k8s.io/apimachinery v0.38.0-beta.0
+	k8s.io/api v0.38.0-rc.0
+	k8s.io/apimachinery v0.38.0-rc.0
 	sigs.k8s.io/controller-runtime v0.24.1
 )
 
@@ -25,8 +25,8 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
-	k8s.io/apiextensions-api v0.38.0-beta.0 // indirect
-	k8s.io/apiextensions-apiserver v0.38.0-beta.0 // indirect
+	k8s.io/apiextensions-api v0.38.0-rc.0 // indirect
+	k8s.io/apiextensions-apiserver v0.38.0-rc.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
 	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab // indirect
