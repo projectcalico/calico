@@ -475,14 +475,19 @@ static CALI_BPF_INLINE void calico_tc_process_ct_lookup(struct cali_tc_ctx *ctx)
 		}
 	}
 
-	if (HAS_MAGLEV && (ctx->state->flags & CALI_ST_RELATED_MISS)) {
+	/* Not for an error that came through a tunnel: re-resolving it could
+	 * bounce it between nodes whose LUTs briefly differ.
+	 */
+	if (HAS_MAGLEV && ct_result_rc(ctx->state->ct_result.rc) == CALI_CT_RELATED_MISS &&
+			ip_void(ctx->state->tun_ip)) {
 		CALI_DEBUG("ICMP error without CT entry, checking for a Maglev service");
 		CALI_JUMP_TO(ctx, PROG_INDEX_MAGLEV);
 		CALI_DEBUG("Failed to jump to maglev program");
-		ctx->state->flags &= ~CALI_ST_RELATED_MISS;
 	}
 
-	/* Skip policy if we get conntrack hit */
+	/* Skip policy if we get conntrack hit.  A CALI_CT_RELATED_MISS that was
+	 * not relayed takes this path on purpose, exactly like CALI_CT_INVALID.
+	 */
 	if (ct_result_rc(ctx->state->ct_result.rc) != CALI_CT_NEW && ct_result_rc(ctx->state->ct_result.rc) != CALI_CT_MID_FLOW_MISS) {
 		if (ctx->state->ct_result.flags & CALI_CT_FLAG_SKIP_FIB) {
 			ctx->state->flags |= CALI_ST_SKIP_FIB;
@@ -2462,42 +2467,33 @@ deny:
 static CALI_BPF_INLINE void calico_tc_maglev_icmp_err(struct cali_tc_ctx *ctx)
 {
 	struct cali_tc_state *state = ctx->state;
-	int inner_off = skb_l4hdr_offset(ctx) + ICMP_SIZE;
-	ipv46_addr_t client, vip;
-	__u8 inner_proto;
+	struct ct_lookup_ctx inner = {};
 
+	/* The same unpacking conntrack used, so the tuple matches the one that
+	 * missed, including any IPv6 extension headers in the quoted packet.
+	 */
 #ifdef IPVER6
-	struct ipv6hdr inner;
-
-	if (bpf_skb_load_bytes(ctx->skb, inner_off, &inner, sizeof(inner))) {
-		goto no_maglev;
-	}
-	ipv6hdr_ip_to_ipv6_addr_t(&vip, &inner.saddr);
-	ipv6hdr_ip_to_ipv6_addr_t(&client, &inner.daddr);
-	inner_proto = inner.nexthdr;
+	if (!skb_icmp6_err_unpack(ctx, &inner)) {
 #else
-	struct iphdr inner;
-
-	if (bpf_skb_load_bytes(ctx->skb, inner_off, &inner, sizeof(inner))) {
+	if (!skb_icmp_err_unpack(ctx, &inner)) {
+#endif
 		goto no_maglev;
 	}
-	vip = inner.saddr;
-	client = inner.daddr;
-	inner_proto = inner.protocol;
-#endif
 
-	/* Conntrack has already replaced the ports with the inner ones. */
-	__u16 vip_port = state->sport;
-	__u16 client_port = state->dport;
+	/* The quoted packet is the reply, VIP->client. */
+	ipv46_addr_t vip = inner.src;
+	ipv46_addr_t client = inner.dst;
+	__u16 vip_port = inner.sport;
+	__u16 client_port = inner.dport;
 
 	nat_lookup_result nat_res = NAT_LOOKUP_ALLOW;
-	calico_nat_lookup_tc(ctx, &client, &vip, inner_proto, vip_port, false, &nat_res);
+	calico_nat_lookup_tc(ctx, &client, &vip, inner.proto, vip_port, false, &nat_res);
 	if (nat_res != NAT_MAGLEV) {
 		goto no_maglev;
 	}
 
 	struct calico_nat_dest *backend = maglev_select_backend(ctx, &client, &vip,
-								client_port, vip_port, inner_proto);
+								client_port, vip_port, inner.proto);
 	if (!backend) {
 		CALI_DEBUG("Maglev: ICMP error, no backend");
 		deny_reason(ctx, CALI_REASON_MAGLEV_NO_BACKEND);
@@ -2531,10 +2527,12 @@ static CALI_BPF_INLINE void calico_tc_maglev_icmp_err(struct cali_tc_ctx *ctx)
 	state->ct_result.nat_ip = backend->addr;
 	state->ct_result.nat_port = backend->port;
 	state->ct_result.flags |= CALI_CT_FLAG_NP_FWD;
-	state->ct_result.tun_ip = rt->next_hop;
+	if (!np_tun_dst(ctx, &rt->next_hop, &state->ct_result.tun_ip)) {
+		deny_reason(ctx, CALI_REASON_ENCAP_FAIL);
+		return;
+	}
 
 no_maglev:
-	state->flags &= ~CALI_ST_RELATED_MISS;
 	state->pol_rc = CALI_POL_ALLOW;
 	state->flags |= CALI_ST_SKIP_POLICY;
 	CALI_JUMP_TO(ctx, PROG_INDEX_ALLOWED);
@@ -2557,7 +2555,7 @@ int calico_tc_maglev(struct __sk_buff *skb)
 		goto deny;
 	}
 
-	if (ctx->state->flags & CALI_ST_RELATED_MISS) {
+	if (ct_result_rc(ctx->state->ct_result.rc) == CALI_CT_RELATED_MISS) {
 		calico_tc_maglev_icmp_err(ctx);
 		goto deny;
 	}

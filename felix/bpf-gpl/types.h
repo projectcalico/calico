@@ -184,10 +184,6 @@ enum cali_state_flags {
 	/* CALI_ST_CTLB_REVERTED is set when pre_nat_ip_dst/dport hold the CTLB'd
 	 * service, not the header's destination. */
 	CALI_ST_CTLB_REVERTED	  = 0x40000,
-	/* CALI_ST_RELATED_MISS is set when an ICMP error's inner packet has no
-	 * CT entry. For a Maglev VIP the backend is still recoverable, because
-	 * the LUT is the same on every node. */
-	CALI_ST_RELATED_MISS	  = 0x80000,
 };
 
 struct cali_tc_ctx {

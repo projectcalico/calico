@@ -344,13 +344,14 @@ The `CALI_CT_MID_FLOW_MISS` → `CALI_CT_MAGLEV_MID_FLOW_MISS` transition
 in `calico_tc_maglev` is what propagates the "this was a mid-flow
 miss, go through the new-flow path" signal to the rest of the chain.
 
-An ICMP error for a Maglev VIP whose inner flow has no CT entry here
-(ECMP sent it to the wrong node) is resolved statelessly: the reversed
-inner tuple is hashed through the LUT and the error is forwarded to
-the backend's node, whose CT entry delivers it. No CT state is created,
-and the flow's stored tunnel source on the backend node is unchanged.
-A miss for a local backend is left alone: that node would have the
-entry if the flow were real.
+An ICMP error for a Maglev VIP that misses CT (ECMP sent it to another
+node) is relayed statelessly: the reversed inner tuple is hashed through
+the LUT and the error is sent to the backend's node, with no CT state
+created. Errors for flows that predate a backend-set change may hash
+elsewhere and are lost. The error reaches `calico_tc_maglev` as
+`CALI_CT_RELATED_MISS`, much as a mid-flow miss arrives as
+`CALI_CT_MID_FLOW_MISS`. A miss for a local backend is left alone: that
+node would have the entry if the flow were real.
 
 ### Limitations
 
