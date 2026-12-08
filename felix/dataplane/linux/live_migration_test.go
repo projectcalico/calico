@@ -17,6 +17,7 @@ package intdataplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"runtime"
@@ -93,7 +94,8 @@ func newTestMonitor(t *testing.T, convergenceTime time.Duration) *liveMigrationM
 		for _, fsm := range m.fsms {
 			stopFSMGoroutines(fsm)
 		}
-		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer"} {
+		m.stopIPAMReconciliation()
+		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer", "ipamReconciliationLoop"} {
 			if goroutineRunningIn(fn) {
 				t.Errorf("%s goroutine still running after stopping all FSMs", fn)
 			}
@@ -1623,6 +1625,81 @@ func TestIPAMRequirementDroppedOnWEPRemove(t *testing.T) {
 	drainUpdates(m)
 	g.Expect(m.CompleteDeferredWork()).To(Succeed())
 	g.Expect(hasReq(wepIDWithNS)).To(BeFalse())
+}
+
+func TestIPAMRequirementFollowsVMINameChange(t *testing.T) {
+	RegisterTestingT(t)
+	m := newTestMonitor(t, testConvergenceTime)
+	m.initialBackoff = 5 * time.Millisecond
+	m.maxBackoff = 20 * time.Millisecond
+
+	var lock sync.Mutex
+	var seen []string
+	m.ensureActiveVMOwnerAttrs = func(
+		ctx context.Context,
+		ipamClient ipam.Interface,
+		ips []cnet.IP,
+		namespace string,
+		vmiName string,
+		targetPodName string,
+		requireActiveEmpty bool,
+	) (bool, error) {
+		lock.Lock()
+		defer lock.Unlock()
+		seen = append(seen, vmiName)
+		return false, vmipam.ErrActiveOwnerPresent
+	}
+	lastVMIName := func() string {
+		lock.Lock()
+		defer lock.Unlock()
+		if len(seen) == 0 {
+			return ""
+		}
+		return seen[len(seen)-1]
+	}
+
+	m.OnUpdate(wepUpdateWithIPs(vmPodID, proto.LiveMigrationRole_NO_ROLE, "", "old-vmi", "10.0.0.5/32"))
+	Expect(m.CompleteDeferredWork()).To(Succeed())
+	Eventually(lastVMIName).Should(Equal("old-vmi"))
+
+	m.OnUpdate(wepUpdateWithIPs(vmPodID, proto.LiveMigrationRole_NO_ROLE, "", "new-vmi", "10.0.0.5/32"))
+	Expect(m.CompleteDeferredWork()).To(Succeed())
+	Eventually(lastVMIName).Should(Equal("new-vmi"))
+}
+
+func TestNextDueIPAMRequirementPrefersGARPPromotion(t *testing.T) {
+	g := NewWithT(t)
+	m := newTestMonitor(t, testConvergenceTime)
+
+	now := time.Now()
+	wepID := func(n int) types.WorkloadEndpointID {
+		return types.WorkloadEndpointID{
+			OrchestratorId: "k8s",
+			WorkloadId:     fmt.Sprintf("test-ns/virt-launcher-vm%d", n),
+			EndpointId:     "eth0",
+		}
+	}
+
+	// Populate directly, so that the worker goroutine never starts and can't consume these.
+	m.ipamReqs[wepID(1)] = &ipamRequirement{due: now.Add(-time.Minute)}
+	m.ipamReqs[wepID(2)] = &ipamRequirement{due: now.Add(-time.Second), targetGARPSeen: true}
+	m.ipamReqs[wepID(3)] = &ipamRequirement{due: now.Add(-2 * time.Minute)}
+	m.ipamReqs[wepID(4)] = &ipamRequirement{due: now.Add(time.Hour), targetGARPSeen: true}
+
+	id, req, ok := m.nextDueIPAMRequirement()
+	g.Expect(ok).To(BeTrue())
+	g.Expect(id).To(Equal(wepID(2)))
+	g.Expect(req.targetGARPSeen).To(BeTrue())
+
+	delete(m.ipamReqs, wepID(2))
+	id, _, ok = m.nextDueIPAMRequirement()
+	g.Expect(ok).To(BeTrue())
+	g.Expect(id).To(Equal(wepID(3)), "with no GARP promotion due, the longest-due requirement goes first")
+
+	delete(m.ipamReqs, wepID(1))
+	delete(m.ipamReqs, wepID(3))
+	_, _, ok = m.nextDueIPAMRequirement()
+	g.Expect(ok).To(BeFalse(), "a requirement not yet due is not returned")
 }
 
 // fakeIPAMOwners models the IPAM owners of a VM pod's IPs, with the semantics of

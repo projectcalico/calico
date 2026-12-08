@@ -142,6 +142,12 @@ type liveMigrationMonitor struct {
 	generation     int
 	kickC          chan struct{}
 	startOnce      sync.Once
+
+	// ipamStopped, guarded by ipamReqLock, stops the reconciliation goroutine starting after
+	// stopIPAMReconciliation, so that ipamLoopWG.Add never races with its Wait.
+	ipamStopped bool
+	ipamStopC   chan struct{}
+	ipamLoopWG  sync.WaitGroup
 }
 
 type ipamRequirement struct {
@@ -176,6 +182,7 @@ func newLiveMigrationMonitor(convergenceTime time.Duration, ipamClient ipam.Inte
 		callTimeout:              30 * time.Second,
 		ipamReqs:                 map[types.WorkloadEndpointID]*ipamRequirement{},
 		kickC:                    make(chan struct{}, 1),
+		ipamStopC:                make(chan struct{}),
 	}
 }
 
@@ -813,6 +820,11 @@ func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID
 			updated = true
 		}
 
+		if existingReq.vmiName != wepData.vmiName {
+			existingReq.vmiName = wepData.vmiName
+			updated = true
+		}
+
 		if !slices.EqualFunc(existingReq.ips, wepData.ips, func(a, b cnet.IP) bool {
 			return a.Equal(b.IP)
 		}) {
@@ -831,47 +843,92 @@ func (m *liveMigrationMonitor) resetLocked(ipamReq *ipamRequirement) {
 	ipamReq.generation = m.generation
 	ipamReq.due = time.Now()
 	ipamReq.nextBackoff = m.initialBackoff
-	m.startOnce.Do(func() { go m.ipamReconciliationLoop() })
+	if !m.ipamStopped {
+		m.startOnce.Do(func() {
+			m.ipamLoopWG.Add(1)
+			go m.ipamReconciliationLoop()
+		})
+	}
 	select {
 	case m.kickC <- struct{}{}:
 	default:
 	}
 }
 
+// ipamReconciliationLoop runs on its own goroutine, so that IPAM calls never block the dataplane
+// main loop.  It reconciles one due requirement at a time, choosing afresh each time, so that a
+// requirement that becomes due mid-pass, such as a promotion after a GARP, doesn't wait for the
+// rest of the pass.
 func (m *liveMigrationMonitor) ipamReconciliationLoop() {
+	defer m.ipamLoopWG.Done()
 	for {
-		for id, req := range m.getDueIPAMReconciliationReqs() {
-			m.tryIPAMReconciliation(id, &req)
+		select {
+		case <-m.ipamStopC:
+			return
+		default:
 		}
+
+		if id, req, ok := m.nextDueIPAMRequirement(); ok {
+			m.tryIPAMReconciliation(id, &req)
+			continue
+		}
+
+		var timer *time.Timer
+		var timerC <-chan time.Time
 		if wait, ok := m.getIPAMReconciliationWait(); ok {
-			timer := time.NewTimer(wait)
-			select {
-			case <-m.kickC:
-			case <-timer.C:
-			}
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
+		select {
+		case <-m.ipamStopC:
+		case <-m.kickC:
+		case <-timerC:
+		}
+		if timer != nil {
 			timer.Stop()
-		} else {
-			<-m.kickC
 		}
 	}
 }
 
-func (m *liveMigrationMonitor) getDueIPAMReconciliationReqs() map[types.WorkloadEndpointID]ipamRequirement {
+// nextDueIPAMRequirement returns a copy of the most urgent due requirement, if any.  A promotion
+// after a GARP comes first, because routing to the migrated VM is waiting for it; otherwise the
+// requirement that has been due longest.  The copy decouples the worker from changes made on the
+// main loop while it calls IPAM without the lock.
+func (m *liveMigrationMonitor) nextDueIPAMRequirement() (types.WorkloadEndpointID, ipamRequirement, bool) {
 	now := time.Now()
-	dueReqs := map[types.WorkloadEndpointID]ipamRequirement{}
 
 	m.ipamReqLock.Lock()
 	defer m.ipamReqLock.Unlock()
 
-	for id, ipamReq := range m.ipamReqs {
-		if !ipamReq.due.After(now) {
-			// Note, copy the IPAM requirement here, to decouple from any changes made
-			// on another goroutine outside of the lock.
-			dueReqs[id] = *ipamReq
+	var bestID types.WorkloadEndpointID
+	var best *ipamRequirement
+	for id, req := range m.ipamReqs {
+		if req.due.After(now) {
+			continue
+		}
+		if best == nil ||
+			(req.targetGARPSeen && !best.targetGARPSeen) ||
+			(req.targetGARPSeen == best.targetGARPSeen && req.due.Before(best.due)) {
+			bestID, best = id, req
 		}
 	}
+	if best == nil {
+		return types.WorkloadEndpointID{}, ipamRequirement{}, false
+	}
+	return bestID, *best, true
+}
 
-	return dueReqs
+// stopIPAMReconciliation stops the reconciliation goroutine, if it started, and waits for it to
+// exit.  Felix doesn't call it, because the monitor lives as long as the dataplane; tests do, so
+// that no goroutine outlives its test.
+func (m *liveMigrationMonitor) stopIPAMReconciliation() {
+	m.ipamReqLock.Lock()
+	if !m.ipamStopped {
+		m.ipamStopped = true
+		close(m.ipamStopC)
+	}
+	m.ipamReqLock.Unlock()
+	m.ipamLoopWG.Wait()
 }
 
 func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID, req *ipamRequirement) {
@@ -924,7 +981,11 @@ func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, 
 		if req.targetGARPSeen {
 			logCtx.WithError(err).Warn("Cannot promote live-migrated VM pod to active IPAM owner")
 		} else {
-			logCtx.WithError(err).Debug("VM pod is not an IPAM owner to promote")
+			// The pod is neither active nor alternate owner, and another pod of the same VM is
+			// the alternate owner.  For a pod that isn't a migration target, that is unusual -
+			// for example, a re-migration away began before a missed completion was seen - and
+			// leaves the VM's address owned by a pod it may not be running in.
+			logCtx.WithError(err).Info("VM pod is not an IPAM owner to promote")
 		}
 		delete(m.ipamReqs, id)
 	default:
