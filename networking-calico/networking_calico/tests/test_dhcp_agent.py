@@ -74,7 +74,7 @@ class TestImportIsolation(base.BaseTestCase):
     must not call ``eventlet.monkey_patch()``.
 
     Module-level ``monkey_patch()`` was the cause of an indefinite hang
-    in ``tox -e py38`` -- subunit's runner ended up parked in
+    in the unit-test tox run -- subunit's runner ended up parked in
     epoll_wait() on an empty FD set because every test process inherited
     the patched interpreter via this module's import.  The patch is now
     confined to the production wrapper at
