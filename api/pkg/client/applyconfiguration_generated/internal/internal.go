@@ -1310,6 +1310,12 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: prometheusWireGuardMetricsEnabled
       type:
         scalar: boolean
+    - name: remoteHostOverlayRoutesEnabled
+      type:
+        scalar: boolean
+    - name: remoteHostOverlayRoutesPeerSelector
+      type:
+        scalar: string
     - name: removeExternalRoutes
       type:
         scalar: boolean

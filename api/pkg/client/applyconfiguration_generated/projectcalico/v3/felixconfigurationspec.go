@@ -330,6 +330,20 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	// - IPPoolsAndHostIPs: destinations outside of this IP pool and all hosts will be masqueraded.
 	// [Default: IPPoolsOnly]
 	NATOutgoingExclusions *projectcalicov3.NATOutgoingExclusionsType `json:"natOutgoingExclusions,omitempty"`
+	// RemoteHostOverlayRoutesEnabled sends traffic from workloads in VXLAN IP pools to the IPs of other
+	// Calico nodes through the VXLAN tunnel instead of over the underlay. Felix programs a route for each
+	// remote node's IP via that node's VXLAN tunnel address in a separate routing table, selected by a routing
+	// rule for traffic from the VXLAN IP pools only. Nodes that are reached without encapsulation (VXLAN mode
+	// CrossSubnet, same subnet) are not affected. Masquerading is unchanged: traffic that natOutgoing
+	// masquerades gets the source node's tunnel address; traffic it does not (see NATOutgoingExclusions)
+	// keeps the workload's IP. This lets workloads reach host-networked services on other nodes where the
+	// underlay drops unencapsulated workload traffic (e.g. cloud source/destination checks). Not supported
+	// by the eBPF dataplane. [Default: false]
+	RemoteHostOverlayRoutesEnabled *bool `json:"remoteHostOverlayRoutesEnabled,omitempty"`
+	// RemoteHostOverlayRoutesPeerSelector limits RemoteHostOverlayRoutesEnabled to the remote nodes whose labels
+	// match this selector, e.g. when only some nodes' tunnel addresses are reachable from the nodes this
+	// configuration applies to. [Default: all()]
+	RemoteHostOverlayRoutesPeerSelector *string `json:"remoteHostOverlayRoutesPeerSelector,omitempty"`
 	// DeviceRouteSourceAddress IPv4 address to set as the source hint for routes programmed by Felix. When not set
 	// the source address for local traffic from host to workload will be determined by the kernel.
 	DeviceRouteSourceAddress *string `json:"deviceRouteSourceAddress,omitempty"`
@@ -1490,6 +1504,22 @@ func (b *FelixConfigurationSpecApplyConfiguration) WithNATOutgoingAddress(value 
 // If called multiple times, the NATOutgoingExclusions field is set to the value of the last call.
 func (b *FelixConfigurationSpecApplyConfiguration) WithNATOutgoingExclusions(value projectcalicov3.NATOutgoingExclusionsType) *FelixConfigurationSpecApplyConfiguration {
 	b.NATOutgoingExclusions = &value
+	return b
+}
+
+// WithRemoteHostOverlayRoutesEnabled sets the RemoteHostOverlayRoutesEnabled field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the RemoteHostOverlayRoutesEnabled field is set to the value of the last call.
+func (b *FelixConfigurationSpecApplyConfiguration) WithRemoteHostOverlayRoutesEnabled(value bool) *FelixConfigurationSpecApplyConfiguration {
+	b.RemoteHostOverlayRoutesEnabled = &value
+	return b
+}
+
+// WithRemoteHostOverlayRoutesPeerSelector sets the RemoteHostOverlayRoutesPeerSelector field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the RemoteHostOverlayRoutesPeerSelector field is set to the value of the last call.
+func (b *FelixConfigurationSpecApplyConfiguration) WithRemoteHostOverlayRoutesPeerSelector(value string) *FelixConfigurationSpecApplyConfiguration {
+	b.RemoteHostOverlayRoutesPeerSelector = &value
 	return b
 }
 

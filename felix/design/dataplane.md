@@ -744,8 +744,9 @@ dataplane, and a change to *either* alone breaks it:
 [`felix/routerule/`](../routerule/) and
 [`felix/vxlanfdb/`](../vxlanfdb/) are drivers in the sense above:
 managers (`vxlanManager`, `ipipManager`, `wireguardManager`,
-`noEncapManager`, …) compute desired routes/rules/FDB entries and
-hand them off; these drivers reconcile against netlink.
+`noEncapManager`, `remoteHostOverlayManager`, …) compute desired
+routes/rules/FDB entries and hand them off; these drivers reconcile
+against netlink.
 
 They follow the same doctrine as the rest of the dataplane —
 start-of-day resync, minimal-disruption deltas, mark-and-sweep of

@@ -212,11 +212,17 @@ type Config struct {
 	ConfigChangedRestartCallback func()
 	FatalErrorRestartCallback    func(error)
 
-	PostInSyncCallback  func()
-	HealthAggregator    *health.HealthAggregator
-	WatchdogTimeout     time.Duration
-	RouteTableManager   *idalloc.IndexAllocator
-	bpfProxyHealthCheck bpfproxy.Healthcheck
+	PostInSyncCallback func()
+	HealthAggregator   *health.HealthAggregator
+	WatchdogTimeout    time.Duration
+	RouteTableManager  *idalloc.IndexAllocator
+
+	// RemoteHostOverlayRoutes and its routing tables; a zero index means none was allocated.
+	RemoteHostOverlayRoutes       bool
+	RemoteHostOverlayPeerSelector string
+	RemoteHostOverlayTableIndex   int
+	RemoteHostOverlayTableIndexV6 int
+	bpfProxyHealthCheck           bpfproxy.Healthcheck
 
 	DebugSimulateDataplaneHangAfter  time.Duration
 	DebugSimulateDataplaneApplyDelay time.Duration
@@ -948,6 +954,22 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		go cleanUpVXLANDevice(dataplanedefs.VXLANIfaceNameV4)
 	}
 
+	if config.RemoteHostOverlayTableIndex != 0 {
+		// Registered even when disabled, to clean up the table and rules of an earlier run.
+		if m := newRemoteHostOverlayManager(
+			config.RemoteHostOverlayRoutes && config.RulesConfig.VXLANEnabled,
+			4,
+			dataplanedefs.VXLANIfaceNameV4,
+			config.VXLANMTU,
+			config.RemoteHostOverlayTableIndex,
+			config,
+			dp.loopSummarizer,
+			featureDetector,
+		); m != nil {
+			dp.RegisterManager(m)
+		}
+	}
+
 	dp.endpointStatusCombiner = newEndpointStatusCombiner(dp.fromDataplane, config.IPv6Enabled)
 
 	callbacks := common.NewCallbacks()
@@ -1562,6 +1584,21 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		} else {
 			// Start a cleanup goroutine not to block felix if it needs to retry
 			go cleanUpVXLANDevice(dataplanedefs.VXLANIfaceNameV6)
+		}
+
+		if config.RemoteHostOverlayTableIndexV6 != 0 {
+			if m := newRemoteHostOverlayManager(
+				config.RemoteHostOverlayRoutes && config.RulesConfig.VXLANEnabledV6,
+				6,
+				dataplanedefs.VXLANIfaceNameV6,
+				config.VXLANMTUV6,
+				config.RemoteHostOverlayTableIndexV6,
+				config,
+				dp.loopSummarizer,
+				featureDetector,
+			); m != nil {
+				dp.RegisterManager(m)
+			}
 		}
 
 		ipsetsManagerV6.AddDataplane(ipSetsV6)

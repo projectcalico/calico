@@ -459,6 +459,9 @@ type Config struct {
 	NATOutgoingAddress    net.IP             `config:"ipv4;"`
 	NATOutgoingExclusions string             `config:"oneof(IPPoolsOnly,IPPoolsAndHostIPs);IPPoolsOnly"`
 
+	RemoteHostOverlayRoutesEnabled      bool   `config:"bool;false"`
+	RemoteHostOverlayRoutesPeerSelector string `config:"string;all()"`
+
 	UsageReportingEnabled          bool          `config:"bool;true"`
 	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`   //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	UsageReportingIntervalSecs     time.Duration `config:"seconds;86400"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix

@@ -3560,6 +3560,20 @@ func schema_pkg_apis_projectcalico_v3_FelixConfigurationSpec(ref common.Referenc
 							Format:      "",
 						},
 					},
+					"remoteHostOverlayRoutesEnabled": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RemoteHostOverlayRoutesEnabled sends traffic from workloads in VXLAN IP pools to the IPs of other Calico nodes through the VXLAN tunnel instead of over the underlay. Felix programs a route for each remote node's IP via that node's VXLAN tunnel address in a separate routing table, selected by a routing rule for traffic from the VXLAN IP pools only. Nodes that are reached without encapsulation (VXLAN mode CrossSubnet, same subnet) are not affected. Masquerading is unchanged: traffic that natOutgoing masquerades gets the source node's tunnel address; traffic it does not (see NATOutgoingExclusions) keeps the workload's IP. This lets workloads reach host-networked services on other nodes where the underlay drops unencapsulated workload traffic (e.g. cloud source/destination checks). Not supported by the eBPF dataplane. [Default: false]",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"remoteHostOverlayRoutesPeerSelector": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RemoteHostOverlayRoutesPeerSelector limits RemoteHostOverlayRoutesEnabled to the remote nodes whose labels match this selector, e.g. when only some nodes' tunnel addresses are reachable from the nodes this configuration applies to. [Default: all()]",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"deviceRouteSourceAddress": {
 						SchemaProps: spec.SchemaProps{
 							Description: "DeviceRouteSourceAddress IPv4 address to set as the source hint for routes programmed by Felix. When not set the source address for local traffic from host to workload will be determined by the kernel.",
