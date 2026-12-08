@@ -129,17 +129,9 @@
           - cd ..
           - tar --use-compress-program="zstd -3" -cf /tmp/working-copy.tar.zstd $CALICO_DIR_NAME
           - |-
-            if [[ "${SEMAPHORE_GIT_BRANCH}" == "master" ]]; then
-              # master uses Semaphore's free cache (other branches use GCS). This
-              # block only runs on branch builds (its `when: "branch =~ '.*'"`),
-              # so PRs never store here — they only restore, in the prologue.
-              # Cache keys are not overwritten, so delete-then-store to refresh.
-              cache delete "working-copy-${SEMAPHORE_GIT_BRANCH}" || true
-              cache store "working-copy-${SEMAPHORE_GIT_BRANCH}" /tmp/working-copy.tar.zstd
-            else
-              gcs_branch_cache_dir="${GCS_CACHE_DIR}/${SEMAPHORE_GIT_BRANCH}"
-              gcloud storage cp /tmp/working-copy.tar.zstd "$gcs_branch_cache_dir/working-copy.tar.zstd"
-            fi
+            # Delete-then-store: `cache store` does not overwrite an existing key.
+            cache delete "working-copy-${SEMAPHORE_GIT_BRANCH}" || true
+            cache store "working-copy-${SEMAPHORE_GIT_BRANCH}" /tmp/working-copy.tar.zstd
 
 - name: "Build: nftables RPMs"
   # Producer for the patched nftables + libnftnl RPMs that calico/node and the
