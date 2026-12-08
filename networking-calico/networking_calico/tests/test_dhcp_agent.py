@@ -19,6 +19,8 @@ from collections import namedtuple
 
 import mock
 
+from neutron.agent.dhcp.agent import DhcpAgent
+from neutron.agent.dhcp.agent import NetworkCache
 from neutron.agent.dhcp_agent import register_options
 from neutron.agent.linux import dhcp
 from neutron.tests import base
@@ -499,6 +501,34 @@ class TestDhcpAgent(base.BaseTestCase):
                 make_endpoint_name("endpoint-1"),
             )
             call_driver.assert_not_called()
+
+    def test_creates_cache_when_base_init_does_not(self):
+        # From Neutron 2026.1, DhcpAgent.__init__ leaves the network cache, process
+        # monitor and DHCP version to init_host().  Simulate that with earlier Neutron.
+        real_init = DhcpAgent.__init__
+
+        def init_without_cache(agent, *args, **kwargs):
+            real_init(agent, *args, **kwargs)
+            for name in ["cache", "_process_monitor", "dhcp_version"]:
+                agent.__dict__.pop(name, None)
+
+            # Earlier Neutron's __init__ also populates the cache; forget that, so we
+            # can check that CalicoDhcpAgent does it.
+            CalicoDhcpAgent._populate_networks_cache.reset_mock()
+
+        with mock.patch.object(
+            DhcpAgent, "__init__", init_without_cache
+        ), mock.patch.object(
+            DnsmasqRouted, "check_version", return_value="2.90"
+        ), mock.patch.object(
+            CalicoDhcpAgent, "_populate_networks_cache"
+        ) as m_populate:
+            agent = CalicoDhcpAgent()
+
+        self.assertIsInstance(agent.cache, NetworkCache)
+        self.assertIsNotNone(agent._process_monitor)
+        self.assertEqual(agent.dhcp_version, "2.90")
+        m_populate.assert_called_once_with()
 
     def test_invalid_subnet_data(self):
         # Create the DHCP agent.
