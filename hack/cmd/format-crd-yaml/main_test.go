@@ -63,6 +63,7 @@ func TestRejects(t *testing.T) {
 		"flow sequence":    "a: [b]\n",
 		"indent indicator": "a: |2-\n    b\n",
 		"not a mapping":    "- a\n",
+		"second document":  "a: 1\n---\nb: 2\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if out, err := format([]byte(src)); err == nil {

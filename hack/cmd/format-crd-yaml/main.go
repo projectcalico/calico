@@ -23,10 +23,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
+	"golang.org/x/text/width"
 	"gopkg.in/yaml.v3"
 )
 
@@ -69,9 +73,14 @@ type printer struct {
 }
 
 func format(in []byte) ([]byte, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(in, &doc); err != nil {
+	// Unmarshal reads only the first document, which would drop the rest.
+	dec := yaml.NewDecoder(bytes.NewReader(in))
+	var doc, next yaml.Node
+	if err := dec.Decode(&doc); err != nil {
 		return nil, err
+	}
+	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("want a single mapping document")
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("want a single mapping document")
@@ -125,7 +134,7 @@ func (p *printer) mapping(m *yaml.Node, indent int, inItem bool) error {
 			return fmt.Errorf("line %d: multi-line key", key.Line)
 		}
 		p.out.WriteString(k[0] + ":")
-		if err := p.value(val, indent, indent+len(k[0])+1, key.Column-1); err != nil {
+		if err := p.value(val, indent, indent+stringWidth(k[0])+1, key.Column-1); err != nil {
 			return err
 		}
 	}
@@ -140,13 +149,17 @@ func (p *printer) value(val *yaml.Node, indent, col, srcCol int) error {
 		if val.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 			return p.block(val, indent+2, col)
 		}
+		if isImplicitNull(val) {
+			p.out.WriteString("\n")
+			return nil
+		}
 		lines, err := p.flowLines(val, srcCol)
 		if err != nil {
 			return err
 		}
 		// A wrapped value whose first line would overflow starts on the next
 		// line; a single-line one stays put however long.
-		if len(lines) == 1 || col+1+len(lines[0]) <= printWidth {
+		if len(lines) == 1 || col+1+stringWidth(lines[0]) <= printWidth {
 			p.out.WriteString(" " + lines[0] + "\n")
 			lines = lines[1:]
 		} else {
@@ -182,6 +195,10 @@ func (p *printer) value(val *yaml.Node, indent, col, srcCol int) error {
 
 func (p *printer) sequence(s *yaml.Node, indent int) error {
 	for _, item := range s.Content {
+		if isImplicitNull(item) {
+			p.out.WriteString(strings.Repeat(" ", indent) + "-\n")
+			continue
+		}
 		p.out.WriteString(strings.Repeat(" ", indent) + "- ")
 		switch {
 		case item.Kind == yaml.ScalarNode && item.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0:
@@ -207,6 +224,28 @@ func (p *printer) sequence(s *yaml.Node, indent int) error {
 	return nil
 }
 
+// isImplicitNull reports an empty value, which prettier prints as nothing at
+// all, not even the space after "key:".
+func isImplicitNull(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Style&^yaml.TaggedStyle == 0 && n.Value == "" && n.ShortTag() == "!!null"
+}
+
+// stringWidth is the columns prettier counts for s: East Asian wide and
+// fullwidth characters take two, and controls and combining marks none.
+func stringWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		switch {
+		case r <= 0x1f, r >= 0x7f && r <= 0x9f, r >= 0x300 && r <= 0x36f:
+		case width.LookupRune(r).Kind() == width.EastAsianWide, width.LookupRune(r).Kind() == width.EastAsianFullwidth:
+			w += 2
+		default:
+			w++
+		}
+	}
+	return w
+}
+
 func (p *printer) line(indent int, s string) {
 	if s != "" {
 		p.out.WriteString(strings.Repeat(" ", indent) + s)
@@ -219,11 +258,11 @@ func (p *printer) line(indent int, s string) {
 // it ends.
 func (p *printer) block(n *yaml.Node, indent, col int) error {
 	row := n.Line - 1
-	header := strings.TrimSpace(string(p.src[row][n.Column-1:]))
+	header := strings.TrimSpace(string(p.src[row][p.offset(n):]))
 	if strings.ContainsAny(header, "0123456789") {
 		return fmt.Errorf("line %d: block scalar indentation indicators are not supported", n.Line)
 	}
-	if col+1+len(header) > printWidth {
+	if col+1+stringWidth(header) > printWidth {
 		p.out.WriteString("\n" + strings.Repeat(" ", indent) + header + "\n")
 	} else {
 		p.out.WriteString(" " + header + "\n")
@@ -258,7 +297,7 @@ func (p *printer) block(n *yaml.Node, indent, col int) error {
 // into, quoted as prettier would. A plain scalar's continuation lines are those
 // indented past srcCol, the source column of its key or "- ".
 func (p *printer) flowLines(n *yaml.Node, srcCol int) ([]string, error) {
-	row, col := n.Line-1, n.Column-1
+	row, col := n.Line-1, p.offset(n)
 	switch {
 	case n.Style&yaml.SingleQuotedStyle != 0:
 		raw, err := p.quoted(row, col, '\'')
@@ -293,6 +332,18 @@ func (p *printer) flowLines(n *yaml.Node, srcCol int) ([]string, error) {
 		return nil, fmt.Errorf("line %d: could not find the source of %q", n.Line, n.Value)
 	}
 	return lines, nil
+}
+
+// offset is n's byte offset in its source line; yaml.v3 counts columns in
+// characters.
+func (p *printer) offset(n *yaml.Node) int {
+	l := p.src[n.Line-1]
+	off := 0
+	for range n.Column - 1 {
+		_, size := utf8.DecodeRune(l[off:])
+		off += size
+	}
+	return off
 }
 
 // quoted returns the source between the quote at row, col and its closing one.
