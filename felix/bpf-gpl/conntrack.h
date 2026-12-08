@@ -1050,12 +1050,9 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 		}
 		CALI_CT_DEBUG("Miss.");
 		if (related) {
-			/* Not for an error that came through a tunnel: re-resolving it
-			 * could bounce it between nodes whose LUTs briefly differ. */
-			if (CALI_F_FROM_HEP && ip_void(STATE->tun_ip)) {
-				STATE->flags |= CALI_ST_RELATED_MISS;
-			}
-			goto out_invalid;
+			result.rc = CALI_CT_RELATED_MISS;
+			CALI_CT_DEBUG("result: RELATED_MISS.");
+			return result;
 		} else {
 			goto out_lookup_fail;
 		}

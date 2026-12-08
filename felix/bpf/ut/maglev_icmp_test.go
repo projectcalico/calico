@@ -150,7 +150,6 @@ func TestMaglevICMPErrorWithoutCTFollowsFlowToRemoteBackend(t *testing.T) {
 			Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_REDIRECT]))
 
 			pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
-			fmt.Printf("pktR = %+v\n", pktR)
 			outer := pktR.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
 			Expect(outer.SrcIP.String()).To(Equal(hostIP.String()))
 			Expect(outer.DstIP.String()).To(Equal(flowNode),
@@ -166,6 +165,147 @@ func TestMaglevICMPErrorWithoutCTFollowsFlowToRemoteBackend(t *testing.T) {
 		})
 
 		expectCTMapEmpty()
+		skbMark = 0
+	}
+	Expect(seenNodes).To(HaveLen(2), "test flows should exercise both backends")
+}
+
+var (
+	maglevICMPServiceIPV6 = net.ParseIP("c471::ac10:101").To16()
+	maglevICMPRouterIPV6  = net.ParseIP("2001:db8:99::1").To16()
+)
+
+const icmpv6PacketTooBig = uint8(2)
+
+func setupMaglevICMPServiceV6(flags uint32, backends ...maglevICMPBackend) {
+	err := natMapV6.Update(
+		nat.NewNATKeyV6(maglevICMPServiceIPV6, maglevICMPServicePort, uint8(layers.IPProtocolTCP)).AsBytes(),
+		nat.NewNATValueV6WithFlags(maglevSvcID, uint32(len(backends)), 0, 0, flags).AsBytes(),
+	)
+	Expect(err).NotTo(HaveOccurred())
+
+	mglv := consistenthash.New(int(maglevTestM), fnv.New32(), fnv.New32())
+	for _, be := range backends {
+		mglv.AddBackend(chtypes.MockEndpoint{Ip: be.ip.String(), Prt: be.port})
+	}
+	for ordinal, ep := range mglv.Generate() {
+		err = maglevMapV6.Update(
+			nat.NewMaglevBackendKeyV6(maglevSvcID, uint32(ordinal)).AsBytes(),
+			nat.NewNATBackendValueV6(net.ParseIP(ep.IP()), uint16(ep.Port())).AsBytes(),
+		)
+		Expect(err).NotTo(HaveOccurred())
+	}
+}
+
+func addMaglevICMPRouteV6(cidr net.IPNet, val routes.ValueV6) {
+	err := rtMapV6.Update(routes.NewKeyV6(ip.CIDRFromIPNet(&cidr).(ip.V6CIDR)).AsBytes(), val.AsBytes())
+	Expect(err).NotTo(HaveOccurred())
+}
+
+func resetMaglevICMPMapsV6() {
+	resetCTMapV6(ctMapV6)
+	resetRTMapV6(rtMapV6)
+	resetMap(natMapV6)
+	resetMap(maglevMapV6)
+}
+
+// maglevPacketTooBigV6 is the IPv6 counterpart of maglevFragNeeded.  innerExt
+// are extension headers in the quoted reply, between its IPv6 header and TCP.
+func maglevPacketTooBigV6(clientPort uint16, innerExt ...gopacket.SerializableLayer) []byte {
+	inner := *ipv6Default
+	inner.SrcIP = maglevICMPServiceIPV6
+	inner.DstIP = srcIPv6
+	inner.NextHeader = layers.IPProtocolTCP
+	if len(innerExt) > 0 {
+		inner.NextHeader = layers.IPProtocolIPv6HopByHop
+	}
+	innerTCP := &layers.TCP{
+		SrcPort:    layers.TCPPort(maglevICMPServicePort),
+		DstPort:    layers.TCPPort(clientPort),
+		ACK:        true,
+		DataOffset: 5,
+	}
+	return makeICMPv6ErrorFrom(maglevICMPRouterIPV6, &inner, innerTCP, icmpv6PacketTooBig, 0, innerExt...)
+}
+
+func expectCTMapEmptyV6() {
+	ct, err := conntrack.LoadMapMemV6(ctMapV6)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(BeEmpty())
+}
+
+func TestMaglevICMPv6ErrorWithoutCTFollowsFlowToRemoteBackend(t *testing.T) {
+	testMaglevICMPv6ErrorFollowsFlow(t, "MICr6")
+}
+
+// The quoted reply's protocol must come from past its extension headers, as
+// conntrack reads it, or the service lookup misses and the error is not relayed.
+func TestMaglevICMPv6ErrorWithoutCTInnerExtHeaderFollowsFlow(t *testing.T) {
+	hop := ipv6HopByHopExt().(*layers.IPv6HopByHop)
+	hop.NextHeader = layers.IPProtocolTCP
+	testMaglevICMPv6ErrorFollowsFlow(t, "MICx6", hop)
+}
+
+func testMaglevICMPv6ErrorFollowsFlow(t *testing.T, ifaceName string, innerExt ...gopacket.SerializableLayer) {
+	RegisterTestingT(t)
+
+	defer resetMaglevICMPMapsV6()
+	resetMaglevICMPMapsV6()
+	hostIP = node3ipV6
+	skbMark = 0
+	bpfIfaceName = ifaceName
+	defer func() { bpfIfaceName = "" }()
+
+	backendOnNode1 := maglevICMPBackend{net.ParseIP("dead:beef::808:808").To16(), 666}
+	backendOnNode2 := maglevICMPBackend{net.ParseIP("dead:beef::909:909").To16(), 777}
+	setupMaglevICMPServiceV6(nat.NATFlgMaglev, backendOnNode1, backendOnNode2)
+
+	addMaglevICMPRouteV6(net.IPNet{IP: backendOnNode1.ip, Mask: net.CIDRMask(128, 128)},
+		routes.NewValueV6WithNextHop(routes.FlagsRemoteWorkload|routes.FlagInIPAMPool, ip.FromNetIP(node1ipV6).(ip.V6Addr)))
+	addMaglevICMPRouteV6(net.IPNet{IP: backendOnNode2.ip, Mask: net.CIDRMask(128, 128)},
+		routes.NewValueV6WithNextHop(routes.FlagsRemoteWorkload|routes.FlagInIPAMPool, ip.FromNetIP(node2ipV6).(ip.V6Addr)))
+	addMaglevICMPRouteV6(node1CIDRV6, routes.NewValueV6(routes.FlagsRemoteHost))
+	addMaglevICMPRouteV6(node2CIDRV6, routes.NewValueV6(routes.FlagsRemoteHost))
+	addMaglevICMPRouteV6(node3CIDRV6, routes.NewValueV6(routes.FlagsLocalHost))
+
+	seenNodes := map[string]bool{}
+	for clientPort := uint16(40000); clientPort < 40012; clientPort++ {
+		_, _, _, _, synBytes, err := testPacketTCPV6WithPayload(maglevICMPServiceIPV6, clientPort, maglevICMPServicePort, true, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		var flowNode string
+		runBpfTest(t, "calico_from_host_ep", nil, func(bpfrun bpfProgRunFn) {
+			res, err := bpfrun(synBytes)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_REDIRECT]))
+			pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
+			flowNode = pktR.Layer(layers.LayerTypeIPv6).(*layers.IPv6).DstIP.String()
+		}, withIPv6())
+		seenNodes[flowNode] = true
+
+		resetCTMapV6(ctMapV6)
+		skbMark = 0
+
+		icmpBytes := maglevPacketTooBigV6(clientPort, innerExt...)
+		runBpfTest(t, "calico_from_host_ep", nil, func(bpfrun bpfProgRunFn) {
+			res, err := bpfrun(icmpBytes)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_REDIRECT]))
+
+			pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
+			outer := pktR.Layer(layers.LayerTypeIPv6).(*layers.IPv6)
+			Expect(outer.SrcIP.String()).To(Equal(hostIP.String()))
+			Expect(outer.DstIP.String()).To(Equal(flowNode),
+				fmt.Sprintf("client port %d: ICMPv6 error sent to a different node than its flow", clientPort))
+
+			inner := checkVxlan(pktR)
+			innerIP := inner.Layer(layers.LayerTypeIPv6).(*layers.IPv6)
+			Expect(innerIP.SrcIP.String()).To(Equal(maglevICMPRouterIPV6.String()))
+			Expect(innerIP.DstIP.String()).To(Equal(maglevICMPServiceIPV6.String()))
+			Expect(inner.Layer(layers.LayerTypeICMPv6)).NotTo(BeNil())
+		}, withIPv6())
+
+		expectCTMapEmptyV6()
 		skbMark = 0
 	}
 	Expect(seenNodes).To(HaveLen(2), "test flows should exercise both backends")

@@ -421,8 +421,17 @@ func makeICMPErrorFrom(from net.IP, ipInner *layers.IPv4, l4 gopacket.Serializab
 }
 
 func makeICMPv6Error(ipInner *layers.IPv6, l4 gopacket.SerializableLayer, icmpType, icmpCode uint8) []byte {
+	return makeICMPv6ErrorFrom(hostIP, ipInner, l4, icmpType, icmpCode)
+}
+
+// makeICMPv6ErrorFrom quotes ipInner, then any innerExt extension headers, then l4.
+func makeICMPv6ErrorFrom(from net.IP, ipInner *layers.IPv6, l4 gopacket.SerializableLayer,
+	icmpType, icmpCode uint8, innerExt ...gopacket.SerializableLayer) []byte {
+	innerLayers := append([]gopacket.SerializableLayer{ipInner}, innerExt...)
+	innerLayers = append(innerLayers, l4)
 	payloadBuf := gopacket.NewSerializeBuffer()
-	err := gopacket.SerializeLayers(payloadBuf, gopacket.SerializeOptions{}, ipInner, l4)
+	// Extension headers need their lengths filled in to be well formed.
+	err := gopacket.SerializeLayers(payloadBuf, gopacket.SerializeOptions{FixLengths: len(innerExt) > 0}, innerLayers...)
 	Expect(err).NotTo(HaveOccurred())
 	payload := payloadBuf.Bytes()
 
@@ -437,7 +446,7 @@ func makeICMPv6Error(ipInner *layers.IPv6, l4 gopacket.SerializableLayer, icmpTy
 	ipv6 := &layers.IPv6{
 		Version:    6,
 		HopLimit:   64,
-		SrcIP:      hostIP,
+		SrcIP:      from,
 		DstIP:      ipInner.SrcIP,
 		Length:     uint16(40 + 8 + 8 + len(payload)),
 		NextHeader: layers.IPProtocolIPv6HopByHop,
