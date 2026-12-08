@@ -35,6 +35,11 @@ var (
 	// ErrAlternateOwnerMismatch is returned when AlternateOwnerAttrs doesn't match
 	// the expected target owner, indicating an unexpected state.
 	ErrAlternateOwnerMismatch = errors.New("AlternateOwnerAttrs doesn't match expected target owner")
+
+	// ErrActiveOwnerPresent is returned by EnsureActiveVMOwnerAttrs with
+	// requireActiveEmpty==true when the pod is the alternate owner but another owner is still
+	// active.
+	ErrActiveOwnerPresent = errors.New("ActiveOwnerAttrs names another owner")
 )
 
 // VMHandleInfix separates a VM handle's network name from its namespace and VM name.
@@ -133,10 +138,17 @@ func VMHandleNetworks(handle string) iter.Seq[string] {
 //   - namespace: The Kubernetes namespace of the VMI
 //   - vmiName: The name of the VirtualMachineInstance
 //   - targetPodName: The name of the target pod (for verification)
+//   - requireActiveEmpty: First check (per IP) if the active attributes are empty, and proceed
+//     if so, but return ErrActiveOwnerPresent if not.  The check is part of the CAS, so it never
+//     demotes an owner that appears concurrently.  That makes it safe to use without knowing
+//     whether a live migration succeeded: after a success, the source pod's CNI DEL clears the
+//     active owner and leaves the target as the only claimant; after a cancel, the source is
+//     still active.
 //
-// Returns:
+// Returns whether promotion occurred for any of the IPs, and an error that is:
 //   - nil: Success, target is active owner for all IPs (already was or just swapped)
 //   - ErrAlternateOwnerMismatch: AlternateOwnerAttrs contains a different pod than expected
+//   - ErrActiveOwnerPresent: requireActiveEmpty was set and another owner is still active
 //   - other error: Transient failure (network, CAS conflict, etc.) - caller should retry
 //
 // After a successful operation, the L3 route resolver will automatically update
@@ -149,7 +161,8 @@ func EnsureActiveVMOwnerAttrs(
 	namespace string,
 	vmiName string,
 	targetPodName string,
-) error {
+	requireActiveEmpty bool,
+) (promoted bool, err error) {
 	expectedTargetOwner := &ipam.AttributeOwner{
 		Namespace: namespace,
 		Name:      targetPodName,
@@ -157,21 +170,26 @@ func EnsureActiveVMOwnerAttrs(
 
 	var lastErr error
 	for _, ip := range ips {
-		if err := verifyAndSwapSingleIP(ctx, ipamClient, ip, namespace, vmiName, expectedTargetOwner); err != nil {
+		changed, err := verifyAndSwapSingleIP(ctx, ipamClient, ip, namespace, vmiName, expectedTargetOwner, requireActiveEmpty)
+		promoted = promoted || changed
+		if err != nil {
 			lastErr = err
-			log.WithError(err).WithField("ip", ip).Warning("Failed to swap owner for IP")
 
 			// If this is a non-retryable error, return immediately
-			if errors.Is(err, ErrAlternateOwnerMismatch) {
-				return err
+			if errors.Is(err, ErrAlternateOwnerMismatch) ||
+				errors.Is(err, ErrActiveOwnerPresent) {
+				log.WithError(err).WithField("ip", ip).Debug("Not promoting owner for IP")
+				return promoted, err
 			}
+			log.WithError(err).WithField("ip", ip).Warning("Failed to swap owner for IP")
+
 			// For transient errors, continue to try other IPs
 		}
 	}
 
 	// If we had any transient errors, return the last one for retry
 	// On retry, already-swapped IPs will be detected as already correct and skipped
-	return lastErr
+	return promoted, lastErr
 }
 
 const swapRetries = 5
@@ -191,19 +209,20 @@ func verifyAndSwapSingleIP(
 	namespace string,
 	vmiName string,
 	expectedTargetOwner *ipam.AttributeOwner,
-) error {
+	requireActiveEmpty bool,
+) (changed bool, err error) {
 	for attempt := 0; attempt < swapRetries; attempt++ {
 		allocAttr, err := ipamClient.GetAssignmentAttributes(ctx, ip)
 		if err != nil {
 			if errors.As(err, new(cerrors.ErrorResourceDoesNotExist)) {
 				log.WithField("ip", ip).Info("Skipping owner swap: IP is not assigned")
-				return nil
+				return false, nil
 			}
 			if errors.As(err, new(cerrors.ErrorIPInCooldown)) {
 				log.WithField("ip", ip).Info("Skipping owner swap: IP is released")
-				return nil
+				return false, nil
 			}
-			return fmt.Errorf("failed to get assignment attributes for IP %s: %w", ip, err)
+			return false, fmt.Errorf("failed to get assignment attributes for IP %s: %w", ip, err)
 		}
 
 		var handleID string
@@ -213,23 +232,31 @@ func verifyAndSwapSingleIP(
 
 		// IDEMPOTENCY: If target is already the active owner, nothing to do
 		if expectedTargetOwner.Matches(allocAttr.ActiveOwnerAttrs) {
-			return nil
+			return false, nil
 		}
 
 		alt := allocAttr.AlternateOwnerAttrs
 		if alt[ipam.AttributeVMIName] != vmiName || alt[ipam.AttributeNamespace] != namespace {
 			log.WithFields(log.Fields{"ip": ip, "handle": handleID, "namespace": namespace, "vmi": vmiName}).Info(
 				"Skipping owner swap: no pending owner from this VMI")
-			return nil
+			return false, nil
 		}
 
 		// Verify AlternateOwnerAttrs matches expected target owner
 		if !expectedTargetOwner.Matches(allocAttr.AlternateOwnerAttrs) {
-			return fmt.Errorf("%w: expected %v, got namespace=%s pod=%s for IP %s",
+			return false, fmt.Errorf("%w: expected %v, got namespace=%s pod=%s for IP %s",
 				ErrAlternateOwnerMismatch,
 				expectedTargetOwner,
 				allocAttr.AlternateOwnerAttrs[ipam.AttributeNamespace],
 				allocAttr.AlternateOwnerAttrs[ipam.AttributePod],
+				ip)
+		}
+
+		if requireActiveEmpty && len(allocAttr.ActiveOwnerAttrs) > 0 {
+			return false, fmt.Errorf("%w: namespace=%s pod=%s for IP %s",
+				ErrActiveOwnerPresent,
+				allocAttr.ActiveOwnerAttrs[ipam.AttributeNamespace],
+				allocAttr.ActiveOwnerAttrs[ipam.AttributePod],
 				ip)
 		}
 
@@ -261,9 +288,9 @@ func verifyAndSwapSingleIP(
 				log.WithField("ip", ip).Debug("Precondition conflict during swap, retrying")
 				continue
 			}
-			return fmt.Errorf("failed to promote target to active owner for IP %s: %w", ip, err)
+			return false, fmt.Errorf("failed to promote target to active owner for IP %s: %w", ip, err)
 		}
-		return nil
+		return true, nil
 	}
-	return fmt.Errorf("max retries (%d) exceeded for IP %s", swapRetries, ip)
+	return false, fmt.Errorf("max retries (%d) exceeded for IP %s", swapRetries, ip)
 }
