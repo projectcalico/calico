@@ -23,7 +23,6 @@ DOCKER_DIND_VERSION=28.5.2
 ETCD_VERSION=v3.5.31
 GHR_VERSION=v0.18.3
 GITHUB_CLI_VERSION=2.94.0
-GOTESTSUM_VERSION=v1.13.0
 HELM_VERSION=v3.21.1
 # KINDEST_NODE_VERSION is the Kubernetes version of the KIND cluster used in
 # tests, and is deliberately held behind K8S_VERSION: the KubeVirt
@@ -34,8 +33,6 @@ HELM_VERSION=v3.21.1
 # KubeVirt/mockvirt release that supports the target Kubernetes minor exists.
 KINDEST_NODE_VERSION=v1.35.5
 KIND_VERSION=v0.32.0
-# Pinned, not @latest, so CI's shared module cache can hold it.
-SETUP_ENVTEST_VERSION=v0.25.3
 UV_VERSION=0.9.5
 # What the cytopia/yamllint image that yaml-lint runs ships; a native run pins it.
 YAMLLINT_VERSION=1.32.0

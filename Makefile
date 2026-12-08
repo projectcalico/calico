@@ -90,13 +90,11 @@ go-compile-all: operator-charts
 	# Its own module, built into the calico image.
 	$(MAKE) -C pod2daemon compile-registrar
 
-# Tools the tests `go install` or `go run` by version, which no go.mod lists, for
-# the go-cache step to fetch.
+# Tools the tests `go install` by version, for the go-cache step to fetch. kind
+# can't be a go.mod tool: the library go.mod uses is newer than KIND_VERSION.
 .PHONY: print-go-tools
 print-go-tools:
-	@echo gotest.tools/gotestsum@$(GOTESTSUM_VERSION) \
-		sigs.k8s.io/kind@$(KIND_VERSION) \
-		sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
+	@echo sigs.k8s.io/kind@$(KIND_VERSION)
 
 update-x-libraries:
 	$(DOCKER_GO_BUILD) sh -c "go get golang.org/x/... && go mod tidy"
@@ -748,7 +746,7 @@ endif
 # Post-release validation
 ###############################################################################
 bin/gotestsum:
-	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum
 
 postrelease-checks release-validate: release/bin/release bin/gotestsum
 	@release/bin/release release validate

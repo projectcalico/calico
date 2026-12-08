@@ -87,12 +87,10 @@ endif
 # to interact with docker.
 TEST_BINARIES=$(addsuffix /ut.test,$(WHAT))
 
-# Install gotestsum using the version pinned by metadata.mk, building it with
-# the Go toolchain from the calico/go-build container for consistency. The
-# binary runs on the host because run-uts invokes test binaries outside the
-# container so they can talk to docker.
+# The go.mod tool, as a binary: it runs on the host because run-uts invokes
+# test binaries outside the container so they can talk to docker.
 bin/gotestsum:
-	$(DOCKER_GO_BUILD) env GOBIN=$(BUILD_REPO_ROOT)/kube-controllers/bin/ go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	$(DOCKER_GO_BUILD) go build -o $(BUILD_REPO_ROOT)/kube-controllers/bin/gotestsum gotest.tools/gotestsum
 
 # gotestsum converts test output with this, and the host it runs on has no Go
 # toolchain to reach `go tool test2json` in.
