@@ -140,14 +140,19 @@ func (r *ReconcileIstio) resolveSigner(ctx context.Context, instance *operatorv1
 		in.problems = append(in.problems, problem)
 	}
 
-	if current.problem == "" && desired == nil && in.current != nil && recorded.Phase == istio.TransitionNone {
+	if current.problem == "" && desired == nil && in.current != nil {
 		// The signer istiod uses is still valid, so the bundle is composed
 		// around it again: a root withdrawn from the CR or by the extension
-		// must not stay trusted for as long as the desired CA is unusable.
+		// must not stay trusted, nor an added one wait, for as long as the
+		// desired CA is unusable. A transition in progress is rendered as
+		// recorded: where it goes next depends on the CA that cannot be read.
 		if extra, ok := istio.ExtraRoots(in.current); ok {
 			signs := *current.ca
 			signs.ExtraRoots = extra
-			in.localCA, in.source = &signs, current.source
+			in.localCA, in.source, in.transition = &signs, current.source, recorded.Transition()
+			if in.transition != nil {
+				in.notice = pausedNotice(recorded.Phase)
+			}
 			return nil
 		}
 	}
@@ -158,7 +163,7 @@ func (r *ReconcileIstio) resolveSigner(ctx context.Context, instance *operatorv1
 		// in progress carries, are still what other clusters must trust.
 		in.ownRoots = append(append([]*x509.Certificate{}, current.roots...), recorded.Roots()...)
 		if recorded.Phase != istio.TransitionNone {
-			in.notice = fmt.Sprintf("Istio CA rotation paused at phase %s/4 until the CA is usable", recorded.Phase)
+			in.notice = pausedNotice(recorded.Phase)
 		}
 		return nil
 	}
@@ -199,6 +204,10 @@ func (r *ReconcileIstio) resolveSigner(ctx context.Context, instance *operatorv1
 		return r.retireSelfSigned(ctx, selfSigned)
 	}
 	return nil
+}
+
+func pausedNotice(phase istio.TransitionPhase) string {
+	return fmt.Sprintf("Istio CA rotation paused at phase %s/4 until the CA is usable", phase)
 }
 
 // retireSelfSigned marks istio-ca-secret once a cacerts signs and no

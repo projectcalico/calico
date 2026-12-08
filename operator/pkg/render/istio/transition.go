@@ -257,6 +257,15 @@ func anchorSecretRootsAnnotation(bySecret map[string][]*x509.Certificate) string
 	return string(out)
 }
 
+// Transition is the recorded transition for the renderer, nil outside one.
+// Rendering it leaves the phase and its clock where they are.
+func (s TransitionState) Transition() *SignerTransition {
+	if s.Phase == TransitionNone {
+		return nil
+	}
+	return &SignerTransition{Phase: s.Phase, Deadline: s.Deadline, Retiring: s.Retiring, Incoming: s.Incoming, Kept: s.Kept}
+}
+
 // Roots are the roots a recorded transition publishes beside the signer's.
 func (s TransitionState) Roots() []*x509.Certificate {
 	return append(append([]*x509.Certificate{}, s.Retiring...), s.Incoming...)

@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"strings"
 	"time"
@@ -1092,6 +1093,54 @@ var _ = Describe("Istio controller certificate authority", func() {
 			Expect(getSecret(cacertsKey).Data[istio.CACertKey]).To(Equal(op.CertPEM))
 			expectNotDegraded()
 		})
+
+		DescribeTable("applies a trust anchor change while the desired CA is not usable and the rotation is paused",
+			func(phase istio.TransitionPhase) {
+				createIstioCASecret()
+				reconcileIstio()
+				advanceTo(phase)
+				before := getSecret(cacertsKey)
+				paused := transitionOf()
+				hash := istiodHash()
+				caSecret := getSecret(operatorCAKey)
+				caSecret.Data[corev1.TLSPrivateKeyKey] = newTestCert("other", nil, true).keyPEM
+				Expect(cli.Update(ctx, caSecret)).NotTo(HaveOccurred())
+
+				anchor := newTestCert("anchor", nil, true)
+				setAnchors := func(anchors *operatorv1.IstioTrustAnchors) {
+					current := &operatorv1.Istio{}
+					Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).NotTo(HaveOccurred())
+					current.Spec.TrustAnchors = anchors
+					Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+				}
+				setAnchors(&operatorv1.IstioTrustAnchors{Additional: []operatorv1.IstioTrustAnchor{{PEM: string(anchor.certPEM)}}})
+				now = now.Add(2 * wait)
+				mockStatus.Calls = nil
+				Expect(reconcileResult().RequeueAfter).To(BeZero())
+
+				added := getSecret(cacertsKey)
+				Expect(string(added.Data[istio.RootCertKey])).To(ContainSubstring(string(anchor.certPEM)))
+				for _, root := range append(paused.Retiring, paused.Incoming...) {
+					Expect(string(added.Data[istio.RootCertKey])).To(ContainSubstring(string(istio.EncodeCertificates(root))))
+				}
+				Expect(added.Data[istio.CACertKey]).To(Equal(before.Data[istio.CACertKey]))
+				Expect(added.Data[istio.CAKeyKey]).To(Equal(before.Data[istio.CAKeyKey]))
+				Expect(added.Labels).To(HaveKeyWithValue(istio.CACertsLabel, before.Labels[istio.CACertsLabel]))
+				expectPhase(paused.Phase, paused.Deadline)
+				Expect(getConfigMap(anchorsKey).Data[istio.RootCertKey]).NotTo(ContainSubstring(string(anchor.certPEM)))
+				expectDegradedMentioning(operatorNS+"/"+istio.OperatorCASecretName, "does not match")
+				expectWarningMentioning(fmt.Sprintf("paused at phase %s/4", paused.Phase))
+
+				setAnchors(nil)
+				reconcileIstio()
+				withdrawn := getSecret(cacertsKey)
+				Expect(withdrawn.Data).To(Equal(before.Data))
+				expectPhase(paused.Phase, paused.Deadline)
+				Expect(istiodHash()).To(Equal(hash))
+			},
+			Entry("before the signer switches", istio.TransitionAwaitDistribution),
+			Entry("after the signer switched", istio.TransitionAwaitExpiry),
+		)
 
 		It("goes Degraded, renders nothing and keeps the self-signed root published when istio-ca-secret is not a usable CA", func() {
 			Expect(cli.Create(ctx, &corev1.Secret{
