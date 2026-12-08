@@ -52,11 +52,14 @@ promotions:
           - istio
           - envoy
 
-  # Runs by itself on merge; the button is for packaging a PR.
+  # Runs by itself on merge; the button reruns it. PR code never gets the
+  # signing key.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
     description: Build and publish the OpenStack packages for this ref
     requires: none
+    ref:
+      pr: false
 
   - name: hashrelease
     workflowFile: .argoci/promotions/hashrelease.yaml
