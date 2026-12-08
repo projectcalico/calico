@@ -229,7 +229,6 @@ var _ = describe.CalicoDescribe(
 			encapIfaces map[utils.IPFamily]string
 			nodeNames   []string
 			nodeIPs     map[utils.IPFamily][]string
-			calicoNames []string
 			families    []utils.IPFamily
 		)
 
@@ -242,8 +241,8 @@ var _ = describe.CalicoDescribe(
 			Expect(err).NotTo(HaveOccurred())
 
 			nodes := utils.AwaitFamilyNodes(f, cli, 2)
-			families, nodeNames, nodeIPs, calicoNames = nodes.Families, nodes.Names, nodes.IPs, nodes.CalicoNames
-			logrus.Infof("HEP nodes: %v families: %v IPs: %v calico: %v", nodeNames, families, nodeIPs, calicoNames)
+			families, nodeNames, nodeIPs = nodes.Families, nodes.Names, nodes.IPs
+			logrus.Infof("HEP nodes: %v families: %v IPs: %v", nodeNames, families, nodeIPs)
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
 			encapIfaces = nodes.EncapDevices
@@ -398,7 +397,7 @@ var _ = describe.CalicoDescribe(
 						Labels: map[string]string{"hep": "node0"},
 					},
 					Spec: v3.HostEndpointSpec{
-						Node:          calicoNames[0],
+						Node:          nodeNames[0],
 						InterfaceName: iface,
 						ExpectedIPs:   hepIPsByIface[iface],
 					},
