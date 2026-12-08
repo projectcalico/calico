@@ -45,7 +45,7 @@ FV_IMAGE           := calico/release-fv:$(GO_BUILD_VER)
 FV_TOOLS           := git gpg make rpmkeys rpmbuild rpmsign tar
 
 bin/gotestsum:
-	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum
 
 .PHONY: ut
 ut: $(filter bin/%,$(GOTESTSUM))
