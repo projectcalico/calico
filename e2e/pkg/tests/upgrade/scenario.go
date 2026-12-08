@@ -219,6 +219,11 @@ func (s *Scenario) validate() error {
 	if s.Verify == nil {
 		return fmt.Errorf("verify is nil")
 	}
+	// A Restore runs at the end of verify, which SerialSeed lets run alongside
+	// other specs, so cluster-wide config it puts back would race them.
+	if s.SerialSeed && !s.Serial && s.Restore != nil {
+		return fmt.Errorf("serialSeed with a Restore: set Serial instead")
+	}
 	for i := range s.Probes {
 		p := &s.Probes[i]
 		if p.MaxConsecutiveFails == 0 {
