@@ -106,9 +106,6 @@ func newNodeUpdateData() *nodeUpdateData {
 	}
 }
 
-// ifindexUnknown marks a device not seen yet; the kernel never assigns ifindex 0.
-const ifindexUnknown = 0
-
 type Wireguard struct {
 	// Wireguard configuration (this will not change without a restart).
 	hostname      string
@@ -131,10 +128,10 @@ type Wireguard struct {
 	inSyncInterfaceAddr bool
 	inSyncNAPI          bool
 	ifaceUp             bool
-	// ifindex is the device's ifindex when last ensured, ifindexUnknown before that.
+	// ifindex is the device's ifindex as last reported, 0 before that.
 	ifindex int
-	// onIfaceReplaced, if set, is called with the old and new ifindex when the device is recreated.
-	onIfaceReplaced                    func(oldIfindex, newIfindex int)
+	// onIfindex, if set, is called whenever the device's ifindex changes, so a replacement gets repointed.
+	onIfindex                          func(device string, ifindex int)
 	wireguardNotSupported              bool
 	ourPublicKey                       *wgtypes.Key
 	ourInterfaceAddr                   ip.Addr
@@ -309,9 +306,9 @@ func NewWithShims(
 	}
 }
 
-// SetOnIfaceReplaced sets the callback for a recreated device; call it before the first Apply.
-func (w *Wireguard) SetOnIfaceReplaced(cb func(oldIfindex, newIfindex int)) {
-	w.onIfaceReplaced = cb
+// SetOnIfindex sets the callback for the device's ifindex; call it before the first Apply.
+func (w *Wireguard) SetOnIfindex(cb func(device string, ifindex int)) {
+	w.onIfindex = cb
 }
 
 func (w *Wireguard) OnIfaceStateChanged(ifaceName string, ifIndex int, state ifacemonitor.State) {
@@ -1468,7 +1465,7 @@ func (w *Wireguard) ensureLink(netlinkClient netlinkshim.Interface) error {
 		logCtx.WithField("type", link.Type()).Error("interface is not of type wireguard")
 		return errWrongInterfaceType
 	}
-	w.detectIfaceReplaced(link.Attrs().Index)
+	w.reportIfindex(link.Attrs().Index)
 
 	// If necessary, update the MTU and admin status of the device.
 	logCtx.Debug("Wireguard device exists, checking settings")
@@ -1510,15 +1507,14 @@ func (w *Wireguard) ensureLink(netlinkClient netlinkshim.Interface) error {
 	return nil
 }
 
-// detectIfaceReplaced records the ifindex and, if it changed, reports the replaced device for repointing.
-func (w *Wireguard) detectIfaceReplaced(ifindex int) {
-	old := w.ifindex
-	w.ifindex = ifindex
-	if old == ifindexUnknown || old == ifindex || w.onIfaceReplaced == nil {
+func (w *Wireguard) reportIfindex(ifindex int) {
+	if ifindex == w.ifindex {
 		return
 	}
-	w.logCtx.WithFields(log.Fields{"oldIfindex": old, "newIfindex": ifindex}).Info("Wireguard device replaced")
-	w.onIfaceReplaced(old, ifindex)
+	w.ifindex = ifindex
+	if w.onIfindex != nil {
+		w.onIfindex(w.interfaceName, ifindex)
+	}
 }
 
 func (w *Wireguard) maybeUpdateNAPIThreading() {

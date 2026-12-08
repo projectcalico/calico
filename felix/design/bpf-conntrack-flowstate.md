@@ -234,9 +234,9 @@ and a packet confirming the recorded ingress refreshes the leg's claims
 from the program's own provenance. A flow whose forward traffic has
 stopped never re-enters the reconcile, so only a userspace scanner can
 repair it. Nor can packets heal a hint naming a deleted tunnel device: the
-trusted hint sends them there. Whatever replaces a tunnel device must
-repoint its legs (`conntrack_repoint`, triggered by the route manager), recording
-the old ifindex on the host first so a restarted Felix finishes an interrupted repoint.
+trusted hint sends them there. Felix repoints the legs of a replaced tunnel
+device (`conntrack_repoint`), whoever replaced it. A per-device host file keeps
+the ifindex the legs point to, so a restarted Felix still finds the old one.
 
 ### Cleanup: three layers
 

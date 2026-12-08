@@ -902,11 +902,8 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithVNIFilter(bpfOverlayTunnelID(&config.RulesConfig)))
 	}
 	if config.BPFEnabled {
-		dp.tunnelCTRepointer = bpfconntrack.NewTunnelIfaceRepointer(bpfconntrack.VXLANReplaceRecordFile)
-		bpfVXLANOpts = append(bpfVXLANOpts,
-			vxlanMgrWithTunnelReplacedCallback(dp.tunnelCTRepointer.OnTunnelReplaced),
-			vxlanMgrWithTunnelReplaceJournal(dp.tunnelCTRepointer),
-		)
+		dp.tunnelCTRepointer = bpfconntrack.NewTunnelIfaceRepointer(bpfconntrack.TunnelIfindexDir)
+		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithTunnelIfindexCallback(dp.tunnelCTRepointer.OnTunnelIfindex))
 	}
 
 	if config.RulesConfig.VXLANEnabled {
@@ -1465,7 +1462,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		featureDetector,
 	)
 	if dp.tunnelCTRepointer != nil {
-		cryptoRouteTableWireguard.SetOnIfaceReplaced(dp.tunnelCTRepointer.OnTunnelReplaced)
+		cryptoRouteTableWireguard.SetOnIfindex(dp.tunnelCTRepointer.OnTunnelIfindex)
 	}
 	dp.wireguardManager = newWireguardManager(cryptoRouteTableWireguard, config, 4)
 	dp.RegisterManager(dp.wireguardManager) // IPv4
@@ -1676,7 +1673,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			dp.loopSummarizer,
 			featureDetector)
 		if dp.tunnelCTRepointer != nil {
-			cryptoRouteTableWireguardV6.SetOnIfaceReplaced(dp.tunnelCTRepointer.OnTunnelReplaced)
+			cryptoRouteTableWireguardV6.SetOnIfindex(dp.tunnelCTRepointer.OnTunnelIfindex)
 		}
 		dp.wireguardManagerV6 = newWireguardManager(cryptoRouteTableWireguardV6, config, 6)
 		dp.RegisterManager(dp.wireguardManagerV6)

@@ -39,9 +39,6 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
 
-// ifindexUnknown marks a tunnel device not seen yet; the kernel never assigns ifindex 0.
-const ifindexUnknown = 0
-
 type routeManager struct {
 	// Our dependencies.
 	routeTable           routetable.Interface
@@ -90,20 +87,13 @@ type routeManager struct {
 	// vniFilterSupported starts from feature detection and is cleared if the kernel drops the filter.
 	vniFilterSupported bool
 
-	// tunnelIfindex is the tunnel device's ifindex when last configured, ifindexUnknown before that.
+	// tunnelIfindex is the tunnel device's ifindex as last reported, 0 before that.
 	tunnelIfindex int
-	// onTunnelReplaced, if set, is called with the old and new ifindex when the tunnel device is replaced.
-	onTunnelReplaced func(oldIfindex, newIfindex int)
-	// replaceJournal, if set, persists a recreate until its repoint finishes, surviving a Felix restart.
-	replaceJournal tunnelReplaceJournal
+	// onTunnelIfindex, if set, is called whenever the tunnel device's ifindex changes, so a replacement gets repointed.
+	onTunnelIfindex func(device string, ifindex int)
 	// deferVNIFilterRecreate keeps a working unfiltered device; a new device has no programs until the first apply.
 	deferVNIFilterRecreate  atomic.Bool
 	loggedVNIFilterDeferred bool
-}
-
-type tunnelReplaceJournal interface {
-	RecordReplacing(oldIfindex int) error
-	ResumeReplacing(currentIfindex int)
 }
 
 func newRouteManager(
@@ -665,20 +655,14 @@ func (m *routeManager) configureTunnelDevice(
 			return fmt.Errorf("can't locate created tunnel device %v", m.tunnelDevice)
 		}
 	}
-	if m.tunnelIfindex == ifindexUnknown {
-		// First sight; a recreate below still reports this ifindex as replaced.
-		m.tunnelIfindex = link.Attrs().Index
-		if m.replaceJournal != nil && !m.maintainIPOnly {
-			m.replaceJournal.ResumeReplacing(m.tunnelIfindex)
-		}
-	}
-
 	if m.maintainIPOnly {
 		if err := m.ensureAddressOnLink(addr, link); err != nil {
 			return fmt.Errorf("failed to ensure address of interface: %s", err)
 		}
 		return nil
 	}
+	// Before any recreate below, so the device being replaced is known.
+	m.reportTunnelIfindex(link.Attrs().Index)
 
 	vniFilterDeferred := false
 	if m.vxlanEnabled() {
@@ -688,24 +672,13 @@ func (m *routeManager) configureTunnelDevice(
 		// At this point, we have successfully queried the existing device, or made sure it exists if it didn't
 		// already. Check for mismatched configuration. If they don't match, recreate the device.
 		incompat := vxlanLinksIncompat(newLink, link)
-		if incompat != "" && !created && onlyVNIFilterMissing(newLink, link) {
-			// The unfiltered device still works, so it is replaced only when that is safe.
-			if m.deferVNIFilterRecreate.Load() {
-				if !m.loggedVNIFilterDeferred {
-					m.logCtx.Info("Tunnel device lacks the VNI filter; recreating it after the first dataplane update.")
-					m.loggedVNIFilterDeferred = true
-				}
-				vniFilterDeferred = true
-			} else if err := m.recordReplacing(link); err != nil {
-				m.logCtx.WithError(err).Warn("Keeping the tunnel device without the VNI filter until its replacement can be recorded.")
-				vniFilterDeferred = true
+		if incompat != "" && !created && m.deferVNIFilterRecreate.Load() && onlyVNIFilterMissing(newLink, link) {
+			// The unfiltered device still works; a new one has no programs until the first apply.
+			if !m.loggedVNIFilterDeferred {
+				m.logCtx.Info("Tunnel device lacks the VNI filter; recreating it after the first dataplane update.")
+				m.loggedVNIFilterDeferred = true
 			}
-		} else if incompat != "" {
-			if err := m.recordReplacing(link); err != nil {
-				m.logCtx.WithError(err).Warn("Recreating the broken tunnel device without a record; a Felix restart before the repoint loses it.")
-			}
-		}
-		if vniFilterDeferred {
+			vniFilterDeferred = true
 			incompat = ""
 		}
 		if incompat != "" {
@@ -733,7 +706,7 @@ func (m *routeManager) configureTunnelDevice(
 		}
 	}
 
-	m.detectTunnelReplaced(link.Attrs().Index)
+	m.reportTunnelIfindex(link.Attrs().Index)
 
 	// Checked every pass: other programs manage VNIs on the shared port and may remove ours.
 	if m.vniFilterSupported && !vniFilterDeferred {
@@ -781,22 +754,14 @@ func (m *routeManager) configureTunnelDevice(
 	return nil
 }
 
-func (m *routeManager) recordReplacing(link netlink.Link) error {
-	if m.replaceJournal == nil {
-		return nil
-	}
-	return m.replaceJournal.RecordReplacing(link.Attrs().Index)
-}
-
-// detectTunnelReplaced records the ifindex and, if it changed, reports the replaced device for repointing.
-func (m *routeManager) detectTunnelReplaced(ifindex int) {
-	old := m.tunnelIfindex
-	m.tunnelIfindex = ifindex
-	if old == ifindexUnknown || old == ifindex || m.onTunnelReplaced == nil {
+func (m *routeManager) reportTunnelIfindex(ifindex int) {
+	if ifindex == m.tunnelIfindex {
 		return
 	}
-	m.logCtx.WithFields(logrus.Fields{"oldIfindex": old, "newIfindex": ifindex}).Info("Tunnel device replaced")
-	m.onTunnelReplaced(old, ifindex)
+	m.tunnelIfindex = ifindex
+	if m.onTunnelIfindex != nil {
+		m.onTunnelIfindex(m.tunnelDevice, ifindex)
+	}
 }
 
 // vniFilterDropped reports whether want asks for a VNI filter that the kernel left off got.

@@ -474,13 +474,13 @@ func describeEnableTests(enableV4, enableV6 bool) {
 				}
 			})
 
-			It("should report the old and new ifindex when the deleted device is recreated", func() {
+			It("should report the new ifindex when the deleted device is recreated", func() {
 				if !enableV4 {
 					return
 				}
-				var replaced [][2]int
-				wg.SetOnIfaceReplaced(func(oldIfindex, newIfindex int) {
-					replaced = append(replaced, [2]int{oldIfindex, newIfindex})
+				var reported []string
+				wg.SetOnIfindex(func(device string, ifindex int) {
+					reported = append(reported, fmt.Sprintf("%s %d", device, ifindex))
 				})
 				oldIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
 
@@ -491,20 +491,20 @@ func describeEnableTests(enableV4, enableV6 bool) {
 
 				newIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
 				Expect(newIfindex).NotTo(Equal(oldIfindex))
-				Expect(replaced).To(Equal([][2]int{{oldIfindex, newIfindex}}))
+				Expect(reported).To(Equal([]string{fmt.Sprintf("%s %d", ifaceName, newIfindex)}))
 			})
 
-			It("should not report a replacement while the device is unchanged", func() {
+			It("should not report the ifindex again while the device is unchanged", func() {
 				if !enableV4 {
 					return
 				}
-				var replaced [][2]int
-				wg.SetOnIfaceReplaced(func(oldIfindex, newIfindex int) {
-					replaced = append(replaced, [2]int{oldIfindex, newIfindex})
+				var reported []string
+				wg.SetOnIfindex(func(device string, ifindex int) {
+					reported = append(reported, fmt.Sprintf("%s %d", device, ifindex))
 				})
 				wg.QueueResync()
 				Expect(wg.Apply()).To(Succeed())
-				Expect(replaced).To(BeEmpty())
+				Expect(reported).To(BeEmpty())
 			})
 
 			It("should create wireguard client and create private key", func() {

@@ -81,17 +81,10 @@ func vxlanMgrWithDualStack() vxlanMgrOption {
 	}
 }
 
-// vxlanMgrWithTunnelReplacedCallback reports a replaced tunnel device so its conntrack legs can be repointed.
-func vxlanMgrWithTunnelReplacedCallback(cb func(oldIfindex, newIfindex int)) vxlanMgrOption {
+// vxlanMgrWithTunnelIfindexCallback reports the tunnel device's ifindex so the legs of a replaced device can be repointed.
+func vxlanMgrWithTunnelIfindexCallback(cb func(device string, ifindex int)) vxlanMgrOption {
 	return func(m *vxlanManager) {
-		m.routeMgr.onTunnelReplaced = cb
-	}
-}
-
-// vxlanMgrWithTunnelReplaceJournal makes a device recreate survive a Felix restart until its repoint finishes.
-func vxlanMgrWithTunnelReplaceJournal(j tunnelReplaceJournal) vxlanMgrOption {
-	return func(m *vxlanManager) {
-		m.routeMgr.replaceJournal = j
+		m.routeMgr.onTunnelIfindex = cb
 	}
 }
 

@@ -28,8 +28,8 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// VXLANReplaceRecordFile holds the old ifindex of an unrepointed vxlan.calico replacement; /var/run, like conntrack, does not survive a reboot.
-const VXLANReplaceRecordFile = "/var/run/calico/bpf/vxlan-replace"
+// TunnelIfindexDir holds a file per tunnel device; /var/run, like conntrack, does not survive a reboot.
+const TunnelIfindexDir = "/var/run/calico/bpf/tunnel-ifindex"
 
 const noRecord = 0 // kernel never assigns ifindex 0
 
@@ -48,18 +48,24 @@ type TunnelIfaceRepointer struct {
 	families map[int]IfindexRepointer
 	started  bool
 	// pending holds replacements reported before Start; the tunnel goroutines run before the families exist.
-	pending []IfindexReplacement
+	pending []deviceReplacement
 
-	// recordFile survives a Felix restart, so a replacement cut short is finished later.
-	recordFile string
-	// recordedIfindex is the old ifindex in recordFile, noRecord if none.
-	recordedIfindex int
+	// dir has each device's ifindex that its legs point to, so a restarted Felix finishes an interrupted repoint.
+	dir string
+	// seen is each device's ifindex as last reported.
+	seen map[string]int
 }
 
-func NewTunnelIfaceRepointer(recordFile string) *TunnelIfaceRepointer {
+type deviceReplacement struct {
+	device string
+	IfindexReplacement
+}
+
+func NewTunnelIfaceRepointer(dir string) *TunnelIfaceRepointer {
 	return &TunnelIfaceRepointer{
-		families:   map[int]IfindexRepointer{},
-		recordFile: recordFile,
+		families: map[int]IfindexRepointer{},
+		dir:      dir,
+		seen:     map[string]int{},
 	}
 }
 
@@ -83,12 +89,27 @@ func (r *TunnelIfaceRepointer) Start() {
 	r.started = true
 }
 
-// OnTunnelReplaced is called from the tunnel device goroutines.
-func (r *TunnelIfaceRepointer) OnTunnelReplaced(oldIfindex, newIfindex int) {
+// OnTunnelIfindex is called from the tunnel device goroutines whenever a device's ifindex changes, first sight included.
+func (r *TunnelIfaceRepointer) OnTunnelIfindex(device string, ifindex int) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 
-	rp := IfindexReplacement{OldIfindex: oldIfindex, NewIfindex: newIfindex}
+	old, ok := r.seen[device]
+	if !ok {
+		old = r.readIfindex(device)
+	}
+	r.seen[device] = ifindex
+	if old == ifindex {
+		return
+	}
+	if old == noRecord {
+		r.writeIfindex(device, ifindex)
+		return
+	}
+
+	log.WithFields(log.Fields{"device": device, "oldIfindex": old, "newIfindex": ifindex}).Info(
+		"Tunnel device replaced; repointing its conntrack entries.")
+	rp := deviceReplacement{device: device, IfindexReplacement: IfindexReplacement{OldIfindex: old, NewIfindex: ifindex}}
 	if !r.started {
 		r.pending = append(r.pending, rp)
 		return
@@ -96,66 +117,52 @@ func (r *TunnelIfaceRepointer) OnTunnelReplaced(oldIfindex, newIfindex int) {
 	r.repointAll(rp)
 }
 
-// RecordReplacing persists that the device with oldIfindex is about to be replaced. Call it before deleting it.
-func (r *TunnelIfaceRepointer) RecordReplacing(oldIfindex int) error {
-	r.lock.Lock()
-	defer r.lock.Unlock()
-
-	if err := os.MkdirAll(filepath.Dir(r.recordFile), 0o700); err != nil {
-		return fmt.Errorf("failed to create the directory of %s: %w", r.recordFile, err)
-	}
-	if err := os.WriteFile(r.recordFile, []byte(strconv.Itoa(oldIfindex)), 0o600); err != nil {
-		return fmt.Errorf("failed to record the tunnel replacement: %w", err)
-	}
-	r.recordedIfindex = oldIfindex
-	return nil
-}
-
-// ResumeReplacing finishes a replacement that an earlier Felix recorded but did not repoint.
-func (r *TunnelIfaceRepointer) ResumeReplacing(currentIfindex int) {
-	data, err := os.ReadFile(r.recordFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	logCtx := log.WithField("record", r.recordFile)
-	oldIfindex, perr := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || perr != nil || oldIfindex == currentIfindex {
-		// Unreadable, or the device was never deleted: nothing to repoint.
-		logCtx.WithError(errors.Join(err, perr)).Info("Dropping tunnel replacement record.")
-		r.removeRecord()
-		return
-	}
-
-	logCtx.WithFields(log.Fields{"oldIfindex": oldIfindex, "newIfindex": currentIfindex}).Info(
-		"Finishing a tunnel device replacement that was not repointed.")
-	r.lock.Lock()
-	r.recordedIfindex = oldIfindex
-	r.lock.Unlock()
-	r.OnTunnelReplaced(oldIfindex, currentIfindex)
-}
-
-func (r *TunnelIfaceRepointer) repointAll(rp IfindexReplacement) {
+func (r *TunnelIfaceRepointer) repointAll(rp deviceReplacement) {
 	if len(r.families) == 0 {
-		log.WithFields(log.Fields{"oldIfindex": rp.OldIfindex, "newIfindex": rp.NewIfindex}).Error(
+		log.WithFields(log.Fields{"device": rp.device, "oldIfindex": rp.OldIfindex, "newIfindex": rp.NewIfindex}).Error(
 			"No conntrack cleaner to repoint the replaced tunnel device with; established flows through it may stay stuck.")
 		return
 	}
 	ok := true
 	for ipVersion, c := range r.families {
-		ok = repoint(ipVersion, c, rp) && ok
+		ok = repoint(ipVersion, c, rp.IfindexReplacement) && ok
 	}
-	if !ok || rp.OldIfindex != r.recordedIfindex {
-		// A failed repoint keeps its record, so the next Felix start retries it.
-		return
+	if ok {
+		// A failed repoint keeps the old ifindex, so the next Felix start retries it.
+		r.writeIfindex(rp.device, rp.NewIfindex)
 	}
-	r.removeRecord()
-	r.recordedIfindex = noRecord
 }
 
-func (r *TunnelIfaceRepointer) removeRecord() {
-	if err := os.Remove(r.recordFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.WithError(err).WithField("record", r.recordFile).Warn("Failed to remove tunnel replacement record.")
+func (r *TunnelIfaceRepointer) readIfindex(device string) int {
+	file := filepath.Join(r.dir, device)
+	data, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return noRecord
 	}
+	ifindex, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || perr != nil {
+		log.WithError(errors.Join(err, perr)).WithField("file", file).Warn("Ignoring unreadable tunnel ifindex file.")
+		return noRecord
+	}
+	return ifindex
+}
+
+func (r *TunnelIfaceRepointer) writeIfindex(device string, ifindex int) {
+	if err := writeFileAtomic(filepath.Join(r.dir, device), []byte(strconv.Itoa(ifindex))); err != nil {
+		log.WithError(err).WithField("device", device).Warn(
+			"Failed to record the tunnel device ifindex; a Felix restart during its repoint will not finish it.")
+	}
+}
+
+func writeFileAtomic(file string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return fmt.Errorf("failed to create the directory of %s: %w", file, err)
+	}
+	tmp := file + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file)
 }
 
 func repoint(ipVersion int, c IfindexRepointer, rp IfindexReplacement) bool {

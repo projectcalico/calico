@@ -35,14 +35,23 @@ func (f *fakeRepointer) RepointIfindex(oldIfindex, newIfindex int) (int, error) 
 	return 1, f.err
 }
 
+const dev = "vxlan.calico"
+
+func ifindexFile(t *testing.T) (dir, file string) {
+	dir = t.TempDir()
+	return dir, filepath.Join(dir, dev)
+}
+
 func TestTunnelIfaceRepointerQueuesUntilStart(t *testing.T) {
 	RegisterTestingT(t)
-	r := conntrack.NewTunnelIfaceRepointer(filepath.Join(t.TempDir(), "vxlan-replace"))
+	dir, _ := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
 
-	r.OnTunnelReplaced(10, 20)
+	r.OnTunnelIfindex(dev, 10)
+	r.OnTunnelIfindex(dev, 20)
 	v4 := &fakeRepointer{}
 	r.AddFamily(4, v4)
-	r.OnTunnelReplaced(20, 30)
+	r.OnTunnelIfindex(dev, 30)
 	v6 := &fakeRepointer{}
 	r.AddFamily(6, v6)
 	Expect(v4.calls).To(BeEmpty())
@@ -56,89 +65,114 @@ func TestTunnelIfaceRepointerQueuesUntilStart(t *testing.T) {
 
 func TestTunnelIfaceRepointerRepointsAllFamiliesAfterStart(t *testing.T) {
 	RegisterTestingT(t)
-	r := conntrack.NewTunnelIfaceRepointer(filepath.Join(t.TempDir(), "vxlan-replace"))
+	dir, _ := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
 	v4 := &fakeRepointer{}
 	v6 := &fakeRepointer{err: errors.New("boom")}
 	r.AddFamily(4, v4)
 	r.AddFamily(6, v6)
 	r.Start()
 
-	r.OnTunnelReplaced(10, 20)
+	r.OnTunnelIfindex(dev, 10)
+	r.OnTunnelIfindex(dev, 20)
 	Expect(v4.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}}))
 	Expect(v6.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}}))
 
-	r.OnTunnelReplaced(20, 30)
+	r.OnTunnelIfindex(dev, 30)
 	Expect(v4.calls).To(HaveLen(2), "each replacement after Start is repointed once, not replayed")
 }
 
-func TestTunnelIfaceRepointerRemovesRecordOnlyAfterRepoint(t *testing.T) {
+func TestTunnelIfaceRepointerRecordsFirstSight(t *testing.T) {
 	RegisterTestingT(t)
-	record := filepath.Join(t.TempDir(), "vxlan-replace")
-	r := conntrack.NewTunnelIfaceRepointer(record)
+	dir, file := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
 	v4 := &fakeRepointer{}
 	r.AddFamily(4, v4)
-
-	Expect(r.RecordReplacing(10)).To(Succeed())
-	Expect(os.ReadFile(record)).To(Equal([]byte("10")))
-	r.OnTunnelReplaced(10, 20)
-	Expect(record).To(BeAnExistingFile(), "not repointed before Start")
-
 	r.Start()
-	Expect(v4.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}}))
-	Expect(record).NotTo(BeAnExistingFile())
+
+	r.OnTunnelIfindex(dev, 10)
+	Expect(v4.calls).To(BeEmpty())
+	Expect(os.ReadFile(file)).To(Equal([]byte("10")))
 }
 
-func TestTunnelIfaceRepointerKeepsRecordWhenRepointFails(t *testing.T) {
+func TestTunnelIfaceRepointerRecordsOnlyAfterRepoint(t *testing.T) {
 	RegisterTestingT(t)
-	record := filepath.Join(t.TempDir(), "vxlan-replace")
-	r := conntrack.NewTunnelIfaceRepointer(record)
+	dir, file := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
+	r.AddFamily(4, &fakeRepointer{})
+
+	r.OnTunnelIfindex(dev, 10)
+	r.OnTunnelIfindex(dev, 20)
+	Expect(os.ReadFile(file)).To(Equal([]byte("10")), "not repointed before Start")
+
+	r.Start()
+	Expect(os.ReadFile(file)).To(Equal([]byte("20")))
+}
+
+func TestTunnelIfaceRepointerKeepsOldIfindexWhenRepointFails(t *testing.T) {
+	RegisterTestingT(t)
+	dir, file := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
 	r.AddFamily(4, &fakeRepointer{})
 	r.AddFamily(6, &fakeRepointer{err: errors.New("boom")})
 	r.Start()
 
-	Expect(r.RecordReplacing(10)).To(Succeed())
-	r.OnTunnelReplaced(10, 20)
-	Expect(record).To(BeAnExistingFile(), "the next Felix start retries it")
+	r.OnTunnelIfindex(dev, 10)
+	r.OnTunnelIfindex(dev, 20)
+	Expect(os.ReadFile(file)).To(Equal([]byte("10")), "the next Felix start retries it")
 }
 
-func TestTunnelIfaceRepointerResumesUnfinishedReplacement(t *testing.T) {
+func TestTunnelIfaceRepointerKeepsOldIfindexWithoutFamilies(t *testing.T) {
 	RegisterTestingT(t)
-	record := filepath.Join(t.TempDir(), "vxlan-replace")
-	Expect(conntrack.NewTunnelIfaceRepointer(record).RecordReplacing(10)).To(Succeed())
+	dir, file := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
+	r.Start()
 
-	// A restarted Felix.
-	r := conntrack.NewTunnelIfaceRepointer(record)
-	r.ResumeReplacing(20)
+	r.OnTunnelIfindex(dev, 10)
+	r.OnTunnelIfindex(dev, 20)
+	Expect(os.ReadFile(file)).To(Equal([]byte("10")), "nothing was repointed")
+}
+
+func TestTunnelIfaceRepointerRepointsDeviceReplacedAcrossRestart(t *testing.T) {
+	RegisterTestingT(t)
+	dir, file := ifindexFile(t)
+	conntrack.NewTunnelIfaceRepointer(dir).OnTunnelIfindex(dev, 10)
+
+	// A restarted Felix finds another device, replaced by itself before the repoint or by someone else.
+	r := conntrack.NewTunnelIfaceRepointer(dir)
+	r.OnTunnelIfindex(dev, 20)
 	v4 := &fakeRepointer{}
 	r.AddFamily(4, v4)
 	r.Start()
 
 	Expect(v4.calls).To(Equal([]conntrack.IfindexReplacement{{OldIfindex: 10, NewIfindex: 20}}))
-	Expect(record).NotTo(BeAnExistingFile())
+	Expect(os.ReadFile(file)).To(Equal([]byte("20")))
 }
 
-func TestTunnelIfaceRepointerDropsRecordOfUndeletedDevice(t *testing.T) {
+func TestTunnelIfaceRepointerSkipsUnchangedDeviceAcrossRestart(t *testing.T) {
 	RegisterTestingT(t)
-	record := filepath.Join(t.TempDir(), "vxlan-replace")
-	Expect(conntrack.NewTunnelIfaceRepointer(record).RecordReplacing(10)).To(Succeed())
+	dir, _ := ifindexFile(t)
+	conntrack.NewTunnelIfaceRepointer(dir).OnTunnelIfindex(dev, 10)
 
-	r := conntrack.NewTunnelIfaceRepointer(record)
-	r.ResumeReplacing(10)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
+	r.OnTunnelIfindex(dev, 10)
 	v4 := &fakeRepointer{}
 	r.AddFamily(4, v4)
 	r.Start()
 
 	Expect(v4.calls).To(BeEmpty())
-	Expect(record).NotTo(BeAnExistingFile())
 }
 
-func TestTunnelIfaceRepointerKeepsRecordWithoutFamilies(t *testing.T) {
+func TestTunnelIfaceRepointerTracksDevicesSeparately(t *testing.T) {
 	RegisterTestingT(t)
-	record := filepath.Join(t.TempDir(), "vxlan-replace")
-	r := conntrack.NewTunnelIfaceRepointer(record)
+	dir, _ := ifindexFile(t)
+	r := conntrack.NewTunnelIfaceRepointer(dir)
+	v4 := &fakeRepointer{}
+	r.AddFamily(4, v4)
 	r.Start()
 
-	Expect(r.RecordReplacing(10)).To(Succeed())
-	r.OnTunnelReplaced(10, 20)
-	Expect(record).To(BeAnExistingFile(), "nothing was repointed")
+	r.OnTunnelIfindex(dev, 10)
+	r.OnTunnelIfindex("wireguard.cali", 11)
+	Expect(v4.calls).To(BeEmpty())
+	Expect(os.ReadFile(filepath.Join(dir, "wireguard.cali"))).To(Equal([]byte("11")))
 }
