@@ -340,7 +340,8 @@ func stopBPFLogging(cmd *exec.Cmd) {
 	case <-time.After(3 * time.Second):
 		log.Warn("bpftool did not exit after SIGTERM, sending SIGKILL")
 		_ = cmd.Process.Kill()
-		<-done
+		// Wait returns the SIGKILL as an error, which is expected here.
+		_ = <-done
 	}
 }
 
