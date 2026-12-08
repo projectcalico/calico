@@ -1,0 +1,11 @@
+# golangci-lint uses the nearest config file above the directory it runs in, without merging, so
+# this applies to every component that has no config of its own.  Felix and the operator have
+# their own, which repeat the QF1001 exclusion below.
+version: "2"
+linters:
+  exclusions:
+    rules:
+      # QF1001 suggests applying De Morgan's law, which doesn't always read more clearly.
+      - linters:
+          - staticcheck
+        text: "QF1001:"
