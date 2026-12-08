@@ -10,9 +10,6 @@ requireApproval: true
 # metadata.mk resolves to, and CI fails when the two differ.
 goBuildVersion: 1.27.4-llvm22.1.8-k8s1.38.0-beta.0-1
 
-# TEMPORARY, revert before merge: go-build plus prettier (projectcalico/toolchain#987).
-goBuildImage: gcr.io/unique-caldron-775/go-build-test:1.27.4-llvm22.1.8-k8s1.38.0-beta.0-1-prettier
-
 # useGoBuild steps check out where the go-build container mounts the repo: a
 # package's source path is in its Go build cache key, so go-cache and its readers
 # share entries only at one path.
