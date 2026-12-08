@@ -412,7 +412,7 @@ var _ = describe.CalicoDescribe(
 					}
 				}
 
-				// A multi-NIC external node (e.g. AWS) may source probes from any address in the family.
+				// An external node with multiple IPs (e.g. on AWS) may source probes from any of them.
 				fam, ok := utils.FamilyOf(serverHostIP)
 				Expect(ok).To(BeTrue(), "server host IP %q is not an IP", serverHostIP)
 				extIPs, err := extClient.AddressesOf(fam)
