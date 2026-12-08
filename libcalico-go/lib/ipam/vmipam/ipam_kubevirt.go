@@ -36,9 +36,8 @@ var (
 	// the expected target owner, indicating an unexpected state.
 	ErrAlternateOwnerMismatch = errors.New("AlternateOwnerAttrs doesn't match expected target owner")
 
-	// ErrActiveOwnerPresent is returned by EnsureActiveVMOwnerAttrs with
-	// requireActiveEmpty==true when the pod is the alternate owner but another owner is still
-	// active.
+	// ErrActiveOwnerPresent is returned by EnsureActiveVMOwnerAttrs with requireActiveEmpty==true
+	// when the pod is the alternate owner but another owner is still active.
 	ErrActiveOwnerPresent = errors.New("ActiveOwnerAttrs names another owner")
 )
 
