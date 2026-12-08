@@ -815,22 +815,30 @@ var _ = Describe("Istio controller tests", func() {
 		})
 
 		Context("policySyncPathPrefix coordination", func() {
-			// All tests in this block run with Enterprise variant: the L7
-			// waypoint feature that makes Istio claim policySyncPathPrefix
-			// is Enterprise-only. The parent Context's BeforeEach has
-			// already created the Installation as Calico, so we re-read and
-			// patch it to Enterprise here.
+			// The core needs no policy-sync socket itself, so these tests give the
+			// reconciler an extension whose feature needs it while an Istio CR is applied.
+			var stub *policySyncStub
+			var claimingExt extensions.Extensions
+
 			BeforeEach(func() {
-				inst := &operatorv1.Installation{}
-				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, inst)).NotTo(HaveOccurred())
-				inst.Spec.Variant = operatorv1.CalicoEnterprise
-				inst.Status.Variant = operatorv1.CalicoEnterprise
-				Expect(cli.Update(ctx, inst)).NotTo(HaveOccurred())
-				inst.Status.Computed = inst.Spec.DeepCopy()
-				Expect(cli.Status().Update(ctx, inst)).NotTo(HaveOccurred())
+				stub = &policySyncStub{IstioExtension: extensions.Extensions{}.Istio()}
+				claimingExt = extensions.New(extensions.Set{Istio: stub})
 			})
 
-			It("sets policySyncPathPrefix to the operator default when no AL is present", func() {
+			It("sets policySyncPathPrefix to the operator default when the extension needs it", func() {
+				fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
+
+				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus, ext: claimingExt}
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
+				Expect(err).ShouldNot(HaveOccurred())
+
+				patched := &v3.FelixConfiguration{}
+				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, patched)).NotTo(HaveOccurred())
+				Expect(patched.Spec.PolicySyncPathPrefix).To(Equal("/var/run/nodeagent"))
+			})
+
+			It("leaves policySyncPathPrefix empty when no extension needs it", func() {
 				fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
 
@@ -840,7 +848,7 @@ var _ = Describe("Istio controller tests", func() {
 
 				patched := &v3.FelixConfiguration{}
 				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, patched)).NotTo(HaveOccurred())
-				Expect(patched.Spec.PolicySyncPathPrefix).To(Equal("/var/run/nodeagent"))
+				Expect(patched.Spec.PolicySyncPathPrefix).To(BeEmpty())
 			})
 
 			It("does not stomp a customer override on policySyncPathPrefix", func() {
@@ -850,7 +858,7 @@ var _ = Describe("Istio controller tests", func() {
 				}
 				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
 
-				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus}
+				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus, ext: claimingExt}
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
 				Expect(err).ShouldNot(HaveOccurred())
 
@@ -859,19 +867,22 @@ var _ = Describe("Istio controller tests", func() {
 				Expect(patched.Spec.PolicySyncPathPrefix).To(Equal("/var/run/customer"))
 			})
 
-			It("leaves policySyncPathPrefix set on Istio deletion when ApplicationLayer is absent", func() {
+			It("hands the extension no Istio CR while it is removed, and keeps policySyncPathPrefix set", func() {
 				fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 				Expect(cli.Create(ctx, fc)).NotTo(HaveOccurred())
 
-				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus}
+				r := &ReconcileIstio{Client: cli, scheme: scheme, provider: operatorv1.ProviderNone, status: mockStatus, ext: claimingExt}
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
 				Expect(err).ShouldNot(HaveOccurred())
+				Expect(stub.seen).NotTo(BeEmpty())
+				Expect(stub.seen[len(stub.seen)-1]).NotTo(BeNil())
 
 				updated := &operatorv1.Istio{}
 				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, updated)).NotTo(HaveOccurred())
 				Expect(cli.Delete(ctx, updated)).NotTo(HaveOccurred())
 				_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
 				Expect(err).ShouldNot(HaveOccurred())
+				Expect(stub.seen[len(stub.seen)-1]).To(BeNil())
 
 				cleaned := &v3.FelixConfiguration{}
 				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, cleaned)).NotTo(HaveOccurred())
@@ -1302,6 +1313,19 @@ var _ = DescribeTable("validateClusterGUID",
 	Entry("slash", "a/b", false),
 )
 
+// policySyncStub is an Istio extension whose feature needs the policy-sync socket while
+// an Istio CR is applied. It records the Istio CR each call was handed.
+type policySyncStub struct {
+	extensions.IstioExtension
+	seen []*operatorv1.Istio
+}
+
+// PolicySyncRequired claims the socket whenever the controller hands it an Istio CR.
+func (s *policySyncStub) PolicySyncRequired(_ context.Context, _ client.Client, istio *operatorv1.Istio) (bool, error) {
+	s.seen = append(s.seen, istio)
+	return istio != nil, nil
+}
+
 // extensionConfigMapName is the object the fake extension's modifier adds, named
 // from the payload ExtendInputs produced.
 const extensionConfigMapName = "istio-extension-payload"
@@ -1315,7 +1339,7 @@ type fakeIstioExtension struct {
 	watched      ctrlruntime.Controller
 }
 
-func (*fakeIstioExtension) PolicySyncRequired(context.Context, client.Client) (bool, error) {
+func (*fakeIstioExtension) PolicySyncRequired(context.Context, client.Client, *operatorv1.Istio) (bool, error) {
 	return false, nil
 }
 
