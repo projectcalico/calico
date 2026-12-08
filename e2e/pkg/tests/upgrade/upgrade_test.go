@@ -221,6 +221,16 @@ func TestValidate(t *testing.T) {
 		{"bad area", func() Scenario { s := validScenario(base); s.Area = "Nope"; return s }(), "area"},
 		{"bad stream", func() Scenario { s := validScenario(base); s.From = []string{"3.33"}; return s }(), "want vX.Y"},
 		{"no verify", func() Scenario { s := validScenario(base); s.Verify = nil; return s }(), "verify is nil"},
+		{"serial seed with a restore", func() Scenario {
+			s := validScenario(base)
+			s.SerialSeed, s.Restore = true, func(context.Context, *Env) error { return nil }
+			return s
+		}(), "set Serial instead"},
+		{"serial with a restore", func() Scenario {
+			s := validScenario(base)
+			s.Serial, s.SerialSeed, s.Restore = true, true, func(context.Context, *Env) error { return nil }
+			return s
+		}(), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.s.validate()

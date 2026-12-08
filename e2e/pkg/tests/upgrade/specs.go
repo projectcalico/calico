@@ -488,9 +488,6 @@ func runVerify(ctx context.Context, s *Scenario, e *Env) error {
 		return err
 	}
 	e.Record, e.Window = rec, w
-	if w.Failed {
-		framework.Logf("WARNING: the upgrade window records a failed upgrade; results describe a cluster that didn't finish upgrading")
-	}
 
 	// Only clean up a pass: a failure's state is the evidence.
 	ginkgo.DeferCleanup(func(ctx context.Context) {
@@ -530,6 +527,13 @@ func runVerify(ctx context.Context, s *Scenario, e *Env) error {
 		if len(unjudged) > 0 {
 			return errors.Join(unjudged...)
 		}
+	}
+
+	// Checked after the probes so their evidence still prints. Without it a
+	// rollout that never finished leaves the suite on the old version and
+	// the scenario passes against it.
+	if w.Failed {
+		return fmt.Errorf("the upgrade window records a failed upgrade or rollout; the cluster may not be on the new version")
 	}
 
 	ginkgo.By("Running the scenario's verify step")

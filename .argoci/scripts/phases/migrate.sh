@@ -120,8 +120,8 @@ if [[ -n "${UPLEVEL_RELEASE_STREAM}" ]]; then
     record_upgrade_window failed
     exit ${_upgrade_rc}
   fi
-  # A slow rollout still runs the suite: the verify specs report the failed
-  # window alongside what the cluster looks like.
+  # A slow rollout still runs the suite, so the failure shows what the cluster
+  # looks like; each scenario's verify fails on the recorded window.
   if wait_for_rollout; then
     record_upgrade_window succeeded
   else
