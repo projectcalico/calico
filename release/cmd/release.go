@@ -128,8 +128,8 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					// The operator carries the versions of the images it deploys in its binary, so a
 					// release rebuilds it rather than retagging the one a hashrelease published.
 					calico.WithOperator(operator.Driver{
-						Do:   operatorBuild(c, *o, operatorVariants(c), false, filepath.Join(cfg.LogsDir, o.ProductVersion)),
-						Done: operatorBuilt(c, *o, operatorVariants(c), filepath.Join(cfg.LogsDir, o.ProductVersion)),
+						Do:     operatorBuild(c, *o, operatorVariants(c), false, filepath.Join(cfg.LogsDir, o.ProductVersion)),
+						Verify: operatorVerifyBuild(c, *o, operatorVariants(c), filepath.Join(cfg.LogsDir, o.ProductVersion)),
 					}),
 					calico.WithPlanOptions(plan.Options{
 						Preview: c.Bool(planFlag.Name),
@@ -183,7 +183,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithOperator(operator.Driver{
 						Preflight: operatorCanPublish(c, *o),
 						Do:        operatorPublish(c, *o, operatorVariants(c), false, outputs.RecordsDir(cfg.OutputDir, o.ProductVersion), filepath.Join(cfg.LogsDir, o.ProductVersion)),
-						Done:      operatorPublished(c, *o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
+						Verify:    operatorVerifyPublish(c, *o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
 					}),
 					calico.WithPlanOptions(plan.Options{
 						Preview: c.Bool(planFlag.Name),
@@ -307,7 +307,7 @@ func operatorBuild(c *cli.Command, o operator.Operator, variants []operator.Vari
 	}
 }
 
-func operatorBuilt(c *cli.Command, o operator.Operator, variants []operator.Variant, logsDir string) func() error {
+func operatorVerifyBuild(c *cli.Command, o operator.Operator, variants []operator.Variant, logsDir string) func() error {
 	if !c.Bool(operatorFlagName) {
 		return nil
 	}
@@ -316,7 +316,7 @@ func operatorBuilt(c *cli.Command, o operator.Operator, variants []operator.Vari
 	}
 }
 
-func operatorPublished(c *cli.Command, o operator.Operator, variants []operator.Variant, recordsDir string) func() error {
+func operatorVerifyPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, recordsDir string) func() error {
 	if !c.Bool(operatorFlagName) {
 		return nil
 	}

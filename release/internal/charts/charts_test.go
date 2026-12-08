@@ -1175,11 +1175,11 @@ func TestIndexUpload(t *testing.T) {
 	})
 
 	t.Run("is not done without a built index", func(t *testing.T) {
-		if u.Done == nil {
-			t.Fatal("no Done")
+		if u.Verify == nil {
+			t.Fatal("no Verify")
 		}
-		if err := u.Done(); err == nil {
-			t.Error("Done passed with no index to compare")
+		if err := u.Verify(); err == nil {
+			t.Error("Verify passed with no index to compare")
 		}
 	})
 

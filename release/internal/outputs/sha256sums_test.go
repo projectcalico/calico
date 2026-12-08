@@ -41,13 +41,13 @@ func TestChecksumUpload(t *testing.T) {
 			t.Fatal(err)
 		}
 		u := ChecksumUpload(&command.Recorder{}, dir, fsutil.DirFiles)
-		if err := u.Done(); err == nil {
+		if err := u.Verify(); err == nil {
 			t.Fatal("done before the sums were written")
 		}
 		if err := u.Handler.(distribution.Preparer).Action(); err != nil {
 			t.Fatalf("action: %v", err)
 		}
-		if err := u.Done(); err != nil {
+		if err := u.Verify(); err != nil {
 			t.Errorf("not done after the action: %v", err)
 		}
 	})

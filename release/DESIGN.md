@@ -70,10 +70,11 @@ The **flow** (`pkg/manager/calico`) builds step values from flags into a plan of
 named nodes (`internal/plan`). Every node validates before any node runs, a
 failure rolls back the finished nodes newest first, and a node runs only once
 the nodes it `Requires` are done: earlier in this run, or, when off, by an
-earlier run its `Done` check confirms. An off node is stale, not done, when a
-node it requires runs in this run. Outside `--local`, a node's `Done` must also
-pass straight after its own `Do`; under `--local` no `Done` runs. `--plan` lists
-the nodes and runs only their checks, warning on a failure rather than exiting.
+earlier run its `Verify` check confirms. An off node is stale, not done, when a
+node it requires runs in this run. Outside `--local`, a node's `Verify` must
+also pass straight after its own `Do`; under `--local` no `Verify` runs.
+`--plan` lists the nodes and runs only their checks, warning on a failure rather
+than exiting.
 The manager predates the step packages and still does some work itself.
 New behaviour goes into a step package; the manager keeps only building
 values and choosing order.
@@ -225,16 +226,16 @@ changing the steps.
 
 - Do put new behaviour in a step package. Don't add it to the manager when it
   could be a step verb.
-- Do give every plan node that has a `Do` a read-only `Done` that checks the
+- Do give every plan node that has a `Do` a read-only `Verify` that checks the
   node's own output.
 - Do name in `Requires` every node whose output a node reads, so a skipped
   producer is checked before anything runs.
 - Do check flags and destinations in the node's own `Preflight`, or in its
   upload handler's `Validate`. `Preflight` runs before any `Do`, so it can't
-  see another node's output: name that node in `Requires` and let its `Done`
+  see another node's output: name that node in `Requires` and let its `Verify`
   check it. The prep node should only do checks for the whole run.
 - Don't turn a node off with an early return in `Do`. Use `When` or an upload's
-  `Skip`, so `Requires` and `Done` see the node as off.
+  `Skip`, so `Requires` and `Verify` see the node as off.
 - Don't name consumers, such as a CI lane or a test harness, in release code or
   docs. Describe what is published.
 - Don't parse a version or a release branch name with a regex.

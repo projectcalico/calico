@@ -77,7 +77,7 @@ func Narrow(variants []Variant, names []string) []Variant {
 }
 
 type Driver struct {
-	Preflight, Do, Done func() error
+	Preflight, Do, Verify func() error
 }
 
 type Operator struct {

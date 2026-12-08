@@ -392,7 +392,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				return r.canBuildValidation()
 			},
 			Do: r.createDirs,
-			Done: func() error {
+			Verify: func() error {
 				var errs []error
 				for _, dir := range []string{r.uploadDir(), r.tmpDir} {
 					if dir == "" {
@@ -416,7 +416,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				return r.releaseNotes && r.repo.Is(calicoRepo)
 			},
 			Do: r.buildReleaseNotes,
-			Done: func() error {
+			Verify: func() error {
 				ver, err := version.DetermineReleaseVersion(r.calicoVersion, r.devTagIdentifier)
 				if err != nil {
 					return fmt.Errorf("determine release version: %w", err)
@@ -435,7 +435,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 			When:      func() bool { return r.images },
 			Preflight: r.checkReleaseRegistries,
 			Do:        r.buildContainerImages,
-			Done: func() error {
+			Verify: func() error {
 				return images.Built(
 					r.repoRoot, r.calicoVersion.String(),
 					r.buildVariants(),
@@ -446,22 +446,22 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 			},
 		},
 		plan.Node{
-			Name: binaries.Step,
-			When: func() bool { return r.binaries },
-			Do:   r.buildBinaries,
-			Done: r.binariesBuilt,
+			Name:   binaries.Step,
+			When:   func() bool { return r.binaries },
+			Do:     r.buildBinaries,
+			Verify: r.binariesBuilt,
 		},
 		plan.Node{
-			Name: binaries.E2EStep,
-			When: r.shipE2EBinaries,
-			Do:   r.buildE2EBinaries,
-			Done: r.e2eBinariesBuilt,
+			Name:   binaries.E2EStep,
+			When:   r.shipE2EBinaries,
+			Do:     r.buildE2EBinaries,
+			Verify: r.e2eBinariesBuilt,
 		},
 		plan.Node{
-			Name: charts.Step,
-			When: func() bool { return r.helmCharts },
-			Do:   r.BuildHelm,
-			Done: func() error { return charts.Built(r.chart()) },
+			Name:   charts.Step,
+			When:   func() bool { return r.helmCharts },
+			Do:     r.BuildHelm,
+			Verify: func() error { return charts.Built(r.chart()) },
 		},
 		plan.Node{
 			Name: manifests.Step,
@@ -474,14 +474,14 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				}
 				return nil
 			},
-			Do:   r.buildManifests,
-			Done: func() error { return manifests.Built(r.manifestsRoot(), r.uploadDir(), r.ocpBundle) },
+			Do:     r.buildManifests,
+			Verify: func() error { return manifests.Built(r.manifestsRoot(), r.uploadDir(), r.ocpBundle) },
 		},
 		plan.Node{
-			Name: archives.WindowsStep,
-			When: func() bool { return r.windowsArchive },
-			Do:   r.buildWindowsArchive,
-			Done: func() error { return archives.WindowsBuilt(r.archive()) },
+			Name:   archives.WindowsStep,
+			When:   func() bool { return r.windowsArchive },
+			Do:     r.buildWindowsArchive,
+			Verify: func() error { return archives.WindowsBuilt(r.archive()) },
 		},
 		plan.Node{
 			Name:     archives.Step,
@@ -491,8 +491,8 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				_, err := r.archiveSources()
 				return err
 			},
-			Do:   r.buildReleaseTar,
-			Done: func() error { return archives.Built(r.archive()) },
+			Do:     r.buildReleaseTar,
+			Verify: func() error { return archives.Built(r.archive()) },
 		},
 	)
 	return nodes
@@ -515,7 +515,7 @@ func (r *CalicoManager) createTagNode() plan.Node {
 			ver := r.calicoVersion.String()
 			return branch.CreateTag(command.Git(r.runner).In(r.repoRoot), ver, branch.TagMessage("Release "+ver))
 		},
-		Done: func() error {
+		Verify: func() error {
 			ver := r.calicoVersion.String()
 			ok, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), ver)
 			if err == nil && !ok {
@@ -535,7 +535,7 @@ func (r *CalicoManager) operatorNode() plan.Node {
 		Preflight: r.operator.Preflight,
 		Do:        func() error { return r.operator.Do() },
 		When:      func() bool { return r.operator.Do != nil },
-		Done:      r.operator.Done,
+		Verify:    r.operator.Verify,
 	}
 }
 
@@ -799,7 +799,7 @@ func (r *CalicoManager) hashreleaseUpload() distribution.Upload {
 			ProductCode: r.productCode,
 			DryRun:      r.planOptions.Local,
 		},
-		Done: func() error {
+		Verify: func() error {
 			ok, err := hashreleaseserver.HasHashrelease(r.hashrelease.Hash, &r.hashreleaseConfig)
 			if err == nil && !ok {
 				err = fmt.Errorf("hashrelease %s is not on the server", r.hashrelease.Hash)
@@ -922,7 +922,7 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 				return r.assertImageVersions()
 			}},
 			Requires: r.beforeImagesPublish(),
-			Done: func() error {
+			Verify: func() error {
 				if r.images {
 					return images.Published(r.repoRoot, r.calicoVersion.String(), r.publishVariants(), r.recordsDir, r.digestResolver(),
 						images.WithRunner(r.runner), images.WithRegistries(r.imageRegistries...), images.WithArches(r.architectures...))
@@ -939,7 +939,7 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 				return nil
 			}},
 			Skip: !r.helmCharts,
-			Done: func() error {
+			Verify: func() error {
 				return charts.Pushed(r.chart(), r.helmRegistries, r.recordsDir,
 					charts.WithRunner(r.runner), charts.WithResolver(r.digestResolver()))
 			},

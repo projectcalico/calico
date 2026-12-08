@@ -185,7 +185,7 @@ func IndexUpload(o IndexOptions) distribution.Upload {
 		Skip:     o.Skip,
 		Requires: []string{images.Step, github.ReleaseStep},
 		Handler:  h,
-		Done:     func() error { return h.Uploaded(context.Background(), src) },
+		Verify:   func() error { return h.Uploaded(context.Background(), src) },
 	}
 }
 

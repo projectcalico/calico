@@ -32,7 +32,7 @@ type Node struct {
 	When func() bool
 
 	// Requires names nodes that must be done first: on and earlier, or off
-	// with a passing Done and no requirement on in this run.
+	// with a passing Verify and no requirement on in this run.
 	Requires []string
 
 	// Preflight runs for every node that is on, before any node's Do.
@@ -41,18 +41,18 @@ type Node struct {
 	// Do may be nil for a node that only checks.
 	Do func() error
 
-	// Done reports whether this node's output exists, read-only. nil means it
+	// Verify reports whether this node's output exists, read-only. nil means it
 	// cannot tell.
-	Done func() error
+	Verify func() error
 
-	// Rollback undoes Do when this node's Done or any later node fails.
+	// Rollback undoes Do when this node's Verify or any later node fails.
 	Rollback func() error
 }
 
 type Options struct {
 	// Preview runs every Preflight, but no Do, and logs what would run.
 	Preview bool
-	// Local skips Done: a dry run publishes nothing to check.
+	// Local skips Verify: a dry run publishes nothing to check.
 	Local bool
 	Skip  map[string]bool
 }
@@ -122,7 +122,7 @@ func (p *Plan) Run() (err error) {
 			case !p.on[n.Name]:
 			case !exists:
 				reqErr = fmt.Errorf("node %q requires %q, which does not exist", n.Name, req)
-			case !p.on[req] && r.Done == nil:
+			case !p.on[req] && r.Verify == nil:
 				reqErr = fmt.Errorf("node %q requires %q, which is off in this run", n.Name, req)
 			case !p.on[req] && p.onRequirement(r) != "":
 				reqErr = fmt.Errorf("node %q requires %q, which is off but would be stale: it requires %q, which runs in this run", n.Name, req, p.onRequirement(r))
@@ -131,7 +131,7 @@ func (p *Plan) Run() (err error) {
 			case !p.on[req]:
 				doneErr, checked := doneErrs[req]
 				if !checked {
-					doneErr = r.Done()
+					doneErr = r.Verify()
 					doneErrs[req] = doneErr
 				}
 				if doneErr != nil {
@@ -206,8 +206,8 @@ func (p *Plan) Run() (err error) {
 			return fmt.Errorf("%s: %w", n.Name, err)
 		}
 		done = append(done, n)
-		if n.Done != nil && !p.opts.Local {
-			if err = n.Done(); err != nil {
+		if n.Verify != nil && !p.opts.Local {
+			if err = n.Verify(); err != nil {
 				return fmt.Errorf("%s: not done after running: %w", n.Name, err)
 			}
 		}

@@ -60,7 +60,7 @@ func TestOperatorSteps(t *testing.T) {
 				Action: func(_ context.Context, c *cli.Command) error {
 					build = operatorBuild(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
 					publish = operatorPublish(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
-					published = operatorPublished(c, operator.Operator{}, operatorVariants(c), t.TempDir())
+					published = operatorVerifyPublish(c, operator.Operator{}, operatorVariants(c), t.TempDir())
 					canPublish = operatorCanPublish(c, operator.Operator{})
 					return nil
 				},

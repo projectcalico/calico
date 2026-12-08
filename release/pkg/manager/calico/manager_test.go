@@ -351,18 +351,18 @@ func TestUploads(t *testing.T) {
 		{"publish", true, (*CalicoManager).publishContainerImages},
 		{"resolve", false, (*CalicoManager).resolveContainerImages},
 	} {
-		t.Run("the images Done reads the "+tc.name+" record", func(t *testing.T) {
+		t.Run("the images Verify reads the "+tc.name+" record", func(t *testing.T) {
 			r, _ := imageManager(t, newFakeRunner(), "")
 			r.images = tc.mode
-			done := r.uploads()[0].Done
+			done := r.uploads()[0].Verify
 			if err := done(); err == nil {
-				t.Fatal("Done passed before anything was recorded")
+				t.Fatal("Verify passed before anything was recorded")
 			}
 			if err := tc.do(r); err != nil {
 				t.Fatal(err)
 			}
 			if err := done(); err != nil {
-				t.Errorf("Done after the step: %v", err)
+				t.Errorf("Verify after the step: %v", err)
 			}
 		})
 	}
@@ -1037,22 +1037,22 @@ func TestBuildNodes(t *testing.T) {
 	t.Run("the prep node is done once its directories exist", func(t *testing.T) {
 		r := &CalicoManager{outputDir: filepath.Join(t.TempDir(), "out"), tmpDir: filepath.Join(t.TempDir(), "tmp")}
 		n := node(t, r, prepBuildStep)
-		if err := n.Done(); err == nil {
-			t.Error("prep Done passed before its directories exist")
+		if err := n.Verify(); err == nil {
+			t.Error("prep Verify passed before its directories exist")
 		}
 		if err := n.Do(); err != nil {
 			t.Fatal(err)
 		}
-		if err := n.Done(); err != nil {
-			t.Errorf("prep Done = %v after Do, want nil", err)
+		if err := n.Verify(); err != nil {
+			t.Errorf("prep Verify = %v after Do, want nil", err)
 		}
 	})
 
 	t.Run("the release notes node is done once its file exists", func(t *testing.T) {
 		r := &CalicoManager{isHashRelease: true, outputDir: t.TempDir(), calicoVersion: testVersion(t, "v3.30.0")}
 		n := node(t, r, outputs.ReleaseNotesStep)
-		if err := n.Done(); err == nil {
-			t.Error("release notes Done passed with no notes file")
+		if err := n.Verify(); err == nil {
+			t.Error("release notes Verify passed with no notes file")
 		}
 		ver, err := version.DetermineReleaseVersion(r.calicoVersion, r.devTagIdentifier)
 		if err != nil {
@@ -1065,8 +1065,8 @@ func TestBuildNodes(t *testing.T) {
 		if err := os.WriteFile(path, []byte("notes"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := n.Done(); err != nil {
-			t.Errorf("release notes Done = %v with the notes file, want nil", err)
+		if err := n.Verify(); err != nil {
+			t.Errorf("release notes Verify = %v with the notes file, want nil", err)
 		}
 	})
 
@@ -1088,8 +1088,8 @@ func TestBuildNodes(t *testing.T) {
 		} {
 			f := newFakeRunner().on("git rev-parse --verify --quiet HEAD^{commit}", head, nil).on(tagRef, tc.tagSHA, tc.tagErr)
 			r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver)}
-			if err := node(t, r, branch.CreateTagStep).Done(); (err != nil) != tc.wantErr {
-				t.Errorf("%s: create tag Done = %v, want error %v", tc.name, err, tc.wantErr)
+			if err := node(t, r, branch.CreateTagStep).Verify(); (err != nil) != tc.wantErr {
+				t.Errorf("%s: create tag Verify = %v, want error %v", tc.name, err, tc.wantErr)
 			}
 		}
 	})
@@ -2687,7 +2687,7 @@ func TestPublishRelease(t *testing.T) {
 				r := &CalicoManager{
 					calicoVersion: testVersion(t, "v3.30.0"),
 					outputDir:     t.TempDir(),
-					operator:      operator.Driver{Do: func() error { published = true; return nil }, Done: tc.done},
+					operator:      operator.Driver{Do: func() error { published = true; return nil }, Verify: tc.done},
 					planOptions:   plan.Options{Skip: map[string]bool{operator.Step: true}},
 				}
 				err := r.PublishRelease()
