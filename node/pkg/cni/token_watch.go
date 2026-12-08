@@ -191,13 +191,16 @@ func (t *TokenRefresher) Run() {
 
 		}
 		// Do some basic rate limiting to prevent flooding the kube apiserver with requests
-		sleepTime := t.getSleepTime(&nextExpiration)
+		// Round(0) strips the monotonic reading so that comparisons against
+		// refreshAt use the wall clock, which keeps advancing during suspend.
+		// Read the clock once: a suspend between two reads would add the
+		// pre-suspend delay to the post-resume time.
+		now := t.now().Round(0)
+		sleepTime := t.getSleepTime(now, nextExpiration)
 		if logrus.IsLevelEnabled(logrus.DebugLevel) {
 			logrus.Debugf("Going to sleep for %s", sleepTime.String())
 		}
-		// Round(0) strips the monotonic reading so that comparisons against
-		// refreshAt use the wall clock, which keeps advancing during suspend.
-		refreshAt := t.now().Round(0).Add(sleepTime)
+		refreshAt := now.Add(sleepTime)
 	wait:
 		for {
 			remaining := refreshAt.Sub(t.now())
@@ -337,8 +340,7 @@ type noopFileNotifier struct{}
 func (noopFileNotifier) Events() <-chan struct{} { return nil }
 func (noopFileNotifier) Close()                  {}
 
-func (t *TokenRefresher) getSleepTime(nextExpiration *time.Time) time.Duration {
-	now := t.now()
+func (t *TokenRefresher) getSleepTime(now, nextExpiration time.Time) time.Duration {
 	sleepTime := nextExpiration.Sub(now) / t.defaultRefreshFraction
 	const cniTokenRefreshIntervalName = "CNI_TOKEN_REFRESH_INTERVAL"
 	cniTokenRefreshInterval := os.Getenv(cniTokenRefreshIntervalName)

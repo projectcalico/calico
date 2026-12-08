@@ -296,16 +296,55 @@ func TestTokenRefresher_RecoversAfterTransientUpdateTokenError(t *testing.T) {
 	}
 }
 
-// TestTokenRefresher_RefreshesAfterSuspend simulates a host suspend: the wall
-// clock jumps past the token's expiry while the monotonic clock (which drives
-// Go timers) barely moves. The loop must notice the jump on its next
-// wall-clock check rather than waiting out the rest of a multi-hour timer.
-func TestTokenRefresher_RefreshesAfterSuspend(t *testing.T) {
-	var wallClock atomic.Pointer[time.Time]
-	start := time.Now().Round(0)
-	wallClock.Store(&start)
-	now := func() time.Time { return *wallClock.Load() }
+// The suspend tests model a host suspend as the wall clock jumping past the
+// token's expiry while the monotonic clock (which drives Go timers) barely
+// moves.
 
+// TestTokenRefresher_RefreshesAfterSuspendWhileWaiting checks that the loop
+// notices the jump on its next wall-clock check rather than waiting out the
+// rest of a multi-hour timer.
+func TestTokenRefresher_RefreshesAfterSuspendWhileWaiting(t *testing.T) {
+	clock := &fakeWallClock{now: time.Now().Round(0)}
+	callCount := startRefresherWithClock(t, clock, nil)
+
+	if err := waitForCalls(callCount, 1, 2*time.Second); err != nil {
+		t.Fatalf("initial UpdateToken did not fire: %v", err)
+	}
+	// Give the loop time to make several wall-clock checks; none should
+	// trigger a refresh before the clock jumps.
+	time.Sleep(100 * time.Millisecond)
+	if got := atomic.LoadInt32(callCount); got != 1 {
+		t.Fatalf("expected no refresh before the wall clock jumps, got %d UpdateToken calls", got)
+	}
+
+	clock.Jump(25 * time.Hour)
+
+	if err := waitForCalls(callCount, 2, 2*time.Second); err != nil {
+		t.Fatalf("refresh loop did not notice wall-clock jump past token expiry: %v", err)
+	}
+}
+
+// TestTokenRefresher_RefreshesAfterSuspendWhileSchedulingRefresh suspends
+// immediately after the loop's first clock read following a token request,
+// so the refresh deadline must not be rebased onto the post-resume time.
+func TestTokenRefresher_RefreshesAfterSuspendWhileSchedulingRefresh(t *testing.T) {
+	clock := &fakeWallClock{now: time.Now().Round(0)}
+	callCount := startRefresherWithClock(t, clock, func(n int32) {
+		if n == 1 {
+			clock.JumpAfterNextRead(25 * time.Hour)
+		}
+	})
+
+	if err := waitForCalls(callCount, 2, 2*time.Second); err != nil {
+		t.Fatalf("refresh loop did not notice wall-clock jump past token expiry: %v", err)
+	}
+}
+
+// startRefresherWithClock runs a TokenRefresher on the given clock, issuing
+// 24h tokens, and returns its UpdateToken call count. onTokenRequest, if set,
+// runs after each token's expiry has been read from the clock.
+func startRefresherWithClock(t *testing.T, clock *fakeWallClock, onTokenRequest func(n int32)) *int32 {
+	t.Helper()
 	var callCount int32
 	fakeClient := fake.NewSimpleClientset()
 	fakeClient.PrependReactor("create", "serviceaccounts", func(action ktesting.Action) (bool, runtime.Object, error) {
@@ -313,18 +352,22 @@ func TestTokenRefresher_RefreshesAfterSuspend(t *testing.T) {
 		if !ok || createAction.GetSubresource() != "token" {
 			return false, nil, nil
 		}
-		atomic.AddInt32(&callCount, 1)
+		n := atomic.AddInt32(&callCount, 1)
+		expiry := clock.Now().Add(24 * time.Hour)
+		if onTokenRequest != nil {
+			onTokenRequest(n)
+		}
 		return true, &authv1.TokenRequest{
 			Status: authv1.TokenRequestStatus{
 				Token:               "fake-token",
-				ExpirationTimestamp: metav1.NewTime(now().Add(24 * time.Hour)),
+				ExpirationTimestamp: metav1.NewTime(expiry),
 			},
 		}, nil
 	})
 
 	tr := NewTokenRefresher(fakeClient, "kube-system", "calico-cni-plugin")
 	tr.notifier = noopFileNotifier{}
-	tr.now = now
+	tr.now = clock.Now
 	tr.wallClockCheckInterval = 10 * time.Millisecond
 
 	stopDrain := make(chan struct{})
@@ -338,30 +381,44 @@ func TestTokenRefresher_RefreshesAfterSuspend(t *testing.T) {
 			}
 		}
 	})
-	defer func() {
+	t.Cleanup(func() {
 		tr.Stop()
 		close(stopDrain)
 		wg.Wait()
-	}()
+	})
 
 	go tr.Run()
+	return &callCount
+}
 
-	if err := waitForCalls(&callCount, 1, 2*time.Second); err != nil {
-		t.Fatalf("initial UpdateToken did not fire: %v", err)
-	}
-	// Give the loop time to make several wall-clock checks; none should
-	// trigger a refresh before the clock jumps.
-	time.Sleep(100 * time.Millisecond)
-	if got := atomic.LoadInt32(&callCount); got != 1 {
-		t.Fatalf("expected no refresh before the wall clock jumps, got %d UpdateToken calls", got)
-	}
+// fakeWallClock is a wall clock that only moves when told to.
+type fakeWallClock struct {
+	mu          sync.Mutex
+	now         time.Time
+	pendingJump time.Duration
+}
 
-	resumed := start.Add(25 * time.Hour)
-	wallClock.Store(&resumed)
+func (c *fakeWallClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now
+	c.now = c.now.Add(c.pendingJump)
+	c.pendingJump = 0
+	return now
+}
 
-	if err := waitForCalls(&callCount, 2, 2*time.Second); err != nil {
-		t.Fatalf("refresh loop did not notice wall-clock jump past token expiry: %v", err)
-	}
+func (c *fakeWallClock) Jump(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// JumpAfterNextRead jumps the clock once the next Now call has returned, as if
+// the host suspended straight after that read.
+func (c *fakeWallClock) JumpAfterNextRead(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pendingJump = d
 }
 
 // skipIfNotKubeletPosix skips tests that depend on the Linux/POSIX branch
