@@ -1089,13 +1089,15 @@ func sctpDialControl(network, address string, c syscall.RawConn) error {
 	if err := reuse.Control(network, address, c); err != nil {
 		return err
 	}
-	var err error
-	if cErr := c.Control(func(fd uintptr) {
-		err = unix.SetsockoptLinger(int(fd), unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1, Linger: 0})
-	}); cErr != nil {
-		return cErr
+	var sockErr error
+	err := c.Control(func(fd uintptr) {
+		sockErr = unix.SetsockoptLinger(int(fd), unix.SOL_SOCKET, unix.SO_LINGER,
+			&unix.Linger{Onoff: 1, Linger: 0})
+	})
+	if err != nil {
+		return err
 	}
-	return err
+	return sockErr
 }
 
 func (d *connectedSCTP) Send(msg []byte) error {
