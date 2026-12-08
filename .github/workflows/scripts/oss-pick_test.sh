@@ -19,7 +19,8 @@ PASS=0
 FAIL=0
 # assign_pr calls gh inside $(...), so the stub logs to a file.
 GH_LOG="$(mktemp)"
-trap 'rm -f "$GH_LOG"' EXIT
+POLL_FILE="$(mktemp)"
+trap 'rm -f "$GH_LOG" "$POLL_FILE"' EXIT
 # What the stubbed assignees endpoint reports back; GitHub silently drops a
 # login it cannot assign, so a test sets this to "" to model that.
 GH_ASSIGNED=""
@@ -89,7 +90,6 @@ GH_EXIT=0
 # Stub gh: the labels read returns GH_LABELS_SEQ entries in turn (one per poll,
 # ";"-separated, the last repeats), and DELETE fails when GH_DELETE_EXIT != 0.
 sleep() { :; }
-POLL_FILE="$(mktemp)"
 gh() {
   echo "$*" >>"$GH_LOG"
   if [[ "$*" == "api --method DELETE"* ]]; then return "${GH_DELETE_EXIT:-0}"; fi
