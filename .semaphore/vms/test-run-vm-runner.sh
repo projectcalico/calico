@@ -58,6 +58,7 @@ STUB
 cat >"$work/bin/vm-runner" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_LOG"
+echo "env CLEAN_PROBE_IMAGE=${CLEAN_PROBE_IMAGE:-}" >>"$STUB_LOG"
 cmd="$1"
 shift
 declare -A f
@@ -65,6 +66,7 @@ ut=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --ut) ut=true; shift ;;
+    --*=*) f[${1%%=*}]="${1#*=}"; shift ;;
     --*) f[$1]="$2"; shift 2 ;;
     *) shift ;;
   esac
@@ -86,6 +88,7 @@ case "$cmd" in
     done
     if [ ${#left[@]} -eq 0 ]; then echo null; else (IFS=,; echo "[${left[*]}]"); fi >"${f[--out]}" ;;
   run)
+    cp "${f[--jobs]}" "$STUB_LOG.jobs"
     [ -z "${STUB_JOBS_COPY:-}" ] || cp "${f[--jobs]}" "$STUB_JOBS_COPY"
     if [ -n "${STUB_READY:-}" ]; then
       # Winds down only after a TERM, as vm-runner does.
@@ -130,6 +133,7 @@ check "a passing lane exits 0" [ "$rc" = 0 ]
 check "the prefix loses its dash" has "--prefix sem-calico-abc-ipt " "$log"
 check "the pool and its on-demand cap" has "--vms 12 --ondemand-cap 6 " "$log"
 check "felix VMs are cleaned between jobs" has "clean-fv-vm" "$log"
+check "felix VMs are probed with felix-test" has "^env CLEAN_PROBE_IMAGE=$" "$log"
 check "felix VMs are snapshotted after a failure" has "--snapshot .*snapshot-test-vm" "$log"
 check "a deadline is passed" has "--deadline 20" "$log"
 check "STANDARD skips the capacity scores" lacks "--capacity-scores" "$log"
@@ -195,6 +199,49 @@ check "a TERMed k8s-test exits 143" [ "$node_rc" = 143 ]
 run_lane nopool VM_POOL_SIZE=
 check "a lane without a pool size fails" [ "$rc" != 0 ]
 
+check "felix VMs get the default service account" lacks "--service-account" "$work/pass/log"
+check "felix VMs run no KVM guests" lacks "--nested-virtualization" "$work/pass/log"
+
+kernel_jobs=$'load SUITE=load PARALLEL=4\nfull-6.12 SUITE=full KERNELS=6.12\nfull-c SUITE=full FOCUS=^([^T]|Test[^A-N])'
+run_lane kernels COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 \
+  VM_NO_CREDENTIALS=false VM_NESTED_VIRTUALIZATION=false BPF_KERNEL_JOBS="$kernel_jobs"
+check "bpf-kernels runs" [ "$rc" = 0 ]
+check "bpf-kernels VMs host KVM guests" has "--nested-virtualization\( \|$\)" "$log"
+check "bpf-kernels VMs hold no credentials" has "--service-account=\( \|$\)" "$log"
+check "bpf-kernels VMs are cleaned between jobs" has "clean-fv-vm" "$log"
+check "bpf-kernels VMs are probed with the image their jobs run" has "^env CLEAN_PROBE_IMAGE=calico/go-build$" "$log"
+check "bpf-kernels: a job per line" [ "$(grep -o '"id"' "$log.jobs" | wc -l)" = 3 ]
+check "bpf-kernels: the load job's make" \
+  has "\"bash\", \"-c\", \"make -C calico/felix -o ut-bpf-prereqs ut-bpf-kernels REPO_ROOT=\$HOME/calico 'SUITE=load' 'PARALLEL=4'\"" "$log.jobs"
+check "bpf-kernels: the full job's make" has "REPO_ROOT=\$HOME/calico 'SUITE=full' 'KERNELS=6.12'\"" "$log.jobs"
+check "bpf-kernels: a FOCUS regex reaches make whole" has "'SUITE=full' 'FOCUS=^(\[^T\]|Test\[^A-N\])'\"" "$log.jobs"
+check "bpf-kernels: the kernel reports come back" has '"outputs": \["calico/felix/report/kernels"\]' "$log.jobs"
+check "bpf-kernels writes no memo line" lacks "FV-MEMO" "$out"
+
+run_lane nokernels COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 BPF_KERNEL_JOBS=
+check "bpf-kernels without jobs fails" [ "$rc" != 0 ]
+check "bpf-kernels without jobs runs nothing" lacks "^run " "$log"
+
+run_lane tightkernels COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 \
+  BPF_KERNEL_JOBS="$kernel_jobs" BPF_KERNEL_JOB_TIMEOUT_MINUTES=40 FV_STEP_TIMEOUT_MINUTES=60
+check "bpf-kernels whose jobs can't fit the deadline fails" [ "$rc" != 0 ]
+check "bpf-kernels whose jobs can't fit runs nothing" lacks "^run " "$log"
+check "bpf-kernels whose jobs can't fit says so" has "BPF_KERNEL_JOB_TIMEOUT_MINUTES" "$out"
+
+run_lane fitkernels COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 \
+  BPF_KERNEL_JOBS="$kernel_jobs" BPF_KERNEL_JOB_TIMEOUT_MINUTES=40 FV_STEP_TIMEOUT_MINUTES=75
+check "bpf-kernels whose jobs fit with room to rerun runs" [ "$rc" = 0 ]
+
+# Quotes and backslashes would break the JSON or the shell quoting; make
+# would expand a $.
+n=0
+for bad in 'SUITE="load"' "SUITE='load'" 'FOCUS=a\b' 'FOCUS=Test$' 'FOCUS=`id`' 'SUITE'; do
+  n=$((n + 1))
+  run_lane "badkernels$n" COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 \
+    BPF_KERNEL_JOBS="load $bad"
+  check "bpf-kernels rejects $bad" [ "$rc" != 0 ]
+  check "bpf-kernels runs nothing for $bad" lacks "^run " "$log"
+done
 run_lane failedlog STUB_RC=1 STUB_FAILED_LOG=1 GCS_WORKFLOW_DIR=gs://bucket/wf
 check "a failed batch's log goes to GCS" has "gcloud storage cp .*/test-002-FAILED.log gs://bucket/wf/felix/failed-fv-logs/" "$log"
 run_lane failedlognocomp STUB_RC=1 STUB_FAILED_LOG=1 GCS_WORKFLOW_DIR=gs://bucket/wf COMPONENT=
