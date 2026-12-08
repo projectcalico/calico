@@ -58,7 +58,6 @@ func RequireNodeCount(f *framework.Framework, count int) {
 
 type NodesInfoGetter interface {
 	GetNames() []string
-	GetCalicoNames() []string
 
 	// GetIPs and GetTunnelIPs are aligned with GetNames, with "" where a node has
 	// no address in the family.
@@ -67,19 +66,14 @@ type NodesInfoGetter interface {
 }
 
 type nodesInfo struct {
-	nodeNames       []string
-	calicoNodeNames []string
-	internalIPs     [][]string
-	ips             map[IPFamily][]string
-	tunnelIPs       map[IPFamily][]string
+	nodeNames   []string
+	internalIPs [][]string
+	ips         map[IPFamily][]string
+	tunnelIPs   map[IPFamily][]string
 }
 
 func (n *nodesInfo) GetNames() []string {
 	return n.nodeNames
-}
-
-func (n *nodesInfo) GetCalicoNames() []string {
-	return n.calicoNodeNames
 }
 
 func (n *nodesInfo) GetIPs(f IPFamily) []string {
@@ -132,21 +126,13 @@ func getNodesInfo(f *framework.Framework, nodes *corev1.NodeList, masterOK bool)
 			continue
 		}
 
-		// By default, Calico node name is host name, e.g. ip-10-0-0-108.
-		// Kubernetes node name could be different (ip-10-0-0-108.us-west-2.compute.internal) if cloud provider is aws.
-		hostNames := getNodeAddresses(&node, corev1.NodeHostName)
-		if len(hostNames) == 0 {
-			framework.Failf("node %s failed to report a valid host name\n", node.Name)
-		}
-
-		info.addNode(node.Name, hostNames[0], addrs, node.Annotations)
+		info.addNode(node.Name, addrs, node.Annotations)
 	}
 	return info
 }
 
-func (n *nodesInfo) addNode(name, calicoName string, internalIPs []string, annotations map[string]string) {
+func (n *nodesInfo) addNode(name string, internalIPs []string, annotations map[string]string) {
 	n.nodeNames = append(n.nodeNames, name)
-	n.calicoNodeNames = append(n.calicoNodeNames, calicoName)
 	n.internalIPs = append(n.internalIPs, internalIPs)
 	for _, f := range allIPFamilies {
 		n.ips[f] = append(n.ips[f], firstOfFamily(internalIPs, f))
@@ -203,10 +189,10 @@ func awaitReadySchedulableNodes(f *framework.Framework, minCount int, masterOK b
 // every IP family pods get. Slices are indexed by node.
 type FamilyNodes struct {
 	PodNetwork
-	Names       []string
-	CalicoNames []string
-	IPs         map[IPFamily][]string
-	TunnelIPs   map[IPFamily][]string
+	// Names are also the Calico node names: calico-node sets NODENAME from spec.nodeName.
+	Names     []string
+	IPs       map[IPFamily][]string
+	TunnelIPs map[IPFamily][]string
 }
 
 // AwaitFamilyNodes fails the spec if the pod IP families can't be read or one of
@@ -217,11 +203,10 @@ func AwaitFamilyNodes(f *framework.Framework, cli ctrlclient.Client, n int) Fami
 	framework.ExpectNoErrorWithOffset(1, err)
 	framework.ExpectNoErrorWithOffset(1, info.checkFamilies(podNet.Families, n))
 	nodes := FamilyNodes{
-		PodNetwork:  podNet,
-		Names:       info.GetNames()[:n],
-		CalicoNames: info.GetCalicoNames()[:n],
-		IPs:         map[IPFamily][]string{},
-		TunnelIPs:   map[IPFamily][]string{},
+		PodNetwork: podNet,
+		Names:      info.GetNames()[:n],
+		IPs:        map[IPFamily][]string{},
+		TunnelIPs:  map[IPFamily][]string{},
 	}
 	for _, fam := range podNet.Families {
 		nodes.IPs[fam] = info.GetIPs(fam)[:n]
