@@ -95,6 +95,15 @@ steps:
           echo "go-cache: go mod download in $(dirname "$mod")"
           ( cd "$(dirname "$mod")" && go mod download )
         done
+        # GOAMD64 is in every package's cache key, and make builds with v2.
+        export GOAMD64=v2
+        # Tools installed by version, which no go.mod lists.
+        for tool in $(make -s --no-print-directory print-go-tools); do
+          echo "go-cache: go install ${tool}"
+          GOBIN=$(mktemp -d) go install "$tool"
+        done
+        echo "go-cache: go build tool"
+        go build tool
       ) &
       downloads=$!
       # The package build prints nothing, so a count of what it has compiled.
@@ -191,8 +200,12 @@ steps:
       make check-dirty
 
   - name: check-manifests
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     requests: {cpu: 2750m, memory: 2.5Gi}
-    services: [docker]
+    useGoBuild: true
+    goCache: read
     changes:
       in:
         - ^api/
@@ -201,6 +214,7 @@ steps:
         - ^libcalico-go/lib/apis/
         - ^libcalico-go/config/
         - ^libcalico-go/Makefile$
+        - ^hack/cmd/format-crd-yaml/
         - ^felix/config/
         - ^felix/docs/
         - ^felix/Makefile$

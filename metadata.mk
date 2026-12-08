@@ -23,7 +23,6 @@ DOCKER_DIND_VERSION=28.5.2
 ETCD_VERSION=v3.5.31
 GHR_VERSION=v0.18.3
 GITHUB_CLI_VERSION=2.94.0
-GOTESTSUM_VERSION=v1.13.0
 HELM_VERSION=v3.21.1
 # KINDEST_NODE_VERSION is the Kubernetes version of the KIND cluster used in
 # tests, and is deliberately held behind K8S_VERSION: the KubeVirt
