@@ -20,10 +20,10 @@ migrated off Semaphore's scheduled e2e builds.
   Calico-for-OpenStack e2e tests), which is new here rather than migrated
   from one of this repo's Semaphore pipelines.
 
-- `config.yaml` + `ciworkflow.yaml` + `modules/*.yaml` — per-PR and per-merge
-  repo CI. One workflow composed from modules, so `depends:` and the artifact
-  namespace can cross component boundaries, and its single status can be a
-  required check. That includes the gcp-kubeadm e2e lane, which tests the binary
+- `config.yaml` + `ciworkflow.yaml` + `modules/*.yaml` — per-PR repo CI. A
+  merge to master runs nothing; nightly-ci covers master. One workflow
+  composed from modules, so `depends:` and the artifact namespace can cross
+  component boundaries, and its single status can be a required check. That includes the gcp-kubeadm e2e lane, which tests the binary
   built from the PR rather than the published hashrelease images the crons test.
 - `depstree.yaml` — **generated.** What each component's CI must re-run for, as
   path patterns. See below.
