@@ -650,8 +650,8 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 	// By default the raw and mangle tables share this renderer.
 	renderer.nonFilterTableRenderer = renderer
 	if iptablesFilterDenyAction != drop {
-		// REJECT is configured, which is invalid outside the filter table, so raw and mangle get
-		// a copy of the renderer that drops instead.
+		// iptables only allows REJECT in the filter table, so raw and mangle get a copy of the
+		// renderer that drops instead. nftables drops there too, so both dataplanes behave the same.
 		nonFilter := *renderer
 		nonFilter.iptablesFilterDenyAction = drop
 		nonFilter.nonFilterTableRenderer = &nonFilter

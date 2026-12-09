@@ -111,9 +111,9 @@ func (r *DefaultRuleRenderer) ProfileToIptablesChains(profileID *types.ProfileID
 }
 
 // NonFilterTableChains adapts policy and profile chains rendered for the filter table to the raw
-// and mangle tables, where REJECT is not a valid target. A chain with no deny rule is returned as
-// is, so every table can share it. A chain with a deny rule is shallow-copied with DROP swapped in,
-// leaving the filter table's chain untouched.
+// and mangle tables, which always deny with DROP. iptables only allows REJECT in the filter table,
+// and nftables drops there too for consistency. A chain with no deny rule is returned as is, so
+// every table can share it. A chain with a deny rule is shallow-copied with DROP swapped in.
 func (r *DefaultRuleRenderer) NonFilterTableChains(chains []*generictables.Chain) []*generictables.Chain {
 	filterDeny := r.iptablesFilterDenyAction
 	nonFilterDeny := r.nonFilterTableRenderer.iptablesFilterDenyAction
