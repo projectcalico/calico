@@ -125,7 +125,6 @@ func (r *DefaultRuleRenderer) NonFilterTableChains(chains []*generictables.Chain
 	isDeny := func(rule generictables.Rule) bool { return rule.Action == filterDeny }
 	out := make([]*generictables.Chain, len(chains))
 	for i, c := range chains {
-		// Share chains that never deny, such as allow-only policies.
 		if !slices.ContainsFunc(c.Rules, isDeny) {
 			out[i] = c
 			continue
