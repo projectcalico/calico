@@ -50,8 +50,8 @@ type Upload struct {
 	// Requires names steps whose output this upload reads.
 	Requires []string
 
-	// Done becomes the node's plan.Node.Done, so it must only read.
-	Done func() error
+	// Verify becomes the node's plan.Node.Verify, so it must only read.
+	Verify func() error
 }
 
 // A handler that finds its own content does not implement this.

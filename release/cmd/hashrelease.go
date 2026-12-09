@@ -147,7 +147,8 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithVersion(pin.ProductVersion),
 			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
 			calico.WithOperator(operator.Driver{
-				Do: operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
 			}),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
@@ -257,8 +258,9 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithOperator(operator.Driver{
-				Do:   operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
-				Done: operatorPublished(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
+				Preflight: operatorCanPublish(c, o),
+				Do:        operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
+				Verify:    operatorVerifyPublish(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			}),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
@@ -267,7 +269,8 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			}),
 		}
 		if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
-			opts = append(opts,
+			opts = append(
+				opts,
 				calico.WithImageRegistries(reg),
 				calico.WithImageScanning(false, imagescanner.Config{}), // Disable image scanning if using custom registries.
 			)
@@ -366,7 +369,8 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 // hashreleasePublishFlags returns the flags for the hashrelease publish command.
 var hashreleasePublishFlags = func() []cli.Flag {
 	f := append(slices.Clone(productFlags), publishStepFlags(true)...)
-	f = append(f,
+	f = append(
+		f,
 		registryFlag,
 		helmRegistryFlag,
 		archFlag,

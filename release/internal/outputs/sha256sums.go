@@ -38,7 +38,7 @@ func ChecksumUpload(r command.CommandRunner, dir string, filters ...fsutil.FileF
 	return distribution.Upload{
 		Handler:  distribution.Preparer{Kind: ChecksumStep, Action: func() error { return SHA256Sums(r, dir, filters...) }},
 		Requires: []string{MetadataStep},
-		Done:     func() error { return fsutil.FilePresent(filepath.Join(dir, SumsFileName)) },
+		Verify:   func() error { return fsutil.FilePresent(filepath.Join(dir, SumsFileName)) },
 	}
 }
 

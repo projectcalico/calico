@@ -18,7 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"cloud.google.com/go/storage"
@@ -103,6 +108,47 @@ func (d S3) Fetch(ctx context.Context, dest string) error {
 	}
 	if err := t.fetch(ctx, key, dest); err != nil {
 		return fmt.Errorf("copying from %s: %w", d.Name(), err)
+	}
+	return nil
+}
+
+// Uploaded fails while a sync of src would still copy something, so a
+// rebuilt file counts as not uploaded.
+func (d S3) Uploaded(ctx context.Context, src string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", src, err)
+	}
+	t, key, err := d.transfer(ctx, false)
+	if err != nil {
+		return err
+	}
+	prefix, root := dirKey(key), src
+	var local map[string]object
+	if info.IsDir() {
+		if local, err = localTree(src); err != nil {
+			return err
+		}
+	} else {
+		name := filepath.Base(src)
+		if key != "" && !strings.HasSuffix(key, "/") {
+			prefix, name = path.Dir(key)+"/", path.Base(key)
+		}
+		root = filepath.Dir(src)
+		local = map[string]object{name: {size: info.Size(), modTime: info.ModTime()}}
+	}
+	local = t.filtered(local)
+	remote, err := t.remoteTree(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	srcPath := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
+	left, err := changed(slices.Sorted(maps.Keys(local)), local, remote, srcPath, t.differs)
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%s: not uploaded: %s", d.Name(), strings.Join(left, ", "))
 	}
 	return nil
 }

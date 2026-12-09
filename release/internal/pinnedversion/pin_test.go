@@ -37,8 +37,6 @@ const testProductVersion = "v3.31.0"
 // shared test can assert on it.
 const testImageComponent = "node"
 
-// testComponents are the pinned components a test pin carries. A product with
-// a different component set replaces this in init().
 var testComponents = func() map[string]registry.Component {
 	return map[string]registry.Component{
 		apiComponentName:              {Version: testProductVersion},

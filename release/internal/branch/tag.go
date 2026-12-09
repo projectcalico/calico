@@ -213,7 +213,7 @@ func TagUpload(o PushTagOptions) distribution.Upload {
 		Name:    PushTagStep,
 		Skip:    o.Skip,
 		Handler: t,
-		Done:    done,
+		Verify:  done,
 	}
 }
 

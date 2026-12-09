@@ -118,7 +118,7 @@ func ReleaseUpload(o ReleaseOptions, requires ...string) distribution.Upload {
 		Skip:     o.Skip,
 		Requires: requires,
 		Handler:  rel,
-		Done:     func() error { return rel.Done(o.Source) },
+		Verify:   func() error { return rel.Verify(o.Source) },
 	}
 }
 
@@ -250,11 +250,11 @@ func (d Release) Publish(ctx context.Context, src string) error {
 	return gh.Publish(ctx, d.Tag, latest)
 }
 
-// Done fails unless the release exists, live when Draft is unset, with every
+// Verify fails unless the release exists, live when Draft is unset, with every
 // file in src attached in full. A draft published by hand counts: Create
 // refuses a live release, so a rerun could not redo it. GitHub serves a draft
 // only by listing.
-func (d Release) Done(src string) error {
+func (d Release) Verify(src string) error {
 	gh, err := d.client()
 	if err != nil {
 		return fmt.Errorf("github client: %w", err)

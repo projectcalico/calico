@@ -27,6 +27,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
@@ -206,7 +207,7 @@ func (p *Pin) Hashrelease(srcBaseDir string, latest bool) (*hashreleaseserver.Ha
 	if err != nil {
 		return nil, err
 	}
-	stream := version.PublishStream(p.branch, v)
+	stream := branch.PublishStream(p.branch, v)
 	source := srcBaseDir
 	if source != "" {
 		source = filepath.Join(srcBaseDir, p.Hash)
