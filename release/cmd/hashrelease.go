@@ -32,6 +32,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 	"github.com/projectcalico/calico/release/pkg/manager/calico"
 	"github.com/projectcalico/calico/release/pkg/tasks"
 )
@@ -222,6 +223,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 		if err != nil {
 			return err
 		}
+		onlyLatestOfLongLivedStreams(hashrel)
 
 		// Check if the hashrelease has already been published.
 		serverCfg := hashreleaseServerConfig(c)
@@ -312,6 +314,15 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			}
 		}
 		return nil
+	}
+}
+
+// onlyLatestOfLongLivedStreams still publishes a branch stream's hashrelease, but
+// never as latest: that would leave a latest pointer nothing removes.
+func onlyLatestOfLongLivedStreams(hashrel *hashreleaseserver.Hashrelease) {
+	if hashrel.Latest && !version.IsLongLivedStream(hashrel.Stream) {
+		logrus.WithField("stream", hashrel.Stream).Info("Not setting the hashrelease as latest: its stream is its branch's own")
+		hashrel.Latest = false
 	}
 }
 
@@ -419,14 +430,17 @@ func publishingHashrelease(c *cli.Command) bool {
 	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), distribution.HashreleasePublishStep)
 }
 
-// ciJobURL returns the URL to the CI job if the command is running on CI. An
-// unidentified job loses the link, not the announcement.
+// ciJobURL returns the URL to the CI job if the command is running on CI. A
+// missing URL loses the link, not the announcement.
 func ciJobURL(c *cli.Command) string {
-	orgURL, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
-	if !c.Bool(ciFlag.Name) || orgURL == "" || jobID == "" {
+	url, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
+	if !c.Bool(ciFlag.Name) || url == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s/jobs/%s", orgURL, jobID)
+	if jobID == "" {
+		return url
+	}
+	return fmt.Sprintf("%s/jobs/%s", url, jobID)
 }
 
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
