@@ -114,8 +114,12 @@ struct ct_repoint_ctx {
 	__u64 num_repointed;
 };
 
-static CALI_BPF_INLINE void repoint_leg(struct calico_ct_leg *leg, struct ct_repoint_ctx *rctx)
+static CALI_BPF_INLINE void repoint_tunnel_leg(struct calico_ct_leg *leg, struct ct_repoint_ctx *rctx)
 {
+	/* Only a tunnel claim sends packets there; an unclaimed match may be another device reusing the ifindex. */
+	if (!ct_leg_flag(leg, CALI_CT_LEG_TUNNEL)) {
+		return;
+	}
 	/* CAS so that a leg a packet repointed meanwhile is left alone. */
 	if (__sync_val_compare_and_swap(&leg->ifindex, rctx->old_ifindex, rctx->new_ifindex) ==
 			rctx->old_ifindex) {
@@ -128,8 +132,8 @@ static long repoint_ct_entry(void *map, struct calico_ct_key *key, struct calico
 	if (value->type == CALI_CT_TYPE_NAT_FWD) {
 		return 0;
 	}
-	repoint_leg(&value->a_to_b, ctx);
-	repoint_leg(&value->b_to_a, ctx);
+	repoint_tunnel_leg(&value->a_to_b, ctx);
+	repoint_tunnel_leg(&value->b_to_a, ctx);
 	return 0;
 }
 

@@ -167,9 +167,13 @@ func TestBPFProgCleanerRepointIfindex(t *testing.T) {
 		nil, net.ParseIP("10.96.0.1"), 443)
 	natFwd := conntrack.NewValueNATForward(cttestdata.Now, 0, key(3))
 	untouched := conntrack.NewValueNormal(cttestdata.Now, 0, tunnelLeg(otherIf), tunnelLeg(otherIf))
+	// Legs without a tunnel claim may name an unrelated device that reused the ifindex.
+	unclaimed := conntrack.NewValueNormal(cttestdata.Now, 0,
+		conntrack.Leg{SynSeen: true, Approved: true, Workload: true, Ifindex: oldIf},
+		conntrack.Leg{SynSeen: true, Approved: true, Pinned: true, Ifindex: oldIf})
 
 	for k, v := range map[conntrack.Key]conntrack.Value{
-		key(1): normal, key(2): natRev, key(4): natFwd, key(5): untouched,
+		key(1): normal, key(2): natRev, key(4): natFwd, key(5): untouched, key(6): unclaimed,
 	} {
 		Expect(ctMap.Update(k.AsBytes(), v.AsBytes())).To(Succeed())
 	}
@@ -190,6 +194,7 @@ func TestBPFProgCleanerRepointIfindex(t *testing.T) {
 	Expect(get(key(2)).Data().B2A).To(Equal(tunnelLeg(otherIf)))
 	Expect(get(key(4)).AsBytes()).To(Equal(natFwd.AsBytes()), "NAT forward entries have no legs")
 	Expect(get(key(5)).AsBytes()).To(Equal(untouched.AsBytes()))
+	Expect(get(key(6)).AsBytes()).To(Equal(unclaimed.AsBytes()), "only tunnel legs are repointed")
 
 	n, err = cleaner.RepointIfindex(oldIf, newIf)
 	Expect(err).NotTo(HaveOccurred())

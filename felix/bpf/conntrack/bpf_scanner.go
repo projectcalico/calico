@@ -196,7 +196,7 @@ type RepointContext struct {
 	NumRepointed uint64
 }
 
-// RepointIfindex moves conntrack legs recorded on device oldIfindex to newIfindex,
+// RepointIfindex moves tunnel-claimed conntrack legs recorded on device oldIfindex to newIfindex,
 // for a device replaced by one of the same kind.
 func (s *BPFProgCleaner) RepointIfindex(oldIfindex, newIfindex int) (int, error) {
 	program, err := s.ensureBPFExpiryProgram()
