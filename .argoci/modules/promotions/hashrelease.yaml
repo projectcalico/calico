@@ -1,0 +1,25 @@
+# The including workflow supplies the image, secrets, registry env and
+# .argoci/scripts/release/hashrelease_prologue.sh.
+version: condensed-module
+
+steps:
+  - name: hashrelease
+    jobSize: large # do not use spot instances for this step
+    requests: {cpu: 14, memory: 48Gi}
+    timeout: 4h
+    services:
+      - docker
+    env:
+      - name: HASHRELEASE_SERVER_BUCKET
+        value: hashreleaseserver-static
+    prologue: |
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/hashrelease_prologue.sh"
+    commands: |
+      cd "${CI_HOME}/${CI_GIT_DIR}/release"
+      make hashrelease
+      if [ -f _output/hashrelease/hashrelease.yaml ]; then
+        artifact push workflow _output/hashrelease/hashrelease.yaml --destination hashrelease.yaml
+      fi
+    epilogue: |
+      cd "${CI_HOME}/${CI_GIT_DIR}"
+      artifact push job release/_logs --destination hashrelease-logs || true
