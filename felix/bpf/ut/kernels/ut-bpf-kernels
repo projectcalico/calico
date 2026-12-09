@@ -59,6 +59,8 @@ build_rootfs() {
 			EOF
 			mv "$1.tmp" "$1"' sh "$disk" "$size" "$here/rootfs-init"
 		docker rm "$cid" >/dev/null
+		# Older rootfs images are never used again; running VMs keep their open file.
+		find "$cache" -maxdepth 1 -name 'rootfs-*.ext4' ! -path "$disk" -delete
 	fi
 	echo "$disk"
 }
