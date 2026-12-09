@@ -40,6 +40,7 @@ import (
 // workload, so unless force is set it refuses an address that a WorkloadEndpoint or Node references. It does not
 // check Services or KubeVirt VMs.
 func ReleaseIP(ctx context.Context, c clientv3.Interface, ip string, force bool) error {
+	// Check that the argument is an IP address at all, before touching the datastore.
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return fmt.Errorf("invalid IP address specified: %q", ip)
@@ -51,6 +52,7 @@ func ReleaseIP(ctx context.Context, c clientv3.Interface, ip string, force bool)
 		if err != nil {
 			return err
 		}
+		// If any endpoint or node still holds the address, we refuse and name them so the caller can decide.
 		if len(users) > 0 {
 			return fmt.Errorf("IP address %s is in use by %s; releasing it would let IPAM assign it again. Use --force to release it anyway", ip, strings.Join(users, ", "))
 		}
@@ -60,6 +62,7 @@ func ReleaseIP(ctx context.Context, c clientv3.Interface, ip string, force bool)
 	if err != nil {
 		return err
 	}
+	// IPAM hands back any address it had no allocation for, so a non-empty result means there was nothing to release.
 	if len(unallocated) != 0 {
 		return fmt.Errorf("IP address %s is not assigned", parsed)
 	}
