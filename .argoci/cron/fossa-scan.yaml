@@ -1,6 +1,9 @@
-# Licence scanning, on merges to master and release branches.
+# Daily licence scan of the branch. Merges run no CI, so nothing else scans it.
 version: condensed
 generateName: fossa-scan-
+
+schedule: 0 9 * * *
+
 timeout: 1h
 
 notifications:
@@ -17,7 +20,6 @@ steps:
   - name: fossa-scan
     jobSize: small
     requests: {cpu: 1000m, memory: 2Gi}
-    when: GIT_BRANCH == 'master' || GIT_BRANCH =~ '^release-'
     commands: |
       hack/fetch-file https://raw.githubusercontent.com/fossas/fossa-cli/master/install-latest.sh /tmp/install-fossa.sh
       bash /tmp/install-fossa.sh -b /usr/local/bin

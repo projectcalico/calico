@@ -151,6 +151,7 @@
 .argoci/cron/e2e-windows.yaml | calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | cron/e2e-windows/calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | 8
 .argoci/cron/e2e-windows.yaml | calico-windows-azr-aso-2022-stable-nftables-vxlan | cron/e2e-windows/calico-windows-azr-aso-2022-stable-nftables-vxlan | 8
 .argoci/cron/e2e-windows.yaml | calico-windows-azr-aso-2025-stable-nftables-vxlan | cron/e2e-windows/calico-windows-azr-aso-2025-stable-nftables-vxlan | 8
+.argoci/cron/fossa-scan.yaml | fossa-scan | (no tests) | -
 .argoci/cron/renovate.yaml | renovate | (no tests) | -
 .argoci/cron/resync-scale.yaml | perf-results | (no tests) | -
 .argoci/cron/resync-scale.yaml | resync-scale | (no tests) | -

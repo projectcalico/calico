@@ -37,14 +37,9 @@ workflows:
     workflowFile: .argoci/ciworkflow.yaml
     runWhen:
       alwaysRunOnPR: true
-      alwaysRunOnMerge: true
+      skipRunOnMerge: true
 
   # Separate workflows, so a publish failing doesn't colour the build's status.
-  - name: fossa-scan
-    workflowFile: .argoci/publish/fossa-scan.yaml
-    runWhen:
-      alwaysRunOnMerge: true
-
   # Also a promotion button, for packaging a branch or PR.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
