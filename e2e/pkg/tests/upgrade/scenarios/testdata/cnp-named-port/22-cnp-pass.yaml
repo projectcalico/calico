@@ -1,0 +1,32 @@
+# Before the upgrade the Pass hands oth's port-80 traffic to the next tier,
+# which has nothing for srv3, so it's allowed. After it, the Pass rule fails
+# to convert and becomes a deny-all at its position; the Accept above it keeps
+# 8080 open.
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata:
+  name: e2e-upgrade-cnp-named-port-pass
+spec:
+  tier: Admin
+  priority: 920
+  subject:
+    pods:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+      podSelector: {matchLabels: {app: srv3}}
+  ingress:
+  - name: accept-oth-8080
+    action: Accept
+    from:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: oth}}
+    protocols:
+    - tcp: {destinationPort: {number: 8080}}
+  - name: pass-oth-http
+    action: Pass
+    from:
+    - pods:
+        namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: e2e-upgrade-cnp-named-port}}
+        podSelector: {matchLabels: {app: oth}}
+    protocols:
+    - destinationNamedPort: http

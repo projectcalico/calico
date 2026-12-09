@@ -126,10 +126,19 @@
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-windows-aws-kubeadm-containerd | cron/e2e-patch-verification/operator-helmerator-windows-aws-kubeadm-containerd | 87
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-windows-aws-kubeadm-docker | cron/e2e-patch-verification/operator-helmerator-windows-aws-kubeadm-docker | 91
 .argoci/cron/e2e-test.yaml | calico-tests [gcp-kubeadm-stable-operator-calicobpf] | cron/e2e-test/calico-tests-gcp-kubeadm-stable-operator-calicobpf | 27
+.argoci/cron/e2e-upgrade-oneoff.yaml | calico-tests-eks [stable-1-calico-operator-calicobpf] | cron/e2e-upgrade-oneoff/calico-tests-eks-stable-1-calico-operator-calicobpf | 82
+.argoci/cron/e2e-upgrade-oneoff.yaml | calico-tests-kubeadm-bpf-vxlan-dual [aws-kubeadm-stable-3-operator-calicobpf-dual-v3323] | cron/e2e-upgrade-oneoff/calico-tests-kubeadm-bpf-vxlan-dual-aws-kubeadm-stable-3-operator-calicobpf-dual-v3323 | 91
+.argoci/cron/e2e-upgrade-oneoff.yaml | calico-tests-kubeadm-bpf-vxlan-dual [aws-kubeadm-stable-operator-calicobpf-dual-netkit-v3330] | cron/e2e-upgrade-oneoff/calico-tests-kubeadm-bpf-vxlan-dual-aws-kubeadm-stable-operator-calicobpf-dual-netkit-v3330 | 91
+.argoci/cron/e2e-upgrade-oneoff.yaml | calico-tests-kubeadm-v3crd [gcp-kubeadm-stable-operator-caliconftables-v3crd-v3330] | cron/e2e-upgrade-oneoff/calico-tests-kubeadm-v3crd-gcp-kubeadm-stable-operator-caliconftables-v3crd-v3330 | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-aks-byo-cni-w-azurelinux [stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-aks-byo-cni-w-azurelinux-stable-2-operator-calicoiptables | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-eks [stable-1-calico-operator-calicobpf] | cron/e2e-upgrade/calico-tests-eks-stable-1-calico-operator-calicobpf | 82
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-bpf [gcp-kubeadm-stable-operator-calicobpf] | cron/e2e-upgrade/calico-tests-kubeadm-bpf-gcp-kubeadm-stable-operator-calicobpf | 91
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-downgrade [gcp-kubeadm-stable-2-operator-calicoiptables-downgrade] | cron/e2e-upgrade/calico-tests-kubeadm-downgrade-gcp-kubeadm-stable-2-operator-calicoiptables-downgrade | 91
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-helm [gcp-kubeadm-stable-3-helmerator-caliconftables] | cron/e2e-upgrade/calico-tests-kubeadm-helm-gcp-kubeadm-stable-3-helmerator-caliconftables | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-iptables [aws-kubeadm-stable-3-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-kubeadm-iptables-aws-kubeadm-stable-3-operator-calicoiptables | 91
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-manifest [gcp-kubeadm-stable-1-manual-calicoiptables] | cron/e2e-upgrade/calico-tests-kubeadm-manifest-gcp-kubeadm-stable-1-manual-calicoiptables | 87
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-nftables [gcp-kubeadm-stable-operator-caliconftables] | cron/e2e-upgrade/calico-tests-kubeadm-nftables-gcp-kubeadm-stable-operator-caliconftables | 91
+.argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-v3crd [gcp-kubeadm-stable-operator-calicoiptables-v3crd] | cron/e2e-upgrade/calico-tests-kubeadm-v3crd-gcp-kubeadm-stable-operator-calicoiptables-v3crd | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-openshift [4-22-11-calicoiptables-operator] | cron/e2e-upgrade/calico-tests-openshift-4-22-11-calicoiptables-operator | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-rke2 [-stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-rke2-stable-2-operator-calicoiptables | 91
 .argoci/cron/e2e-vpp.yaml | iptables-openshift [aws-openshift] | cron/e2e-vpp/iptables-openshift-aws-openshift | 132

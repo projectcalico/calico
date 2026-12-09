@@ -50,6 +50,10 @@ const (
 	// NoEncap means every IP pool has IPIP and VXLAN off.
 	NoEncap Capability = "NoEncap"
 
+	// VXLAN means an enabled IP pool tunnels over VXLAN, so nodes carry the
+	// vxlan.calico device.
+	VXLAN Capability = "VXLAN"
+
 	// BPF and Xtables are the Linux dataplane. Xtables covers both iptables and
 	// nftables. BPFDSR adds direct server return for external service traffic.
 	BPF     Capability = "BPF"
@@ -147,6 +151,7 @@ var All = []Capability{
 	BGPRouting,
 	BGPMesh,
 	NoEncap,
+	VXLAN,
 	BPF,
 	BPFDSR,
 	Xtables,
