@@ -288,18 +288,7 @@ var _ = Describe("Policy manager deny action per table", func() {
 				rawTable = newMockTable("raw")
 				mangleTable = newMockTable("mangle")
 				filterTable = newMockTable("filter")
-				ruleRenderer := rules.NewRenderer(rules.Config{
-					IPSetConfigV4:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil),
-					IPSetConfigV6:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV6, "cali", nil, nil),
-					MarkAccept:          0x8,
-					MarkPass:            0x10,
-					MarkScratch0:        0x20,
-					MarkScratch1:        0x40,
-					MarkDrop:            0x80,
-					MarkEndpoint:        0xff00,
-					MarkNonCaliEndpoint: 0x0100,
-					FilterDenyAction:    filterDenyAction,
-				}, nft)
+				ruleRenderer := newDenyActionTestRenderer(filterDenyAction, nft)
 				policyMgr = newPolicyManager(rawTable, mangleTable, filterTable, ruleRenderer, 4, nft)
 			}
 
@@ -319,16 +308,6 @@ var _ = Describe("Policy manager deny action per table", func() {
 						OutboundRules: []*proto.Rule{{Action: ruleAction}},
 					},
 				})
-			}
-
-			ruleActions := func(t *mockTable) []generictables.Action {
-				var actions []generictables.Action
-				for _, chain := range t.currentChains {
-					for _, rule := range chain.Rules {
-						actions = append(actions, rule.Action)
-					}
-				}
-				return actions
 			}
 
 			// expectSharedWithFilter checks that every chain in t is the filter table's chain of the
@@ -505,18 +484,7 @@ var _ = Describe("Raw egress policy manager deny action", func() {
 
 		It(fmt.Sprintf("should program untracked deny rules as DROP when the deny action is REJECT (nftables=%v)", nft), func() {
 			rawTable := newMockTable("raw")
-			ruleRenderer := rules.NewRenderer(rules.Config{
-				IPSetConfigV4:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil),
-				IPSetConfigV6:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV6, "cali", nil, nil),
-				MarkAccept:          0x8,
-				MarkPass:            0x10,
-				MarkScratch0:        0x20,
-				MarkScratch1:        0x40,
-				MarkDrop:            0x80,
-				MarkEndpoint:        0xff00,
-				MarkNonCaliEndpoint: 0x0100,
-				FilterDenyAction:    "REJECT",
-			}, nft)
+			ruleRenderer := newDenyActionTestRenderer("REJECT", nft)
 			policyMgr := newRawEgressPolicyManager(rawTable, ruleRenderer, 4, func(set.Set[string]) {}, nft)
 			policyMgr.OnUpdate(&proto.ActivePolicyUpdate{
 				Id: &proto.PolicyID{Name: "pol1", Kind: v3.KindGlobalNetworkPolicy},
@@ -527,17 +495,39 @@ var _ = Describe("Raw egress policy manager deny action", func() {
 				},
 			})
 
-			var actions []generictables.Action
-			for _, chain := range rawTable.currentChains {
-				for _, rule := range chain.Rules {
-					actions = append(actions, rule.Action)
-				}
-			}
-			Expect(actions).To(ContainElement(drop))
-			Expect(actions).NotTo(ContainElement(reject))
+			Expect(ruleActions(rawTable)).To(ContainElement(drop))
+			Expect(ruleActions(rawTable)).NotTo(ContainElement(reject))
 		})
 	}
 })
+
+// newDenyActionTestRenderer returns a rule renderer with the mark bits the deny action tests use,
+// and the given filter table deny action. Both deny action suites share it so their configs can't drift.
+func newDenyActionTestRenderer(filterDenyAction string, nft bool) rules.RuleRenderer {
+	return rules.NewRenderer(rules.Config{
+		IPSetConfigV4:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil),
+		IPSetConfigV6:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV6, "cali", nil, nil),
+		MarkAccept:          0x8,
+		MarkPass:            0x10,
+		MarkScratch0:        0x20,
+		MarkScratch1:        0x40,
+		MarkDrop:            0x80,
+		MarkEndpoint:        0xff00,
+		MarkNonCaliEndpoint: 0x0100,
+		FilterDenyAction:    filterDenyAction,
+	}, nft)
+}
+
+// ruleActions returns the action of every rule in every chain programmed into t.
+func ruleActions(t *mockTable) []generictables.Action {
+	var actions []generictables.Action
+	for _, chain := range t.currentChains {
+		for _, rule := range chain.Rules {
+			actions = append(actions, rule.Action)
+		}
+	}
+	return actions
+}
 
 type ipSetsMatcher struct {
 	items []any
