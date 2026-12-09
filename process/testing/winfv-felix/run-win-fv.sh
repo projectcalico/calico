@@ -39,9 +39,10 @@ popd
 # For the local-build flow, build a fresh operator image, package the helm
 # chart, and import every component image onto the nodes before installing
 # Calico. The Linux and Windows component images are built from the commit under
-# test; the operator image tracks tigera/operator master but is pointed at those
-# component images. This replaces the old mix of a cached operator:master with
-# hashrelease components, which skewed against the node binary built here.
+# test; the operator image builds from metadata.mk's OPERATOR_BRANCH but is
+# pointed at those component images. This replaces the old mix of a cached
+# operator:master with hashrelease components, which skewed against the node
+# binary built here.
 if [[ "${RELEASE_STREAM:-}" == "local-build" ]]; then
     # The pipeline assumes docker.io/calico image paths (the Linux images come
     # from the GCS cache as calico/<name> and the Windows images build to the
@@ -52,8 +53,9 @@ if [[ "${RELEASE_STREAM:-}" == "local-build" ]]; then
 
     # Build the operator image (renders component images at DEV_IMAGE_TAG) and
     # package the chart that install-calico installs.
+    OPERATOR_BRANCH="$(sed -n 's/^OPERATOR_BRANCH *?= *//p' "${REPO_DIR}/metadata.mk")"
     pushd "${REPO_DIR}/hack/test/kind/infra"
-    ./build-operator.sh
+    BRANCH="${OPERATOR_BRANCH:?OPERATOR_BRANCH not found in metadata.mk}" ./build-operator.sh
     popd
     make -C "${REPO_DIR}" chart
 
