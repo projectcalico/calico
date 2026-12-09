@@ -39,6 +39,7 @@ import (
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
+	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/accounting"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/vmipam"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
@@ -140,8 +141,16 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		}
 		fmt.Printf("Found %d IPAM blocks.\n", len(blocks.KVPairs))
 
+		// The allocator frees an address once its cooldown ends, though the stored block still holds it until rewritten.
+		// Free those here too, so an expired cooldown counts as free.
+		ipamConfig, err := c.v3Client.IPAM().GetIPAMConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to read IPAM configuration: %w", err)
+		}
+
 		for _, kvp := range blocks.KVPairs {
 			b := kvp.Value.(*model.AllocationBlock)
+			libipam.FreeExpiredCooldowns(b, ipamConfig.IPCooldownSeconds)
 			affinity := "<none>"
 			if b.Affinity != nil {
 				affinity = *b.Affinity

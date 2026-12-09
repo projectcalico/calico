@@ -48,6 +48,21 @@ func blockFromBackend(config *IPAMConfig, b *model.AllocationBlock) allocationBl
 	return block
 }
 
+// FreeExpiredCooldowns frees, in place, every address in b whose cooldown has ended, as the allocator does each time it
+// reads a block. A stored block keeps such addresses allocated until something rewrites it, so a reader that counts
+// addresses calls this first to agree with the allocator. A corrupt block is left as it is.
+func FreeExpiredCooldowns(b *model.AllocationBlock, ipCooldownSeconds int) {
+	// An allocation naming a missing attribute would crash the cleanup. Leave such a block alone, so a diagnostic
+	// tool can still report it.
+	for _, idx := range b.Allocations {
+		if idx != nil && (*idx < 0 || *idx >= len(b.Attributes)) {
+			return
+		}
+	}
+	block := allocationBlock{b}
+	block.garbageCollect(ipCooldownSeconds)
+}
+
 // newBlock creates a new, empty block with the given host reservations in place.
 func newBlock(cidr cnet.IPNet, rsvdAttr *HostReservedAttr) allocationBlock {
 	ones, size := cidr.Mask.Size()

@@ -2372,7 +2372,8 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 	// way the allocator does on read, so they count as free rather than in use and cooling.
 	for _, kvp := range blocks.KVPairs {
 		if b, ok := kvp.Value.(*model.AllocationBlock); ok {
-			tracker.AddBlocks(blockFromBackend(config, b).AllocationBlock)
+			FreeExpiredCooldowns(b, config.IPCooldownSeconds)
+			tracker.AddBlocks(b)
 		}
 	}
 
