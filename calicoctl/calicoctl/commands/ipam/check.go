@@ -377,10 +377,14 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		// An address in cooldown has been released, so IPAM can hand it to a new owner while the old one still uses it.
 		fmt.Printf("Scanning for IPs that are in cooldown but still in use...\n")
 		for _, ip := range slices.Sorted(maps.Keys(c.allocations)) {
+			// Look for an allocation of this IP that is cooling down while something still references it.
 			idx := slices.IndexFunc(c.allocations[ip], func(a *Allocation) bool { return a.CoolingDown && a.InUse })
 			if idx < 0 {
+				// Nothing is using this IP while it cools, so it is not a problem.
 				continue
 			}
+
+			// Name the IP and the resources still using it, if we were asked to show problem IPs.
 			if c.showProblemIPs {
 				fmt.Printf("  %s is in cooldown but still in use by %s.\n", ip, strings.Join(c.allocations[ip][idx].Owners, ", "))
 			}
@@ -396,10 +400,14 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		fmt.Printf("Scanning for IPs in use by more than one owner...\n")
 		refsByIP := c.refsByIP()
 		for _, ip := range slices.Sorted(maps.Keys(refsByIP)) {
+			// Collapse the references to this IP into separate owners.
 			owners := distinctOwners(refsByIP[ip])
 			if len(owners) < 2 {
+				// A single owner is the normal case.
 				continue
 			}
+
+			// Name the IP and its owners, if we were asked to show problem IPs.
 			if c.showProblemIPs {
 				fmt.Printf("  %s has multiple owners: %s.\n", ip, strings.Join(owners, ", "))
 			}
@@ -659,8 +667,10 @@ func (c *IPAMChecker) markInUse(ip string, allocs []*Allocation, leaked set.Set[
 			// The tracker never calls a cooling address leaked, so only a live reference can say it is in use.
 			a.InUse = referenced
 		case a.tracked():
+			// The tracker saw this allocation, so its leak verdict decides.
 			a.InUse = !leaked.Contains(ip)
 		default:
+			// The tracker never saw this allocation, so a live reference is the only evidence it is in use.
 			a.InUse = referenced
 		}
 	}
@@ -670,12 +680,15 @@ func (c *IPAMChecker) markInUse(ip string, allocs []*Allocation, leaked set.Set[
 // in its namespace are one owner, because its virt-launcher pods share its address, both sides of a live migration
 // included. A resource naming the address in two fields is also one owner.
 func distinctOwners(refs []accounting.AddressRef) []string {
+	// Note the namespace of each VM, since its virt-launcher pods live there.
 	vmNamespaces := set.New[string]()
 	for _, r := range refs {
 		if r.Referrer.Kind == accounting.ReferrerVirtualMachine {
 			vmNamespaces.Add(r.Referrer.Namespace)
 		}
 	}
+
+	// Collect each referrer once, leaving out workload endpoints that belong to a VM.
 	owners := set.New[string]()
 	for _, r := range refs {
 		// The VM's own pods are covered by the VM's reference.
