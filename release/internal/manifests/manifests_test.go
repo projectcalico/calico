@@ -382,6 +382,60 @@ func TestPaths(t *testing.T) {
 	})
 }
 
+func TestArchive(t *testing.T) {
+	root := t.TempDir()
+	t.Run("a manifests dir with only excluded files is not present", func(t *testing.T) {
+		if err := os.MkdirAll(Dir(root), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(Dir(root), "README.md"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Archive(root).Present(); err == nil {
+			t.Error("Present() = nil, want an error")
+		}
+	})
+	t.Run("a shipped manifest is present", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(Dir(root), "calico.yaml"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Archive(root).Present(); err != nil {
+			t.Errorf("Present() = %v, want nil", err)
+		}
+	})
+}
+
+func TestBuilt(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(Dir(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(Dir(root), "calico.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+
+	t.Run("names a missing OCP bundle", func(t *testing.T) {
+		err := Built(root, out, true)
+		if err == nil || !strings.Contains(err.Error(), OCPBundleFileName) {
+			t.Errorf("Built() = %v, want an error naming %s", err, OCPBundleFileName)
+		}
+	})
+	t.Run("skips the OCP bundle when not building one", func(t *testing.T) {
+		if err := Built(root, out, false); err != nil {
+			t.Errorf("Built() = %v, want nil", err)
+		}
+	})
+	t.Run("passes once the OCP bundle is built", func(t *testing.T) {
+		if err := os.WriteFile(BundlePath(out), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Built(root, out, true); err != nil {
+			t.Errorf("Built() = %v, want nil", err)
+		}
+	})
+}
+
 func TestRegistry(t *testing.T) {
 	write := func(t *testing.T, root, image string) {
 		t.Helper()
@@ -448,6 +502,31 @@ func TestVersions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("matches the image name in any registry and org", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			product  string
+			operator string
+		}{
+			{name: "a release registry", product: "quay.io/calico/calico:v3.30.1", operator: "quay.io/tigera/operator:v1.40.0"},
+			{name: "another org", product: "quay.io/example/calico:v3.30.1", operator: "quay.io/example/operator:v1.40.0"},
+			{name: "a registry with a port and a nested path", product: "localhost:5000/mirror/calico/calico:v3.30.1", operator: "localhost:5000/mirror/tigera/operator:v1.40.0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/tigera/operator:v1.40.0", tc.product)
+				writeManifest(t, root, "tigera-operator.yaml", "quay.io/tigera/prometheus-operator:v0.80.0", tc.operator)
+				product, operator, err := Versions(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if product.String() != "v3.30.1" || operator.String() != "v1.40.0" {
+					t.Errorf("Versions() = %s, %s, want v3.30.1, v1.40.0", product, operator)
+				}
+			})
+		}
+	})
 
 	t.Run("missing image is an error", func(t *testing.T) {
 		root := t.TempDir()

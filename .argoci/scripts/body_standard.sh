@@ -14,6 +14,7 @@ echo "[INFO] starting job (PROVISIONER=${PROVISIONER} DATAPLANE=${DATAPLANE} REL
 # bz commands must run from the profile dir (== BZ_HOME); PHASES is absolute above.
 cd "${BZ_HOME}"
 
+source "${PHASES}/check_e2e_config.sh"
 source "${PHASES}/provision.sh"
 source "${PHASES}/install.sh"
 # Seed images as part of setting up the downlevel cluster: upgrade scenarios

@@ -19,19 +19,28 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/controller"
+	"github.com/projectcalico/calico/operator/pkg/ctrlruntime"
 	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
 // IstioExtension is the variant's hook into the istio controller.
 type IstioExtension interface {
-	// PolicySyncRequired reports whether a variant feature needs Felix's policy-sync
-	// socket, which the istio controller shares the FelixConfiguration field with.
-	PolicySyncRequired(ctx context.Context, c client.Client) (bool, error)
+	// PolicySyncRequired reports whether a feature the extension adds needs Felix's
+	// policy-sync socket, which the istio controller manages the FelixConfiguration
+	// field for. istio is the Istio CR being applied, or nil while it is removed.
+	PolicySyncRequired(ctx context.Context, c client.Client, istio *operatorv1.Istio) (bool, error)
 
-	// Images overrides the images the istio render resolves.
+	// Watches registers the watches the extension needs, so a change to an input
+	// only the extension reads reconciles the Istio CR.
+	Watches(c ctrlruntime.Controller) error
 
 	// ExtendInputs resolves what the modifier needs but cannot read for itself.
+	// ci.Status is set, for warnings. An error from Partialf leaves the returned
+	// inputs usable: the controller renders with them, then degrades. It retries
+	// by itself unless the reason is ResourceValidationError, which the
+	// extension's watches must cover.
 	ExtendInputs(ctx context.Context, ci controller.Inputs) (controller.Inputs, error)
 
 	// Modify layers the variant onto a component the controller rendered.
@@ -41,8 +50,13 @@ type IstioExtension interface {
 // noopIstio needs nothing of the shared FelixConfiguration field.
 type noopIstio struct{}
 
-func (noopIstio) PolicySyncRequired(context.Context, client.Client) (bool, error) {
+// PolicySyncRequired reports false, since the core istio render needs no socket.
+func (noopIstio) PolicySyncRequired(context.Context, client.Client, *operatorv1.Istio) (bool, error) {
 	return false, nil
+}
+
+func (noopIstio) Watches(ctrlruntime.Controller) error {
+	return nil
 }
 
 func (noopIstio) ExtendInputs(_ context.Context, ci controller.Inputs) (controller.Inputs, error) {

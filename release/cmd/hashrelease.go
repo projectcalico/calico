@@ -146,7 +146,10 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithVersion(pin.ProductVersion),
 			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
-			calico.WithOperator(operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion))),
+			calico.WithOperator(operator.Driver{
+				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+			}),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			calico.WithTmpDir(cfg.TmpDir),
@@ -168,9 +171,9 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 			calico.WithValidation(c.Bool(validationFlag.Name)),
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-			calico.WithDryRun(c.Bool(localFlag.Name)),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
+				Local:   c.Bool(localFlag.Name),
 				Skip:    skipSet(c.StringSlice(skipFlagName)),
 			}),
 		}
@@ -254,15 +257,20 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithValidation(c.Bool(validationFlag.Name)),
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-			calico.WithDryRun(c.Bool(localFlag.Name)),
-			calico.WithOperator(operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion))),
+			calico.WithOperator(operator.Driver{
+				Preflight: operatorCanPublish(c, o),
+				Do:        operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
+				Verify:    operatorVerifyPublish(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
+			}),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
+				Local:   c.Bool(localFlag.Name),
 				Skip:    skipSet(c.StringSlice(skipFlagName)),
 			}),
 		}
 		if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
-			opts = append(opts,
+			opts = append(
+				opts,
 				calico.WithImageRegistries(reg),
 				calico.WithImageScanning(false, imagescanner.Config{}), // Disable image scanning if using custom registries.
 			)
@@ -361,7 +369,8 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 // hashreleasePublishFlags returns the flags for the hashrelease publish command.
 var hashreleasePublishFlags = func() []cli.Flag {
 	f := append(slices.Clone(productFlags), publishStepFlags(true)...)
-	f = append(f,
+	f = append(
+		f,
 		registryFlag,
 		helmRegistryFlag,
 		archFlag,

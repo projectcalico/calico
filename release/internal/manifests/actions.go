@@ -15,11 +15,14 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/command"
@@ -53,6 +56,14 @@ func Build(m Manifests, generate, ocpBundle bool, opts ...BuildOption) error {
 		return nil
 	}
 	return s.buildOCPBundle()
+}
+
+func Built(root, outputDir string, ocpBundle bool) error {
+	errs := []error{Archive(root).Present()}
+	if ocpBundle {
+		errs = append(errs, fsutil.FilePresent(BundlePath(outputDir)))
+	}
+	return errors.Join(errs...)
 }
 
 func (s settings) generate() (cleanup func() error, err error) {
@@ -165,8 +176,8 @@ func AssertVersions(m Manifests, opts ...AssertOption) error {
 const imageKey = "image"
 
 func isImage(ref, image string) bool {
-	name, _, _ := strings.Cut(ref, ":")
-	return name == image || strings.HasSuffix(name, "/"+image)
+	repo, _, _ := strings.Cut(ref, ":")
+	return repo == image || strings.HasSuffix(repo, "/"+image)
 }
 
 func (s settings) assertImage(file, img string) error {
@@ -205,8 +216,9 @@ func applyTo(opt any, s *settings) error {
 	}
 }
 
+// Images are matched by name alone, since a release rewrites their registry and org.
 var (
-	productImage     = "calico/calico"
+	productImage     = "calico"
 	productManifest  = "ocp/02-tigera-operator.yaml"
 	operatorManifest = "tigera-operator.yaml"
 )
@@ -230,16 +242,17 @@ func versionFromManifest(repoRoot, manifest, imgMatch string) (version.Version, 
 		return version.Version{}, fmt.Errorf("read %s image from manifest %s: %w", imgMatch, manifest, err)
 	}
 	for _, i := range imgs {
-		if strings.Contains(i, imgMatch) {
-			splits := strings.SplitAfter(i, ":")
-			ver := splits[len(splits)-1]
-			// On the default branch the image is tagged "master", which is not a
-			// valid semver; treat it as the v0.0.0 dev version.
-			if ver == defaults.Branch {
-				ver = "v0.0.0"
-			}
-			return version.New(ver)
+		tag, err := name.NewTag(i)
+		if err != nil || path.Base(tag.RepositoryStr()) != imgMatch {
+			continue
 		}
+		ver := tag.TagStr()
+		// On the default branch the image is tagged "master", which is not a
+		// valid semver; treat it as the v0.0.0 dev version.
+		if ver == defaults.Branch {
+			ver = "v0.0.0"
+		}
+		return version.New(ver)
 	}
 	return version.Version{}, fmt.Errorf("no images matching %s in manifest %s", imgMatch, manifest)
 }

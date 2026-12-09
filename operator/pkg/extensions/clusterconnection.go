@@ -53,7 +53,7 @@ func (noopClusterConnection) Watches(ctrlruntime.Controller, kubernetes.Interfac
 	return nil
 }
 
-// ValidateAndDefault rejects the Enterprise-only fields of the shared CRD.
+// ValidateAndDefault rejects the fields only an extension acts on.
 func (noopClusterConnection) ValidateAndDefault(cr *operatorv1.ManagementClusterConnection) error {
 	if cr.Spec.Impersonation != nil {
 		return InvalidConfigf("ManagementClusterConnection.Spec.Impersonation must be unset when Installation.Spec.Variant = Calico")
