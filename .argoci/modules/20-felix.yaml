@@ -427,6 +427,9 @@ steps:
         }
         trap finish EXIT
         sudo mkdir -p /home/semaphore && sudo chown "$(id -u):$(id -g)" /home/semaphore
+        # A fresh machine's boot-time unattended-upgrades holds the dpkg lock, and
+        # the installer below calls apt without waiting for it.
+        echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99wait-for-dpkg-lock >/dev/null
         # The machine image has no Azure CLI; the ASO teardown calls it.
         curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash
         go_env=$(.argoci/scripts/vm-go-cache felix-windows-fv) || exit 1
