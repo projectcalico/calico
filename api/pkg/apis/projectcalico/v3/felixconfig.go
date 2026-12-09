@@ -384,6 +384,7 @@ type FelixConfigurationSpec struct {
 
 	// IptablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
 	// with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+	// REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
 	// +kubebuilder:validation:Pattern=`^(?i)(Drop|Reject)?$`
 	IptablesFilterDenyAction string `json:"iptablesFilterDenyAction,omitempty"`
 
@@ -821,6 +822,7 @@ type FelixConfigurationSpec struct {
 
 	// NftablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default, Calico
 	// blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+	// Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
 	// +kubebuilder:validation:Pattern=`^(?i)(Drop|Reject)?$`
 	NftablesFilterDenyAction string `json:"nftablesFilterDenyAction,omitempty"`
 
