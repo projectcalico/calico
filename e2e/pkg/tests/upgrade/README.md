@@ -127,9 +127,9 @@ of more than three intervals is inconclusive.
 
 ### Lane selection and `Serial`
 
-- Nothing calls `Skip()`. A scenario that some lanes can't run carries a label
-  those lanes already exclude (e.g. `describe.RequiresCalicoIPAM()`,
-  `RequiresBGP`, `Dataplane:BPF`).
+- Nothing calls `Skip()`. A scenario that some lanes can't run declares what it
+  needs with `describe.Requires(capability.X)`, and only lanes that provide X
+  select it.
 - Set `Serial` when Seed patches cluster-wide config (Felix or
   KubeControllers configuration), or when a cluster-scoped fixture could change
   what other specs see. Undo patched config in `Restore`, which runs after a
