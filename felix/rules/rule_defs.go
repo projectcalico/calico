@@ -338,6 +338,7 @@ type RuleRenderer interface {
 	WireguardIncomingMarkChain() *generictables.Chain
 
 	IptablesFilterDenyAction() generictables.Action
+	NonFilterTableChains(chains []*generictables.Chain) []*generictables.Chain
 
 	FilterInputChainAllowWG(ipVersion uint8, c Config, allowAction generictables.Action) []generictables.Rule
 	ICMPv6Filter(action generictables.Action) []generictables.Rule
@@ -369,6 +370,10 @@ type DefaultRuleRenderer struct {
 
 	// nft is true if we are generating NFTables rules.
 	nft bool
+
+	// nonFilterTableRenderer renders chains for the raw and mangle tables. It is this renderer
+	// itself when the deny action is DROP, and otherwise a copy that always drops.
+	nonFilterTableRenderer *DefaultRuleRenderer
 }
 
 func (r *DefaultRuleRenderer) IptablesFilterDenyAction() generictables.Action {
@@ -626,7 +631,7 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 		matchCapabilities = nftrender.MatchCapabilities
 	}
 
-	return &DefaultRuleRenderer{
+	renderer := &DefaultRuleRenderer{
 		Config:                   config,
 		ActionFactory:            actions,
 		NewMatch:                 newMatchFn,
@@ -641,4 +646,16 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 		CombineMatches:           combineMatches,
 		nft:                      nft,
 	}
+
+	// By default the raw and mangle tables share this renderer.
+	renderer.nonFilterTableRenderer = renderer
+	if iptablesFilterDenyAction != drop {
+		// REJECT is configured, which is invalid outside the filter table, so raw and mangle get
+		// a copy of the renderer that drops instead.
+		nonFilter := *renderer
+		nonFilter.iptablesFilterDenyAction = drop
+		nonFilter.nonFilterTableRenderer = &nonFilter
+		renderer.nonFilterTableRenderer = &nonFilter
+	}
+	return renderer
 }
