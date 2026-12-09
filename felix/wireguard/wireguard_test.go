@@ -474,6 +474,39 @@ func describeEnableTests(enableV4, enableV6 bool) {
 				}
 			})
 
+			It("should report the new ifindex when the deleted device is recreated", func() {
+				if !enableV4 {
+					return
+				}
+				var reported []string
+				wg.SetOnIfindex(func(device string, ifindex int) {
+					reported = append(reported, fmt.Sprintf("%s %d", device, ifindex))
+				})
+				oldIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
+
+				Expect(wgDataplane.LinkDel(wgDataplane.NameToLink[ifaceName])).To(Succeed())
+				wg.QueueResync()
+				// The recreated device is not oper up yet.
+				Expect(wg.Apply()).To(Equal(ErrWaitingForLink))
+
+				newIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
+				Expect(newIfindex).NotTo(Equal(oldIfindex))
+				Expect(reported).To(Equal([]string{fmt.Sprintf("%s %d", ifaceName, newIfindex)}))
+			})
+
+			It("should not report the ifindex again while the device is unchanged", func() {
+				if !enableV4 {
+					return
+				}
+				var reported []string
+				wg.SetOnIfindex(func(device string, ifindex int) {
+					reported = append(reported, fmt.Sprintf("%s %d", device, ifindex))
+				})
+				wg.QueueResync()
+				Expect(wg.Apply()).To(Succeed())
+				Expect(reported).To(BeEmpty())
+			})
+
 			It("should create wireguard client and create private key", func() {
 				if enableV4 {
 					Expect(wgDataplane.NumLinkAddCalls).To(Equal(1))
