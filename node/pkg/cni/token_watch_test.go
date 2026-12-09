@@ -42,14 +42,16 @@ var _ = Describe("FV tests", func() {
 
 	It("should bind a token to service account successfully", func() {
 		_ = os.Setenv("CALICO_CNI_SERVICE_ACCOUNT", serviceAccountName)
+		DeferCleanup(os.Unsetenv, "CALICO_CNI_SERVICE_ACCOUNT")
 		tr := cni.NewTokenRefresher(clientset, namespace, cni.CNIServiceAccountName())
 		tu, err := tr.UpdateToken()
 		Expect(err).ShouldNot(HaveOccurred())
 		tokenSegments := strings.Split(tu.Token, ".")
-		decodedClaims, err := base64.StdEncoding.DecodeString(tokenSegments[1])
-		stringClaims := fmt.Sprintf("%q\n", decodedClaims)
+		Expect(tokenSegments).To(HaveLen(3))
+		// JWT segments are unpadded base64url.
+		decodedClaims, err := base64.RawURLEncoding.DecodeString(tokenSegments[1])
 		Expect(err).ShouldNot(HaveOccurred())
-		Expect(stringClaims).To(ContainSubstring(serviceAccountName))
+		Expect(string(decodedClaims)).To(ContainSubstring(serviceAccountName))
 	})
 
 	It("should create a token successfully and deliver it through the channel", func() {
@@ -67,13 +69,20 @@ var _ = Describe("FV tests", func() {
 		// kube-apiserver does not allow smaller validity periods than 10 minutes
 		const tokenValiditySeconds = 600
 
-		tr := cni.NewTokenRefresherWithCustomTiming(clientset, namespace, serviceAccountName, tokenValiditySeconds, 1*time.Nanosecond, 600000)
+		tr := cni.NewTokenRefresherWithCustomTiming(clientset, namespace, serviceAccountName, tokenValiditySeconds, 10*time.Millisecond, 600000)
 		tokenChan := tr.TokenChan()
 		go tr.Run()
 		defer tr.Stop()
 		for range iterations {
+			// Block on the channel rather than polling it with Eventually: at
+			// this refresh rate the refresher is mostly busy fetching the next
+			// token, so non-blocking reads rarely catch it offering one.
 			var receivedToken cni.TokenUpdate
-			Eventually(tokenChan, 5*time.Second).Should(Receive(&receivedToken))
+			select {
+			case receivedToken = <-tokenChan:
+			case <-time.After(5 * time.Second):
+				Fail("Timed out waiting for a token")
+			}
 			Expect(receivedToken.Token).NotTo(BeEmpty())
 		}
 	})
