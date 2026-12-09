@@ -82,6 +82,8 @@ EOF
   bpf-kernels)
     # QEMU needs KVM inside the VM, and the PR's code runs there.
     export VM_NESTED_VIRTUALIZATION=true VM_NO_CREDENTIALS=true
+    # Every hook ssh-es with -A; no agent may reach a VM running PR code.
+    unset SSH_AUTH_SOCK
     # These VMs never get felix-test; every job runs go-build.
     export CLEAN_PROBE_IMAGE=calico/go-build
     # vm-runner drops a job that can't finish, and be collected, by the lane

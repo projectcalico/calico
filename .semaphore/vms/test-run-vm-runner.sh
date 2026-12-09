@@ -59,6 +59,7 @@ cat >"$work/bin/vm-runner" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_LOG"
 echo "env CLEAN_PROBE_IMAGE=${CLEAN_PROBE_IMAGE:-}" >>"$STUB_LOG"
+echo "env SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-}" >>"$STUB_LOG"
 cmd="$1"
 shift
 declare -A f
@@ -204,11 +205,12 @@ check "felix VMs run no KVM guests" lacks "--nested-virtualization" "$work/pass/
 
 kernel_jobs=$'load SUITE=load PARALLEL=4\nfull-6.12 SUITE=full KERNELS=6.12\nfull-c SUITE=full FOCUS=^([^T]|Test[^A-N])'
 run_lane kernels COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 \
-  VM_NO_CREDENTIALS=false VM_NESTED_VIRTUALIZATION=false BPF_KERNEL_JOBS="$kernel_jobs"
+  VM_NO_CREDENTIALS=false VM_NESTED_VIRTUALIZATION=false SSH_AUTH_SOCK=/run/agent.sock BPF_KERNEL_JOBS="$kernel_jobs"
 check "bpf-kernels runs" [ "$rc" = 0 ]
 check "bpf-kernels VMs host KVM guests" has "--nested-virtualization\( \|$\)" "$log"
 check "bpf-kernels VMs hold no credentials" has "--service-account=\( \|$\)" "$log"
 check "bpf-kernels VMs are cleaned between jobs" has "clean-fv-vm" "$log"
+check "bpf-kernels hooks get no ssh agent" has "^env SSH_AUTH_SOCK=$" "$log"
 check "bpf-kernels VMs are probed with the image their jobs run" has "^env CLEAN_PROBE_IMAGE=calico/go-build$" "$log"
 check "bpf-kernels: a job per line" [ "$(grep -o '"id"' "$log.jobs" | wc -l)" = 3 ]
 check "bpf-kernels: the load job's make" \
