@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -332,7 +333,7 @@ var _ = describe.CalicoDescribe(
 			// Each holder bridges to a sleep so neither end closes the socket; it
 			// stays ESTABLISHED, occupying a slot until stop() is called.
 			By(fmt.Sprintf("Holding %d concurrent connections open", maxConns))
-			connectAddr := fmt.Sprintf("TCP:%s:%d", serverIP, connLimitPort)
+			connectAddr := "TCP:" + net.JoinHostPort(serverIP, strconv.Itoa(connLimitPort))
 			var holders []func() error
 			defer func() {
 				for _, stop := range holders {
@@ -375,7 +376,7 @@ var _ = describe.CalicoDescribe(
 // holds to ip:port.
 func countEstablished(client conncheck.Client, ip string, port int) (int, error) {
 	out, err := client.Exec(context.Background(),
-		fmt.Sprintf("ss -Htn state established dst %s:%d | wc -l", ip, port))
+		fmt.Sprintf("ss -Htn state established dst %s | wc -l", net.JoinHostPort(ip, strconv.Itoa(port))))
 	if err != nil {
 		return 0, err
 	}
