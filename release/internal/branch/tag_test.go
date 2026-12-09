@@ -176,7 +176,7 @@ func TestTagUpload(t *testing.T) {
 
 	t.Run("a skipped push owes no tag, so is done without asking the remote", func(t *testing.T) {
 		u, rec := upload(PushTagOptions{Skip: true}, map[string]string{})
-		if err := u.Done(); err != nil {
+		if err := u.Verify(); err != nil {
 			t.Fatalf("Done() = %v, want nil", err)
 		}
 		if calls := gitCalls(rec); len(calls) != 0 {
@@ -196,7 +196,7 @@ func TestTagUpload(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				u, rec := upload(PushTagOptions{}, map[string]string{lsRemote: tc.lsRemote, resolveTag: localSHA, push: ""})
-				err := u.Done()
+				err := u.Verify()
 				if tc.wantErr == "" && err != nil {
 					t.Fatalf("Done() = %v, want nil", err)
 				}
