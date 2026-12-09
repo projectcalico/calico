@@ -908,22 +908,38 @@ func TestPushPrepBranch(t *testing.T) {
 }
 
 func TestPreHashreleaseValidate(t *testing.T) {
-	for branch, wantErr := range map[string]bool{
-		"master":                 false,
-		"release-v3.30":          false,
-		"release-v3.30-1":        false,
-		"release-v3.30.2":        false,
-		"release-v3.30-hotfix.1": false,
-		"build-v3.30.0":          true,
-		"feature-foo":            true,
+	for _, tc := range []struct {
+		branch         string
+		validateBranch bool
+		wantErr        string
+	}{
+		{branch: "master", validateBranch: true},
+		{branch: "release-v3.30", validateBranch: true},
+		{branch: "release-v3.30-1", validateBranch: true},
+		{branch: "release-v3.30.2", validateBranch: true},
+		{branch: "release-v3.30-hotfix.1", validateBranch: true},
+		{branch: "pr-14445", validateBranch: true},
+		{branch: "feature-foo", validateBranch: true},
+		{branch: "build-v3.30.0", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "hotfix-foo-v3.23", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "MASTER", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "HEAD", validateBranch: true, wantErr: "detached HEAD"},
+		{branch: "HEAD"},
 	} {
-		t.Run(branch, func(t *testing.T) {
-			f := newFakeRunner()
-			f.responses["git rev-parse --abbrev-ref HEAD"] = fakeResult{stdout: branch}
-			r := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: true}
-			err := r.PreHashreleaseValidate()
-			if got := err != nil && strings.Contains(err.Error(), "not on a release branch"); got != wantErr {
-				t.Errorf("PreHashreleaseValidate() = %v, want branch error %v", err, wantErr)
+		t.Run(fmt.Sprintf("%s validateBranch=%v", tc.branch, tc.validateBranch), func(t *testing.T) {
+			f := newFakeRunner().
+				on("git rev-parse --abbrev-ref HEAD", tc.branch, nil).
+				on("git describe", "v3.23.0-0.dev-3-gabcdef012345", nil)
+			m := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: tc.validateBranch}
+			err := m.PreHashreleaseValidate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("PreHashreleaseValidate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("PreHashreleaseValidate() = %v, want an error containing %q", err, tc.wantErr)
 			}
 		})
 	}
@@ -1168,6 +1184,7 @@ func TestRequireOnMainBranch(t *testing.T) {
 	}
 }
 
+// A release-branch look-alike would publish into that release's stream.
 // envForDir returns the environment of the first recorded make call in a
 // component directory.
 func (f *fakeRunner) envForDir(dir string) []string {

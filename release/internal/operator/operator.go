@@ -56,10 +56,6 @@ type Variant struct {
 
 	Image string
 
-	// Arches are the only arches the variant's Makefile builds, whatever a run
-	// asks for. Empty means it builds the arches the run asks for.
-	Arches []string
-
 	Env []string
 }
 
