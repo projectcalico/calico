@@ -16,7 +16,9 @@ package ipam
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"reflect"
 	"sort"
@@ -138,9 +140,11 @@ func ShowBorrowedDetails(ctx context.Context, ippoolClient clientv3.IPPoolInterf
 	return nil
 }
 
-func ShowIP(ctx context.Context, ipamClient ipam.Interface, passedIP string) error {
+// ShowIP prints whether one address is assigned and, if so, its handle and owner attributes. An address in cooldown
+// has no owner in IPAM, so it names whatever WorkloadEndpoint or Node still uses it instead.
+func ShowIP(ctx context.Context, c clientv3.Interface, passedIP string) error {
 	ip := argutils.ValidateIP(passedIP)
-	allocAttr, err := ipamClient.GetAssignmentAttributes(ctx, ip)
+	allocAttr, err := c.IPAM().GetAssignmentAttributes(ctx, ip)
 	if err != nil {
 		if _, ok := err.(cerrors.ErrorResourceDoesNotExist); ok {
 			// IP address is not assigned.  The detailed error message here is either
@@ -149,6 +153,10 @@ func ShowIP(ctx context.Context, ipamClient ipam.Interface, passedIP string) err
 			// the block, but we don't want to expose that detail here.
 			fmt.Printf("%v is not assigned\n", ip)
 			return nil
+		}
+		if cooling := (cerrors.ErrorIPInCooldown{}); errors.As(err, &cooling) {
+			// A released address keeps its slot until its cooldown ends, so say so rather than failing.
+			return showCoolingIP(ctx, c, ip.IP)
 		}
 		return err
 	}
@@ -177,6 +185,24 @@ func ShowIP(ctx context.Context, ipamClient ipam.Interface, passedIP string) err
 		fmt.Print(alternate)
 	}
 
+	return nil
+}
+
+// showCoolingIP reports an address in cooldown and anything still using it. Something using a released address is a
+// problem, because IPAM can hand the address to a second workload once the cooldown ends.
+func showCoolingIP(ctx context.Context, c clientv3.Interface, ip net.IP) error {
+	fmt.Printf("IP %s is in cooldown\n", ip)
+	users, err := addressUsers(ctx, c, ip)
+	if err != nil {
+		return err
+	}
+
+	// Name each user, so the operator can see who will clash once the address is reused.
+	if len(users) > 0 {
+		fmt.Printf("Still in use by: %s\n", strings.Join(users, ", "))
+	} else {
+		fmt.Println("No workload endpoint or node is using it")
+	}
 	return nil
 }
 

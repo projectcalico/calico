@@ -28,6 +28,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
+	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
 )
@@ -43,12 +44,17 @@ func (c *clientWithIPAM) IPAM() libipam.Interface {
 }
 
 // recordingIPAM records the addresses it releases, and fails every release when releaseErr is set. GetIPAMConfig
-// returns config.
+// returns config, and GetAssignmentAttributes fails with attrErr.
 type recordingIPAM struct {
 	libipam.Interface
 	released   []string
 	releaseErr error
 	config     *libipam.IPAMConfig
+	attrErr    error
+}
+
+func (r *recordingIPAM) GetAssignmentAttributes(ctx context.Context, addr cnet.IP) (*model.AllocationAttribute, error) {
+	return nil, r.attrErr
 }
 
 func (r *recordingIPAM) ReleaseIPs(ctx context.Context, opts ...libipam.ReleaseOptions) ([]cnet.IP, []libipam.ReleaseOptions, error) {

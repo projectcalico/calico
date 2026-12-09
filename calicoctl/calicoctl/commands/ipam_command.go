@@ -221,7 +221,7 @@ addresses, or the current IPAM configuration.`,
 			bc := client.(bapi.BackendAccessor).Backend()
 
 			if ip != "" {
-				return ipam.ShowIP(ctx, ipamClient, ip)
+				return ipam.ShowIP(ctx, client, ip)
 			} else if showBlocks {
 				return ipam.ShowBlockUtilization(ctx, ipamClient, true)
 			} else if showBorrowed {
