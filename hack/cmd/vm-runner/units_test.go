@@ -53,7 +53,7 @@ func TestPreemptLines(t *testing.T) {
 }
 
 func TestFelixJobs(t *testing.T) {
-	s := felixSettings{CalicoDir: "calico", FVFocus: "BPF", NFTables: "true", NoPrereqTarget: "fv-no-prereqs"}
+	s := felixSettings{CalicoDir: "calico", FVFocus: "BPF", NFTables: "true", NoPrereqTarget: "fv-no-prereqs", BatchTimeout: 33}
 	jobs := felixJobs(s, 3, true, []string{"c4d-standard-4"}, "pr/123/lane")
 	if len(jobs) != 4 || jobs[0].ID != "ut" {
 		t.Fatalf("jobs %v, want ut first then 3 batches", jobs)
@@ -62,7 +62,7 @@ func TestFelixJobs(t *testing.T) {
 	if ut.TimeoutMinutes != 55 || !ut.MemoLogVerdict || !ut.DirtiesVM || ut.ReportPrefix != "felix_ut_" || !reflect.DeepEqual(ut.MachineTypes, []string{"c4d-standard-4"}) {
 		t.Errorf("ut job %+v", ut)
 	}
-	if fv.ID != "2" || fv.TimeoutMinutes != 25 || fv.MemoLogVerdict || fv.DirtiesVM || fv.ReportPrefix != "felix_fv_" || fv.MemoKey != "pr/123/lane/batch-2" {
+	if fv.ID != "2" || fv.TimeoutMinutes != 33 || fv.MemoLogVerdict || fv.DirtiesVM || fv.ReportPrefix != "felix_fv_" || fv.MemoKey != "pr/123/lane/batch-2" {
 		t.Errorf("fv job %+v", fv)
 	}
 	script := fv.Command[2]
@@ -97,6 +97,26 @@ func (f fakeCache) Restore(key, dir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, id, "report", "x.xml"), nil, 0o644)
+}
+
+// The slowest batches take about 19 minutes on c4d and 30 on the c3 fallback,
+// so a lane that lands on c3 must not time them out.
+func TestFelixEnvBatchTimeout(t *testing.T) {
+	t.Setenv("FV_BATCH_TIMEOUT_MINUTES", "")
+	s, err := felixEnv()
+	if err != nil || s.BatchTimeout < 35 {
+		t.Errorf("default batch timeout %d (err %v), want room for a 30-minute batch", s.BatchTimeout, err)
+	}
+	t.Setenv("FV_BATCH_TIMEOUT_MINUTES", "70")
+	if s, err := felixEnv(); err != nil || s.BatchTimeout != 70 {
+		t.Errorf("FV_BATCH_TIMEOUT_MINUTES=70 gave %d (err %v)", s.BatchTimeout, err)
+	}
+	for _, bad := range []string{"0", "-5", "forty"} {
+		t.Setenv("FV_BATCH_TIMEOUT_MINUTES", bad)
+		if _, err := felixEnv(); err == nil {
+			t.Errorf("FV_BATCH_TIMEOUT_MINUTES=%q accepted", bad)
+		}
+	}
 }
 
 func TestSkipCached(t *testing.T) {
