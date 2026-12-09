@@ -361,13 +361,12 @@ steps:
     timeout: 30m
     jobSize: large
     requests: {cpu: 7000m, memory: 10Gi}
-    # The BPF code and its loaders, not everything the test binaries import:
-    # the host-kernel BPF UTs in felix-fv cover the rest.
+    # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan
+    # picks the full matrix or 6.12 alone from these.
     changes: &bpf-kernels-changes
       in:
         - ^felix/bpf-gpl/
         - ^felix/bpf/
-        - ^felix/dataplane/linux/bpf_ep_mgr\.go$
         - ^felix/Makefile$
         - ^lib\.Makefile$
         # The go-build image is every kernel VM's rootfs.
@@ -376,6 +375,7 @@ steps:
         - ^\.semaphore/vms/
         - ^felix/\.semaphore/clean-fv-vm$
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
+        - ^\.argoci/scripts/(test-)?felix-bpf-kernels-plan(\.sh)?$
         - ^\.argoci/modules/20-felix\.yaml$
     goCache: read
     cache:
@@ -406,32 +406,11 @@ steps:
     env:
       - name: COMPONENT
         value: bpf-kernels
-      # One job per line: an id, then ut-bpf-kernels' make variables.  A load
-      # suite VM takes 2G, a full one 3G; PARALLEL is sized to the host.
-      #
-      # The full suite is split by test name into small jobs the pool works
-      # through as VMs free up, longest first.  The last pattern is the
-      # complement of the others, so a new test can't fall between them.
-      #
-      # Each job boots a fresh guest, and the QoS spurious-RST test needs two
-      # minutes of guest uptime; its group runs the slow policy and
-      # precompilation tests first, which usually covers that.
-      - name: BPF_KERNEL_JOBS
-        value: |
-          full-6.12-epq SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^Test[EPQ]
-          full-6.12-c SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^TestC
-          load SUITE=load PARALLEL=4 DEADLINE=8m
-          full-6.12-n SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^TestN
-          full-6.12-fi SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^Test[F-I]
-          full-6.12-jm SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^Test[J-M]
-          full-6.12-abd SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^Test[ABD]
-          full-6.12-rs SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^Test[RS]
-          full-6.12-tv SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^Test[T-V]
-          full-6.12-rest SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=^([^T]|T[^e]|Te[^s]|Tes[^t]|Test[^A-NP-V])
+      # A cold host's first job: VM boot, rootfs and kernels, then a 10m DEADLINE.
       - name: BPF_KERNEL_JOB_TIMEOUT_MINUTES
-        value: "12"
+        value: "16"
       - name: VM_POOL_SIZE
-        value: "4"
+        value: "6"
       - name: VM_PROVISIONING_MODEL
         value: SPOT
       # GCE nests virtualization on Intel only.
@@ -451,6 +430,9 @@ steps:
       export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
       (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz)
       export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz
+      BPF_KERNEL_JOBS="$(.argoci/scripts/felix-bpf-kernels-plan)" || exit 1
+      export BPF_KERNEL_JOBS
+      echo "$BPF_KERNEL_JOBS"
       .semaphore/vms/run-vm-runner "argoci-${CI_GIT_REPO_NAME}-${SHORT_WORKFLOW_ID}-bpfkernels"
     epilogue: |
       # The epilogue sees nothing the commands set.
