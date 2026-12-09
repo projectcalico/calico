@@ -277,7 +277,7 @@ func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {
 // configValue formats one configuration field, following a pointer to its value.
 func configValue(v reflect.Value) string {
 	if v.Kind() == reflect.Pointer {
-		// An unset optional field leaves the datastore's default in force.
+		// A nil field was never set, so the API's documented default applies.
 		if v.IsNil() {
 			return "<unset>"
 		}
