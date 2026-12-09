@@ -22,7 +22,7 @@ log() { echo "ut-bpf-kernels: $*" >&2; }
 # Runner image, tagged by the Dockerfile's hash so an edit rebuilds it.
 runner=calico/bpf-kernels-runner:$(sha256sum "$here/Dockerfile" | cut -c1-12)
 docker image inspect "$runner" >/dev/null 2>&1 ||
-	docker build -q -t "$runner" "$here" >/dev/null
+	docker build -q -t "$runner" - <"$here/Dockerfile" >/dev/null
 
 kvm_gid=$(stat -c %g /dev/kvm)
 run_runner() {
