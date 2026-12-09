@@ -82,7 +82,11 @@ func felixJobsCmd(args []string) error {
 	if *batches < 0 || (*batches == 0 && !*ut) {
 		return errors.New("--batches must be positive, or zero with --ut")
 	}
-	jobs := felixJobs(felixEnv(), *batches, *ut, strings.Fields(*utTypes), *memoPrefix)
+	s, err := felixEnv()
+	if err != nil {
+		return err
+	}
+	jobs := felixJobs(s, *batches, *ut, strings.Fields(*utTypes), *memoPrefix)
 
 	var cached []string
 	if *memoPrefix != "" {
@@ -119,9 +123,14 @@ type felixSettings struct {
 	BPFAttachType      string
 	NoPrereqTarget     string
 	StripBPFGPLObjects bool
+	BatchTimeout       int
 }
 
-func felixEnv() felixSettings {
+func felixEnv() (felixSettings, error) {
+	timeout, err := strconv.Atoi(envOr("FV_BATCH_TIMEOUT_MINUTES", strconv.Itoa(defaultFVTimeoutMinutes)))
+	if err != nil || timeout <= 0 {
+		return felixSettings{}, fmt.Errorf("FV_BATCH_TIMEOUT_MINUTES=%q: want a positive number of minutes", os.Getenv("FV_BATCH_TIMEOUT_MINUTES"))
+	}
 	return felixSettings{
 		CalicoDir:          envOr("CALICO_DIR_NAME", "calico"),
 		FVFocus:            os.Getenv("FV_FOCUS"),
@@ -132,7 +141,8 @@ func felixEnv() felixSettings {
 		BPFAttachType:      os.Getenv("FELIX_FV_BPFATTACHTYPE"),
 		NoPrereqTarget:     envOr("FV_NO_PREREQ_TARGET", "fv-no-prereqs"),
 		StripBPFGPLObjects: os.Getenv("FV_STRIP_BPF_GPL") == "true",
-	}
+		BatchTimeout:       timeout,
+	}, nil
 }
 
 func envOr(k, def string) string {
@@ -144,7 +154,10 @@ func envOr(k, def string) string {
 
 const (
 	utTimeoutMinutes = 55
-	fvTimeoutMinutes = 25
+	// The slowest batch takes about 19 minutes on c4d and runs up to 1.7x
+	// slower on the c3/c3d fallbacks.  Older on-demand fallbacks such as n1
+	// may need FV_BATCH_TIMEOUT_MINUTES raised.
+	defaultFVTimeoutMinutes = 45
 )
 
 // felixJobs puts the ut job first: it can't be split, so it is the lane's
@@ -191,7 +204,7 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 				"check-wireguard",
 				s.NoPrereqTarget,
 			}),
-			TimeoutMinutes: fvTimeoutMinutes,
+			TimeoutMinutes: s.BatchTimeout,
 			Outputs:        []string{s.CalicoDir + "/artifacts"},
 			MemoKey:        memoKey(id),
 			ReportPrefix:   "felix_fv_",

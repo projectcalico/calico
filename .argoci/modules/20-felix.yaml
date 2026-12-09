@@ -206,7 +206,7 @@ steps:
   - name: felix-fv
     tiers: []
     depends: [felix-build, build-vm-runner]
-    timeout: 2h30m
+    timeout: 2h50m
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
       - name: google-service-account-for-gce
@@ -232,7 +232,7 @@ steps:
       # The step timeout less the setup before the fleet starts; a preempted
       # batch reruns only if this leaves time for it.
       - name: FV_STEP_TIMEOUT_MINUTES
-        value: "135"
+        value: "155"
       # go runs the lane on a reused pool of VM_POOL_SIZE VMs, each taking
       # several of VM_RUNNER_BATCHES in turn; anything else runs the one-VM-
       # per-batch fleet with FV_BATCHES_OVERRIDE batches.
