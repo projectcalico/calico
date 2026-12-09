@@ -252,6 +252,8 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 	return nil
 }
 
+// ShowConfiguration prints each IPAM configuration field and its value. A pointer field prints the value it points
+// to, or <unset> when nil, rather than an address.
 func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {
 	ipamConfig, err := ipamClient.GetIPAMConfig(ctx)
 	if err != nil {
@@ -265,9 +267,21 @@ func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {
 	for i := 0; i < e.NumField(); i++ {
 		t.AppendRow(table.Row{
 			e.Type().Field(i).Name,
-			fmt.Sprintf("%#v", e.Field(i).Interface()),
+			configValue(e.Field(i)),
 		})
 	}
 	t.Render()
 	return nil
+}
+
+// configValue formats one configuration field, following a pointer to its value.
+func configValue(v reflect.Value) string {
+	if v.Kind() == reflect.Pointer {
+		// A nil field was never set, so the API's documented default applies.
+		if v.IsNil() {
+			return "<unset>"
+		}
+		return fmt.Sprintf("%v", v.Elem().Interface())
+	}
+	return fmt.Sprintf("%#v", v.Interface())
 }

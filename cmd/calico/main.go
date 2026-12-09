@@ -32,6 +32,9 @@ func newRootCommand() *cobra.Command {
 		Short:        "Calico networking and security",
 		Long:         "Calico is an open source networking and network security solution for containers, virtual machines, and native host-based workloads.",
 		SilenceUsage: true,
+
+		// main prints the error Execute returns, so cobra must not print it as well.
+		SilenceErrors: true,
 	}
 
 	// Component subcommands (internal use by the operator).

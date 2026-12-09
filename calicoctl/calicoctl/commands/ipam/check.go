@@ -478,7 +478,7 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 
 	if c.outFile != "" {
 		// Print out a machine readable report.
-		c.printReport()
+		return c.printReport()
 	}
 	return nil
 }
@@ -547,7 +547,9 @@ type CheckReport struct {
 	LeakedHandles []HandleInfo             `json:"leakedHandles,omitempty"`
 }
 
-func (c *IPAMChecker) printReport() {
+// printReport writes the machine-readable report to the output file. It returns any failure, because release
+// --from-report would otherwise read a stale or missing report.
+func (c *IPAMChecker) printReport() error {
 	r := CheckReport{
 		Version:             c.version,
 		ClusterGUID:         c.clusterGUID,
@@ -557,8 +559,14 @@ func (c *IPAMChecker) printReport() {
 		Allocations:         c.allocations,
 		LeakedHandles:       c.leakedHandles,
 	}
-	bytes, _ := json.MarshalIndent(r, "", "  ")
-	_ = os.WriteFile(c.outFile, bytes, 0o777)
+	bytes, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to encode IPAM report: %w", err)
+	}
+	if err := os.WriteFile(c.outFile, bytes, 0o644); err != nil {
+		return fmt.Errorf("failed to write IPAM report: %w", err)
+	}
+	return nil
 }
 
 // recordAllocation takes a block and ordinal within that block and adds the
