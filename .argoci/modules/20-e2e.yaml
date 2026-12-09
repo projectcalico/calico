@@ -17,7 +17,7 @@ steps:
         value: 10m
       # Sandcat cannot diagnose API-authorization failures.
       - name: SANDCAT_SPEC_EXCLUDE
-        value: '\[Feature:Tiered-RBAC\]'
+        value: '\[Covers:Tiered-RBAC\]'
     secretBundles:
       - name: sandcat-nightly
         keys:
@@ -56,7 +56,26 @@ steps:
           - name: KIND_CALICO_API_GROUP
             value: crd.projectcalico.org/v1
           - name: E2E_TEST_CONFIG
-            value: e2e/config/kind/felix-routing.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico-conformance.yaml
+              suite/network-conformance.yaml
+              suite/aggregated-api.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/platform/kind.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
       - name: clusternetworkpolicy-felix
         env:
           - name: E2E_TARGET
@@ -69,13 +88,33 @@ steps:
           - name: KIND_CALICO_API_GROUP
             value: projectcalico.org/v3
           - name: E2E_TEST_CONFIG
-            value: e2e/config/kind/felix-routing.yaml
+            value: >-
+              ci-base.yaml
+              suite/calico-conformance.yaml
+              suite/network-conformance.yaml
+              suite/aggregated-api.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/platform/kind.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
       - name: sig-calico-bpf
         env:
           - name: E2E_TARGET
             value: e2e-test-bpf
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
     checkout: true
     goCache: read
     reports: [report:test-results]
@@ -105,6 +144,7 @@ steps:
         - SANDCAT_DB_TOKEN
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
       source: |
         set -euo pipefail
         finish() {
@@ -129,6 +169,7 @@ steps:
         # script and the tests' connection tester call it by name.
         export PATH="$(pwd)/hack/test/kind:${PATH}"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
         .argoci/scripts/load-cached-images calico node whisker
         .argoci/scripts/load-e2e-binaries
         export E2E_PREBUILT=true

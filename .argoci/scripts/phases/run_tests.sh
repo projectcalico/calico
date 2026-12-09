@@ -10,6 +10,7 @@
 #     same hashrelease over the checkout's, with no fallback. A lane naming a
 #     config the hashrelease doesn't ship yet is skipped, with a skipped JUnit
 #     case, until a hashrelease built after that config merged.
+#     check_e2e_config.sh normally catches that before provisioning.
 #   - Else (non-e2e test types: benchmarks, certification, etc.) → `bz tests`.
 #
 # Required env:
@@ -27,6 +28,8 @@ set -o pipefail
 for _var in BZ_LOCAL_DIR BZ_LOGS_DIR HOME REPORT_DIR TEST_TYPE; do
   if [[ -z "${!_var}" ]]; then echo "[ERROR] ${_var} is required but not set"; exit 1; fi
 done
+
+source "$(dirname "${BASH_SOURCE[0]}")/../e2e_config.sh"
 
 # check_component_logs - publish stern's verdict on the Calico component logs.
 #
@@ -170,10 +173,9 @@ if [[ -n "${RUN_LOCAL_TESTS:-}" ]]; then
 elif [[ "${TEST_TYPE}" == "k8s-e2e" ]]; then
   # Scheduled CI: download the pre-built e2e binary from the hashrelease.
   echo "[INFO] downloading e2e binary from hashrelease..."
-  # Upgrade runs set RELEASE_STREAM to the downlevel version they install
-  # first, but the tests run against the uplevel version.
-  E2E_STREAM=${UPLEVEL_RELEASE_STREAM:-${RELEASE_STREAM}}
-  HASHREL_URL=$(curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${E2E_STREAM}.txt")
+  # Preset when an upgrade job pins one hashrelease across its seed and
+  # verify runs; a newer one published in between would bring different specs.
+  HASHREL_URL=${HASHREL_URL:-$(e2e_hashrelease_url)}
   echo "[INFO] hashrelease URL: ${HASHREL_URL}"
   ARCH=$(uname -m); [[ "$ARCH" == "x86_64" ]] && ARCH=amd64; [[ "$ARCH" == "aarch64" ]] && ARCH=arm64
   mkdir -p "${CI_HOME}/${CI_GIT_DIR}/e2e/bin/k8s"
@@ -184,68 +186,21 @@ elif [[ "${TEST_TYPE}" == "k8s-e2e" ]]; then
 
   # The configs come from the same hashrelease as the binary, never from this
   # checkout: the binary's labels and the configs' exclusions must match.
-  E2E_CONFIG_URL="${HASHREL_URL}/files/e2e/config.tar.gz"
-  E2E_CONFIG_DIR="${CI_HOME}/${CI_GIT_DIR}/e2e/config"
-  E2E_CONFIG_TAR="$(mktemp)"
-  echo "[INFO] downloading e2e config from hashrelease: ${E2E_CONFIG_URL}"
+  e2e_fetch_config "${HASHREL_URL}" "${CI_HOME}/${CI_GIT_DIR}/e2e" || exit 1
 
-  # No --retry-all-errors: a hashrelease built before the archive existed
-  # answers 404, which should fail now rather than after minutes of backoff.
-  if ! curl --retry 9 -fsSL "${E2E_CONFIG_URL}" -o "${E2E_CONFIG_TAR}"; then
-    echo "[ERROR] hashrelease has no e2e config at ${E2E_CONFIG_URL}; not falling back to the branch checkout"
-    exit 1
-  fi
-  rm -rf "${E2E_CONFIG_DIR}"
-  tar -xzf "${E2E_CONFIG_TAR}" -C "${CI_HOME}/${CI_GIT_DIR}/e2e" || { echo "[ERROR] could not unpack ${E2E_CONFIG_URL}"; exit 1; }
-  rm -f "${E2E_CONFIG_TAR}"
-  echo "[INFO] e2e config path: ${E2E_CONFIG_URL} unpacked to ${E2E_CONFIG_DIR}"
+  # check_e2e_config.sh passed before provisioning, but a hashrelease built
+  # since may have dropped a config the lane names, by renaming it.
+  # shellcheck disable=SC2086
+  e2e_require_configs_published \
+    "${CI_HOME}/${CI_GIT_DIR}/e2e/config" \
+    "${HASHREL_URL}" \
+    ${E2E_TEST_CONFIG:-}
+fi
 
-  # Resolved as `make e2e-run` does. PR CI proved every entry exists in the
-  # checkout, so a missing one means the hashrelease predates it, and the lane
-  # waits rather than run a mismatched selection.
-  _unpublished=()
-  for _entry in ${E2E_TEST_CONFIG:-}; do
-    case "${_entry}" in
-      /*) _cfg="${_entry}" ;;
-      e2e/config/*) _cfg="${CI_HOME}/${CI_GIT_DIR}/${_entry}" ;;
-      *) _cfg="${E2E_CONFIG_DIR}/${_entry}" ;;
-    esac
-    if [[ ! -f "${_cfg}" ]]; then
-      _unpublished+=("${_entry}")
-    fi
-  done
-  if (( ${#_unpublished[@]} > 0 )); then
-    # The wait is bounded by the hashrelease's age, read from the date in its
-    # name, so a stalled or rarely rebuilt hashrelease fails the lane.
-    # Three days covers a Friday merge waiting for Monday's build.
-    _max_days="${E2E_UNPUBLISHED_MAX_DAYS:-3}"
-    _hr_date="$(grep -o -E -m1 '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"${HASHREL_URL}" || true)"
-    if [[ -z "${_hr_date}" ]]; then
-      echo "[ERROR] e2e configs ${_unpublished[*]} are not in ${HASHREL_URL}, and its name has no date to bound the wait by"
-      exit 1
-    fi
-    _hr_age_days=$(( ($(date -u +%s) - $(date -u -d "${_hr_date}" +%s)) / 86400 ))
-
-    # Past the limit, the missing entries are no longer a hashrelease in flight.
-    if (( _hr_age_days > _max_days )); then
-      echo "[ERROR] e2e configs ${_unpublished[*]} are not in ${HASHREL_URL}, which is ${_hr_age_days} days old (limit ${_max_days}); check that hashreleases are still being built"
-      exit 1
-    fi
-    _skip_msg="lane waits for a hashrelease that ships ${_unpublished[*]}; ${HASHREL_URL} predates them (${_hr_age_days} of ${_max_days} days)"
-    echo "[WARN] skipping ${CI_STEP_NAME:-this lane}: ${_skip_msg}"
-    mkdir -p "${REPORT_DIR}"
-    cat > "${REPORT_DIR}/junit.xml" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuites tests="1" failures="0" errors="0" skipped="1">
-  <testsuite name="e2e config publication" tests="1" failures="0" errors="0" skipped="1">
-    <testcase name="e2e config published in hashrelease" classname="run_tests">
-      <skipped message="${_skip_msg}"/>
-    </testcase>
-  </testsuite>
-</testsuites>
-EOF
-    exit 0
-  fi
+# Once the downlevel cluster was seeded, the post-upgrade run also selects the
+# scenarios' verify specs. The binary reads both variables.
+if [[ -z "${E2E_UPGRADE_PHASE:-}" && -n "${E2E_UPGRADE_SEEDED:-}" ]]; then
+  export E2E_UPGRADE_PHASE=verify E2E_UPGRADE_FROM="${RELEASE_STREAM}"
 fi
 
 # E2E_BINARY is a set/unset sentinel (its value is not used here -- make
@@ -330,7 +285,9 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
   sandcat_inline=()
   sandcat_xtrace=""
   [[ $- == *x* ]] && sandcat_xtrace=1 && set +x
-  if sandcat_env=$(SANDCAT_TOTAL_BUDGET="${SANDCAT_TOTAL_BUDGET:-10m}" "${sandcat_sh}" inline-env \
+  # A second run in one job must disable it: sandcat's job artifacts are
+  # write-once, so the later run's push fails.
+  if [[ "${SANDCAT:-}" != "DISABLED" ]] && sandcat_env=$(SANDCAT_TOTAL_BUDGET="${SANDCAT_TOTAL_BUDGET:-10m}" "${sandcat_sh}" inline-env \
       --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig" --source-dir "$(pwd)"); then
     eval "${sandcat_env}"
     export SANDCAT_GEMINI_KEY="${SANDCAT_INLINE_GEMINI_KEY}"
@@ -379,6 +336,8 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
     -e KUBECONFIG=/kubeconfig \
     -e PRODUCT=${PRODUCT:-calico} \
     -e WINDOWS_OS \
+    -e E2E_UPGRADE_PHASE \
+    -e E2E_UPGRADE_FROM \
     ${K8S_E2E_DOCKER_EXTRA_FLAGS:-} \
     "${auth_mount[@]}" \
     "${aws_cred_env[@]}" \
@@ -398,16 +357,20 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
         E2E_JUNIT_REPORT=junit.xml" \
     |& tee "${BZ_LOGS_DIR}/${TEST_TYPE}-tests.log" || e2e_rc=$?
 
-  # Copy JUnit XML to REPORT_DIR so the epilogue publishes it.
+  # Copy every JUnit file, the capability check's included, to REPORT_DIR so
+  # the epilogue publishes them. The check's file is the only one when it stops
+  # the lane before Ginkgo starts.
   mkdir -p "${REPORT_DIR}"
-  cp report/junit.xml "${REPORT_DIR}/junit.xml" 2>/dev/null || true
+  cp report/*.xml "${REPORT_DIR}/" 2>/dev/null || true
 
-  ("${sandcat_sh}" push-specs --spec-dir report/sandcat) || true
-  ("${sandcat_sh}" analyze \
-    --report report/report.json \
-    --log-file "${BZ_LOGS_DIR}/${TEST_TYPE}-tests.log" \
-    --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig" \
-    --source-dir "$(pwd)") || true
+  if [[ "${SANDCAT:-}" != "DISABLED" ]]; then
+    ("${sandcat_sh}" push-specs --spec-dir report/sandcat) || true
+    ("${sandcat_sh}" analyze \
+      --report report/report.json \
+      --log-file "${BZ_LOGS_DIR}/${TEST_TYPE}-tests.log" \
+      --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig" \
+      --source-dir "$(pwd)") || true
+  fi
   popd || exit
 
   check_component_logs

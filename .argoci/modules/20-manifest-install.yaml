@@ -14,12 +14,14 @@ steps:
     depends:
       - build-calico-image
       - build-node-image
+      - build-whisker-image
       - build-operator-image
       - build-third-party-images
       - build-e2e-binaries
       - check-go
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
     checkout: true
     goCache: read
     reports: [report:test-results]
@@ -36,6 +38,7 @@ steps:
       project: tigera-cc-dev
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/whisker-image/whisker.tar:calico-build/whisker.tar
       source: |
         set -euo pipefail
         finish() {
@@ -53,7 +56,8 @@ steps:
         # script and the tests' connection tester call it by name.
         export PATH="$(pwd)/hack/test/kind:${PATH}"
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
-        .argoci/scripts/load-cached-images calico node
+        export WHISKER_IMAGE_TAR="$HOME/calico-build/whisker.tar"
+        .argoci/scripts/load-cached-images calico node whisker
         .argoci/scripts/load-e2e-binaries
         export E2E_PREBUILT=true
         make kind-manifest-install-test

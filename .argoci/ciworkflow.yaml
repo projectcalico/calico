@@ -22,7 +22,9 @@ dependencies: .argoci/depstree.yaml
 # never gain a second writer, a retry, or a `when`.
 cache:
   strategy: shared
-  size: 32Gi
+  # A cold build is about 17G, and a persisted cache shrinks only after a passing
+  # run, so a change that recompiles most packages lands on top of the old outputs.
+  size: 64Gi
   storageClass: premium-rwo
   # A PR's next run starts go-cache from what its last one built. Go's caches are
   # content-addressed, so what is stale goes unused rather than wrong.
@@ -50,7 +52,7 @@ promotions:
           - istio
           - envoy
 
-  # Runs by itself on merge; the button is for packaging a branch or PR.
+  # Runs by itself on merge; the button is for packaging a PR.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
     description: Build and publish the OpenStack packages for this ref
@@ -407,6 +409,7 @@ includes:
       in:
         - ^whisker/
         - ^\.semaphore/vms/
+        - ^hack/cmd/vm-runner/
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/modules/20-node-kind\.yaml$
 
@@ -454,6 +457,7 @@ includes:
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/scripts/felix-fv-plan$
         - ^hack/cmd/felix-fv-memo/
+        - ^hack/cmd/vm-runner/
         - ^process/testing/aso/
         - ^process/testing/util/
         - ^process/testing/winfv-felix/

@@ -289,13 +289,13 @@ func stagedFiles(t *testing.T, dir string) []string {
 }
 
 // windowsFixture's runner creates the made files where make would, defaulting
-// to the archive and the install script.
+// to the archive.
 func windowsFixture(t *testing.T, made ...string) (Archive, *command.Recorder) {
 	t.Helper()
 	root := t.TempDir()
 	w := testWindowsArchive(root, testOutputDir(t))
 	if len(made) == 0 {
-		made = []string{WindowsFileName(testVersion), windowsScript}
+		made = []string{WindowsFileName(testVersion)}
 	}
 	dist := filepath.Join(root, windowsComponent, windowsDistDir)
 	return w, &command.Recorder{Reply: func(command.Call) (string, error) {
@@ -312,56 +312,74 @@ func windowsFixture(t *testing.T, made ...string) (Archive, *command.Recorder) {
 	}}
 }
 
-func TestBuildWindowsPlacesBothFilesInTheOutputDir(t *testing.T) {
+func TestBuildWindowsPlacesTheArchiveInTheOutputDir(t *testing.T) {
 	w, runner := windowsFixture(t)
 	if err := BuildWindows(w, WithRunner(runner)); err != nil {
 		t.Fatalf("BuildWindows() = %v", err)
 	}
-	for dir, name := range map[string]string{
-		WindowsDir(w.OutputDir):       WindowsFileName(testVersion),
-		WindowsScriptDir(w.OutputDir): windowsScript,
-	} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
+	if _, err := os.Stat(filepath.Join(WindowsDir(w.OutputDir), WindowsFileName(testVersion))); err != nil {
+		t.Error(err)
 	}
 }
 
-func TestBuildWindowsRunsBothTargets(t *testing.T) {
+func TestBuilt(t *testing.T) {
+	a := Archive{Version: testVersion, OutputDir: t.TempDir()}
+
+	t.Run("fails before the archive is written", func(t *testing.T) {
+		if err := Built(a); err == nil {
+			t.Error("Built() = nil, want an error")
+		}
+	})
+
+	t.Run("passes once the archive is on disk", func(t *testing.T) {
+		writeFile(t, Path(a))
+		if err := Built(a); err != nil {
+			t.Errorf("Built() = %v", err)
+		}
+	})
+}
+
+func TestWindowsBuilt(t *testing.T) {
+	a := Archive{Version: testVersion, OutputDir: t.TempDir()}
+	zip := filepath.Join(WindowsDir(a.OutputDir), WindowsFileName(testVersion))
+
+	t.Run("fails before the archive is written", func(t *testing.T) {
+		if err := WindowsBuilt(a); err == nil {
+			t.Error("WindowsBuilt() = nil, want an error")
+		}
+	})
+
+	t.Run("passes once the archive is on disk", func(t *testing.T) {
+		writeFile(t, zip)
+		if err := WindowsBuilt(a); err != nil {
+			t.Errorf("WindowsBuilt() = %v", err)
+		}
+	})
+}
+
+func writeFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildWindowsRunsTheArchiveTarget(t *testing.T) {
 	w, runner := windowsFixture(t)
 	if err := BuildWindows(w, WithRunner(runner)); err != nil {
 		t.Fatalf("BuildWindows() = %v", err)
 	}
-	for _, target := range []string{windowsArchiveTarget, windowsScriptTarget} {
-		var ran bool
-		for _, c := range runner.Calls() {
-			if slices.Contains(c.Args, target) {
-				ran = true
-			}
-		}
-		if !ran {
-			t.Errorf("did not run %q, ran: %v", target, runner.Calls())
+	var ran bool
+	for _, c := range runner.Calls() {
+		if slices.Contains(c.Args, windowsArchiveTarget) {
+			ran = true
 		}
 	}
-}
-
-// The install script is a file target with no prerequisites, so make skips it
-// when one exists: a stale script must be cleared or the old version survives.
-func TestBuildWindowsClearsAStaleInstallScript(t *testing.T) {
-	// The runner only writes the archive, so anything left is the stale file.
-	w, runner := windowsFixture(t, WindowsFileName(testVersion))
-	stale := filepath.Join(w.RepoRoot, windowsComponent, windowsScriptTarget)
-	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := BuildWindows(w, WithRunner(runner)); err == nil {
-		t.Error("BuildWindows() = nil, want an error when the script was not rebuilt")
-	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Error("the stale install script survived")
+	if !ran {
+		t.Errorf("did not run %q, ran: %v", windowsArchiveTarget, runner.Calls())
 	}
 }
 

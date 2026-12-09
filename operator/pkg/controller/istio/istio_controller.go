@@ -19,12 +19,15 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/elastic/cloud-on-k8s/v2/pkg/utils/stringsutil"
 	"github.com/go-logr/logr"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -75,9 +78,13 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to create istio-controller: %w", err)
 	}
+	return addWatches(c, r)
+}
 
+func addWatches(c ctrlruntime.Controller, r *ReconcileIstio) error {
 	// Watch for changes to TigeraStatus.
-	if err = utils.AddTigeraStatusWatch(c, IstioName); err != nil {
+	err := utils.AddTigeraStatusWatch(c, IstioName)
+	if err != nil {
 		return fmt.Errorf("istio-controller failed to watch calico Tigerastatus: %w", err)
 	}
 
@@ -101,13 +108,29 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		return fmt.Errorf("istio-controller failed to watch ClusterInformation resource: %w", err)
 	}
 
-	// The data plane rolls only after istiod finishes its rollout.
+	// The CA and trust anchor Secrets the Istio CR names, and the operator-managed CA.
+	if err = c.WatchObject(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.enqueueForReferencedSecret)); err != nil {
+		return fmt.Errorf("istio-controller failed to watch Secrets in the operator namespace: %w", err)
+	}
+	for _, name := range []string{istio.CACertsSecretName, istio.IstioSelfSignedCASecretName} {
+		if err = utils.AddSecretsWatch(c, name, istio.IstioNamespace); err != nil {
+			return fmt.Errorf("istio-controller failed to watch Secret %s/%s: %w", istio.IstioNamespace, name, err)
+		}
+	}
+	if err = utils.AddConfigMapWatch(c, istio.TrustExportConfigMapName, istio.IstioNamespace, &handler.EnqueueRequestForObject{}); err != nil {
+		return fmt.Errorf("istio-controller failed to watch ConfigMap %s/%s: %w", istio.IstioNamespace, istio.TrustExportConfigMapName, err)
+	}
+	// The data plane and a CA signer transition wait for istiod to finish its rollout.
 	if err = c.WatchObject(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{}, istiodRolloutPredicate()); err != nil {
 		return fmt.Errorf("istio-controller failed to watch Deployment %s/%s: %w", istio.IstioNamespace, istio.IstioIstiodDeploymentName, err)
 	}
 
 	if err = utils.AddPeriodicReconcile(c, utils.PeriodicReconcileTime, &handler.EnqueueRequestForObject{}); err != nil {
 		return fmt.Errorf("istio-controller failed to create periodic reconcile watch: %w", err)
+	}
+
+	if err = r.ext.Istio().Watches(c); err != nil {
+		return fmt.Errorf("istio-controller failed to add the extension watches: %w", err)
 	}
 
 	return nil
@@ -144,6 +167,7 @@ func NewReconciler(o ReconcilerOptions) *ReconcileIstio {
 		status:   o.Status,
 		provider: o.Provider,
 		ext:      o.Ext,
+		now:      time.Now,
 	}
 }
 
@@ -154,6 +178,8 @@ type ReconcileIstio struct {
 	status   status.StatusManager
 	provider operatorv1.Provider
 	ext      extensions.Extensions
+	// now is the clock the CA signer transition runs on; nil means time.Now.
+	now func() time.Time
 }
 
 func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
@@ -268,15 +294,33 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 		return reconcile.Result{}, err
 	}
 
+	trust, err := r.resolveTrust(ctx, installationSpec, instance)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceReadError, "Error reading the Istio certificate authority and trust anchors", err, reqLogger)
+		return reconcile.Result{}, err
+	}
+	if trust.notice != "" {
+		r.status.SetWarning(caWarningKey, trust.notice)
+	} else {
+		r.status.ClearWarning(caWarningKey)
+	}
+
 	// Render resources for Istio support
 	istioCfg := &istio.Configuration{
-		Installation:   installationSpec,
-		PullSecrets:    pullSecrets,
-		Istio:          instance,
-		IstioNamespace: istio.IstioNamespace,
-		Scheme:         r.scheme,
-		ClusterID:      clusterID,
-		Live:           live,
+		Installation:      installationSpec,
+		PullSecrets:       pullSecrets,
+		Istio:             instance,
+		IstioNamespace:    istio.IstioNamespace,
+		Scheme:            r.scheme,
+		ClusterID:         clusterID,
+		Live:              live,
+		LocalCA:           trust.localCA,
+		CASource:          trust.source,
+		Transition:        trust.transition,
+		AdditionalRoots:   trust.additional,
+		AnchorSecretRoots: trust.anchorSecretRoots,
+		OwnRoots:          trust.ownRoots,
+		CurrentCACerts:    trust.current,
 	}
 	istioComponentCRDs, istioComponent, err := istio.Istio(istioCfg)
 	if err != nil {
@@ -287,8 +331,13 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{Installation: installationSpec},
 		Client:       r.Client,
+		Status:       r.status,
 	}
 	ci, err = r.ext.Istio().ExtendInputs(ctx, ci)
+	var partialErr error
+	if extensions.IsPartial(err) {
+		partialErr, err = err, nil
+	}
 	if err != nil {
 		if reason, ok := extensions.DegradedReason(err); ok {
 			r.status.SetDegraded(reason, err.Error(), nil, reqLogger)
@@ -299,7 +348,7 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	}
 
 	// Apply the image set
-	if err = imageset.ApplyImageSet(ctx, r.Client, installationSpec.Variant, istioComponent); err != nil {
+	if err = imageset.ApplyImageSet(ctx, r.Client, istioComponent); err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error with ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
 	}
@@ -351,10 +400,40 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 		r.status.ClearWarning(gatewayAPIWarningKey)
 	}
 
+	// A CA signer transition in progress sets when it next has to be looked at:
+	// to see istiod roll, or for a phase deadline.
+	result := reconcile.Result{RequeueAfter: trust.requeueAfter}
+
+	// Invalid CA or trust anchor input, and input the extension left out, are
+	// excluded, not fatal: the rest rendered, and the watches reconcile again
+	// once the input is fixed. They share one Degraded condition, so both are
+	// reported together rather than one hiding the other.
+	if len(trust.problems) > 0 || partialErr != nil {
+		reason := operatorv1.ResourceValidationError
+		var messages []string
+		if len(trust.problems) > 0 {
+			messages = append(messages, "Istio certificate authority or trust anchors need attention: "+strings.Join(trust.problems, "; "))
+		} else {
+			reason, _ = extensions.DegradedReason(partialErr)
+		}
+		if partialErr != nil {
+			messages = append(messages, partialErr.Error())
+			// No watch fires when an input the extension failed to read becomes
+			// readable again. Invalid input is fixed by a change the watches see.
+			if partialReason, _ := extensions.DegradedReason(partialErr); partialReason != operatorv1.ResourceValidationError {
+				if result.RequeueAfter == 0 || result.RequeueAfter > utils.StandardRetry {
+					result.RequeueAfter = utils.StandardRetry
+				}
+			}
+		}
+		r.status.SetDegraded(reason, strings.Join(messages, "; "), nil, reqLogger)
+		return result, nil
+	}
+
 	// Clear the degraded bit if we've reached this far.
 	r.status.ClearDegraded()
 
-	return reconcile.Result{}, nil
+	return result, nil
 }
 
 // istiodRolloutPredicate passes status updates too, because an istiod rollout
@@ -524,31 +603,21 @@ func (r *ReconcileIstio) configureIstioDSCPMark(instance *operatorv1.Istio, fc *
 	return true, nil
 }
 
-// configurePolicySyncPathPrefix reconciles FelixConfiguration.policySyncPathPrefix,
-// which the variant extension shares with this controller.
+// configurePolicySyncPathPrefix reconciles FelixConfiguration.policySyncPathPrefix.
+// Only features an extension adds use the socket, so the extension decides whether it's needed.
 func (r *ReconcileIstio) configurePolicySyncPathPrefix(ctx context.Context, instance *operatorv1.Istio, fc *v3.FelixConfiguration, remove bool) (bool, error) {
-	var istioNeeds bool
-	if !remove {
-		// Mirror the renderer gate at pkg/render/istio/istio.go, which reads the same
-		// computed variant, so the policy-sync field tracks the renderer's decision to
-		// ship the L7 waypoint sidecar.
-		installationSpec, err := utils.GetComputedInstallationSpec(ctx, r.Client)
-		if err != nil && !errors.IsNotFound(err) {
-			return false, err
-		}
-		var variant operatorv1.ProductVariant
-		if installationSpec != nil {
-			variant = installationSpec.Variant
-		}
-		istioNeeds = utils.IstioRequiresPolicySync(instance, variant)
+	// An Istio CR being removed configures nothing, so it can't be why the socket is needed.
+	active := instance
+	if remove {
+		active = nil
 	}
 
-	alNeeds, err := r.ext.Istio().PolicySyncRequired(ctx, r.Client)
+	needed, err := r.ext.Istio().PolicySyncRequired(ctx, r.Client, active)
 	if err != nil {
 		return false, err
 	}
 
-	desired := utils.DesiredPolicySyncPathPrefix(fc.Spec.PolicySyncPathPrefix, alNeeds, istioNeeds)
+	desired := utils.DesiredPolicySyncPathPrefix(fc.Spec.PolicySyncPathPrefix, needed)
 	if fc.Spec.PolicySyncPathPrefix == desired {
 		return false, nil
 	}
