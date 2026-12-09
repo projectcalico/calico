@@ -17,7 +17,6 @@
 package branch
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -26,14 +25,6 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 )
-
-// A worktree build exports GIT_DIR, which would point every temp repo at the
-// real checkout.
-func TestMain(m *testing.M) {
-	_ = os.Unsetenv("GIT_DIR")
-	_ = os.Unsetenv("GIT_WORK_TREE")
-	os.Exit(m.Run())
-}
 
 func realGit(root string) command.GitRunner {
 	return command.Git(command.RealRunner).In(root)
