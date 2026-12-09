@@ -51,9 +51,14 @@ func Built(o Operator, variants []Variant, opts ...BuildOption) error {
 	}
 	var missing []string
 	for _, v := range variants {
-		for _, t := range s.tags(v) {
+		tags, err := s.tags(v)
+		if err != nil {
+			return err
+		}
+		amd64 := slices.ContainsFunc(tags, func(t tag) bool { return t.tag == s.Version+"-amd64" })
+		for _, t := range tags {
 			// Only an amd64 build gets the bare version tag.
-			if t.tag == s.Version && len(s.arches) > 0 && !slices.Contains(s.arches, "amd64") {
+			if t.tag == s.Version && len(s.arches) > 0 && !amd64 {
 				continue
 			}
 			if _, err := s.Runner().Run("docker", []string{"image", "inspect", "--format", "{{.Id}}", t.ref()}); err != nil {
@@ -191,7 +196,7 @@ func Resolve(o Operator, variants []Variant, recordsDir string, opts ...ResolveO
 		found, absent, err := s.lookup(v)
 		refs = append(refs, found...)
 		errs = append(errs, err)
-		if release := s.tags(v)[0].ref(); slices.Contains(absent, release) {
+		if release := s.releaseRef(v); slices.Contains(absent, release) {
 			missing = append(missing, release)
 		}
 	}
@@ -242,27 +247,39 @@ func (s settings) latch() string {
 
 // The variant's env goes last so an inherited value cannot pick the variant.
 func (s settings) run(target string, v Variant, hashrelease bool, vars []string) error {
-	product, err := productEnv(s.Operator)
+	full, err := s.variantEnv(v, hashrelease, vars)
 	if err != nil {
-		return s.Errorf("%w", err)
+		return err
 	}
-	full := s.env(v, hashrelease)
-	full = append(full, product...)
-	full = append(full, vars...)
-	full = append(full, v.Env...)
+	arches, err := images.Arches(s.Runner(), Dir(s.Operator), s.arches, full)
+	if err != nil {
+		return s.Errorf("%s: %w", v.Name, err)
+	}
 
 	logFields := logrus.Fields{
 		"variant":    v.Name,
 		"image":      image(s.Operator, v),
 		"registries": s.Registries,
 		"version":    s.Version,
-		"arches":     s.variantArches(v),
+		"arches":     arches,
 	}
 	s.Logger().WithFields(logFields).Infof("Running %s", target)
 	if _, err := s.Make().Run(strings.Fields(target), command.WithEnv(full...), command.WithLogFile(s.LogPath(v.Name+"-"+logSlug(target)))); err != nil {
 		return s.Errorf("%s for %s: %w", target, v.Name, err)
 	}
 	return nil
+}
+
+// The variant's env goes last so an inherited value cannot pick the variant.
+func (s settings) variantEnv(v Variant, hashrelease bool, vars []string) ([]string, error) {
+	product, err := productEnv(s.Operator)
+	if err != nil {
+		return nil, s.Errorf("%w", err)
+	}
+	full := s.env(hashrelease)
+	full = append(full, product...)
+	full = append(full, vars...)
+	return append(full, v.Env...), nil
 }
 
 func logSlug(target string) string {
@@ -296,7 +313,7 @@ var productEnv = func(o Operator) ([]string, error) {
 	return vars, nil
 }
 
-func (s settings) env(v Variant, hashrelease bool) []string {
+func (s settings) env(hashrelease bool) []string {
 	vars := []string{
 		env.Var(env.Registry, Registry(s.Operator)),
 		env.Var(env.Version, s.Version),
@@ -305,8 +322,8 @@ func (s settings) env(v Variant, hashrelease bool) []string {
 	if !hashrelease {
 		vars = append(vars, env.True(env.Release))
 	}
-	if arches := s.variantArches(v); len(arches) > 0 {
-		vars = append(vars, env.Var(env.Arches, strings.Join(arches, " ")))
+	if len(s.arches) > 0 {
+		vars = append(vars, env.Var(env.Arches, strings.Join(s.arches, " ")))
 	}
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		vars = append(vars, env.True(env.Debug))
@@ -326,8 +343,12 @@ func (s settings) record(v Variant) error {
 }
 
 func (s settings) lookup(v Variant) (refs, absent []string, err error) {
+	tags, err := s.tags(v)
+	if err != nil {
+		return nil, nil, err
+	}
 	var errs []error
-	for _, t := range s.tags(v) {
+	for _, t := range tags {
 		digest, exists, err := s.resolve(t.ref())
 		if err != nil {
 			errs = append(errs, s.Errorf("resolving %s: %w", t.ref(), err))
@@ -347,7 +368,11 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 	if recorded.Empty() {
 		return false, nil
 	}
-	for _, t := range s.tags(v) {
+	tags, err := s.tags(v)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tags {
 		digests := recorded.Digests(t.repo)
 		if len(digests) == 0 {
 			return false, nil
@@ -382,31 +407,29 @@ func (t tag) ref() string {
 	return t.repo + ":" + t.tag
 }
 
-func (s settings) tags(v Variant) []tag {
+func (s settings) tags(v Variant) ([]tag, error) {
+	// Arches do not depend on whether the build is a hashrelease.
+	vars, err := s.variantEnv(v, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	arches, err := images.Arches(s.Runner(), Dir(s.Operator), s.arches, vars)
+	if err != nil {
+		return nil, s.Errorf("%s: %w", v.Name, err)
+	}
 	var out []tag
 	for _, reg := range s.Registries {
 		repo := reg + "/" + image(s.Operator, v)
 		out = append(out, tag{repo: repo, tag: s.Version})
-		for _, arch := range s.variantArches(v) {
+		for _, arch := range arches {
 			out = append(out, tag{repo: repo, tag: s.Version + "-" + arch})
 		}
 	}
-	return out
+	return out, nil
 }
 
-// A variant that builds fewer arches than the run asks for pushes no tag for
-// the rest, so checking for one would report it unpublished.
-func (s settings) variantArches(v Variant) []string {
-	if len(v.Arches) == 0 {
-		return s.arches
-	}
-	var out []string
-	for _, arch := range s.arches {
-		if slices.Contains(v.Arches, arch) {
-			out = append(out, arch)
-		}
-	}
-	return out
+func (s settings) releaseRef(v Variant) string {
+	return tag{repo: s.Registries[0] + "/" + image(s.Operator, v), tag: s.Version}.ref()
 }
 
 func (s settings) preBuildValidation() error {
