@@ -1854,7 +1854,8 @@ static CALI_BPF_INLINE void calico_tc_skb_accepted(struct cali_tc_ctx *ctx)
 #else
 	CALI_DEBUG("ip->ttl %d", ip_hdr(ctx)->ttl);
 #endif
-	if (ip_ttl_exceeded(ip_hdr(ctx))) {
+	/* Never answer an ICMP error with another (RFC 1122). */
+	if (!ct_related && ip_ttl_exceeded(ip_hdr(ctx))) {
 		switch (ct_rc){
 		case CALI_CT_NEW:
 			if (!ip_void(ctx->state->nat_dest.addr)) {
