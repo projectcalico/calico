@@ -58,15 +58,15 @@ func (_mock *Context) Deadline() (time.Time, bool) {
 
 	var r0 time.Time
 	var r1 bool
-	if returnFunc, ok := ret.Get(0).(func() (time.Time, bool)); ok {
+	if returnFunc, ok1 := ret.Get(0).(func() (time.Time, bool)); ok1 {
 		return returnFunc()
 	}
-	if returnFunc, ok := ret.Get(0).(func() time.Time); ok {
+	if returnFunc, ok1 := ret.Get(0).(func() time.Time); ok1 {
 		r0 = returnFunc()
 	} else {
 		r0 = ret.Get(0).(time.Time)
 	}
-	if returnFunc, ok := ret.Get(1).(func() bool); ok {
+	if returnFunc, ok1 := ret.Get(1).(func() bool); ok1 {
 		r1 = returnFunc()
 	} else {
 		r1 = ret.Get(1).(bool)

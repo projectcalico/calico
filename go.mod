@@ -1,6 +1,6 @@
 module github.com/projectcalico/calico
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/projectcalico/calico/hack/cmd/format-crd-yaml
