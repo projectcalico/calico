@@ -553,14 +553,9 @@ func (r *mockPolRenderer) ProfileToIptablesChains(
 	return
 }
 
-// IptablesFilterDenyAction and NonFilterDenyAction both return DROP, so the policy manager programs
-// the mock's chains into every table unchanged.
-func (r *mockPolRenderer) IptablesFilterDenyAction() generictables.Action {
-	return iptables.DropAction{}
-}
-
-func (r *mockPolRenderer) NonFilterDenyAction() generictables.Action {
-	return iptables.DropAction{}
+// NonFilterTableChains returns the chains unchanged, so the mock's chains go into every table as is.
+func (r *mockPolRenderer) NonFilterTableChains(chains []*generictables.Chain) []*generictables.Chain {
+	return chains
 }
 
 func newMockPolRenderer() *mockPolRenderer {

@@ -101,31 +101,50 @@ var _ = Describe("Deny action outside the filter table", func() {
 				Expect(actions).NotTo(ContainElement(reject))
 			})
 
-			// The policy manager copies these chains into raw and mangle, swapping the filter deny
-			// action for NonFilterDenyAction, so each deny must be a rule carrying the filter action.
-			It("should render policy and profile deny rules with the filter deny action", func() {
-				policyID := &types.PolicyID{Name: "a", Kind: v3.KindGlobalNetworkPolicy}
-				policy := &proto.Policy{
-					InboundRules:  []*proto.Rule{{Action: "deny"}},
-					OutboundRules: []*proto.Rule{{Action: "deny"}},
-				}
-				policyActions := chainActions(renderer.PolicyToIptablesChains(policyID, policy, 4)...)
-				Expect(policyActions).To(ContainElement(reject))
-				Expect(policyActions).NotTo(ContainElement(drop))
+			policyID := &types.PolicyID{Name: "a", Kind: v3.KindGlobalNetworkPolicy}
+			profileID := &types.ProfileID{Name: "prof1"}
 
-				profileID := &types.ProfileID{Name: "prof1"}
-				profile := &proto.Profile{OutboundRules: []*proto.Rule{{Action: "deny"}}}
+			// policyAndProfileChains renders a policy and a profile outbound chain whose rules all
+			// use ruleAction, as the filter table gets them.
+			policyAndProfileChains := func(ruleAction string) []*generictables.Chain {
+				policy := &proto.Policy{
+					InboundRules:  []*proto.Rule{{Action: ruleAction}},
+					OutboundRules: []*proto.Rule{{Action: ruleAction}},
+				}
+				profile := &proto.Profile{OutboundRules: []*proto.Rule{{Action: ruleAction}}}
 				_, profileOutbound := renderer.ProfileToIptablesChains(profileID, profile, 4)
-				Expect(chainActions(profileOutbound)).To(ContainElement(reject))
+				return append(renderer.PolicyToIptablesChains(policyID, policy, 4), profileOutbound)
+			}
+
+			It("should swap REJECT for DROP in copies of policy and profile chains", func() {
+				filterChains := policyAndProfileChains("deny")
+				nonFilterChains := renderer.NonFilterTableChains(filterChains)
+
+				Expect(chainActions(nonFilterChains...)).To(ContainElement(drop))
+				Expect(chainActions(nonFilterChains...)).NotTo(ContainElement(reject))
+
+				// The filter table keeps its own chains, still rejecting.
+				Expect(chainActions(filterChains...)).To(ContainElement(reject))
+				Expect(chainActions(filterChains...)).NotTo(ContainElement(drop))
 			})
 
-			It("should deny with DROP outside the filter table", func() {
-				Expect(renderer.IptablesFilterDenyAction()).To(Equal(reject))
-				Expect(renderer.NonFilterDenyAction()).To(Equal(drop))
+			It("should share chains that never deny with the filter table", func() {
+				filterChains := policyAndProfileChains("allow")
+				nonFilterChains := renderer.NonFilterTableChains(filterChains)
+				Expect(nonFilterChains).To(HaveLen(len(filterChains)))
+				for i := range filterChains {
+					Expect(nonFilterChains[i]).To(BeIdenticalTo(filterChains[i]))
+				}
+			})
 
+			It("should share every chain with the filter table when the deny action is DROP", func() {
 				renderer = NewRenderer(denyActionTestConfig("DROP"), nft)
-				Expect(renderer.IptablesFilterDenyAction()).To(Equal(drop))
-				Expect(renderer.NonFilterDenyAction()).To(Equal(drop))
+				filterChains := policyAndProfileChains("deny")
+				Expect(chainActions(filterChains...)).To(ContainElement(drop))
+				nonFilterChains := renderer.NonFilterTableChains(filterChains)
+				for i := range filterChains {
+					Expect(nonFilterChains[i]).To(BeIdenticalTo(filterChains[i]))
+				}
 			})
 		})
 	}
