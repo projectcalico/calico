@@ -52,8 +52,11 @@ func blockFromBackend(config *IPAMConfig, b *model.AllocationBlock) allocationBl
 // reads a block. A stored block keeps such addresses allocated until something rewrites it, so a reader that counts
 // addresses calls this first to agree with the allocator. A corrupt block is left as it is.
 func FreeExpiredCooldowns(b *model.AllocationBlock, ipCooldownSeconds int) {
-	// An allocation naming a missing attribute would crash the cleanup. Leave such a block alone, so a diagnostic
-	// tool can still report it.
+	// A block recording fewer allocations than its CIDR holds, or an allocation naming a missing attribute, would crash
+	// the cleanup. Leave such a block alone, so a diagnostic tool can still report it.
+	if len(b.Allocations) < b.NumAddresses() {
+		return
+	}
 	for _, idx := range b.Allocations {
 		if idx != nil && (*idx < 0 || *idx >= len(b.Attributes)) {
 			return

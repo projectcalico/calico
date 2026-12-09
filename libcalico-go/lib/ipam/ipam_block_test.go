@@ -531,4 +531,12 @@ var _ = Describe("FreeExpiredCooldowns", func() {
 		FreeExpiredCooldowns(block.AllocationBlock, 30)
 		Expect(block.AllocationBlock).To(Equal(before))
 	})
+
+	It("leaves a block alone when it records fewer allocations than its CIDR holds", func() {
+		block := releasedAgo(time.Minute)
+		block.Allocations = block.Allocations[:21]
+		before := block.AllocationBlock.Clone()
+		FreeExpiredCooldowns(block.AllocationBlock, 30)
+		Expect(block.AllocationBlock).To(Equal(before))
+	})
 })
