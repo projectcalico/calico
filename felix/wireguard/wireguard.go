@@ -123,11 +123,15 @@ type Wireguard struct {
 	time                                 timeshim.Interface
 
 	// State information.
-	inSyncWireguard                    bool
-	inSyncLink                         bool
-	inSyncInterfaceAddr                bool
-	inSyncNAPI                         bool
-	ifaceUp                            bool
+	inSyncWireguard     bool
+	inSyncLink          bool
+	inSyncInterfaceAddr bool
+	inSyncNAPI          bool
+	ifaceUp             bool
+	// ifindex is the device's ifindex as last reported, 0 before that.
+	ifindex int
+	// onIfindex, if set, is called whenever the device's ifindex changes, so a replacement gets repointed.
+	onIfindex                          func(device string, ifindex int)
 	wireguardNotSupported              bool
 	ourPublicKey                       *wgtypes.Key
 	ourInterfaceAddr                   ip.Addr
@@ -300,6 +304,11 @@ func NewWithShims(
 		logCtx:               logCtx,
 		rateLimitedLogger:    logrusr.NewRateLimitedLogger(logrusr.OptInterval(4 * time.Hour)).WithFields(logCtx.Data),
 	}
+}
+
+// SetOnIfindex sets the callback for the device's ifindex; call it before the first Apply.
+func (w *Wireguard) SetOnIfindex(cb func(device string, ifindex int)) {
+	w.onIfindex = cb
 }
 
 func (w *Wireguard) OnIfaceStateChanged(ifaceName string, ifIndex int, state ifacemonitor.State) {
@@ -1456,6 +1465,7 @@ func (w *Wireguard) ensureLink(netlinkClient netlinkshim.Interface) error {
 		logCtx.WithField("type", link.Type()).Error("interface is not of type wireguard")
 		return errWrongInterfaceType
 	}
+	w.reportIfindex(link.Attrs().Index)
 
 	// If necessary, update the MTU and admin status of the device.
 	logCtx.Debug("Wireguard device exists, checking settings")
@@ -1495,6 +1505,16 @@ func (w *Wireguard) ensureLink(netlinkClient netlinkshim.Interface) error {
 	}
 
 	return nil
+}
+
+func (w *Wireguard) reportIfindex(ifindex int) {
+	if ifindex == w.ifindex {
+		return
+	}
+	w.ifindex = ifindex
+	if w.onIfindex != nil {
+		w.onIfindex(w.interfaceName, ifindex)
+	}
 }
 
 func (w *Wireguard) maybeUpdateNAPIThreading() {
