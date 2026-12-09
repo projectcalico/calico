@@ -501,20 +501,34 @@ do_apply() {
 # Picks are already-reviewed code, so CI must run the full suite. ArgoCI adds
 # basic-ci shortly after open.
 drop_basic_ci() {
-  local pr_url="$1" n="${1##*/}" waited=0 labels
-  while [ "$waited" -lt "${BASIC_CI_WAIT_SECS:-60}" ]; do
+  local pr_url="$1" n="${1##*/}" waited=0 removals=0 clear=0 labels
+  while [ "$waited" -lt "${BASIC_CI_WAIT_SECS:-90}" ]; do
     sleep 3; waited=$((waited + 3))
     labels="$(gh api "repos/${TARGET_REPO}/issues/${n}/labels" --jq '.[].name')" || continue
-    grep -qxF basic-ci <<<"$labels" || continue
-    # One-label DELETE, so it cannot race other label edits on the PR.
-    if gh api --method DELETE "repos/${TARGET_REPO}/issues/${n}/labels/basic-ci" >/dev/null; then
-      echo "removed basic-ci from ${pr_url}"
-    else
-      echo "::warning::could not remove basic-ci from ${pr_url}"
+    if ! grep -qxF basic-ci <<<"$labels"; then
+      # marvin-tigera can restore the label seconds after removal, so it must stay off a while.
+      [ "$removals" -gt 0 ] || continue
+      clear=$((clear + 3))
+      if [ "$clear" -ge 12 ]; then
+        echo "removed basic-ci from ${pr_url}"; return 0
+      fi
+      continue
     fi
-    return 0
+    clear=0
+    if [ "$removals" -ge 3 ]; then
+      echo "::warning::basic-ci keeps coming back on ${pr_url}"; return 0
+    fi
+    # One-label DELETE, so it cannot race other label edits on the PR.
+    if ! gh api --method DELETE "repos/${TARGET_REPO}/issues/${n}/labels/basic-ci" >/dev/null; then
+      echo "::warning::could not remove basic-ci from ${pr_url}"; return 0
+    fi
+    removals=$((removals + 1))
   done
-  echo "::notice::basic-ci never appeared on ${pr_url}"
+  if [ "$removals" -eq 0 ]; then
+    echo "::notice::basic-ci never appeared on ${pr_url}"
+  else
+    echo "::warning::basic-ci removed but not settled on ${pr_url}"
+  fi
   return 0
 }
 

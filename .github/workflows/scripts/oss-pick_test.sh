@@ -107,11 +107,25 @@ run_drop() {
 LABELS_CALL="api repos/tigera/calico-private/issues/42/labels --jq .[].name"
 DELETE_CALL="api --method DELETE repos/tigera/calico-private/issues/42/labels/basic-ci"
 
-# Argo adds the label on the second poll: one DELETE, then stop.
-GH_LABELS_SEQ="merge-oss-cherry-pick;merge-oss-cherry-pick,basic-ci" BASIC_CI_WAIT_SECS=60
+# Argo adds the label on the second poll; removed once, then off for 12 s.
+GH_LABELS_SEQ="merge-oss-cherry-pick;merge-oss-cherry-pick,basic-ci;merge-oss-cherry-pick" BASIC_CI_WAIT_SECS=90
 run_drop
-check "late label: calls" "$GH_CALLS" "${LABELS_CALL}"$'\n'"${LABELS_CALL}"$'\n'"${DELETE_CALL}"
+check "late label: one delete" "$(grep -c DELETE <<<"$GH_CALLS")" "1"
+check "late label: reads until settled" "$(grep -c labels/basic-ci -v <<<"$GH_CALLS")" "6"
 check "late label: removed" "$OUT" "removed basic-ci from https://github.com/tigera/calico-private/pull/42"
+
+# marvin-tigera restores the label once: removed again, then settles.
+GH_LABELS_SEQ="basic-ci;merge-oss-cherry-pick;basic-ci;merge-oss-cherry-pick"
+run_drop
+check "restored: two deletes" "$(grep -c DELETE <<<"$GH_CALLS")" "2"
+check "restored: removed" "$OUT" "removed basic-ci from https://github.com/tigera/calico-private/pull/42"
+
+# Keeps coming back: gives up after 3 removals with a warning, rc 0.
+GH_LABELS_SEQ="basic-ci"
+run_drop
+check "sticky: three deletes" "$(grep -c DELETE <<<"$GH_CALLS")" "3"
+check "sticky: rc" "$RC" "0"
+check "sticky: warns" "$OUT" "::warning::basic-ci keeps coming back on https://github.com/tigera/calico-private/pull/42"
 
 # Never added: polls until the budget runs out, no DELETE, rc 0.
 GH_LABELS_SEQ="merge-oss-cherry-pick" BASIC_CI_WAIT_SECS=9
@@ -122,7 +136,7 @@ check "never added: rc" "$RC" "0"
 check "never added: notice" "$OUT" "::notice::basic-ci never appeared on https://github.com/tigera/calico-private/pull/42"
 
 # A failed DELETE warns but does not fail the step that opened the PR.
-GH_LABELS_SEQ="basic-ci" BASIC_CI_WAIT_SECS=60 GH_DELETE_EXIT=1
+GH_LABELS_SEQ="basic-ci" BASIC_CI_WAIT_SECS=90 GH_DELETE_EXIT=1
 run_drop
 check "delete error: rc" "$RC" "0"
 check "delete error: warns" "$OUT" "::warning::could not remove basic-ci from https://github.com/tigera/calico-private/pull/42"
