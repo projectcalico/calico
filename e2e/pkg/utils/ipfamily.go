@@ -15,6 +15,7 @@
 package utils
 
 import (
+	"fmt"
 	"net"
 
 	corev1 "k8s.io/api/core/v1"
@@ -52,6 +53,22 @@ func (f IPFamily) HeaderBytes() int {
 		return 40
 	}
 	return 20
+}
+
+// HostCIDRs returns a single-address CIDR for each IP, deduplicating and
+// skipping empty or unparseable values.
+func HostCIDRs(ips []string) []string {
+	seen := map[string]bool{}
+	var cidrs []string
+	for _, ip := range ips {
+		fam, ok := FamilyOf(ip)
+		if !ok || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		cidrs = append(cidrs, fmt.Sprintf("%s/%d", ip, fam.HostBits()))
+	}
+	return cidrs
 }
 
 // FamilyOf returns the family of a textual IP, and false if it doesn't parse.
