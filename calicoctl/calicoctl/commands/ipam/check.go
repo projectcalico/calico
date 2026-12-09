@@ -36,7 +36,6 @@ import (
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/loadbalancer"
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
@@ -196,62 +195,30 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		fmt.Println()
 	}
 
+	// Every holder except KubeVirt VMs comes from the list that release and show also use, so all three agree.
+	holders, err := collectAddressRefs(ctx, c.v3Client, c.k8sClient)
+	if err != nil {
+		return err
+	}
+
 	{
 		fmt.Println("Loading all nodes.")
-		nodes, err := c.v3Client.Nodes().List(ctx, options.ListOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to list nodes: %w", err)
-		}
-		numNodeIPs := 0
 
 		// An empty list still tells the tracker which nodes exist.
 		c.tracker.AddNodes()
-		for _, n := range nodes.Items {
-			c.tracker.AddNodes(n.Name)
-			addressRefs, err := accounting.NodeAddressRefs(&n)
-			if err != nil {
-				return err
-			}
-			c.recordRefs(addressRefs...)
-			numNodeIPs += len(addressRefs)
-		}
-		fmt.Printf("Found %d node tunnel IPs.\n", numNodeIPs)
+		c.tracker.AddNodes(holders.nodeNames...)
+		c.recordRefs(holders.nodes...)
+		fmt.Printf("Found %d node tunnel IPs.\n", len(holders.nodes))
 		fmt.Println()
 	}
 
 	{
 		fmt.Println("Loading all service load balancer IPs.")
-		var services corev1.ServiceList
-		if err := c.k8sClient.List(ctx, &services); err != nil {
-			return fmt.Errorf("failed to list services: %w", err)
-		}
-
-		kubeControllerConfig, err := c.v3Client.KubeControllersConfiguration().Get(ctx, "default", options.GetOptions{})
-		if err != nil {
-			return err
-		}
-
-		lbConfig := kubeControllerConfig.Spec.Controllers.LoadBalancer
-		if lbConfig == nil {
-			// Without the controller's config there is no telling which services Calico manages, so count them all.
+		if holders.countedAllLoadBalancers {
 			fmt.Println("No configuration for LoadBalancer kubecontroller found, counting every LoadBalancer service")
 		}
-		var numLoadBalancers int
-		for _, svc := range services.Items {
-			if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
-				continue
-			}
-			if lbConfig != nil && !loadbalancer.IsCalicoManagedLoadBalancer(&svc, lbConfig.AssignIPs) {
-				continue
-			}
-			numLoadBalancers++
-			addressRefs, err := accounting.ServiceAddressRefs(&svc)
-			if err != nil {
-				return err
-			}
-			c.recordRefs(addressRefs...)
-		}
-		fmt.Printf("Found %d service load balancer(s).\n", numLoadBalancers)
+		c.recordRefs(holders.services...)
+		fmt.Printf("Found %d service load balancer(s).\n", holders.numLoadBalancers)
 		fmt.Println()
 	}
 
@@ -271,20 +238,8 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 
 	{
 		fmt.Println("Loading all workload endpoints.")
-		weps, err := c.v3Client.WorkloadEndpoints().List(ctx, options.ListOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to list workload endpoints: %w", err)
-		}
-		numWEPIPs := 0
-		for _, w := range weps.Items {
-			addressRefs, err := accounting.WorkloadEndpointAddressRefs(&w)
-			if err != nil {
-				return err
-			}
-			c.recordRefs(addressRefs...)
-			numWEPIPs += len(addressRefs)
-		}
-		fmt.Printf("Found %d workload IPs.\n", numWEPIPs)
+		c.recordRefs(holders.workloads...)
+		fmt.Printf("Found %d workload IPs.\n", len(holders.workloads))
 		fmt.Printf("Workloads and nodes are using %d IPs.\n", len(c.refsByIP()))
 		fmt.Println()
 	}

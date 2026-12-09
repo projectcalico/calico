@@ -75,33 +75,14 @@ func ReleaseIP(ctx context.Context, c clientv3.Interface, ip string, force bool)
 // addressUsers names each WorkloadEndpoint and Node whose spec holds ip, such as a pod's address or a node's tunnel
 // address. The tracker matches IPv4 in either form and names each one once.
 func addressUsers(ctx context.Context, c clientv3.Interface, ip net.IP) ([]string, error) {
+	// No Kubernetes client, so Services are left out, as the release help text says.
+	holders, err := collectAddressRefs(ctx, c, nil)
+	if err != nil {
+		return nil, err
+	}
 	tracker := accounting.NewTracker()
-
-	// Every workload endpoint's addresses.
-	weps, err := c.WorkloadEndpoints().List(ctx, options.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list workload endpoints: %w", err)
-	}
-	for i := range weps.Items {
-		refs, err := accounting.WorkloadEndpointAddressRefs(&weps.Items[i])
-		if err != nil {
-			return nil, err
-		}
-		tracker.AddRefs(refs...)
-	}
-
-	// Every node's tunnel addresses.
-	nodes, err := c.Nodes().List(ctx, options.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list nodes: %w", err)
-	}
-	for i := range nodes.Items {
-		refs, err := accounting.NodeAddressRefs(&nodes.Items[i])
-		if err != nil {
-			return nil, err
-		}
-		tracker.AddRefs(refs...)
-	}
+	tracker.AddRefs(holders.nodes...)
+	tracker.AddRefs(holders.workloads...)
 
 	// The tracker holds every address reference, so ask it only for those that hold this one.
 	var users []string
