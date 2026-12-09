@@ -17,6 +17,7 @@ package ipam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -35,10 +36,11 @@ import (
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/loadbalancer"
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
+	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
+	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/accounting"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/vmipam"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
@@ -140,8 +142,16 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		}
 		fmt.Printf("Found %d IPAM blocks.\n", len(blocks.KVPairs))
 
+		// The allocator frees an address once its cooldown ends, though the stored block still holds it until rewritten.
+		// Free those here too, so an expired cooldown counts as free.
+		cooldownSeconds, err := c.ipCooldownSeconds(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to read IPAM configuration: %w", err)
+		}
+
 		for _, kvp := range blocks.KVPairs {
 			b := kvp.Value.(*model.AllocationBlock)
+			libipam.FreeExpiredCooldowns(b, cooldownSeconds)
 			affinity := "<none>"
 			if b.Affinity != nil {
 				affinity = *b.Affinity
@@ -185,62 +195,30 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		fmt.Println()
 	}
 
+	// Every holder except KubeVirt VMs comes from the list that release and show also use, so all three agree.
+	holders, err := collectAddressRefs(ctx, c.v3Client, c.k8sClient)
+	if err != nil {
+		return err
+	}
+
 	{
 		fmt.Println("Loading all nodes.")
-		nodes, err := c.v3Client.Nodes().List(ctx, options.ListOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to list nodes: %w", err)
-		}
-		numNodeIPs := 0
 
 		// An empty list still tells the tracker which nodes exist.
 		c.tracker.AddNodes()
-		for _, n := range nodes.Items {
-			c.tracker.AddNodes(n.Name)
-			addressRefs, err := accounting.NodeAddressRefs(&n)
-			if err != nil {
-				return err
-			}
-			c.recordRefs(addressRefs...)
-			numNodeIPs += len(addressRefs)
-		}
-		fmt.Printf("Found %d node tunnel IPs.\n", numNodeIPs)
+		c.tracker.AddNodes(holders.nodeNames...)
+		c.recordRefs(holders.nodes...)
+		fmt.Printf("Found %d node tunnel IPs.\n", len(holders.nodes))
 		fmt.Println()
 	}
 
 	{
 		fmt.Println("Loading all service load balancer IPs.")
-		var services corev1.ServiceList
-		if err := c.k8sClient.List(ctx, &services); err != nil {
-			return fmt.Errorf("failed to list services: %w", err)
-		}
-
-		kubeControllerConfig, err := c.v3Client.KubeControllersConfiguration().Get(ctx, "default", options.GetOptions{})
-		if err != nil {
-			return err
-		}
-
-		lbConfig := kubeControllerConfig.Spec.Controllers.LoadBalancer
-		if lbConfig == nil {
-			// Without the controller's config there is no telling which services Calico manages, so count them all.
+		if holders.countedAllLoadBalancers {
 			fmt.Println("No configuration for LoadBalancer kubecontroller found, counting every LoadBalancer service")
 		}
-		var numLoadBalancers int
-		for _, svc := range services.Items {
-			if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
-				continue
-			}
-			if lbConfig != nil && !loadbalancer.IsCalicoManagedLoadBalancer(&svc, lbConfig.AssignIPs) {
-				continue
-			}
-			numLoadBalancers++
-			addressRefs, err := accounting.ServiceAddressRefs(&svc)
-			if err != nil {
-				return err
-			}
-			c.recordRefs(addressRefs...)
-		}
-		fmt.Printf("Found %d service load balancer(s).\n", numLoadBalancers)
+		c.recordRefs(holders.services...)
+		fmt.Printf("Found %d service load balancer(s).\n", holders.numLoadBalancers)
 		fmt.Println()
 	}
 
@@ -260,20 +238,8 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 
 	{
 		fmt.Println("Loading all workload endpoints.")
-		weps, err := c.v3Client.WorkloadEndpoints().List(ctx, options.ListOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to list workload endpoints: %w", err)
-		}
-		numWEPIPs := 0
-		for _, w := range weps.Items {
-			addressRefs, err := accounting.WorkloadEndpointAddressRefs(&w)
-			if err != nil {
-				return err
-			}
-			c.recordRefs(addressRefs...)
-			numWEPIPs += len(addressRefs)
-		}
-		fmt.Printf("Found %d workload IPs.\n", numWEPIPs)
+		c.recordRefs(holders.workloads...)
+		fmt.Printf("Found %d workload IPs.\n", len(holders.workloads))
 		fmt.Printf("Workloads and nodes are using %d IPs.\n", len(c.refsByIP()))
 		fmt.Println()
 	}
@@ -478,9 +444,29 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 
 	if c.outFile != "" {
 		// Print out a machine readable report.
-		c.printReport()
+		return c.printReport()
 	}
 	return nil
+}
+
+// ipCooldownSeconds returns the configured IP cooldown, or IPAM's default of 0 when no configuration is stored. It
+// reads the stored configuration directly, because the IPAM client refuses a Windows client unless strict affinity is
+// on, and a check only reports.
+func (c *IPAMChecker) ipCooldownSeconds(ctx context.Context) (int, error) {
+	kvp, err := c.backendClient.Get(ctx, model.IPAMConfigKey{}, "")
+	if err != nil {
+		// With no configuration stored, IPAM applies no cooldown.
+		var notFound cerrors.ErrorResourceDoesNotExist
+		if errors.As(err, &notFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	config, ok := kvp.Value.(*model.IPAMConfig)
+	if !ok {
+		return 0, fmt.Errorf("unexpected value type %T for IPAM configuration", kvp.Value)
+	}
+	return config.IPCooldownSeconds, nil
 }
 
 func validateBlock(b *model.AllocationBlock) error {
@@ -547,7 +533,9 @@ type CheckReport struct {
 	LeakedHandles []HandleInfo             `json:"leakedHandles,omitempty"`
 }
 
-func (c *IPAMChecker) printReport() {
+// printReport writes the machine-readable report to the output file. It returns any failure, because a caller acting
+// on a missing or partly written report would act on stale data.
+func (c *IPAMChecker) printReport() error {
 	r := CheckReport{
 		Version:             c.version,
 		ClusterGUID:         c.clusterGUID,
@@ -557,8 +545,14 @@ func (c *IPAMChecker) printReport() {
 		Allocations:         c.allocations,
 		LeakedHandles:       c.leakedHandles,
 	}
-	bytes, _ := json.MarshalIndent(r, "", "  ")
-	_ = os.WriteFile(c.outFile, bytes, 0o777)
+	bytes, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to encode IPAM report: %w", err)
+	}
+	if err := os.WriteFile(c.outFile, bytes, 0o644); err != nil {
+		return fmt.Errorf("failed to write IPAM report: %w", err)
+	}
+	return nil
 }
 
 // recordAllocation takes a block and ordinal within that block and adds the

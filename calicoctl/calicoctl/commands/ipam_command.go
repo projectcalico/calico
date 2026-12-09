@@ -24,13 +24,11 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/projectcalico/calico/calicoctl/calicoctl/commands/argutils"
 	"github.com/projectcalico/calico/calicoctl/calicoctl/commands/clientmgr"
 	"github.com/projectcalico/calico/calicoctl/calicoctl/commands/common"
 	"github.com/projectcalico/calico/calicoctl/calicoctl/commands/ipam"
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s"
-	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	"github.com/projectcalico/calico/pkg/buildinfo"
 )
 
@@ -130,7 +128,14 @@ func newIPAMReleaseCommand() *cobra.Command {
 		Short: "Release a Calico assigned IP address",
 		Long: `Release one or more Calico-assigned IP addresses. Release a single address
 with --ip, or release the leaked addresses identified in a report from ipam
-check.`,
+check. When an IP address is released, it becomes available for assignment
+to any endpoint.
+
+Note that this does not remove the IP from any existing endpoints that may be
+using it, so only use this command to clean up addresses from endpoints that
+were not cleanly removed from Calico. --ip refuses an address that a workload
+endpoint or node still holds unless --force is given; it does not check
+Services or KubeVirt VMs.`,
 		Example: `  # Release a single IP.
   calicoctl ipam release --ip 10.0.0.1
 
@@ -159,8 +164,7 @@ check.`,
 				return err
 			}
 
-			ipamClient := client.IPAM()
-
+			// The flags guarantee exactly one of --from-report and --ip.
 			if len(fromReport) > 0 {
 				err = ipam.ReleaseFromReports(ctx, client, force, fromReport, buildinfo.Version)
 				if err != nil {
@@ -169,28 +173,15 @@ check.`,
 				fmt.Println("You may now unlock the data store.")
 				return nil
 			}
-
-			if ip != "" {
-				parsedIP := argutils.ValidateIP(ip)
-				opt := libipam.ReleaseOptions{Address: parsedIP.String()}
-
-				unallocatedIPs, _, err := ipamClient.ReleaseIPs(ctx, opt)
-				if err != nil {
-					return fmt.Errorf("error: %v", err)
-				}
-				if len(unallocatedIPs) != 0 {
-					return fmt.Errorf("IP address %s is not assigned", parsedIP)
-				}
-				fmt.Printf("Successfully released IP address %s\n", parsedIP)
-			}
-
-			return nil
+			return ipam.ReleaseIP(ctx, client, ip, force)
 		},
 	}
 	addConfigFlag(cmd)
 	cmd.Flags().String("ip", "", "IP address to release.")
 	cmd.Flags().StringArray("from-report", nil, "Release all leaked addresses from the report.")
-	cmd.Flags().Bool("force", false, "Force release of leaked addresses.")
+	cmd.Flags().Bool("force", false, "With --ip, release an address a workload endpoint or node still holds. With --from-report, accept an unlocked data store or a report from another calicoctl version.")
+	cmd.MarkFlagsOneRequired("ip", "from-report")
+	cmd.MarkFlagsMutuallyExclusive("ip", "from-report")
 	return cmd
 }
 
@@ -230,7 +221,7 @@ addresses, or the current IPAM configuration.`,
 			bc := client.(bapi.BackendAccessor).Backend()
 
 			if ip != "" {
-				return ipam.ShowIP(ctx, ipamClient, ip)
+				return ipam.ShowIP(ctx, client, ip)
 			} else if showBlocks {
 				return ipam.ShowBlockUtilization(ctx, ipamClient, true)
 			} else if showBorrowed {
@@ -297,7 +288,13 @@ maximum number of blocks per host.`,
 			maxBlocksStr, _ := cmd.Flags().GetString("max-blocks-per-host")
 			persistenceStr, _ := cmd.Flags().GetString("kubevirt-ip-persistence")
 			allowMismatch, _ := cmd.Flags().GetBool("allow-version-mismatch")
-			ipCooldownSeconds, _ := cmd.Flags().GetInt("ip-cooldown-seconds")
+
+			// Only a cooldown given on the command line is applied, so a flag left unset changes nothing.
+			var ipCooldownSeconds *int
+			if cmd.Flags().Changed("ip-cooldown-seconds") {
+				seconds, _ := cmd.Flags().GetInt("ip-cooldown-seconds")
+				ipCooldownSeconds = &seconds
+			}
 
 			if err := common.CheckVersionMismatch(config, allowMismatch); err != nil {
 				return err
@@ -310,6 +307,6 @@ maximum number of blocks per host.`,
 	cmd.Flags().String("strictaffinity", "", "Set StrictAffinity to true/false.")
 	cmd.Flags().String("max-blocks-per-host", "", "Set the maximum number of blocks that can be affine to a host.")
 	cmd.Flags().String("kubevirt-ip-persistence", "", "Control whether KubeVirt VMs retain persistent IP addresses (Enabled|Disabled).")
-	cmd.Flags().Int("ip-cooldown-seconds", -1, "Set the minimum time between release and re-allocation of an IP address.")
+	cmd.Flags().Int("ip-cooldown-seconds", 0, "Set the minimum time between release and re-allocation of an IP address.")
 	return cmd
 }
