@@ -197,7 +197,7 @@ func showCoolingIP(ctx context.Context, c clientv3.Interface, ip net.IP) error {
 		return err
 	}
 
-	// Name each user, so the operator can see who will clash once the address is reused.
+	// If something still uses the address, name it so the operator can see who will clash once the address is reused.
 	if len(users) > 0 {
 		fmt.Printf("Still in use by: %s\n", strings.Join(users, ", "))
 	} else {

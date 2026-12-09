@@ -117,7 +117,7 @@ var _ = Describe("ReleaseIP", func() {
 })
 
 var _ = Describe("ReleaseFromReports", func() {
-	// reportPath writes a report from the current cluster state that lists 192.168.0.3 as leaked.
+	// reportPath writes a report, for the cluster that lockedCluster builds, that lists 192.168.0.3 as leaked.
 	reportPath := func() string {
 		report := CheckReport{
 			Version:             "test",

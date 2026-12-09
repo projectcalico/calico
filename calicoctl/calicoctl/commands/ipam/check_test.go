@@ -373,7 +373,7 @@ var _ = Describe("CheckIPAM with Cooldown IPs", func() {
 	})
 
 	// checkReleasedAgo runs CheckIPAM, with a 30 second cooldown, over a block whose only address 192.168.0.0 was
-	// released ago, and returns what it printed.
+	// released the given duration ago, and returns what it printed.
 	checkReleasedAgo := func(ago time.Duration) string {
 		releasedAt := v1.NewTime(time.Now().Add(-ago))
 		backendClient = &mockBackendClient{blocks: model.KVPairList{KVPairs: []*model.KVPair{{

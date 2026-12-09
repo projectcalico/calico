@@ -556,8 +556,8 @@ type CheckReport struct {
 	LeakedHandles []HandleInfo             `json:"leakedHandles,omitempty"`
 }
 
-// printReport writes the machine-readable report to the output file. It returns any failure, because release
-// --from-report would otherwise read a stale or missing report.
+// printReport writes the machine-readable report to the output file. It returns any failure, because a caller acting
+// on a missing or partly written report would act on stale data.
 func (c *IPAMChecker) printReport() error {
 	r := CheckReport{
 		Version:             c.version,

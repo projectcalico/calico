@@ -103,6 +103,7 @@ func addressUsers(ctx context.Context, c clientv3.Interface, ip net.IP) ([]strin
 		tracker.AddRefs(refs...)
 	}
 
+	// The tracker holds every address reference, so ask it only for those that hold this one.
 	var users []string
 	for _, r := range tracker.Refs(ip) {
 		users = append(users, r.Referrer.String())
