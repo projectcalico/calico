@@ -427,11 +427,24 @@ steps:
         }
         trap finish EXIT
         sudo mkdir -p /home/semaphore && sudo chown "$(id -u):$(id -g)" /home/semaphore
-        # A fresh machine's boot-time unattended-upgrades holds the dpkg lock, and
-        # the installer below calls apt without waiting for it.
+        # On a fresh machine, boot-time apt runs hold the apt and dpkg locks,
+        # which the installer below doesn't wait for, and a later unattended
+        # upgrade of docker or containerd would restart them mid-suite.
+        timeout 300 cloud-init status --wait >/dev/null || true
+        sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service || true
+        sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+        # The units' KillMode=process leaves a running apt-get or
+        # unattended-upgrade behind, still holding the locks.
+        # Match the upgrader by path: its idle shutdown helper has the same
+        # process name.
+        timeout 600 bash -c 'while pgrep -x "apt|apt-get|dpkg" || pgrep -f "bin/unattended-upgrade( |$)"; do sleep 5; done' >/dev/null || true
         echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99wait-for-dpkg-lock >/dev/null
         # The machine image has no Azure CLI; the ASO teardown calls it.
-        curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash
+        for attempt in 1 2 3; do
+          curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash && break
+          [ "$attempt" -lt 3 ] || exit 1
+          sleep 30
+        done
         go_env=$(.argoci/scripts/vm-go-cache felix-windows-fv) || exit 1
         eval "$go_env"
         export AZURE_SUBSCRIPTION_ID="$AZ_SUBSCRIPTION_ID"
