@@ -31,6 +31,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
@@ -47,9 +49,9 @@ const operatorNamespace = "tigera-operator"
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "operator-image-rename",
-		Feature:  "Operator",
+		Area:     area.Operator,
 		From:     []string{"v3.32", "v3.33"},
-		Labels:   []any{describe.RequiresOperator()},
+		Labels:   []any{describe.Requires(capability.Operator)},
 		Fixtures: upgrade.Sub(operatorImageRenameFS, "testdata/operator-image-rename"),
 		Probes: []upgrade.Probe{
 			{Name: "client", Client: "client", Target: "svc:server:80", Protocol: "http", Expect: upgrade.AlwaysAllowed, MaxTotalFails: 5},

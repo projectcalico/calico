@@ -10,6 +10,8 @@ globalPrologue: |
   # The crd-invalid-stored seeds write invalid objects on purpose, and the
   # API server logs each rejection as an error.
   export STERN_EXCLUDES="${STERN_EXCLUDES-[\"e2e-upgrade-crd-invalid-stored\", \"calico-apiserver\"]}"
+  # Sandcat cannot diagnose API-authorization failures; a lane may override this.
+  export SANDCAT_SPEC_EXCLUDE="${SANDCAT_SPEC_EXCLUDE-\[Covers:Tiered-RBAC\]}"
   export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE:-container}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-upgrade.yml}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
@@ -30,9 +32,6 @@ globalEpilogue: |
 defaults:
   secretBundles:
     - banzai-secrets
-    - {name: sandcat-nightly, keys: [{name: SANDCAT_GEMINI_KEY}]}
-    - {name: sandcat-db, keys: [{name: SANDCAT_DB_URL}, {name: SANDCAT_DB_TOKEN}]}
-    - {name: sandcat-download, keys: [{name: SANDCAT_BIN_DOWNLOAD_TOKEN}]}
 steps:
   - name: calico-tests-aks-byo-cni-w-azurelinux
     services:
@@ -44,9 +43,29 @@ steps:
       - name: CLUSTER_IMAGE
         value: AzureLinux
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/aks-xtables.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: stable-2-operator-calicoiptables
         env:
@@ -64,9 +83,32 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/eks-bpf-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/vxlan.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: stable-1-calico-operator-calicobpf
         env:
@@ -92,7 +134,31 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: aws-kubeadm-stable-3-operator-calicoiptables
         env:
@@ -118,7 +184,26 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables-manifest.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/manifest.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
     matrix:
       - name: gcp-kubeadm-stable-1-manual-calicoiptables
         env:
@@ -142,7 +227,30 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/bpf.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: gcp-kubeadm-stable-operator-calicobpf
         env:
@@ -165,7 +273,28 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
     matrix:
       - name: gcp-kubeadm-stable-operator-caliconftables
         env:
@@ -191,7 +320,28 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
     matrix:
       - name: gcp-kubeadm-stable-3-helmerator-caliconftables
         env:
@@ -215,7 +365,28 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/downgrade.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
     matrix:
       - name: gcp-kubeadm-stable-2-operator-calicoiptables-downgrade
         env:
@@ -241,7 +412,27 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables-v3crd.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
     matrix:
       - name: gcp-kubeadm-stable-operator-calicoiptables-v3crd
         env:
@@ -267,9 +458,31 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: gcp-rke2
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: -stable-2-operator-calicoiptables
         env:
@@ -289,7 +502,26 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/openshift.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-openshift
     matrix:

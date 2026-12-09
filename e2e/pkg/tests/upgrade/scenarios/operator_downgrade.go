@@ -32,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/ptr"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
@@ -66,10 +68,10 @@ var downgradeWorkloads = []struct{ ns, kind, name, container string }{
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:      "operator-downgrade",
-		Feature:   "Operator",
+		Area:      area.Operator,
 		From:      []string{"v3.33"},
 		Downgrade: true,
-		Labels:    []any{describe.RequiresOperator()},
+		Labels:    []any{describe.Requires(capability.Operator)},
 		Fixtures:  upgrade.Sub(operatorDowngradeFS, "testdata/operator-downgrade"),
 		Probes: []upgrade.Probe{
 			// Two calico-node rollouts in one window, so a looser allowance than

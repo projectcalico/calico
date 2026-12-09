@@ -33,10 +33,9 @@ else
   # The test phase exits when it finishes, hence a child shell. The component-log
   # check belongs to the post-upgrade run, which reads the whole job's logs.
   _seed_rc=0
-  # The appended marker config gates the run on a hashrelease whose binary
-  # knows the phase.
+  # The lane names suite/upgrade-scenarios.yaml, which gates the run on a
+  # hashrelease whose binary knows the phase.
   E2E_UPGRADE_PHASE=seed E2E_UPGRADE_FROM="${RELEASE_STREAM}" STERN_CHECK=DISABLED SANDCAT=DISABLED \
-    E2E_TEST_CONFIG="${E2E_TEST_CONFIG:-} e2e/config/upgrade/scenarios.yaml" \
     bash "$(dirname "${BASH_SOURCE[0]}")/run_tests.sh" || _seed_rc=$?
 
   # The post-upgrade run reuses these paths, so keep the seed results apart.
@@ -44,8 +43,11 @@ else
   _report="${CI_HOME}/${CI_GIT_DIR}/report"
   mkdir -p "${REPORT_DIR}"
   mv "${REPORT_DIR}/junit.xml" "${REPORT_DIR}/junit-upgrade-seed.xml" 2>/dev/null || true
+  # A failed capability check on the downlevel cluster writes only this, and
+  # the post-upgrade run's check would overwrite it with a pass.
+  mv "${REPORT_DIR}/junit-capability.xml" "${REPORT_DIR}/junit-upgrade-seed-capability.xml" 2>/dev/null || true
   mv "${BZ_LOGS_DIR}/k8s-e2e-tests.log" "${BZ_LOGS_DIR}/upgrade-seed-tests.log" 2>/dev/null || true
-  rm -rf "${_report}/junit.xml" "${_report}/report.json" "${_report}/sandcat" "${HOME}/.sandcat-analyzed"
+  rm -rf "${_report}/junit.xml" "${_report}/junit-capability.xml" "${_report}/report.json" "${_report}/sandcat" "${HOME}/.sandcat-analyzed"
 
   if [[ ${_seed_rc} -ne 0 ]]; then
     echo "[WARN] pre_upgrade: seeding failed (rc=${_seed_rc}); continuing. See junit-upgrade-seed.xml."

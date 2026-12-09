@@ -21,7 +21,7 @@ var npGVR = schema.GroupVersionResource{Group: "projectcalico.org", Version: "v3
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "policy-survives",
-		Feature:  "NetworkPolicy",           // a key of describe's features map
+		Area:     area.NetworkPolicy,        // the dashboard area it reports under
 		From:     []string{"v3.32", "v3.33"}, // RELEASE_STREAM values the cron runs
 		Fixtures: upgrade.Sub(policySurvivesFS, "testdata/policy-survives"),
 		Probes: []upgrade.Probe{
@@ -127,9 +127,9 @@ of more than three intervals is inconclusive.
 
 ### Lane selection and `Serial`
 
-- Nothing calls `Skip()`. A scenario that some lanes can't run carries a label
-  those lanes already exclude (e.g. `describe.RequiresCalicoIPAM()`,
-  `RequiresBGP`, `Dataplane:BPF`).
+- Nothing calls `Skip()`. A scenario that some lanes can't run declares what it
+  needs with `describe.Requires(capability.X)`, and only lanes that provide X
+  select it.
 - Set `Serial` when Seed patches cluster-wide config (Felix or
   KubeControllers configuration), or when a cluster-scoped fixture could change
   what other specs see. Undo patched config in `Restore`, which runs after a
@@ -167,7 +167,7 @@ Each scenario becomes two specs under `[upgrade] <name>`:
 
 Both also carry `UpgradeFrom:<stream>` for each entry in `From`.
 
-`base.yaml` excludes both labels, so normal lanes never select them. Two env
+`ci-base.yaml` excludes both labels, so normal lanes never select them. Two env
 vars, applied by `testconfig.ApplyUpgradePhase`, reopen them:
 
 | `E2E_UPGRADE_PHASE` | Selection |
@@ -187,7 +187,7 @@ provision → install → seed_images → configure → **pre_upgrade** → migr
 
 | Phase | What happens |
 |---|---|
-| `pre_upgrade.sh` | Runs `run_tests.sh` with `E2E_UPGRADE_PHASE=seed`, writing `junit-upgrade-seed.xml`. A failure doesn't stop the job: the scenario's verify then fails with "no seed record". It is skipped when the hashrelease doesn't ship `e2e/config/upgrade/scenarios.yaml`, because older binaries ignore `E2E_UPGRADE_PHASE` and would run the whole lane. |
+| `pre_upgrade.sh` | Runs `run_tests.sh` with `E2E_UPGRADE_PHASE=seed`, writing `junit-upgrade-seed.xml`. A failure doesn't stop the job: the scenario's verify then fails with "no seed record". Every upgrade lane names `suite/upgrade-scenarios.yaml`, so a hashrelease that predates it skips the lane, because older binaries ignore `E2E_UPGRADE_PHASE` and would seed with the whole lane. |
 | `migrate.sh` | Writes ConfigMap `e2e-upgrade-system/upgrade-window` (`start`, `end`, `result`). `end` is recorded once calico-node, kube-controllers, typha and the TigeraStatuses have settled, not when `bz upgrade` returns. A failed `bz upgrade` stops the job; a rollout that doesn't settle records `result=failed` and the suite still runs, so every scenario's verify fails on it. With `DOWNGRADE_RELEASE_STREAM` it then rolls back and records `downgrade`; a failed rollback doesn't stop the job. |
 | `run_tests.sh` | The normal post-upgrade suite, plus the verify specs. |
 
@@ -204,7 +204,7 @@ provision → install → seed_images → configure → **pre_upgrade** → migr
 ### Running locally
 
 Point the e2e binary at a cluster running the from-stream, with a lane config
-such as `TEST_CONFIG=e2e/config/upgrade/xtables.yaml` (a phase without a config
+such as the `E2E_TEST_CONFIG` list of an `e2e-upgrade.yaml` cell (a phase without a config
 is refused, and a run without a phase never selects the upgrade specs):
 1. run with `E2E_UPGRADE_PHASE=seed E2E_UPGRADE_FROM=v3.33`;
 2. upgrade, writing the `upgrade-window` ConfigMap as `migrate.sh` does;

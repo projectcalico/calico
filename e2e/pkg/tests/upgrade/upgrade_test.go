@@ -21,6 +21,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/projectcalico/calico/e2e/pkg/area"
 )
 
 var t0 = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
@@ -187,7 +189,7 @@ func validScenario(files map[string]string, probes ...Probe) Scenario {
 		fsys[k] = &fstest.MapFile{Data: []byte(v)}
 	}
 	return Scenario{
-		Name: "demo", Feature: "NetworkPolicy", From: []string{"v3.33"},
+		Name: "demo", Area: area.NetworkPolicy, From: []string{"v3.33"},
 		Fixtures: fsys, Probes: probes,
 		Verify: func(context.Context, *Env) error { return nil },
 	}
@@ -216,7 +218,7 @@ func TestValidate(t *testing.T) {
 		{"GNP excluding the scenario namespace", validScenario(map[string]string{"gnp.yaml": "apiVersion: projectcalico.org/v3\nkind: GlobalNetworkPolicy\nmetadata: {name: e2e-upgrade-demo-gnp}\nspec: {selector: all(), namespaceSelector: \"projectcalico.org/name != 'e2e-upgrade-demo'\"}\n"}), "namespaceSelector"},
 		{"GNP pinned to the scenario namespace", validScenario(map[string]string{"gnp.yaml": "apiVersion: projectcalico.org/v3\nkind: GlobalNetworkPolicy\nmetadata: {name: e2e-upgrade-demo-gnp}\nspec: {selector: all(), namespaceSelector: \"projectcalico.org/name == 'e2e-upgrade-demo'\"}\n"}), ""},
 		{"unscoped ANP", validScenario(map[string]string{"anp.yaml": "apiVersion: policy.networking.k8s.io/v1alpha1\nkind: AdminNetworkPolicy\nmetadata: {name: e2e-upgrade-demo-anp}\nspec: {priority: 10, subject: {namespaces: {}}}\n"}), "spec.subject"},
-		{"bad feature", func() Scenario { s := validScenario(base); s.Feature = "Nope"; return s }(), "feature"},
+		{"bad area", func() Scenario { s := validScenario(base); s.Area = "Nope"; return s }(), "area"},
 		{"bad stream", func() Scenario { s := validScenario(base); s.From = []string{"3.33"}; return s }(), "want vX.Y"},
 		{"no verify", func() Scenario { s := validScenario(base); s.Verify = nil; return s }(), "verify is nil"},
 		{"serial seed with a restore", func() Scenario {

@@ -39,6 +39,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
@@ -66,9 +68,9 @@ var (
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "goldmane-whisker",
-		Feature:  "Flow-Logs",
+		Area:     area.FlowLogs,
 		From:     []string{"v3.32", "v3.33"},
-		Labels:   []any{describe.RequiresGoldmane(), describe.RequiresOperator()},
+		Labels:   []any{describe.Requires(capability.Goldmane), describe.Requires(capability.Operator)},
 		Serial:   true, // patches the cluster's Goldmane CR, which rolls Goldmane
 		Fixtures: upgrade.Sub(goldmaneWhiskerFS, "testdata/goldmane-whisker"),
 		Probes: []upgrade.Probe{

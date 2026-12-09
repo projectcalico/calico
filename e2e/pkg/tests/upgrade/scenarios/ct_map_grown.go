@@ -29,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
@@ -55,10 +57,10 @@ const (
 // Retire once no supported from-stream predates the per-family size files.
 func init() {
 	upgrade.Register(upgrade.Scenario{
-		Name:    "ct-map-grown",
-		Feature: "Datapath",
-		From:    []string{"v3.32", "v3.33"},
-		Labels:  []any{describe.WithDataplane(describe.BPF), describe.RequiresDualStack()},
+		Name:   "ct-map-grown",
+		Area:   area.Datapath,
+		From:   []string{"v3.32", "v3.33"},
+		Labels: []any{describe.Requires(capability.BPF), describe.Requires(capability.IPv4), describe.Requires(capability.IPv6)},
 		// Seed restarts a calico-node. Verify reads calico-node's upgrade-time
 		// logs, so it must not wait behind Serial Restores that roll it.
 		SerialSeed: true,

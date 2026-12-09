@@ -83,7 +83,7 @@ func ApplyUpgradePhase(cfg *Config, phase, from string) error {
 	}
 
 	if !excludesLabel(cfg, selected) || !excludesLabel(cfg, stillExcluded) {
-		return fmt.Errorf("the lane's configs must exclude %s and %s (base.yaml does); otherwise normal runs select scenario specs", UpgradeSeedLabel, UpgradeVerifyLabel)
+		return fmt.Errorf("the lane's configs must exclude %s and %s (ci-base.yaml does); otherwise normal runs select scenario specs", UpgradeSeedLabel, UpgradeVerifyLabel)
 	}
 
 	if phase == UpgradePhaseSeed {

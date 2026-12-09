@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
 
@@ -56,7 +57,7 @@ var cnpFailClosedLogs = []*regexp.Regexp{
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "cnp-named-port",
-		Feature:  "ClusterNetworkPolicy",
+		Area:     area.ClusterNetworkPolicy,
 		From:     []string{"v3.32", "v3.33"},
 		Fixtures: upgrade.Sub(cnpNamedPortFS, "testdata/cnp-named-port"),
 		Probes: []upgrade.Probe{

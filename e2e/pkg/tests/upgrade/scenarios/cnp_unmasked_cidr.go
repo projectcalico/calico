@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
 
@@ -42,7 +43,7 @@ const unmaskedCNP = "e2e-upgrade-cnp-unmasked-cidr-egress"
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "cnp-unmasked-cidr",
-		Feature:  "ClusterNetworkPolicy",
+		Area:     area.ClusterNetworkPolicy,
 		From:     []string{"v3.32", "v3.33"},
 		Fixtures: upgrade.Sub(cnpUnmaskedCIDRFS, "testdata/cnp-unmasked-cidr"),
 		Probes: []upgrade.Probe{

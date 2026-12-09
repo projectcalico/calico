@@ -33,7 +33,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/projectcalico/calico/e2e/pkg/describe"
+	"github.com/projectcalico/calico/e2e/pkg/area"
 )
 
 // State is what a probe must see during one slice of the run.
@@ -130,11 +130,12 @@ type Env struct {
 
 // Scenario is one upgrade test. Register it from an init function.
 type Scenario struct {
-	Name    string
-	Feature string
+	Name string
+	Area area.Area
 	// From lists the RELEASE_STREAM values the fixtures are valid on.
 	From []string
-	// Labels are extra describe.* decorators that let lanes exclude it.
+	// Labels are extra decorators, typically describe.Requires, that keep it
+	// off lanes without what it needs.
 	Labels []any
 	// Serial runs both specs alone; required when the scenario changes
 	// cluster-wide behaviour.
@@ -205,8 +206,8 @@ func (s *Scenario) validate() error {
 	if !dns1123.MatchString(s.Name) || len(s.Name) > 50 {
 		return fmt.Errorf("name must be DNS-1123 and at most 50 characters")
 	}
-	if !describe.IsFeature(s.Feature) {
-		return fmt.Errorf("feature %q is not in describe's feature list", s.Feature)
+	if !area.IsKnown(s.Area) {
+		return fmt.Errorf("area %q is not in area.All", s.Area)
 	}
 	if len(s.From) == 0 {
 		return fmt.Errorf("from is empty")

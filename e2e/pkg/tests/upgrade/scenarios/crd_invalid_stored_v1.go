@@ -32,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/tests/upgrade"
 )
@@ -57,9 +59,9 @@ var (
 func init() {
 	upgrade.Register(upgrade.Scenario{
 		Name:     "crd-invalid-stored-v1",
-		Feature:  "NetworkPolicy",
+		Area:     area.NetworkPolicy,
 		From:     []string{"v3.32", "v3.33"},
-		Labels:   []any{describe.RequiresCalicoAPIServer()},
+		Labels:   []any{describe.Requires(capability.AggregatedAPI)},
 		Fixtures: upgrade.Sub(crdInvalidV1FS, "testdata/crd-invalid-stored-v1"),
 		Probes:   crdInvalidProbes,
 		Seed:     seedInvalidV1Objects,
@@ -171,7 +173,7 @@ func requireV1Mode(ctx context.Context, e *upgrade.Env) error {
 		return err
 	}
 	if mode != upgrade.ModeV1 {
-		return fmt.Errorf("API mode is %s, but this scenario needs the aggregated Calico API server; the lane should exclude label RequiresCalicoAPIServer", mode)
+		return fmt.Errorf("API mode is %s, but this scenario needs the aggregated Calico API server; the lane should not declare AggregatedAPI", mode)
 	}
 	return nil
 }
