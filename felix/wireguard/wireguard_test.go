@@ -494,6 +494,27 @@ func describeEnableTests(enableV4, enableV6 bool) {
 				Expect(reported).To(Equal([]string{fmt.Sprintf("%s %d", ifaceName, newIfindex)}))
 			})
 
+			It("should recreate the device as soon as it is reported deleted", func() {
+				if !enableV4 {
+					return
+				}
+				oldIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
+				adds := wgDataplane.NumLinkAddCalls
+
+				Expect(wgDataplane.LinkDel(wgDataplane.NameToLink[ifaceName])).To(Succeed())
+				wg.OnIfaceStateChanged(ifaceName, oldIfindex, ifacemonitor.StateNotPresent)
+				// The recreated device is not oper up yet.
+				Expect(wg.Apply()).To(Equal(ErrWaitingForLink))
+				Expect(wgDataplane.NumLinkAddCalls).To(Equal(adds + 1))
+				Expect(wgDataplane.NameToLink).To(HaveKey(ifaceName))
+
+				newIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
+				wgDataplane.SetIface(ifaceName, true, true)
+				wg.OnIfaceStateChanged(ifaceName, newIfindex, ifacemonitor.StateUp)
+				Expect(wg.Apply()).To(Succeed())
+				Expect(wgDataplane.NameToLink[ifaceName].WireguardPrivateKey).NotTo(Equal(zeroKey), "the new device is configured")
+			})
+
 			It("should not report the ifindex again while the device is unchanged", func() {
 				if !enableV4 {
 					return

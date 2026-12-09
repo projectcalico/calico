@@ -736,8 +736,6 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ WireGuard-Supported", []api
 
 				_ = BPFMode() && wireguardEnabledV4 && !wireguardEnabledV6 &&
 					It("_BPF_ should keep an established flow when the WireGuard device is recreated", func() {
-						// Felix recreates a deleted device only on route refresh; TCP backoff then outlasts the pong timeout.
-						Skip("flaky until Felix recreates a deleted WireGuard device at once")
 						Eventually(checkConn, "10s", "100ms").ShouldNot(HaveOccurred())
 
 						// Without keepalives the server sends nothing on its own that could repair the client's leg.
@@ -772,8 +770,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ WireGuard-Supported", []api
 
 						By("deleting the WireGuard device on the client's node; Felix recreates it with a new ifindex")
 						felix.Exec("ip", "link", "del", wireguardInterfaceNameDefault)
-						// Felix re-ensures the WireGuard device on its route refresh (90s by default).
-						Eventually(ifindex, "120s", "500ms").ShouldNot(Or(BeEmpty(), Equal(oldIfindex)))
+						Eventually(ifindex, "10s", "200ms").ShouldNot(Or(BeEmpty(), Equal(oldIfindex)))
 
 						expectPongs("30s")
 						Expect(pc.IsConnectionReset()).To(BeFalse())
