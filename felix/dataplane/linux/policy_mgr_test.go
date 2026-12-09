@@ -496,6 +496,49 @@ var _ = Describe("Raw egress policy manager", func() {
 	})
 })
 
+var _ = Describe("Raw egress policy manager deny action", func() {
+	for _, nft := range []bool{false, true} {
+		var reject, drop generictables.Action = iptables.RejectAction{}, iptables.DropAction{}
+		if nft {
+			reject, drop = nftrender.RejectAction{}, nftrender.DropAction{}
+		}
+
+		It(fmt.Sprintf("should program untracked deny rules as DROP when the deny action is REJECT (nftables=%v)", nft), func() {
+			rawTable := newMockTable("raw")
+			ruleRenderer := rules.NewRenderer(rules.Config{
+				IPSetConfigV4:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil),
+				IPSetConfigV6:       ipsets.NewIPVersionConfig(ipsets.IPFamilyV6, "cali", nil, nil),
+				MarkAccept:          0x8,
+				MarkPass:            0x10,
+				MarkScratch0:        0x20,
+				MarkScratch1:        0x40,
+				MarkDrop:            0x80,
+				MarkEndpoint:        0xff00,
+				MarkNonCaliEndpoint: 0x0100,
+				FilterDenyAction:    "REJECT",
+			}, nft)
+			policyMgr := newRawEgressPolicyManager(rawTable, ruleRenderer, 4, func(set.Set[string]) {}, nft)
+			policyMgr.OnUpdate(&proto.ActivePolicyUpdate{
+				Id: &proto.PolicyID{Name: "pol1", Kind: v3.KindGlobalNetworkPolicy},
+				Policy: &proto.Policy{
+					Tier:          "default",
+					Untracked:     true,
+					OutboundRules: []*proto.Rule{{Action: "deny"}},
+				},
+			})
+
+			var actions []generictables.Action
+			for _, chain := range rawTable.currentChains {
+				for _, rule := range chain.Rules {
+					actions = append(actions, rule.Action)
+				}
+			}
+			Expect(actions).To(ContainElement(drop))
+			Expect(actions).NotTo(ContainElement(reject))
+		})
+	}
+})
+
 type ipSetsMatcher struct {
 	items []any
 }
