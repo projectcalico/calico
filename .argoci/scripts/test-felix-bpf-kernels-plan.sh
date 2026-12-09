@@ -60,8 +60,9 @@ run_plan() {
 }
 
 full_kernels=$(awk '!/^#/ && NF && $3 ~ /(^|,)full(,|$)/' "$kernels_list" | wc -l)
+load_kernels=$(awk '!/^#/ && NF && $3 ~ /(^|,)load(,|$)/' "$kernels_list" | wc -l)
 is_matrix() {
-  [ "$rc" = 0 ] && [ "$(wc -l <"$out")" = 10 ] && has "^load SUITE=load " "$out" &&
+  [ "$rc" = 0 ] && [ "$(wc -l <"$out")" = 10 ] && has "^load SUITE=load PARALLEL=$load_kernels DEADLINE=8m$" "$out" &&
     [ "$(grep -c "^full-[a-z]* SUITE=full PARALLEL=$full_kernels DEADLINE=10m FOCUS=" "$out")" = 9 ] &&
     lacks "KERNELS=" "$out"
 }

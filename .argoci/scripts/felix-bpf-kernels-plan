@@ -51,7 +51,8 @@ matrix() {
   for r in "${ranges[@]:0:3}"; do
     echo "full-${r%% *} SUITE=full PARALLEL=$n DEADLINE=10m FOCUS=${r#* }"
   done
-  echo "load SUITE=load PARALLEL=4 DEADLINE=8m"
+  # One wave: a second would not fit the job timeout if a kernel hangs.
+  echo "load SUITE=load PARALLEL=$(suite_kernels load | wc -l) DEADLINE=8m"
   for r in "${ranges[@]:3}"; do
     echo "full-${r%% *} SUITE=full PARALLEL=$n DEADLINE=10m FOCUS=${r#* }"
   done
