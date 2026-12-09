@@ -30,6 +30,7 @@ import (
 	"github.com/projectcalico/calico/felix/types"
 )
 
+// denyActionTestConfig returns a renderer config with only the marks and deny action these tests need.
 func denyActionTestConfig(filterDenyAction string) Config {
 	return Config{
 		IPSetConfigV4:         ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil),
@@ -46,6 +47,7 @@ func denyActionTestConfig(filterDenyAction string) Config {
 	}
 }
 
+// chainActions returns the action of every rule in the given chains, in order.
 func chainActions(chains ...*generictables.Chain) []generictables.Action {
 	var actions []generictables.Action
 	for _, chain := range chains {
