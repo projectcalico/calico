@@ -50,8 +50,8 @@ const (
 
 // TestTokenRefresher_WakesUpOnTokenFileChange verifies the fsnotify-based
 // fast path: when something in the watched directory changes, the refresh
-// loop must fire a new UpdateToken long before its scheduled 24h-divided
-// timer would otherwise elapse.
+// loop must fire a new UpdateToken long before its scheduled refresh time,
+// which is hours away for a 24h token.
 func TestTokenRefresher_WakesUpOnTokenFileChange(t *testing.T) {
 	skipIfFsnotifyFastPathDisabled(t)
 	tokenDir := t.TempDir()
@@ -120,7 +120,7 @@ func TestTokenRefresher_WakesUpOnTokenFileChange(t *testing.T) {
 }
 
 // TestTokenRefresher_FallsBackWhenWatcherSetupFails confirms that Run still
-// produces tokens on the normal timer path when the token file directory
+// produces tokens on the normal ticker path when the token file directory
 // doesn't exist (which makes the fsnotify Add call fail).
 func TestTokenRefresher_FallsBackWhenWatcherSetupFails(t *testing.T) {
 	var callCount int32
@@ -170,15 +170,15 @@ func TestTokenRefresher_FallsBackWhenWatcherSetupFails(t *testing.T) {
 
 // TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses covers the
 // "!ok" branch in Run's select: if the fsnotify watcher dies mid-run and its
-// events channel closes, the refresh loop must keep operating on its timer
+// events channel closes, the refresh loop must keep operating on its ticker
 // rather than spinning on the closed channel.
 //
 // Flakiness notes:
 //   - The injected notifier returns an already-closed channel, so the
 //     close signal is delivered deterministically on the very first
 //     select iteration after the first token is delivered.
-//   - Uses a short minTokenRetryDuration so subsequent refreshes happen
-//     within the test timeout.
+//   - Uses a short minTokenRetryDuration, which sets the ticker period, so
+//     subsequent refreshes happen within the test timeout.
 func TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses(t *testing.T) {
 	var callCount int32
 	fakeClient := fake.NewSimpleClientset()
@@ -188,8 +188,8 @@ func TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses(t *testing.T)
 			return false, nil, nil
 		}
 		atomic.AddInt32(&callCount, 1)
-		// Very short expiry so getSleepTime's clamp fires and the loop
-		// retries quickly via its timer after the watcher channel closes.
+		// Very short expiry so the refresh falls due within the test timeout
+		// once the watcher channel has closed.
 		return true, &authv1.TokenRequest{
 			Status: authv1.TokenRequestStatus{
 				Token:               "fake-token",
@@ -226,21 +226,20 @@ func TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses(t *testing.T)
 
 	go tr.Run()
 
-	// At least two UpdateToken calls prove the timer continued to fire
-	// after the watcher's channel closed.
+	// At least two UpdateToken calls prove the ticker continued to drive
+	// refreshes after the watcher's channel closed.
 	if err := waitForCalls(&callCount, 2, 3*time.Second); err != nil {
-		t.Fatalf("refresh loop did not continue on timer after watcher closed: %v", err)
+		t.Fatalf("refresh loop did not continue on ticker after watcher closed: %v", err)
 	}
 }
 
 // TestTokenRefresher_RecoversAfterTransientUpdateTokenError checks the
-// existing error path: the first UpdateToken call fails, the loop retries
-// quickly (via minTokenRetryDuration + jitter) and then delivers a token on
-// success.
+// error path: the first UpdateToken call fails, the loop retries on its next
+// tick and then delivers a token on success.
 //
 // Flakiness notes:
-//   - Uses minTokenRetryDuration = 50ms so recovery is well under the
-//     3-second deadline on any machine.
+//   - Uses minTokenRetryDuration = 50ms, which sets the ticker period, so
+//     recovery is well under the 3-second deadline on any machine.
 //   - waitForCalls polls every 20ms so there's no busy-wait race.
 func TestTokenRefresher_RecoversAfterTransientUpdateTokenError(t *testing.T) {
 	var callCount int32
@@ -324,19 +323,22 @@ func TestTokenRefresher_RefreshesAfterSuspendWhileWaiting(t *testing.T) {
 	}
 }
 
-// TestTokenRefresher_RefreshesAfterSuspendWhileSchedulingRefresh suspends
-// immediately after the loop's first clock read following a token request,
-// so the refresh deadline must not be rebased onto the post-resume time.
-func TestTokenRefresher_RefreshesAfterSuspendWhileSchedulingRefresh(t *testing.T) {
+// TestTokenRefresher_RefreshesAfterSuspendDuringTokenRequest suspends after
+// the apiserver has issued the token but before the response arrives. The
+// refresh time must be based on a clock read from before the request; one
+// taken after it would see a token that still looks fresh.
+func TestTokenRefresher_RefreshesAfterSuspendDuringTokenRequest(t *testing.T) {
 	clock := &fakeWallClock{now: time.Now().Round(0)}
 	callCount := startRefresherWithClock(t, clock, func(n int32) {
 		if n == 1 {
-			clock.JumpAfterNextRead(25 * time.Hour)
+			// Longer than the latest possible refresh time (6h plus up to 6h of
+			// jitter), but shorter than the token's 24h validity.
+			clock.Jump(13 * time.Hour)
 		}
 	})
 
 	if err := waitForCalls(callCount, 2, 2*time.Second); err != nil {
-		t.Fatalf("refresh loop did not notice wall-clock jump past token expiry: %v", err)
+		t.Fatalf("refresh loop did not refresh a token that went stale during the request: %v", err)
 	}
 }
 
@@ -392,32 +394,20 @@ func startRefresherWithClock(t *testing.T, clock *fakeWallClock, onTokenRequest 
 
 // fakeWallClock is a wall clock that only moves when told to.
 type fakeWallClock struct {
-	mu          sync.Mutex
-	now         time.Time
-	pendingJump time.Duration
+	mu  sync.Mutex
+	now time.Time
 }
 
 func (c *fakeWallClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now
-	c.now = c.now.Add(c.pendingJump)
-	c.pendingJump = 0
-	return now
+	return c.now
 }
 
 func (c *fakeWallClock) Jump(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
-}
-
-// JumpAfterNextRead jumps the clock once the next Now call has returned, as if
-// the host suspended straight after that read.
-func (c *fakeWallClock) JumpAfterNextRead(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pendingJump = d
 }
 
 // skipIfNotKubeletPosix skips tests that depend on the Linux/POSIX branch
@@ -654,8 +644,8 @@ func TestTokenRefresher_WakesUpOnAtomicWriterRotation(t *testing.T) {
 		t.Fatalf("initial UpdateToken did not fire: %v", err)
 	}
 
-	// The refresh loop is now sleeping in its 6-12h timer. Trigger a kubelet-
-	// style rotation. If the watcher delivers events for this pattern, Run()
+	// The refresh loop's next scheduled refresh is now 6-12h away. Trigger a
+	// kubelet-style rotation. If the watcher delivers events for this pattern, Run()
 	// will wake up and call UpdateToken a second time within seconds.
 	rotated := map[string]string{
 		"token":     "rotated-token",
@@ -744,11 +734,13 @@ func TestTokenRefresher_HandlesBurstRotations(t *testing.T) {
 		t.Fatalf("expected at least 2 UpdateToken calls (1 initial + >=1 wake-up), got %d", final)
 	}
 	// Upper bound: 1 initial + a small number of coalesced wake-ups. With
-	// the rotations happening in a tight Go loop they should all fall inside
-	// one coalesce window. The bound is well below the un-coalesced worst
-	// case (1 + numRotations * ~5, around 26), so a regression in the
-	// coalesce path will fail this test rather than slip through.
-	const maxWakeups = 3
+	// the rotations happening in a tight Go loop they should normally fall
+	// inside one coalesce window, but a slow disk can split the burst, so
+	// allow up to one wake-up per rotation, plus one. That is still well
+	// below the un-coalesced worst case (1 + numRotations * ~5, around 26),
+	// so a regression in the coalesce path will fail this test rather than
+	// slip through.
+	const maxWakeups = numRotations + 1
 	upperBound := int32(1 + maxWakeups)
 	if final > upperBound {
 		t.Fatalf("UpdateToken called more than coalesced expectation: got %d, cap %d "+

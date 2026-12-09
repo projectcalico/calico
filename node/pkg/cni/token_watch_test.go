@@ -42,14 +42,16 @@ var _ = Describe("FV tests", func() {
 
 	It("should bind a token to service account successfully", func() {
 		_ = os.Setenv("CALICO_CNI_SERVICE_ACCOUNT", serviceAccountName)
+		DeferCleanup(os.Unsetenv, "CALICO_CNI_SERVICE_ACCOUNT")
 		tr := cni.NewTokenRefresher(clientset, namespace, cni.CNIServiceAccountName())
 		tu, err := tr.UpdateToken()
 		Expect(err).ShouldNot(HaveOccurred())
 		tokenSegments := strings.Split(tu.Token, ".")
-		decodedClaims, err := base64.StdEncoding.DecodeString(tokenSegments[1])
-		stringClaims := fmt.Sprintf("%q\n", decodedClaims)
+		Expect(tokenSegments).To(HaveLen(3))
+		// JWT segments are unpadded base64url.
+		decodedClaims, err := base64.RawURLEncoding.DecodeString(tokenSegments[1])
 		Expect(err).ShouldNot(HaveOccurred())
-		Expect(stringClaims).To(ContainSubstring(serviceAccountName))
+		Expect(string(decodedClaims)).To(ContainSubstring(serviceAccountName))
 	})
 
 	It("should create a token successfully and deliver it through the channel", func() {
