@@ -1124,7 +1124,7 @@ var _ = Describe("Static", func() {
 						Action: iptables.JumpAction{Target: ChainRpfSkip},
 					})
 
-					chain.Rules = append(chain.Rules, rr.RPFilter(4, markFromWorkload, markFromWorkload, rr.OpenStackSpecialCasesEnabled, rr.Drop())...)
+					chain.Rules = append(chain.Rules, rr.RPFilter(4, markFromWorkload, markFromWorkload, rr.OpenStackSpecialCasesEnabled)...)
 					chain.Rules = append(chain.Rules, generictables.Rule{
 						Match:  iptables.Match().MarkClear(markFromWorkload),
 						Action: iptables.JumpAction{Target: ChainDispatchFromHostEndpoint},
@@ -1272,7 +1272,7 @@ var _ = Describe("Static", func() {
 						Action: iptables.JumpAction{Target: ChainRpfSkip},
 					})
 
-					chain.Rules = append(chain.Rules, rr.RPFilter(6, markFromWorkload, markFromWorkload, rr.OpenStackSpecialCasesEnabled, rr.Drop())...)
+					chain.Rules = append(chain.Rules, rr.RPFilter(6, markFromWorkload, markFromWorkload, rr.OpenStackSpecialCasesEnabled)...)
 					chain.Rules = append(chain.Rules, generictables.Rule{
 						Match:  iptables.Match().MarkClear(markFromWorkload),
 						Action: iptables.JumpAction{Target: ChainDispatchFromHostEndpoint},

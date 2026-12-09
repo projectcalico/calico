@@ -1553,10 +1553,9 @@ func (r *DefaultRuleRenderer) StaticRawPreroutingChain(ipVersion uint8) *generic
 
 	// Apply strict RPF check to packets from workload interfaces.  This prevents
 	// workloads from spoofing their IPs.  Note: non-privileged containers can't
-	// usually spoof but privileged containers and VMs can.  Always DROP: REJECT is
-	// not a valid target in the raw table.
+	// usually spoof but privileged containers and VMs can.
 	rules = append(rules,
-		r.RPFilter(ipVersion, markFromWorkload, markFromWorkload, r.OpenStackSpecialCasesEnabled, r.Drop())...)
+		r.RPFilter(ipVersion, markFromWorkload, markFromWorkload, r.OpenStackSpecialCasesEnabled)...)
 
 	rules = append(rules,
 		// Send non-workload traffic to the untracked policy chains.
@@ -1579,8 +1578,10 @@ func (r *DefaultRuleRenderer) StaticRawPreroutingChain(ipVersion uint8) *generic
 	}
 }
 
-// RPFilter returns rules that implement RPF
-func (r *DefaultRuleRenderer) RPFilter(ipVersion uint8, mark, mask uint32, openStackSpecialCasesEnabled bool, dropActionOverride generictables.Action) []generictables.Rule {
+// RPFilter returns the raw table rules that drop packets failing the reverse path filter (RPF)
+// check. They always DROP, whatever the configured deny action, because iptables only allows
+// REJECT in the filter table. nftables drops here too, so both dataplanes behave the same.
+func (r *DefaultRuleRenderer) RPFilter(ipVersion uint8, mark, mask uint32, openStackSpecialCasesEnabled bool) []generictables.Rule {
 	rules := make([]generictables.Rule, 0, 2)
 
 	// For OpenStack, allow DHCP v4 packets with source 0.0.0.0.  These must be allowed before
@@ -1617,7 +1618,7 @@ func (r *DefaultRuleRenderer) RPFilter(ipVersion uint8, mark, mask uint32, openS
 
 	rules = append(rules, generictables.Rule{
 		Match:  r.NewMatch().MarkMatchesWithMask(mark, mask).RPFCheckFailed(),
-		Action: dropActionOverride,
+		Action: r.Drop(),
 	})
 
 	return rules
