@@ -79,13 +79,13 @@ static long frag_to_skb(__u64 i, void *_ctx)
 		return 1;
 	}
 
-	__u16 len = v->len;
+	/* 64-bit and opaque to clang, so 6.1 verifiers link clang's copies of len. */
+	__u64 len = v->len;
+	barrier_var(len);
 
 	if (len == 0) {
 		len = 1; /* prevent verifier from complaining about zero-length copy */
 	}
-
-	barrier(); /* verifier needs some help with recognizing that len is non-zero */
 
 	if (len > MAX_FRAG) {
 		return 1;
@@ -224,10 +224,9 @@ static CALI_BPF_INLINE bool frags4_handle(struct cali_tc_ctx *ctx)
 	 * it.
 	 */
 	for (i = 0; i < 10; i++) {
-		int sz = MAX_FRAG;
-		if (r_off + sz >= ctx->skb->len) {
-			sz = ctx->skb->len - r_off;
-		}
+		/* 64-bit, so 6.1 verifiers link clang's copies of sz; the barrier keeps the bound checks. */
+		__s64 sz = (__s64)ctx->skb->len - r_off;
+		barrier_var(sz);
 		if (sz > MAX_FRAG) {
 			sz = MAX_FRAG;
 		}
