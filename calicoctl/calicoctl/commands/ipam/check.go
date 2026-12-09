@@ -17,6 +17,7 @@ package ipam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -39,6 +40,7 @@ import (
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
+	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
 	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/accounting"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/vmipam"
@@ -143,14 +145,14 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 
 		// The allocator frees an address once its cooldown ends, though the stored block still holds it until rewritten.
 		// Free those here too, so an expired cooldown counts as free.
-		ipamConfig, err := c.v3Client.IPAM().GetIPAMConfig(ctx)
+		cooldownSeconds, err := c.ipCooldownSeconds(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to read IPAM configuration: %w", err)
 		}
 
 		for _, kvp := range blocks.KVPairs {
 			b := kvp.Value.(*model.AllocationBlock)
-			libipam.FreeExpiredCooldowns(b, ipamConfig.IPCooldownSeconds)
+			libipam.FreeExpiredCooldowns(b, cooldownSeconds)
 			affinity := "<none>"
 			if b.Affinity != nil {
 				affinity = *b.Affinity
@@ -490,6 +492,26 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		return c.printReport()
 	}
 	return nil
+}
+
+// ipCooldownSeconds returns the configured IP cooldown, or IPAM's default of 0 when no configuration is stored. It
+// reads the stored configuration directly, because the IPAM client refuses a Windows client unless strict affinity is
+// on, and a check only reports.
+func (c *IPAMChecker) ipCooldownSeconds(ctx context.Context) (int, error) {
+	kvp, err := c.backendClient.Get(ctx, model.IPAMConfigKey{}, "")
+	if err != nil {
+		// With no configuration stored, IPAM applies no cooldown.
+		var notFound cerrors.ErrorResourceDoesNotExist
+		if errors.As(err, &notFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	config, ok := kvp.Value.(*model.IPAMConfig)
+	if !ok {
+		return 0, fmt.Errorf("unexpected value type %T for IPAM configuration", kvp.Value)
+	}
+	return config.IPCooldownSeconds, nil
 }
 
 func validateBlock(b *model.AllocationBlock) error {

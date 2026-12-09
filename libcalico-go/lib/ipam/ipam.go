@@ -2136,6 +2136,27 @@ func (c ipamClient) decrementHandle(ctx context.Context, handleID string, blockC
 // read races between nodes and surprises callers on paths like IP release that
 // have no business writing global config. Use SetIPAMConfig to change it.
 func (c ipamClient) GetIPAMConfig(ctx context.Context) (*IPAMConfig, error) {
+	config, err := c.readIPAMConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if detectOS(ctx) == "windows" {
+		// A Windows node can't longest-prefix-match its local block subnet against a remote /32. So nobody may borrow
+		// from a Windows-owned block, and a Windows node may not borrow, which strict affinity guarantees.
+		if !config.StrictAffinity {
+			err = ErrStrictAffinity
+			log.WithError(err).Error("Error validating ipam config")
+			return nil, err
+		}
+	}
+	return config, nil
+}
+
+// readIPAMConfig returns the global IPAM configuration, or the default when none is set, without the Windows
+// strict-affinity check. That check guards a Windows node assigning addresses, so a read that only reports on
+// IPAM uses this instead and works from a Windows client too.
+func (c ipamClient) readIPAMConfig(ctx context.Context) (*IPAMConfig, error) {
 	obj, err := c.client.Get(ctx, model.IPAMConfigKey{}, "")
 	if err != nil {
 		if _, ok := err.(cerrors.ErrorResourceDoesNotExist); !ok {
@@ -2161,20 +2182,7 @@ func (c ipamClient) GetIPAMConfig(ctx context.Context) (*IPAMConfig, error) {
 	if !ok {
 		return nil, fmt.Errorf("unexpected value type %T for IPAM config", obj.Value)
 	}
-	config := c.convertBackendToIPAMConfig(backend)
-
-	if detectOS(ctx) == "windows" {
-		// When a Windows node owns a block, it creates a local /26 subnet object and as far as we know, it can't
-		// do a longest-prefix-match between the subnet CIDR and a remote /32.  This means that we can't allow
-		// remote hosts to borrow IPs from a Windows-owned block; and Windows hosts can't borrow IPs either.
-		// Return error if strict affinity is not true.
-		if !config.StrictAffinity {
-			err = ErrStrictAffinity
-			log.WithError(err).Error("Error validating ipam config")
-			return nil, err
-		}
-	}
-	return config, nil
+	return c.convertBackendToIPAMConfig(backend), nil
 }
 
 // SetIPAMConfig sets global IPAM configuration.  This can only
@@ -2356,7 +2364,9 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 	if err != nil {
 		return nil, err
 	}
-	config, err := c.GetIPAMConfig(ctx)
+
+	// Utilization only reports, so it skips the Windows strict-affinity check that guards assignment.
+	config, err := c.readIPAMConfig(ctx)
 	if err != nil {
 		return nil, err
 	}

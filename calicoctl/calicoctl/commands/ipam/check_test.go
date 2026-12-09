@@ -33,7 +33,7 @@ import (
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
-	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
+	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
 	"github.com/projectcalico/calico/libcalico-go/lib/net"
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
@@ -200,22 +200,10 @@ type mockV3Client struct {
 	nodes             *mockNodes
 	kubeControllers   *mockKubeControllersConfiguration
 	workloadEndpoints *mockWorkloadEndpoints
-
-	// ipamConfig is what the IPAM client's GetIPAMConfig returns. Nil means the longest cooldown the API allows, so
-	// addresses a fixture released a minute ago are still cooling.
-	ipamConfig *libipam.IPAMConfig
 }
 
 func (m *mockV3Client) ClusterInformation() clientv3.ClusterInformationInterface {
 	return m.clusterInfo
-}
-
-func (m *mockV3Client) IPAM() libipam.Interface {
-	config := m.ipamConfig
-	if config == nil {
-		config = &libipam.IPAMConfig{IPCooldownSeconds: 1200}
-	}
-	return &recordingIPAM{config: config}
 }
 
 func (m *mockV3Client) IPPools() clientv3.IPPoolInterface {
@@ -238,6 +226,17 @@ type mockBackendClient struct {
 	bapi.Client
 	blocks  model.KVPairList
 	handles model.KVPairList
+
+	// ipamConfig is the stored IPAM configuration. Nil means none is stored.
+	ipamConfig *model.IPAMConfig
+}
+
+// Get returns the stored IPAM configuration, the only key check reads on its own.
+func (m *mockBackendClient) Get(ctx context.Context, key model.Key, revision string) (*model.KVPair, error) {
+	if _, ok := key.(model.IPAMConfigKey); !ok || m.ipamConfig == nil {
+		return nil, cerrors.ErrorResourceDoesNotExist{Identifier: key}
+	}
+	return &model.KVPair{Key: key, Value: m.ipamConfig}, nil
 }
 
 func (m *mockBackendClient) List(ctx context.Context, list model.ListInterface, revision string) (*model.KVPairList, error) {
@@ -347,6 +346,7 @@ var _ = Describe("CheckIPAM with Cooldown IPs", func() {
 					},
 				},
 			},
+			ipamConfig: &model.IPAMConfig{IPCooldownSeconds: 1200},
 		}
 
 		checker = NewIPAMChecker(k8sClient, v3Client, backendClient, false, false, "", "v3.0.0")
@@ -372,9 +372,12 @@ var _ = Describe("CheckIPAM with Cooldown IPs", func() {
 		Expect(checker.allocations["192.168.0.0"][0].CoolingDown).To(BeTrue())
 	})
 
-	// checkReleasedAgo runs CheckIPAM, with a 30 second cooldown, over a block whose only address 192.168.0.0 was
-	// released the given duration ago, and returns what it printed.
-	checkReleasedAgo := func(ago time.Duration) string {
+	// thirtySecondCooldown is a stored IPAM configuration with a 30 second cooldown.
+	thirtySecondCooldown := &model.IPAMConfig{IPCooldownSeconds: 30}
+
+	// checkReleasedAgo runs CheckIPAM, with the given stored IPAM configuration, over a block whose only address
+	// 192.168.0.0 was released the given duration ago, and returns what it printed.
+	checkReleasedAgo := func(ago time.Duration, stored *model.IPAMConfig) string {
 		releasedAt := v1.NewTime(time.Now().Add(-ago))
 		backendClient = &mockBackendClient{blocks: model.KVPairList{KVPairs: []*model.KVPair{{
 			Key: model.BlockKey{CIDR: netip.MustParsePrefix("192.168.0.0/30")},
@@ -384,29 +387,33 @@ var _ = Describe("CheckIPAM with Cooldown IPs", func() {
 				Unallocated: []int{1, 2, 3},
 				Attributes:  []model.AllocationAttribute{{ReleasedAt: &releasedAt}},
 			},
-		}}}}
-		v3Client.ipamConfig = &libipam.IPAMConfig{IPCooldownSeconds: 30}
+		}}}, ipamConfig: stored}
 		checker = NewIPAMChecker(k8sClient, v3Client, backendClient, false, true, "", "v3.0.0")
 		return printedBy(func() error { return checker.CheckIPAM(ctx) })
 	}
 
 	It("counts an address whose cooldown has ended as free", func() {
-		output := checkReleasedAgo(time.Minute)
+		output := checkReleasedAgo(time.Minute, thirtySecondCooldown)
 		Expect(checker.allocations).NotTo(HaveKey("192.168.0.0"))
 		Expect(output).To(ContainSubstring("IPAM blocks record 0 allocations."))
 	})
 
 	It("keeps an address whose cooldown has not ended cooling", func() {
-		checkReleasedAgo(10 * time.Second)
+		checkReleasedAgo(10*time.Second, thirtySecondCooldown)
 		Expect(checker.allocations["192.168.0.0"]).To(HaveLen(1))
 		Expect(checker.allocations["192.168.0.0"][0].CoolingDown).To(BeTrue())
+	})
+
+	It("applies no cooldown when no IPAM configuration is stored", func() {
+		checkReleasedAgo(10*time.Second, nil)
+		Expect(checker.allocations).NotTo(HaveKey("192.168.0.0"))
 	})
 
 	It("reports a pod still using an address whose cooldown has ended as having no allocation", func() {
 		v3Client.workloadEndpoints = &mockWorkloadEndpoints{weps: &internalapi.WorkloadEndpointList{
 			Items: []internalapi.WorkloadEndpoint{checkWEP("still-running", "192.168.0.0")},
 		}}
-		output := checkReleasedAgo(time.Minute)
+		output := checkReleasedAgo(time.Minute, thirtySecondCooldown)
 		Expect(output).To(ContainSubstring("192.168.0.0 in use by Workload(default/still-running) and in active IPAM pool but has no IPAM allocation."))
 		Expect(output).To(ContainSubstring("Check complete; found 1 problems."))
 	})
