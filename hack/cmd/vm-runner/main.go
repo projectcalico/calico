@@ -154,9 +154,10 @@ func envOr(k, def string) string {
 
 const (
 	utTimeoutMinutes = 55
-	// Roughly twice the slowest batch on the preferred machine type: the
-	// fallback types run a batch up to about 1.5x slower.
-	defaultFVTimeoutMinutes = 40
+	// The slowest batch takes about 19 minutes on c4d and runs up to 1.7x
+	// slower on the c3/c3d fallbacks.  Older on-demand fallbacks such as n1
+	// may need FV_BATCH_TIMEOUT_MINUTES raised.
+	defaultFVTimeoutMinutes = 45
 )
 
 // felixJobs puts the ut job first: it can't be split, so it is the lane's

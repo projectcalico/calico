@@ -99,13 +99,13 @@ func (f fakeCache) Restore(key, dir string) error {
 	return os.WriteFile(filepath.Join(dir, id, "report", "x.xml"), nil, 0o644)
 }
 
-// The slowest batches take about 19 minutes on c4d and 30 on the c3 fallback,
-// so a lane that lands on c3 must not time them out.
+// The slowest batches take about 19 minutes on c4d, 30 on c3 and 33 on c3d,
+// so a lane that falls back to them must not time them out.
 func TestFelixEnvBatchTimeout(t *testing.T) {
 	t.Setenv("FV_BATCH_TIMEOUT_MINUTES", "")
 	s, err := felixEnv()
-	if err != nil || s.BatchTimeout < 35 {
-		t.Errorf("default batch timeout %d (err %v), want room for a 30-minute batch", s.BatchTimeout, err)
+	if err != nil || s.BatchTimeout < 40 {
+		t.Errorf("default batch timeout %d (err %v), want room for a 33-minute batch", s.BatchTimeout, err)
 	}
 	t.Setenv("FV_BATCH_TIMEOUT_MINUTES", "70")
 	if s, err := felixEnv(); err != nil || s.BatchTimeout != 70 {
