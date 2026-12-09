@@ -1,0 +1,258 @@
+# Condensed ArgoCI e2e workflow; cc-argoci-handler expands it into a CronWorkflow at runtime.
+#
+# Upgrade cells worth running once per release cycle, not every week: cells
+# pinned to the patch releases a test plan names, and the cells only the
+# one-off scenarios need. Run it in the release test cycle and before each
+# patch release, from the ArgoCI UI or by commenting
+# `/argoci cron e2e-upgrade-oneoff.yaml` on a PR.
+version: condensed
+generateName: e2e-upgrade-oneoff-
+# 31 February: never fires on its own.
+schedule: 0 0 31 2 *
+globalPrologue: |
+  cd "${CI_HOME}/${CI_GIT_DIR}"
+  export ARGO_WORKFLOW_NAME="{{workflow.name}}"
+  export ARGO_WORKFLOW_UID="{{workflow.uid}}"
+  # The crd-invalid-stored seeds write invalid objects on purpose, and the
+  # API server logs each rejection as an error.
+  export STERN_EXCLUDES="${STERN_EXCLUDES-[\"e2e-upgrade-crd-invalid-stored\", \"calico-apiserver\"]}"
+  export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE:-container}"
+  export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-upgrade.yml}"
+  export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
+  export PRODUCT="${PRODUCT:-calico}"
+  export RELEASE_STREAM="${RELEASE_STREAM:-v3.32}"
+  export TEST_TYPE="${TEST_TYPE:-k8s-e2e}"
+  export UPLEVEL_PRE_RELEASE="${UPLEVEL_PRE_RELEASE:-true}"
+  export UPLEVEL_PRODUCT="${UPLEVEL_PRODUCT:-calico}"
+  # migrate.sh only runs `bz upgrade` when this is non-empty; without it the
+  # cluster stays on RELEASE_STREAM and run_tests.sh looks for an e2e binary
+  # in that stream's long-expired hashrelease.
+  export UPLEVEL_RELEASE_STREAM="${UPLEVEL_RELEASE_STREAM:-v3.34}"
+  export USE_HASH_RELEASE="${USE_HASH_RELEASE:-false}"
+  export E2E_UPGRADE_ONEOFF=true
+  export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY:-true}"
+  source .argoci/scripts/global_prologue.sh
+globalEpilogue: |
+  source "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/global_epilogue.sh"
+defaults:
+  secretBundles:
+    - banzai-secrets
+    - {name: sandcat-nightly, keys: [{name: SANDCAT_GEMINI_KEY}]}
+    - {name: sandcat-db, keys: [{name: SANDCAT_DB_URL}, {name: SANDCAT_DB_TOKEN}]}
+    - {name: sandcat-download, keys: [{name: SANDCAT_BIN_DOWNLOAD_TOKEN}]}
+steps:
+  # v3 CRD mode on nftables from v3.33.0, the last release whose webhook let
+  # policies the newer validation rejects be stored; also IPAM GC from there.
+  - name: calico-tests-kubeadm-v3crd
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-operator-caliconftables-v3crd-v3330
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoNftables
+          - name: CLUSTER_NODES
+            value: "3"
+          - name: USE_API_SERVER
+            value: "false"
+          - name: RELEASE_STREAM
+            value: v3.33
+          - name: RELEASE_PATCH
+            value: "0"
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # Dual-stack eBPF over VXLAN, for the vxlan.calico recreate scenarios and
+  # the conntrack map size files. On aws-kubeadm because that is the
+  # provisioner the e2e-bpf cron already runs dual stack on. Pinned to the last
+  # patches that keep one shared conntrack size file; later ones already carry
+  # the per-family code.
+  - name: calico-tests-kubeadm-bpf-vxlan-dual
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/vxlan.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/dual-stack.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+    matrix:
+      - name: aws-kubeadm-stable-operator-calicobpf-dual-netkit-v3330
+        env:
+          - name: PROVISIONER
+            value: aws-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoBPF
+          # The recreate scenarios need srv, cli and a NodePort prober on three
+          # different nodes.
+          - name: CLUSTER_NODES
+            value: "3"
+          - name: IP_FAMILY
+            value: dual
+          - name: ENCAPSULATION_TYPE
+            value: VXLAN
+          - name: ENCAPSULATION_TYPE_V6
+            value: VXLAN
+          - name: IPV4_POD_CIDR
+            value: 192.168.0.0/16
+          - name: IPV6_POD_CIDR
+            value: fd00:10:244::/64
+          - name: NAT_OUTGOING
+            value: Enabled
+          - name: NAT_OUTGOING_V6
+            value: Enabled
+          - name: K8S_E2E_DOCKER_EXTRA_FLAGS
+            value: --env IP_FAMILY
+          # bz picks v3 CRD mode for v3.33 on k8s 1.36+; the v3crd cell covers
+          # that, and the dual-stack scenarios don't depend on it.
+          - name: USE_API_SERVER
+            value: "true"
+          - name: RELEASE_STREAM
+            value: v3.33
+          - name: RELEASE_PATCH
+            value: "0"
+          # bz picks a 6.7+ kernel image for netkit.
+          - name: LINUX_POD_INTERFACE_TYPE
+            value: Netkit
+      - name: aws-kubeadm-stable-3-operator-calicobpf-dual-v3323
+        env:
+          - name: PROVISIONER
+            value: aws-kubeadm
+          # The v3.34 minimum, inside v3.32's range.
+          - name: K8S_VERSION
+            value: stable-3
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoBPF
+          # The recreate scenarios need srv, cli and a NodePort prober on three
+          # different nodes.
+          - name: CLUSTER_NODES
+            value: "3"
+          - name: IP_FAMILY
+            value: dual
+          - name: ENCAPSULATION_TYPE
+            value: VXLAN
+          - name: ENCAPSULATION_TYPE_V6
+            value: VXLAN
+          - name: IPV4_POD_CIDR
+            value: 192.168.0.0/16
+          - name: IPV6_POD_CIDR
+            value: fd00:10:244::/64
+          - name: NAT_OUTGOING
+            value: Enabled
+          - name: NAT_OUTGOING_V6
+            value: Enabled
+          - name: K8S_E2E_DOCKER_EXTRA_FLAGS
+            value: --env IP_FAMILY
+          # bz picks v3 CRD mode for v3.33 on k8s 1.36+; the v3crd cell covers
+          # that, and the dual-stack scenarios don't depend on it.
+          - name: USE_API_SERVER
+            value: "true"
+          - name: RELEASE_STREAM
+            value: v3.32
+          - name: RELEASE_PATCH
+            value: "3"
+    commands: |
+      .argoci/scripts/body_standard.sh
+  - name: calico-tests-eks
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/vxlan.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: PROVISIONER
+        value: aws-eks
+    matrix:
+      - name: stable-1-calico-operator-calicobpf
+        env:
+          - name: K8S_VERSION
+            value: stable-1
+          - name: EKS_CNI
+            value: calico
+          # Every scenario's pods together overrun three nodes' EKS pod limit.
+          # bz drops to one node when AWS_ZONE lists several zones.
+          - name: CLUSTER_NODES
+            value: "4"
+          - name: ENCAPSULATION_TYPE
+            value: VXLAN
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoBPF
+    commands: |
+      .argoci/scripts/body_standard.sh

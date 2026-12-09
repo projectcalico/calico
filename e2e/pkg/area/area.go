@@ -44,6 +44,10 @@ const (
 	Wireguard       Area = "Wireguard"
 	FlowLogs        Area = "Flow-Logs"
 	Windows         Area = "Windows"
+	// ClusterNetworkPolicy is the upstream policy.networking.k8s.io API.
+	ClusterNetworkPolicy Area = "ClusterNetworkPolicy"
+	// Operator is how tigera-operator installs, upgrades and reconciles Calico.
+	Operator Area = "Operator"
 )
 
 // All is every area a spec may cover. describe.Covers rejects anything else,
@@ -71,6 +75,8 @@ var All = []Area{
 	Wireguard,
 	FlowLogs,
 	Windows,
+	ClusterNetworkPolicy,
+	Operator,
 }
 
 // IsKnown reports whether a is in All.
