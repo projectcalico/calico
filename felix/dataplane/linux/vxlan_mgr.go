@@ -81,13 +81,22 @@ func vxlanMgrWithDualStack() vxlanMgrOption {
 	}
 }
 
+// vxlanMgrWithTunnelIfindexCallback reports the tunnel device's ifindex so the legs of a replaced device can be repointed.
+func vxlanMgrWithTunnelIfindexCallback(cb func(device string, ifindex int)) vxlanMgrOption {
+	return func(m *vxlanManager) {
+		m.routeMgr.onTunnelIfindex = cb
+	}
+}
+
 // vxlanMgrWithVNIFilter makes the flow-based BPF device accept only Calico's VNIs, so
 // other VXLAN devices can share its port. overlayVNI is the VNI that BPF encapsulates with.
 // BPF decaps the NodePort VNI on host endpoints, so the filter only reserves it.
+// An existing unfiltered device is replaced only after allowVNIFilterRecreate.
 func vxlanMgrWithVNIFilter(overlayVNI uint32) vxlanMgrOption {
 	return func(m *vxlanManager) {
 		m.vniFilter = true
 		m.routeMgr.vniFilterSupported = true
+		m.routeMgr.deferVNIFilterRecreate.Store(true)
 		m.routeMgr.tunnelVNIs = []uint32{overlayVNI, bpfnat.NodePortVXLANTunnelVNI}
 	}
 }

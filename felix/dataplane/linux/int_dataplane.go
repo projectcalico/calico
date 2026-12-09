@@ -399,6 +399,7 @@ type InternalDataplane struct {
 	vxlanParentIfaceCV6 chan string
 	vxlanManager        *vxlanManager
 	vxlanManagerV6      *vxlanManager
+	tunnelCTRepointer   *bpfconntrack.TunnelIfaceRepointer
 	vxlanFDBs           []*vxlanfdb.VXLANFDB
 
 	linkAddrsManagers []linkaddrs.Interface
@@ -910,6 +911,10 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 	if config.BPFEnabled && dataplaneFeatures.VXLANVNIFilter {
 		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithVNIFilter(bpfOverlayTunnelID(&config.RulesConfig)))
 	}
+	if config.BPFEnabled {
+		dp.tunnelCTRepointer = bpfconntrack.NewTunnelIfaceRepointer(bpfconntrack.TunnelIfindexDir)
+		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithTunnelIfindexCallback(dp.tunnelCTRepointer.OnTunnelIfindex))
+	}
 
 	if config.RulesConfig.VXLANEnabled {
 		var fdbOpts []vxlanfdb.Option
@@ -1146,6 +1151,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 				ipSetIDAllocatorV6.ReserveWellKnownID(rules.IPSetIDAllIstioWEPs, bpfipsets.AllIstioWEPsID)
 			}
 			conntrackScannerV6, workloadRemoveChanV6 = startBPFDataplaneComponents(proto.IPVersion_IPV6, bpfMaps.V6, ipSetIDAllocatorV6, &config, ipsetsManagerV6, dp, kernelLockdownConfidentiality)
+		}
+		if dp.tunnelCTRepointer != nil {
+			dp.tunnelCTRepointer.Start()
 		}
 
 		workloadIfaceRegex := regexp.MustCompile(strings.Join(interfaceRegexes, "|"))
@@ -1463,6 +1471,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		dp.loopSummarizer,
 		featureDetector,
 	)
+	if dp.tunnelCTRepointer != nil {
+		cryptoRouteTableWireguard.SetOnIfindex(dp.tunnelCTRepointer.OnTunnelIfindex)
+	}
 	dp.wireguardManager = newWireguardManager(cryptoRouteTableWireguard, config, 4)
 	dp.RegisterManager(dp.wireguardManager) // IPv4
 
@@ -1671,6 +1682,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			},
 			dp.loopSummarizer,
 			featureDetector)
+		if dp.tunnelCTRepointer != nil {
+			cryptoRouteTableWireguardV6.SetOnIfindex(dp.tunnelCTRepointer.OnTunnelIfindex)
+		}
 		dp.wireguardManagerV6 = newWireguardManager(cryptoRouteTableWireguardV6, config, 6)
 		dp.RegisterManager(dp.wireguardManagerV6)
 	}
@@ -2618,6 +2632,12 @@ func (d *InternalDataplane) loopUpdatingDataplane() {
 					).Info("Completed first update to dataplane.")
 					d.loopSummarizer.RecordOperation("first-update")
 					d.doneFirstApply = true
+					// Programs are loaded and attached now, so a replaced tunnel device is back within one apply.
+					for _, m := range []*vxlanManager{d.vxlanManager, d.vxlanManagerV6} {
+						if m != nil {
+							m.routeMgr.allowVNIFilterRecreate()
+						}
+					}
 					if d.config.PostInSyncCallback != nil {
 						d.config.PostInSyncCallback()
 					}
@@ -3249,6 +3269,10 @@ func startBPFDataplaneComponents(
 	bpfCleaner, err := bpfconntrack.NewBPFProgCleaner(int(ipFamily), config.BPFConntrackTimeouts, ctLogLevel)
 	if err != nil {
 		log.Errorf("error creating the bpf cleaner %v", err)
+	}
+	// The cleaner's loaded object also holds the repoint program; the scanner below keeps using it for expiry.
+	if rp, ok := bpfCleaner.(bpfconntrack.IfindexRepointer); ok && dp.tunnelCTRepointer != nil {
+		dp.tunnelCTRepointer.AddFamily(int(ipFamily), rp)
 	}
 
 	workloadRemoveChan := make(chan string, 1000)
