@@ -2356,6 +2356,10 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 	if err != nil {
 		return nil, err
 	}
+	config, err := c.GetIPAMConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	// Every pool goes in, wanted or not, so a block counts under the pool that owns it rather than a wanted pool around it.
 	tracker := accounting.NewTracker()
@@ -2363,8 +2367,12 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 		tracker.AddPools(&allPools[i])
 	}
 	tracker.AddReservations(reservations...)
+
+	// A stored block keeps an address whose cooldown has ended until something rewrites the block. Free those the
+	// way the allocator does on read, so they count as free rather than in use and cooling.
 	for _, kvp := range blocks.KVPairs {
 		if b, ok := kvp.Value.(*model.AllocationBlock); ok {
+			FreeExpiredCooldowns(b, config.IPCooldownSeconds)
 			tracker.AddBlocks(b)
 		}
 	}

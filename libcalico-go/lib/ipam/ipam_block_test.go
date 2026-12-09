@@ -500,5 +500,35 @@ var _ = Describe("Block garbage collection", func() {
 		Expect(block.NumFreeAddresses(nilAddrFilter{})).To(Equal(256-4), "all but four addresses free")
 		block.validate()
 	})
+})
 
+var _ = Describe("FreeExpiredCooldowns", func() {
+	// releasedAgo returns a block where ordinal 10 was released ago and ordinal 20 is still assigned.
+	releasedAgo := func(ago time.Duration) *testBlock {
+		block := makeTestBlock()
+		block.allocateAttrib([]int{10}, model.AllocationAttribute{ReleasedAt: new(v1.NewTime(time.Now().Add(-ago)))})
+		block.allocate([]int{20}, "live")
+		return block
+	}
+
+	It("frees an address whose cooldown has ended", func() {
+		block := releasedAgo(time.Minute)
+		FreeExpiredCooldowns(block.AllocationBlock, 30)
+		Expect(block.allocatedOrdinals()).To(ConsistOf(20))
+		block.validate()
+	})
+
+	It("keeps an address whose cooldown has not ended", func() {
+		block := releasedAgo(10 * time.Second)
+		FreeExpiredCooldowns(block.AllocationBlock, 30)
+		Expect(block.allocatedOrdinals()).To(ConsistOf(10, 20))
+	})
+
+	It("leaves a block alone when an allocation names a missing attribute", func() {
+		block := releasedAgo(time.Minute)
+		block.Allocations[30] = new(9)
+		before := block.AllocationBlock.Clone()
+		FreeExpiredCooldowns(block.AllocationBlock, 30)
+		Expect(block.AllocationBlock).To(Equal(before))
+	})
 })

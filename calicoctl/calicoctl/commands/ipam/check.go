@@ -39,6 +39,7 @@ import (
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
+	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/accounting"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam/vmipam"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
@@ -140,8 +141,16 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		}
 		fmt.Printf("Found %d IPAM blocks.\n", len(blocks.KVPairs))
 
+		// The allocator frees an address once its cooldown ends, though the stored block still holds it until rewritten.
+		// Free those here too, so an expired cooldown counts as free.
+		ipamConfig, err := c.v3Client.IPAM().GetIPAMConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to read IPAM configuration: %w", err)
+		}
+
 		for _, kvp := range blocks.KVPairs {
 			b := kvp.Value.(*model.AllocationBlock)
+			libipam.FreeExpiredCooldowns(b, ipamConfig.IPCooldownSeconds)
 			affinity := "<none>"
 			if b.Affinity != nil {
 				affinity = *b.Affinity
@@ -478,7 +487,7 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 
 	if c.outFile != "" {
 		// Print out a machine readable report.
-		c.printReport()
+		return c.printReport()
 	}
 	return nil
 }
@@ -547,7 +556,9 @@ type CheckReport struct {
 	LeakedHandles []HandleInfo             `json:"leakedHandles,omitempty"`
 }
 
-func (c *IPAMChecker) printReport() {
+// printReport writes the machine-readable report to the output file. It returns any failure, because release
+// --from-report would otherwise read a stale or missing report.
+func (c *IPAMChecker) printReport() error {
 	r := CheckReport{
 		Version:             c.version,
 		ClusterGUID:         c.clusterGUID,
@@ -557,8 +568,14 @@ func (c *IPAMChecker) printReport() {
 		Allocations:         c.allocations,
 		LeakedHandles:       c.leakedHandles,
 	}
-	bytes, _ := json.MarshalIndent(r, "", "  ")
-	_ = os.WriteFile(c.outFile, bytes, 0o777)
+	bytes, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to encode IPAM report: %w", err)
+	}
+	if err := os.WriteFile(c.outFile, bytes, 0o644); err != nil {
+		return fmt.Errorf("failed to write IPAM report: %w", err)
+	}
+	return nil
 }
 
 // recordAllocation takes a block and ordinal within that block and adds the
