@@ -181,6 +181,11 @@ func (t *TokenRefresher) Run() {
 		// looks stale if the machine suspends/resumes.
 		tokenCreationTime := t.nowWallTime()
 		tu, err := t.UpdateToken()
+
+		// Restart the ticker so a retry waits a full period, even when the
+		// request outlasted a tick.
+		ticker.Reset(t.minTokenRetryDuration)
+
 		var nextRefreshTime time.Time
 		if err != nil {
 			logrus.WithError(err).Error("Failed to update CNI token, will retry...")

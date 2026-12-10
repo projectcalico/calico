@@ -295,6 +295,74 @@ func TestTokenRefresher_RecoversAfterTransientUpdateTokenError(t *testing.T) {
 	}
 }
 
+// TestTokenRefresher_SlowFailedRequestWaitsBeforeRetry checks that a request
+// which outlasts a tick and then fails is not retried immediately, so an
+// overloaded apiserver doesn't get back-to-back requests from every node.
+func TestTokenRefresher_SlowFailedRequestWaitsBeforeRetry(t *testing.T) {
+	const retryInterval = 50 * time.Millisecond
+
+	var mu sync.Mutex
+	var firstCallEnd, secondCallStart time.Time
+	var callCount int32
+	fakeClient := fake.NewSimpleClientset()
+	fakeClient.PrependReactor("create", "serviceaccounts", func(action ktesting.Action) (bool, runtime.Object, error) {
+		createAction, ok := action.(ktesting.CreateAction)
+		if !ok || createAction.GetSubresource() != "token" {
+			return false, nil, nil
+		}
+
+		n := atomic.AddInt32(&callCount, 1)
+		mu.Lock()
+		defer mu.Unlock()
+		switch n {
+		case 1:
+			time.Sleep(3 * retryInterval)
+			firstCallEnd = time.Now()
+			return true, nil, errors.New("slow failure from fake api server")
+		case 2:
+			secondCallStart = time.Now()
+		}
+		return true, &authv1.TokenRequest{
+			Status: authv1.TokenRequestStatus{
+				Token:               "fake-token",
+				ExpirationTimestamp: metav1.NewTime(time.Now().Add(24 * time.Hour)),
+			},
+		}, nil
+	})
+
+	tr := NewTokenRefresherWithCustomTiming(fakeClient, "kube-system", "calico-cni-plugin", 86400, retryInterval, 4)
+	tr.notifier = noopFileNotifier{}
+
+	stopDrain := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-tr.TokenChan():
+			case <-stopDrain:
+				return
+			}
+		}
+	})
+	defer func() {
+		tr.Stop()
+		close(stopDrain)
+		wg.Wait()
+	}()
+
+	go tr.Run()
+
+	if err := waitForCalls(&callCount, 2, 3*time.Second); err != nil {
+		t.Fatalf("refresh loop did not retry after the failed request: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gap := secondCallStart.Sub(firstCallEnd); gap < retryInterval {
+		t.Fatalf("retried %v after a slow failed request, want at least %v", gap, retryInterval)
+	}
+}
+
 // The suspend tests model a host suspend as the wall clock jumping past the
 // token's expiry while the monotonic clock (which drives Go timers) barely
 // moves.
