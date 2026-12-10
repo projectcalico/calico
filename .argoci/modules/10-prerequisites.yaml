@@ -464,10 +464,15 @@ steps:
       url="https://github.com/${CI_GIT_URL#git@github.com:}"
       git clone -q --filter=blob:none "$url" "${CI_GIT_DIR}"
       cd "${CI_GIT_DIR}"
-      git fetch -q origin "${CI_GIT_SHA}"
       # A fork carries no recent tags, and GIT_VERSION is described from them.
       git fetch -q --tags "https://github.com/${CI_GIT_REPO_SLUG}.git"
-      git -c advice.detachedHead=false checkout -q "${CI_GIT_SHA}"
+      # A cron run has no commit, so it builds the tip of its branch.
+      if [ -n "${CI_GIT_SHA}" ]; then
+        git fetch -q origin "${CI_GIT_SHA}"
+        git -c advice.detachedHead=false checkout -q "${CI_GIT_SHA}"
+      else
+        git checkout -q -B "${CI_GIT_CLONED_BRANCH}" "origin/${CI_GIT_CLONED_BRANCH}" --
+      fi
       cd whisker
       make -s --no-print-directory bin/LICENSE \
         --eval='print-build-args: ; @echo CALICO_BASE=$(CALICO_BASE); echo GIT_VERSION=$(GIT_VERSION)' \
