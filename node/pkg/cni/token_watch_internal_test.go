@@ -120,7 +120,7 @@ func TestTokenRefresher_WakesUpOnTokenFileChange(t *testing.T) {
 }
 
 // TestTokenRefresher_FallsBackWhenWatcherSetupFails confirms that Run still
-// produces tokens on the normal ticker path when the token file directory
+// produces tokens on the normal polling path when the token file directory
 // doesn't exist (which makes the fsnotify Add call fail).
 func TestTokenRefresher_FallsBackWhenWatcherSetupFails(t *testing.T) {
 	var callCount int32
@@ -170,14 +170,14 @@ func TestTokenRefresher_FallsBackWhenWatcherSetupFails(t *testing.T) {
 
 // TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses covers the
 // "!ok" branch in Run's select: if the fsnotify watcher dies mid-run and its
-// events channel closes, the refresh loop must keep operating on its ticker
+// events channel closes, the refresh loop must keep polling the wall clock
 // rather than spinning on the closed channel.
 //
 // Flakiness notes:
 //   - The injected notifier returns an already-closed channel, so the
 //     close signal is delivered deterministically on the very first
 //     select iteration after the first token is delivered.
-//   - Uses a short minTokenRetryDuration, which sets the ticker period, so
+//   - Uses a short minTokenRetryDuration, which sets the poll period, so
 //     subsequent refreshes happen within the test timeout.
 func TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses(t *testing.T) {
 	var callCount int32
@@ -227,19 +227,19 @@ func TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses(t *testing.T)
 
 	go tr.Run()
 
-	// At least two UpdateToken calls prove the ticker continued to drive
+	// At least two UpdateToken calls prove polling continued to drive
 	// refreshes after the watcher's channel closed.
 	if err := waitForCalls(&callCount, 2, 3*time.Second); err != nil {
-		t.Fatalf("refresh loop did not continue on ticker after watcher closed: %v", err)
+		t.Fatalf("refresh loop did not continue polling after watcher closed: %v", err)
 	}
 }
 
 // TestTokenRefresher_RecoversAfterTransientUpdateTokenError checks the
 // error path: the first UpdateToken call fails, the loop retries on its next
-// tick and then delivers a token on success.
+// wall clock check and then delivers a token on success.
 //
 // Flakiness notes:
-//   - Uses minTokenRetryDuration = 50ms, which sets the ticker period, so
+//   - Uses minTokenRetryDuration = 50ms, which sets the poll period, so
 //     recovery is well under the 3-second deadline on any machine.
 //   - waitForCalls polls every 20ms so there's no busy-wait race.
 func TestTokenRefresher_RecoversAfterTransientUpdateTokenError(t *testing.T) {
@@ -297,8 +297,9 @@ func TestTokenRefresher_RecoversAfterTransientUpdateTokenError(t *testing.T) {
 }
 
 // TestTokenRefresher_SlowFailedRequestWaitsBeforeRetry checks that a request
-// which outlasts a tick and then fails is not retried immediately, so an
-// overloaded apiserver doesn't get back-to-back requests from every node.
+// which outlasts the poll period and then fails is not retried immediately,
+// so an overloaded apiserver doesn't get back-to-back requests from every
+// node.
 func TestTokenRefresher_SlowFailedRequestWaitsBeforeRetry(t *testing.T) {
 	const retryInterval = 50 * time.Millisecond
 

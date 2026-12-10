@@ -156,7 +156,7 @@ func (t *TokenRefresher) Stop() {
 
 func (t *TokenRefresher) Run() {
 	// Wake up immediately when kubelet rotates our projected SA token,
-	// without waiting for the next timer tick (up to ~12 h with default
+	// without waiting for the scheduled refresh (up to ~12 h with default
 	// settings). Particularly relevant on signing-key rotation, which
 	// invalidates every previously-issued token while their exp claim is
 	// still in the future.
@@ -172,12 +172,6 @@ func (t *TokenRefresher) Run() {
 	defer t.notifier.Close()
 	rotated := t.notifier.Events()
 
-	// Go timers run on the monotonic clock, which stops while the host is
-	// suspended, so we poll the wall clock on a short ticker rather than
-	// sleeping until the refresh time.  The ticker also rate limits retries.
-	ticker := time.NewTicker(t.minTokenRetryDuration)
-	defer ticker.Stop()
-
 	var tokenC chan TokenUpdate
 	var lastTokenUpdate TokenUpdate
 	for {
@@ -185,16 +179,11 @@ func (t *TokenRefresher) Run() {
 		// looks stale if the machine suspends/resumes.
 		tokenCreationTime := t.nowWallTime()
 		tu, err := t.UpdateToken()
-
-		// Restart the ticker so a retry waits a full period, even when the
-		// request outlasted a tick.
-		ticker.Reset(t.minTokenRetryDuration)
-
 		var nextRefreshTime time.Time
 		if err != nil {
-			// Leaving nextRefreshTime as the zero time makes the next tick
-			// retry.  Any undelivered token from an earlier refresh is still
-			// sent.
+			// Leaving nextRefreshTime as the zero time makes the next wall
+			// clock check retry.  Any undelivered token from an earlier
+			// refresh is still sent.
 			logrus.WithError(err).Error("Failed to update CNI token, will retry...")
 		} else {
 			// Unmask the channel so we send the new token to the main goroutine.
@@ -211,9 +200,11 @@ func (t *TokenRefresher) Run() {
 			case tokenC <- lastTokenUpdate:
 				// Delivered; mask the channel until we have a new token.
 				tokenC = nil
-			case <-ticker.C:
-				// On each tick, check the wall clock.  If the refresh time has
-				// passed (including while the host was suspended), we refresh.
+			case <-time.After(t.minTokenRetryDuration):
+				// Go timers run on the monotonic clock, which stops while the
+				// host is suspended, so poll the wall clock rather than sleeping
+				// until the refresh time.  Each wait is a full period, which
+				// also rate limits retries.
 				if t.nowWallTime().After(nextRefreshTime) {
 					break wait
 				}
