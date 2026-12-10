@@ -293,7 +293,6 @@ steps:
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
-          cluster/capability/calico-mtu.yaml
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
