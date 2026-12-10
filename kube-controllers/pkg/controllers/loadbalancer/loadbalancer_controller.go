@@ -313,6 +313,10 @@ func (c *loadBalancerController) handleUpdate(update any) {
 }
 
 func (c *loadBalancerController) handleBlockUpdate(kvp model.KVPair) {
+	if kvp.Value == nil {
+		c.allocationTracker.deleteBlock(kvp.Key.String())
+		return
+	}
 	block, ok := kvp.Value.(*model.AllocationBlock)
 	if !ok {
 		log.WithField("key", kvp.Key.String()).Errorf("unexpected type for AllocationBlock value: %T", kvp.Value)
@@ -708,10 +712,11 @@ func (c *loadBalancerController) assignIP(svc *v1.Service) ([]string, error) {
 	}
 
 	// Fall back to spec.loadBalancerIP when no specific IP was requested via annotation.
-	if loadBalancerIPs == nil && svc.Spec.LoadBalancerIP != "" {
-		ip := cnet.ParseIP(svc.Spec.LoadBalancerIP)
+	specIP := svc.Spec.LoadBalancerIP //nolint:staticcheck // Ignore SA1019: Calico still supports spec.loadBalancerIP.
+	if loadBalancerIPs == nil && specIP != "" {
+		ip := cnet.ParseIP(specIP)
 		if ip == nil {
-			return nil, fmt.Errorf("invalid IP in spec.loadBalancerIP: %s", svc.Spec.LoadBalancerIP)
+			return nil, fmt.Errorf("invalid IP in spec.loadBalancerIP: %s", specIP)
 		}
 		loadBalancerIPs = []cnet.IP{*ip}
 	}
@@ -927,8 +932,7 @@ func IsCalicoManagedLoadBalancer(svc *v1.Service, assignIPs api.AssignIPs) bool 
 
 		if svc.Annotations[annotationIPv4Pools] != "" ||
 			svc.Annotations[annotationIPv6Pools] != "" ||
-			svc.Annotations[annotationLoadBalancerIP] != "" ||
-			svc.Spec.LoadBalancerIP != "" {
+			svc.Annotations[annotationLoadBalancerIP] != "" {
 
 			if svc.Spec.LoadBalancerClass != nil && *svc.Spec.LoadBalancerClass != calicoLoadBalancerClass {
 				log.WithFields(log.Fields{"svc": svc.Name, "ns": svc.Namespace}).Warn("calico LoadBalancer IP request set with spec.LoadBalancerClass != calico is not supported")

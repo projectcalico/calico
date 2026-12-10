@@ -71,7 +71,6 @@ type ReconcilerOptions struct {
 	Status         status.StatusManager
 	TierWatchReady *utils.ReadyFlag
 	ClusterDomain  string
-	Variant        operatorv1.ProductVariant
 	Ext            extensions.GatewayAPIExtension
 }
 
@@ -89,7 +88,6 @@ func NewReconciler(o ReconcilerOptions) *ReconcileGatewayAPI {
 		status:              o.Status,
 		tierWatchReady:      tierWatchReady,
 		clusterDomain:       o.ClusterDomain,
-		variant:             o.Variant,
 		ext:                 o.Ext,
 		newComponentHandler: utils.NewComponentHandler,
 		watchEnvoyProxy:     func(operatorv1.NamespacedName) error { return nil },
@@ -109,7 +107,6 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		Scheme:        mgr.GetScheme(),
 		Status:        status.New(mgr.GetClient(), "gatewayapi", opts.KubernetesVersion),
 		ClusterDomain: opts.ClusterDomain,
-		Variant:       opts.Variant,
 		Ext:           opts.Extensions.GatewayAPI(),
 	})
 	r.status.Run(opts.ShutdownContext)
@@ -212,7 +209,6 @@ type ReconcileGatewayAPI struct {
 	tierWatchReady      *utils.ReadyFlag
 	status              status.StatusManager
 	clusterDomain       string
-	variant             operatorv1.ProductVariant
 	ext                 extensions.GatewayAPIExtension
 	newComponentHandler func(log logr.Logger, client client.Client, scheme *runtime.Scheme, cr metav1.Object, opts ...utils.ComponentHandlerOption) utils.ComponentHandler
 	watchEnvoyProxy     func(namespacedName operatorv1.NamespacedName) error
@@ -412,30 +408,6 @@ func (r *ReconcileGatewayAPI) Reconcile(ctx context.Context, request reconcile.R
 		}
 	}
 
-	if gatewayAPI.Spec.GatewayClasses == nil {
-		// Write back the default setup, which is to create a class named
-		// "tigera-gateway-class" without any customizations.
-		gatewayAPI.Spec.GatewayClasses = []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}}
-
-		// Patch that back into the datastore.
-		err = r.client.Patch(ctx, &operatorv1.GatewayAPI{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: gatewayAPI.Name,
-			},
-			Spec: operatorv1.GatewayAPISpec{
-				GatewayClasses: gatewayAPI.Spec.GatewayClasses,
-			},
-		}, client.MergeFrom(&operatorv1.GatewayAPI{
-			Spec: operatorv1.GatewayAPISpec{
-				GatewayClasses: nil,
-			},
-		}))
-		if err != nil {
-			r.status.SetDegraded(operatorv1.ResourceUpdateError, "Failed to patch GatewayClasses field", err, reqLogger)
-			return reconcile.Result{}, err
-		}
-	}
-
 	for i := range gatewayAPI.Spec.GatewayClasses {
 		if gatewayAPI.Spec.GatewayClasses[i].EnvoyProxyRef != nil {
 			if err = r.watchEnvoyProxy(*gatewayAPI.Spec.GatewayClasses[i].EnvoyProxyRef); err != nil {
@@ -588,8 +560,7 @@ func (r *ReconcileGatewayAPI) Reconcile(ctx context.Context, request reconcile.R
 	// Render non-CRD resources for Gateway API support, i.e. for our specific bundled
 	// implementation of the Gateway API.  For these we specify the GatewayAPI CR as the owner,
 	// so that they all get automatically cleaned up if the GatewayAPI CR is removed again.
-	// Run the variant's gateway API extension to build the render inputs (creating no
-	// enterprise artifacts in core).
+	// Run the variant's gateway API extension to build the render inputs.
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{
 			Installation:  installationSpec,
@@ -613,7 +584,7 @@ func (r *ReconcileGatewayAPI) Reconcile(ctx context.Context, request reconcile.R
 		r.status.SetDegraded(operatorv1.ResourceCreateError, "Error rendering Gateway API resources", err, log)
 		return reconcile.Result{}, err
 	}
-	err = imageset.ApplyImageSet(ctx, r.client, r.variant, nonCRDComponent)
+	err = imageset.ApplyImageSet(ctx, r.client, nonCRDComponent)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceCreateError, "Error with images from ImageSet", err, log)
 		return reconcile.Result{}, err
@@ -655,26 +626,35 @@ func GetGatewayAPI(ctx context.Context, client client.Client) (*operatorv1.Gatew
 			return nil, "failed to get GatewayAPI 'default'", err
 		}
 
-		// Default resource doesn't exist. Check for the legacy (enterprise only) CR.
-		err = client.Get(ctx, utils.DefaultEnterpriseInstanceKey, resource)
+		// Default resource doesn't exist. Check for the legacy tigera-secure CR.
+		err = client.Get(ctx, utils.TigeraSecureInstanceKey, resource)
 		if err != nil {
 			return nil, "failed to get GatewayAPI 'tigera-secure'", err
 		}
 	} else {
 		// Assert there is no legacy "tigera-secure" resource present.
-		err = client.Get(ctx, utils.DefaultEnterpriseInstanceKey, resource)
+		err = client.Get(ctx, utils.TigeraSecureInstanceKey, resource)
 		if err == nil {
 			return nil,
 				"Duplicate configuration detected",
 				fmt.Errorf("multiple GatewayAPI CRs provided. To fix, run \"kubectl delete gatewayapi tigera-secure\"")
 		}
 	}
+
+	// Defaulted on every read rather than written back, so the operator never
+	// races a user's edit of the CR.
+	if resource.Spec.GatewayClasses == nil {
+		resource.Spec.GatewayClasses = []operatorv1.GatewayClassSpec{{Name: gatewayapi.GatewayClassName}}
+	}
 	return resource, "", nil
 }
 
+// fieldOwner names this controller's FelixConfiguration writes in managed fields.
+const fieldOwner = "operator.tigera.io/gatewayapi"
+
 // patchFelixConfiguration patches the FelixConfiguration resource with the desired policy sync path prefix.
 func (r *ReconcileGatewayAPI) patchFelixConfiguration(ctx context.Context) error {
-	_, err := utils.PatchFelixConfiguration(ctx, r.client, func(fc *v3.FelixConfiguration) (bool, error) {
+	_, err := utils.PatchFelixConfiguration(ctx, r.client, fieldOwner, func(fc *v3.FelixConfiguration) (bool, error) {
 		policySyncPrefix := r.getPolicySyncPathPrefix(&fc.Spec)
 		policySyncPrefixSetDesired := DefaultPolicySyncPrefix == policySyncPrefix
 
@@ -695,8 +675,8 @@ func (r *ReconcileGatewayAPI) patchFelixConfiguration(ctx context.Context) error
 }
 
 func (r *ReconcileGatewayAPI) getPolicySyncPathPrefix(fcSpec *v3.FelixConfigurationSpec) string {
-	// Respect existing policySyncPathPrefix if it's already set (e.g. EGW)
-	// This will cause policySyncPathPrefix value to remain when ApplicationLayer is disabled.
+	// Keep any existing policySyncPathPrefix, since a user or another controller that shares
+	// the field may have set it. The value then stays after that controller stops needing it.
 	existing := fcSpec.PolicySyncPathPrefix
 	if existing != "" {
 		return existing
@@ -749,10 +729,9 @@ func gatewayNamespaceObjects(namespace string, bundle certificatemanagement.Trus
 	if bundle != nil {
 		objs = append(objs, bundle.ConfigMap(namespace))
 	}
-	// The operator needs secret CRUD in every gateway namespace on both
-	// variants: it places the UI gateway TLS secret there when
-	// spec.ingressGateway names a custom namespace (Manager on Enterprise,
-	// Whisker on Calico).
+
+	// The operator needs secret CRUD in every gateway namespace: it places the
+	// UI gateway TLS secret there when spec.ingressGateway names a custom namespace.
 	objs = append(objs, render.CreateOperatorSecretsRoleBinding(namespace))
 	objs = append(objs, extra...)
 	for _, obj := range objs {

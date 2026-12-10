@@ -17,657 +17,286 @@ package distribution
 import (
 	"context"
 	"errors"
-	"net/http"
-	"os"
+	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
-	ghapi "github.com/google/go-github/v53/github"
-
-	gh "github.com/projectcalico/calico/release/internal/github"
-	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
-	"github.com/projectcalico/calico/release/internal/outputs"
 )
 
-// fakeRunner records the command a destination built, so a test asserts on
-// the arguments rather than on a bucket.
-type fakeRunner struct {
-	name string
-	args []string
-	err  error
-}
-
-func (f *fakeRunner) Run(name string, args, _ []string) (string, error) {
-	f.name, f.args = name, args
-	return "", f.err
-}
-
-func (f *fakeRunner) RunInDir(_, name string, args, env []string) (string, error) {
-	return f.Run(name, args, env)
-}
-
-func (f *fakeRunner) RunInDirToFile(_, name string, args, env []string, _ string) (string, error) {
-	return f.Run(name, args, env)
-}
-
-func (f *fakeRunner) RunInDirNoCapture(_, name string, args, env []string) error {
-	_, err := f.Run(name, args, env)
-	return err
-}
-
-func (f *fakeRunner) RunNoCapture(name string, args, env []string) error {
-	_, err := f.Run(name, args, env)
-	return err
-}
-
-// The destination stats the source to pick its verb, so a test needs a real
-// path rather than a plausible string.
-func srcPath(t *testing.T, dir bool) string {
-	t.Helper()
-	if dir {
-		return t.TempDir()
-	}
-	path := filepath.Join(t.TempDir(), "artifact.tgz")
-	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
-		t.Fatalf("writing fixture: %v", err)
-	}
-	return path
-}
-
-func (f *fakeRunner) has(flag string) bool { return slices.Contains(f.args, flag) }
-
-func (f *fakeRunner) valueAfter(flag string) string {
-	if i := slices.Index(f.args, flag); i >= 0 && i+1 < len(f.args) {
-		return f.args[i+1]
-	}
-	return ""
-}
-
-// An artifact users download must be readable, so the ACL is the default and
-// a private upload is what has to be asked for. Getting this the wrong way
-// round uploads successfully and leaves the object unreadable.
-func TestS3PublicReadIsTheDefault(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		private bool
-		wantACL bool
-	}{
-		{name: "public by default", wantACL: true},
-		{name: "private when asked", private: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeRunner{}
-			d := S3{URI: "s3://bucket/charts/", Private: tc.private, Runner: f}
-			if err := d.Publish(context.Background(), srcPath(t, true)); err != nil {
-				t.Fatalf("Publish: %v", err)
-			}
-			if got := f.has("--acl"); got != tc.wantACL {
-				t.Errorf("--acl present = %v, want %v (args %v)", got, tc.wantACL, f.args)
-			}
-			if tc.wantACL && f.valueAfter("--acl") != "public-read" {
-				t.Errorf("--acl = %q, want public-read", f.valueAfter("--acl"))
-			}
-		})
-	}
-}
-
-func TestS3Verb(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		sync     bool
-		dir      bool
-		wantVerb string
-		wantRec  bool
-	}{
-		{name: "copies a file", wantVerb: "cp"},
-		{name: "copies a directory recursively", dir: true, wantVerb: "cp", wantRec: true},
-		// sync descends on its own, and rejects --recursive.
-		{name: "syncs a tree", sync: true, dir: true, wantVerb: "sync"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeRunner{}
-			d := S3{URI: "s3://bucket/x/", Sync: tc.sync, Runner: f}
-			if err := d.Publish(context.Background(), srcPath(t, tc.dir)); err != nil {
-				t.Fatalf("Publish: %v", err)
-			}
-			if f.name != "aws" {
-				t.Errorf("ran %q, want aws", f.name)
-			}
-			if !f.has(tc.wantVerb) {
-				t.Errorf("verb = %v, want %s", f.args, tc.wantVerb)
-			}
-			if got := f.has("--recursive"); got != tc.wantRec {
-				t.Errorf("--recursive = %v, want %v (args %v)", got, tc.wantRec, f.args)
-			}
-		})
-	}
-}
-
-func TestS3ProfileOnlyWhenSet(t *testing.T) {
-	f := &fakeRunner{}
-	if err := (S3{URI: "s3://b/x/", Runner: f}).Publish(context.Background(), srcPath(t, false)); err != nil {
-		t.Fatalf("Publish: %v", err)
-	}
-	if f.has("--profile") {
-		t.Errorf("expected no --profile when unset, got %v", f.args)
-	}
-
-	f = &fakeRunner{}
-	if err := (S3{URI: "s3://b/x/", Profile: "release", Runner: f}).Publish(context.Background(), srcPath(t, false)); err != nil {
-		t.Fatalf("Publish: %v", err)
-	}
-	if f.valueAfter("--profile") != "release" {
-		t.Errorf("--profile = %q, want release", f.valueAfter("--profile"))
-	}
-}
-
-func TestS3CachePolicy(t *testing.T) {
-	t.Run("absent when unset", func(t *testing.T) {
-		f := &fakeRunner{}
-		if err := (S3{URI: "s3://b/x/", Runner: f}).Publish(context.Background(), srcPath(t, false)); err != nil {
-			t.Fatalf("Publish: %v", err)
-		}
-		if f.has(cacheControlFlag) {
-			t.Errorf("expected no %s when unset, got %v", cacheControlFlag, f.args)
-		}
-	})
-
-	t.Run("sent when set", func(t *testing.T) {
-		f := &fakeRunner{}
-		d := S3{URI: "s3://b/x/", CachePolicy: MutableCachePolicy, Runner: f}
-		if err := d.Publish(context.Background(), srcPath(t, false)); err != nil {
-			t.Fatalf("Publish: %v", err)
-		}
-		if got := f.valueAfter(cacheControlFlag); got != MutableCachePolicy {
-			t.Errorf("%s = %q, want %q", cacheControlFlag, got, MutableCachePolicy)
-		}
-	})
-}
-
-func TestS3Filters(t *testing.T) {
-	t.Run("absent when unset", func(t *testing.T) {
-		f := &fakeRunner{}
-		if err := (S3{URI: "s3://b/x/", Runner: f}).Publish(context.Background(), srcPath(t, true)); err != nil {
-			t.Fatalf("Publish: %v", err)
-		}
-		if f.has(excludeFlag) || f.has(includeFlag) {
-			t.Errorf("args = %v, want no filters", f.args)
-		}
-	})
-
-	t.Run("exclude precedes include", func(t *testing.T) {
-		f := &fakeRunner{}
-		d := S3{URI: "s3://b/x/", Sync: true, Exclude: []string{"*"}, Include: []string{"dists/*"}, Runner: f}
-		if err := d.Publish(context.Background(), srcPath(t, true)); err != nil {
-			t.Fatalf("Publish: %v", err)
-		}
-		e, i := slices.Index(f.args, excludeFlag), slices.Index(f.args, includeFlag)
-		if e < 0 || i < 0 {
-			t.Fatalf("args = %v, want both filters", f.args)
-		}
-		if e > i {
-			t.Errorf("args = %v, want %s before %s", f.args, excludeFlag, includeFlag)
-		}
-		if got := f.valueAfter(includeFlag); got != "dists/*" {
-			t.Errorf("%s = %q, want dists/*", includeFlag, got)
-		}
-	})
-}
-
-func TestS3Args(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		d    S3
-		src  string
-		dest string
-		dir  bool
-		want []string
-	}{
-		{
-			name: "a tree from a remote prefix",
-			d:    S3{Private: true, Exclude: []string{"*.rpm"}},
-			src:  "s3://b/rpms/v1.2", dest: "/out/rpms", dir: true,
-			want: []string{"s3", "cp", "--recursive", "s3://b/rpms/v1.2/", "/out/rpms/", "--exclude", "*.rpm"},
-		},
-		{
-			name: "a synced tree with a profile",
-			d:    S3{Sync: true, Private: true, Profile: "release", DryRun: true},
-			src:  "s3://b/debs/v1.2/repodb/", dest: "/db/", dir: true,
-			want: []string{"s3", "--profile", "release", "sync", "s3://b/debs/v1.2/repodb/", "/db/", "--dryrun"},
-		},
-		{
-			name: "one public object",
-			d:    S3{CachePolicy: MutableCachePolicy},
-			src:  "/out/a.tgz", dest: "s3://b/archives/",
-			want: []string{"s3", "cp", "/out/a.tgz", "s3://b/archives/", "--acl", "public-read", "--cache-control", MutableCachePolicy},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if diff := cmp.Diff(tc.want, tc.d.Args(tc.src, tc.dest, tc.dir)); diff != "" {
-				t.Errorf("Args (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestGCSSyncDeletesWhatTheSourceDropped(t *testing.T) {
-	f := &fakeRunner{}
-	d := GCS{URI: "gs://bucket/hash", Sync: true, Runner: f}
-	if err := d.Publish(context.Background(), srcPath(t, true)); err != nil {
-		t.Fatalf("Publish: %v", err)
-	}
-	if f.name != "gcloud" {
-		t.Errorf("ran %q, want gcloud", f.name)
-	}
-	// gcloud's uploads live under a "storage" subcommand; without it the
-	// argv is not a valid command at all.
-	if len(f.args) < 2 || f.args[0] != "storage" || f.args[1] != "rsync" {
-		t.Errorf("args = %v, want them to start with storage rsync", f.args)
-	}
-	for _, want := range []string{"--recursive", "--delete-unmatched-destination-objects"} {
-		if !f.has(want) {
-			t.Errorf("expected %s in %v", want, f.args)
-		}
-	}
-}
-
-// A dry run reports what would change rather than doing nothing: rsync
-// --dry-run lists the writes, and the deletions the sync would make.
-func TestGCSDryRunPreviewsWithRsync(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		sync bool
-		dir  bool
-	}{
-		// A single file has no rsync preview, so it reports instead.
-		{name: "a tree that would be copied", dir: true},
-		{name: "a tree that would be synced", sync: true, dir: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeRunner{}
-			d := GCS{URI: "gs://bucket/x", Sync: tc.sync, DryRun: true, Runner: f}
-			if err := d.Publish(context.Background(), srcPath(t, tc.dir)); err != nil {
-				t.Fatalf("Publish: %v", err)
-			}
-			// cp has no dry run of its own, so both paths preview with rsync.
-			if !f.has(rsyncVerb) || !f.has("--dry-run") {
-				t.Errorf("args = %v, want an rsync --dry-run preview", f.args)
-			}
-		})
-	}
-}
-
-func TestGCSDryRunReportsASingleFileInsteadOfCopyingIt(t *testing.T) {
-	f := &fakeRunner{}
-	d := GCS{URI: "gs://bucket/archive.zip", DryRun: true, Runner: f}
-	if err := d.Publish(context.Background(), srcPath(t, false)); err != nil {
-		t.Fatalf("Publish: %v", err)
-	}
-	if f.name != "" || f.args != nil {
-		t.Errorf("ran %q %v, want a dry run to copy nothing", f.name, f.args)
-	}
-}
-
 func TestDestinationNames(t *testing.T) {
-	if got := (S3{URI: "s3://b/k/"}).Name(); got != "s3://b/k/" {
+	if got := (S3{URL: parseURL(t, "s3://b/k/")}).Name(); got != "s3://b/k/" {
 		t.Errorf("S3 name = %q", got)
 	}
-	if got := (GCS{URI: "gs://b/k"}).Name(); got != "gs://b/k" {
+	if got := (GCS{URL: parseURL(t, "gs://b/k")}).Name(); got != "gs://b/k" {
 		t.Errorf("GCS name = %q", got)
 	}
-	if got := (GithubRelease{Tag: "v3.30.0"}).Name(); !strings.Contains(got, "v3.30.0") {
-		t.Errorf("github name = %q, want the tag in it", got)
-	}
 }
 
-// LatestTag returns an empty string when a repository has no published
-// release. Parsing that as a version fails, so a first release could never
-// be published.
-func TestGithubReleaseMakeLatest(t *testing.T) {
+func TestS3Handler(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		published string
-		tag       string
-		want      bool
+		name   string
+		bucket string
+		elem   []string
+		want   string
 	}{
-		{name: "first release in an empty repository", tag: "v3.30.0", want: true},
-		{name: "newer than what is published", published: "v3.29.0", tag: "v3.30.0", want: true},
-		{name: "a patch for an older stream", published: "v3.30.0", tag: "v3.29.2"},
-		// Trimming a "v" from both ends would corrupt this into 3.30.0-de.
-		{name: "a tag ending in v", published: "v3.29.0", tag: "v3.30.0-dev", want: true},
+		{"a bare bucket", "bucket", nil, "s3://bucket/"},
+		{"a bucket with a key prefix", "bucket/prefix", nil, "s3://bucket/prefix/"},
+		{"elements under a key prefix", "bucket/prefix", []string{"v1.0.0", "manifests"}, "s3://bucket/prefix/v1.0.0/manifests/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rels := githubReleasesWithLatest(t, tc.published)
-			got, err := GithubRelease{releases: rels, Tag: tc.tag}.makeLatest(context.Background())
-			if err != nil {
-				t.Fatalf("makeLatest: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("makeLatest() = %v, want %v", got, tc.want)
+			if got := S3Handler("prof", tc.bucket, true, tc.elem...).Name(); got != tc.want {
+				t.Errorf("URL = %q, want %q", got, tc.want)
 			}
 		})
 	}
-}
 
-// A destination holds a real *github.Releases, so the fake goes in at the
-// service seam rather than the destination.
-func githubReleasesWithLatest(t *testing.T, tag string) *gh.Releases {
-	t.Helper()
-	svc := &fakeReleaseService{}
-	if tag != "" {
-		svc.latest = &ghapi.RepositoryRelease{TagName: ghapi.String(tag)}
-	}
-	rels, err := gh.NewReleases(gh.Repo{Org: "projectcalico", Name: "calico"}, svc)
-	if err != nil {
-		t.Fatalf("NewReleases: %v", err)
-	}
-	return rels
-}
-
-type fakeReleaseService struct {
-	gh.ReleaseService
-	latest *ghapi.RepositoryRelease
-	draft  *ghapi.RepositoryRelease
-
-	mu       sync.Mutex
-	uploaded []string
-	attached []*ghapi.ReleaseAsset
-}
-
-func (f *fakeReleaseService) GetReleaseByTag(context.Context, string, string, string) (*ghapi.RepositoryRelease, *ghapi.Response, error) {
-	return nil, &ghapi.Response{Response: &http.Response{StatusCode: http.StatusNotFound}}, errors.New("not found")
-}
-
-func (f *fakeReleaseService) ListReleases(context.Context, string, string, *ghapi.ListOptions) ([]*ghapi.RepositoryRelease, *ghapi.Response, error) {
-	return nil, &ghapi.Response{}, nil
-}
-
-func (f *fakeReleaseService) CreateRelease(_ context.Context, _, _ string, r *ghapi.RepositoryRelease) (*ghapi.RepositoryRelease, *ghapi.Response, error) {
-	return f.draft, nil, nil
-}
-
-func (f *fakeReleaseService) ListReleaseAssets(context.Context, string, string, int64, *ghapi.ListOptions) ([]*ghapi.ReleaseAsset, *ghapi.Response, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.attached), &ghapi.Response{}, nil
-}
-
-// Records what it received the way GitHub would, so a second Publish sees the
-// assets the first one attached.
-func (f *fakeReleaseService) UploadReleaseAsset(_ context.Context, _, _ string, _ int64, opts *ghapi.UploadOptions, file *os.File) (*ghapi.ReleaseAsset, *ghapi.Response, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return nil, nil, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.uploaded = append(f.uploaded, opts.Name)
-	f.attached = append(f.attached, &ghapi.ReleaseAsset{
-		ID:    ghapi.Int64(int64(len(f.attached) + 1)),
-		Name:  ghapi.String(opts.Name),
-		State: ghapi.String("uploaded"),
-		Size:  ghapi.Int(int(info.Size())),
+	t.Run("sets the profile and dry run", func(t *testing.T) {
+		got := S3Handler("prof", "bucket", true)
+		if got.Profile != "prof" || !got.DryRun {
+			t.Errorf("S3Handler dropped settings: %+v", got)
+		}
 	})
-	return nil, nil, nil
 }
 
-func (f *fakeReleaseService) GetLatestRelease(context.Context, string, string) (*ghapi.RepositoryRelease, *ghapi.Response, error) {
-	if f.latest == nil {
-		return nil, &ghapi.Response{Response: &http.Response{StatusCode: http.StatusNotFound}}, errors.New("not found")
+func TestGCSHandler(t *testing.T) {
+	got := GCSHandler("bucket/prefix", true, "hash")
+	if got.Name() != "gs://bucket/prefix/hash/" || !got.DryRun {
+		t.Errorf("GCSHandler = %s, dry run %v; want gs://bucket/prefix/hash/, dry run true", got.Name(), got.DryRun)
 	}
-	return f.latest, nil, nil
 }
 
-// Every gcloud invocation is a "storage" subcommand, whichever verb it uses.
-func TestGCSAlwaysUsesTheStorageSubcommand(t *testing.T) {
+func TestS3Validate(t *testing.T) {
+	src := Upload{Source: "dir"}
+	t.Run("accepts an s3 URL", func(t *testing.T) {
+		if err := S3Handler("", "bucket", false).Validate(src); err != nil {
+			t.Errorf("Validate() = %v, want nil", err)
+		}
+	})
+	t.Run("rejects a gs URL", func(t *testing.T) {
+		if err := (S3{URL: parseURL(t, "gs://bucket/x/")}).Validate(src); err == nil {
+			t.Error("Validate() = nil, want an error")
+		}
+	})
+}
+
+func TestGCSValidate(t *testing.T) {
+	src := Upload{Source: "dir"}
+	t.Run("accepts a gs URL", func(t *testing.T) {
+		if err := GCSHandler("bucket", false).Validate(src); err != nil {
+			t.Errorf("Validate() = %v, want nil", err)
+		}
+	})
+	t.Run("rejects an s3 URL", func(t *testing.T) {
+		if err := (GCS{URL: parseURL(t, "s3://bucket/x/")}).Validate(src); err == nil {
+			t.Error("Validate() = nil, want an error")
+		}
+	})
+}
+
+func TestS3At(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		sync bool
-		dir  bool
-	}{
-		{name: "copying a file"},
-		{name: "copying a directory", dir: true},
-		{name: "syncing a tree", sync: true, dir: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeRunner{}
-			d := GCS{URI: "gs://bucket/x", Sync: tc.sync, Runner: f}
-			if err := d.Publish(context.Background(), srcPath(t, tc.dir)); err != nil {
-				t.Fatalf("Publish: %v", err)
-			}
-			if len(f.args) == 0 || f.args[0] != "storage" {
-				t.Errorf("args = %v, want the storage subcommand first", f.args)
-			}
-		})
-	}
-}
-
-// The two CLIs disagree about the trailing slash: aws needs one on the
-// destination or a directory upload collapses into a single object, while
-// gcloud takes bare paths. Sharing the rule would break one of them.
-func TestTrailingSlashIsPerCLI(t *testing.T) {
-	dir := srcPath(t, true)
-
-	f := &fakeRunner{}
-	if err := (S3{URI: "s3://bucket/charts", Runner: f}).Publish(context.Background(), dir); err != nil {
-		t.Fatalf("S3 Publish: %v", err)
-	}
-	if !f.has("s3://bucket/charts/") {
-		t.Errorf("aws args = %v, want the destination to carry a trailing slash", f.args)
-	}
-
-	f = &fakeRunner{}
-	if err := (GCS{URI: "gs://bucket/hash", Runner: f}).Publish(context.Background(), dir); err != nil {
-		t.Fatalf("GCS Publish: %v", err)
-	}
-	if !f.has("gs://bucket/hash") {
-		t.Errorf("gcloud args = %v, want the destination left alone", f.args)
-	}
-}
-
-// The error has to name where the upload was going. A handler that reads its
-// destination from the wrong place still runs, and only the message is blank.
-func TestPublishErrorNamesTheDestination(t *testing.T) {
-	dir := srcPath(t, true)
-	for _, tc := range []struct {
-		name string
-		h    Handler
+		url  string
+		elem []string
 		want string
 	}{
-		{"s3", S3{URI: "s3://bucket/charts/", Runner: &fakeRunner{err: errors.New("denied")}}, "s3://bucket/charts/"},
-		{"gcs", GCS{URI: "gs://bucket/hash", Runner: &fakeRunner{err: errors.New("denied")}}, "gs://bucket/hash"},
+		{"a bare bucket", "s3://bucket", []string{"charts"}, "s3://bucket/charts/"},
+		{"a bucket with a trailing slash", "s3://bucket/", []string{"charts"}, "s3://bucket/charts/"},
+		{"a bucket with a key prefix", "s3://bucket/prefix", []string{"v1.0.0", "manifests"}, "s3://bucket/prefix/v1.0.0/manifests/"},
+		{"no elements", "s3://bucket/prefix", nil, "s3://bucket/prefix/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.h.Publish(context.Background(), dir)
-			if err == nil {
-				t.Fatal("expected the failure reported")
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %q, want it to name %s", err, tc.want)
+			if got := (S3{URL: parseURL(t, tc.url)}).At(tc.elem...).Name(); got != tc.want {
+				t.Errorf("URL = %q, want %q", got, tc.want)
 			}
 		})
 	}
+
+	t.Run("keeps the other settings", func(t *testing.T) {
+		got := S3{URL: parseURL(t, "s3://bucket"), Profile: "prof", DryRun: true}.At("charts")
+		if got.Profile != "prof" || !got.DryRun {
+			t.Errorf("At dropped settings: %+v", got)
+		}
+	})
 }
 
-// A sums file holding absolute paths verifies nowhere but the machine that
-// built it, so the names must stay relative to the release directory.
-func TestSHA256SumsWritesNamesRelativeToTheDirectory(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "charts"), 0o755); err != nil {
+func TestS3Publish(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("excludes then includes, as aws did", func(t *testing.T) {
+		store := newFakeStore(nil)
+		d := S3{URL: parseURL(t, "s3://bucket/debs/"), Exclude: []string{"*"}, Include: []string{"dists/*"}, store: store}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "pool/a.deb", "dists/Release")); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"debs/dists/Release"}, store.puts); diff != "" {
+			t.Errorf("puts (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("sync never deletes", func(t *testing.T) {
+		store := newFakeStore(map[string]fakeObject{"x/old": {body: "old", modTime: time.Now()}})
+		d := S3{URL: parseURL(t, "s3://bucket/x/"), Sync: true, store: store}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "new")); err != nil {
+			t.Fatal(err)
+		}
+		if len(store.removes) != 0 {
+			t.Errorf("removed %v", store.removes)
+		}
+	})
+
+	t.Run("a dry run sends nothing", func(t *testing.T) {
+		store := newFakeStore(nil)
+		d := S3{URL: parseURL(t, "s3://bucket/x/"), DryRun: true, store: store}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "a")); err != nil {
+			t.Fatal(err)
+		}
+		if len(store.puts) != 0 {
+			t.Errorf("sent %v", store.puts)
+		}
+	})
+
+	t.Run("a dry-run copy needs no AWS config", func(t *testing.T) {
+		t.Setenv("AWS_PROFILE", "no-such-profile")
+		t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+		d := S3{URL: parseURL(t, "s3://bucket/x/"), DryRun: true}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "a")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("an error names the destination", func(t *testing.T) {
+		store := newFakeStore(nil)
+		store.err = errors.New("denied")
+		d := S3{URL: parseURL(t, "s3://bucket/charts/"), store: store}
+		err := d.Publish(ctx, writeTree(t, time.Now(), "a"))
+		if err == nil || !strings.Contains(err.Error(), "s3://bucket/charts/") {
+			t.Errorf("error = %v, want it to name the destination", err)
+		}
+	})
+
+	t.Run("a URL that is not s3 fails before any copy", func(t *testing.T) {
+		store := newFakeStore(nil)
+		if err := (S3{URL: parseURL(t, "gs://bucket/x/"), store: store}).Publish(ctx, writeTree(t, time.Now(), "a")); err == nil {
+			t.Error("expected an error")
+		}
+	})
+}
+
+func TestGCSPublish(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("sync deletes what the source dropped", func(t *testing.T) {
+		store := newFakeStore(map[string]fakeObject{"hash/dropped": {body: "x", modTime: time.Now()}})
+		d := GCS{URL: parseURL(t, "gs://bucket/hash"), Sync: true, store: store}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "kept")); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"hash/dropped"}, store.removes); diff != "" {
+			t.Errorf("removes (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"hash/kept"}, store.puts); diff != "" {
+			t.Errorf("puts (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("a copy deletes nothing", func(t *testing.T) {
+		store := newFakeStore(map[string]fakeObject{"x/other": {body: "x", modTime: time.Now()}})
+		d := GCS{URL: parseURL(t, "gs://bucket/x"), store: store}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "a")); err != nil {
+			t.Fatal(err)
+		}
+		if len(store.removes) != 0 {
+			t.Errorf("removed %v", store.removes)
+		}
+	})
+
+	t.Run("a dry-run copy needs no credentials", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing.json"))
+		d := GCS{URL: parseURL(t, "gs://bucket/x"), DryRun: true}
+		if err := d.Publish(ctx, writeTree(t, time.Now(), "a")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("an error names the destination", func(t *testing.T) {
+		store := newFakeStore(nil)
+		store.err = errors.New("denied")
+		err := (GCS{URL: parseURL(t, "gs://bucket/hash"), store: store}).Publish(ctx, writeTree(t, time.Now(), "a"))
+		if err == nil || !strings.Contains(err.Error(), "gs://bucket/hash") {
+			t.Errorf("error = %v, want it to name the destination", err)
+		}
+	})
+}
+
+func parseURL(t *testing.T, s string) url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"release.tgz", "metadata.yaml", "charts/index.yaml"} {
-		if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	files, err := topLevelFiles(dir)
-	if err != nil {
-		t.Fatalf("topLevelFiles: %v", err)
-	}
-	if _, err := sha256Sums(dir, files); err != nil {
-		t.Fatalf("sha256Sums: %v", err)
-	}
-	bs, err := os.ReadFile(filepath.Join(dir, sumsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(bs)
-	for _, want := range []string{"  release.tgz", "  metadata.yaml"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("expected %q, got:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, dir) {
-		t.Errorf("an absolute path was written:\n%s", got)
-	}
-	if strings.Contains(got, "charts") {
-		t.Errorf("a directory was checksummed:\n%s", got)
-	}
+	return *u
 }
 
-// A release is re-run after a failure, so a second pass must not checksum the
-// sums file from the first, nor hand the same asset to the uploader twice.
-func TestPublishIsIdempotent(t *testing.T) {
-	dir := t.TempDir()
-	for _, n := range []string{"release.tgz", "metadata.yaml"} {
-		if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// One service across both runs, so the second sees what the first attached.
-	svc := &fakeReleaseService{draft: &ghapi.RepositoryRelease{ID: ghapi.Int64(1), Draft: ghapi.Bool(true)}}
-	rels, err := gh.NewReleases(gh.Repo{Org: "projectcalico", Name: "calico"}, svc)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestS3Uploaded(t *testing.T) {
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour)
 
-	var first string
-	for run := range 2 {
-		if err := SHA256Sums(dir); err != nil {
-			t.Fatalf("run %d: SHA256Sums: %v", run, err)
+	t.Run("a file the bucket holds at its size and a later time", func(t *testing.T) {
+		src := filepath.Join(writeTree(t, past, "index.yaml"), "index.yaml")
+		store := newFakeStore(map[string]fakeObject{"charts/index.yaml": {body: "index.yaml", modTime: time.Now()}})
+		if err := (S3{URL: parseURL(t, "s3://bucket/charts/"), store: store}).Uploaded(ctx, src); err != nil {
+			t.Errorf("Uploaded: %v", err)
 		}
-		svc.uploaded = nil
-		d := GithubRelease{releases: rels, Tag: "v3.30.0", Draft: true}
-		if err := d.Publish(context.Background(), dir); err != nil {
-			t.Fatalf("run %d: Publish: %v", run, err)
-		}
-		slices.Sort(svc.uploaded)
-		if got := slices.Compact(slices.Clone(svc.uploaded)); len(got) != len(svc.uploaded) {
-			t.Errorf("run %d: an asset was uploaded twice: %v", run, svc.uploaded)
-		}
-		// The first run uploads everything; the second finds it all attached
-		// and complete, so it resends nothing.
-		var want []string
-		if run == 0 {
-			want = []string{sumsFileName, "metadata.yaml", "release.tgz"}
-		}
-		if !slices.Equal(svc.uploaded, want) {
-			t.Errorf("run %d: uploaded %v, want %v", run, svc.uploaded, want)
-		}
-		bs, err := os.ReadFile(filepath.Join(dir, sumsFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(bs), sumsFileName) {
-			t.Errorf("run %d: the sums file checksums itself:\n%s", run, bs)
-		}
-		if run == 0 {
-			first = string(bs)
-		} else if string(bs) != first {
-			t.Errorf("a second run changed the sums file:\nfirst:\n%s\nsecond:\n%s", first, bs)
-		}
-	}
-}
-
-func TestArtifactFiles(t *testing.T) {
-	dir := t.TempDir()
-	for _, n := range []string{"release.tgz", sumsFileName, "charts/index.yaml"} {
-		path := filepath.Join(dir, n)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(n), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	release := filepath.Join(dir, "release.tgz")
-	githubRelease := GithubRelease{Repo: gh.Repo{Org: "projectcalico", Name: "calico"}, Tag: "v3.30.0"}
-	hashrelease := HashreleaseServer{Release: &hashreleaseserver.Hashrelease{Name: "2026-10-05-v3-30-0"}}
-
-	t.Run("lists a github release's top-level files at its download URL", func(t *testing.T) {
-		got, err := artifactFiles([]Upload{{Source: dir, Handler: githubRelease}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		url, err := gh.DownloadURL("projectcalico", "calico", "v3.30.0", "release.tgz")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if diff := cmp.Diff([]outputs.ArtifactFile{{Name: "release.tgz", Path: release, URL: url}}, got); diff != "" {
-			t.Errorf("files (-want +got):\n%s", diff)
+		if len(store.puts) != 0 {
+			t.Errorf("sent %v", store.puts)
 		}
 	})
 
-	t.Run("lists a hashrelease's top-level files at its URL", func(t *testing.T) {
-		got, err := artifactFiles([]Upload{{Source: dir, Handler: hashrelease}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []outputs.ArtifactFile{{Name: "release.tgz", Path: release, URL: hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0") + "/release.tgz"}}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("files (-want +got):\n%s", diff)
+	t.Run("a file the bucket lacks", func(t *testing.T) {
+		src := filepath.Join(writeTree(t, past, "index.yaml"), "index.yaml")
+		err := (S3{URL: parseURL(t, "s3://bucket/charts/"), store: newFakeStore(nil)}).Uploaded(ctx, src)
+		if err == nil || !strings.Contains(err.Error(), "index.yaml") {
+			t.Errorf("error = %v, want it to name the file", err)
 		}
 	})
 
-	t.Run("lists nothing for a skipped upload or one that serves no files", func(t *testing.T) {
-		got, err := artifactFiles([]Upload{
-			{Source: dir, Handler: githubRelease, Skip: true},
-			{Source: dir, Handler: S3{URI: "s3://bucket/charts/"}},
-			{Handler: Preparer{Kind: "metadata"}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) != 0 {
-			t.Errorf("listed %v", got)
+	t.Run("a file rebuilt after the upload", func(t *testing.T) {
+		src := filepath.Join(writeTree(t, time.Now(), "index.yaml"), "index.yaml")
+		store := newFakeStore(map[string]fakeObject{"charts/index.yaml": {body: "index.yaml", modTime: past}})
+		if err := (S3{URL: parseURL(t, "s3://bucket/charts/"), store: store}).Uploaded(ctx, src); err == nil {
+			t.Error("expected a newer local file to count as not uploaded")
 		}
 	})
 
-	t.Run("fails on a missing source", func(t *testing.T) {
-		_, err := artifactFiles([]Upload{{Source: filepath.Join(dir, "missing"), Handler: hashrelease}})
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("err = %v, want it to wrap os.ErrNotExist", err)
+	t.Run("a tree with one file missing", func(t *testing.T) {
+		src := writeTree(t, past, "a", "sub/b")
+		store := newFakeStore(map[string]fakeObject{"x/a": {body: "a", modTime: time.Now()}})
+		err := (S3{URL: parseURL(t, "s3://bucket/x/"), store: store}).Uploaded(ctx, src)
+		if err == nil || !strings.Contains(err.Error(), "sub/b") {
+			t.Errorf("error = %v, want it to name sub/b", err)
 		}
 	})
-}
 
-func TestMetadata(t *testing.T) {
-	dir := t.TempDir()
-	for name, body := range map[string]string{"release.tgz": "hello", "metadata.yaml": "version: v3.30.0"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
+	t.Run("only the upload's own filtered slice counts", func(t *testing.T) {
+		src := writeTree(t, past, "pool/a.deb", "dists/Release")
+		store := newFakeStore(map[string]fakeObject{"debs/pool/a.deb": {body: "pool/a.deb", modTime: time.Now()}})
+		packages := S3{URL: parseURL(t, "s3://bucket/debs/"), Sync: true, Exclude: []string{"dists/*"}, store: store}
+		if err := packages.Uploaded(ctx, src); err != nil {
+			t.Errorf("packages Uploaded: %v", err)
 		}
-	}
-	hashrelease := HashreleaseServer{Release: &hashreleaseserver.Hashrelease{Name: "2026-10-05-v3-30-0"}}
+		index := S3{URL: parseURL(t, "s3://bucket/debs/"), Sync: true, Exclude: []string{"*"}, Include: []string{"dists/*"}, store: store}
+		if err := index.Uploaded(ctx, src); err == nil || !strings.Contains(err.Error(), "dists/Release") {
+			t.Errorf("index Uploaded = %v, want it to name dists/Release", err)
+		}
+	})
 
-	t.Run("hashes each published file except the metadata", func(t *testing.T) {
-		got, err := Metadata([]Upload{{Source: dir, Handler: hashrelease}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []outputs.Artifact{{
-			Name:   "release.tgz",
-			Size:   5,
-			SHA256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-			URL:    hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0") + "/release.tgz",
-		}}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("artifacts (-want +got):\n%s", diff)
+	t.Run("a missing source", func(t *testing.T) {
+		if err := (S3{URL: parseURL(t, "s3://bucket/x/"), store: newFakeStore(nil)}).Uploaded(ctx, filepath.Join(t.TempDir(), "nope")); err == nil {
+			t.Error("expected an error")
 		}
 	})
 }

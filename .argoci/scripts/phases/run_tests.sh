@@ -5,7 +5,12 @@
 #   - TEST_TYPE == k8s-e2e → run the monorepo e2e binary via `make e2e-run`.
 #     The binary is acquired first: built from local source when RUN_LOCAL_TESTS
 #     is set (per-PR CI), otherwise downloaded from the hashrelease (scheduled
-#     CI). E2E_TEST_CONFIG names the YAML config that selects the specs.
+#     CI). E2E_TEST_CONFIG lists the YAML configs that select the specs. Per-PR
+#     runs read them from the checkout; scheduled runs unpack e2e/config from the
+#     same hashrelease over the checkout's, with no fallback. A lane naming a
+#     config the hashrelease doesn't ship yet is skipped, with a skipped JUnit
+#     case, until a hashrelease built after that config merged.
+#     check_e2e_config.sh normally catches that before provisioning.
 #   - Else (non-e2e test types: benchmarks, certification, etc.) → `bz tests`.
 #
 # Required env:
@@ -17,9 +22,14 @@
 #
 # Sourced from body_*.sh. Exits with the test exit code.
 
+# A child `bash` doesn't inherit the caller's pipefail, so `e2e | tee` would report tee's status.
+set -o pipefail
+
 for _var in BZ_LOCAL_DIR BZ_LOGS_DIR HOME REPORT_DIR TEST_TYPE; do
   if [[ -z "${!_var}" ]]; then echo "[ERROR] ${_var} is required but not set"; exit 1; fi
 done
+
+source "$(dirname "${BASH_SOURCE[0]}")/../e2e_config.sh"
 
 # check_component_logs - publish stern's verdict on the Calico component logs.
 #
@@ -163,10 +173,9 @@ if [[ -n "${RUN_LOCAL_TESTS:-}" ]]; then
 elif [[ "${TEST_TYPE}" == "k8s-e2e" ]]; then
   # Scheduled CI: download the pre-built e2e binary from the hashrelease.
   echo "[INFO] downloading e2e binary from hashrelease..."
-  # Upgrade runs set RELEASE_STREAM to the downlevel version they install
-  # first, but the tests run against the uplevel version.
-  E2E_STREAM=${UPLEVEL_RELEASE_STREAM:-${RELEASE_STREAM}}
-  HASHREL_URL=$(curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${E2E_STREAM}.txt")
+  # Preset when an upgrade job pins one hashrelease across its seed and
+  # verify runs; a newer one published in between would bring different specs.
+  HASHREL_URL=${HASHREL_URL:-$(e2e_hashrelease_url)}
   echo "[INFO] hashrelease URL: ${HASHREL_URL}"
   ARCH=$(uname -m); [[ "$ARCH" == "x86_64" ]] && ARCH=amd64; [[ "$ARCH" == "aarch64" ]] && ARCH=arm64
   mkdir -p "${CI_HOME}/${CI_GIT_DIR}/e2e/bin/k8s"
@@ -174,6 +183,24 @@ elif [[ "${TEST_TYPE}" == "k8s-e2e" ]]; then
   chmod +x "${CI_HOME}/${CI_GIT_DIR}/e2e/bin/k8s/e2e.test"
   echo "[INFO] downloaded e2e binary to ${CI_HOME}/${CI_GIT_DIR}/e2e/bin/k8s/e2e.test"
   E2E_BINARY=/go/src/github.com/projectcalico/calico/e2e/bin/k8s/e2e.test
+
+  # The configs come from the same hashrelease as the binary, never from this
+  # checkout: the binary's labels and the configs' exclusions must match.
+  e2e_fetch_config "${HASHREL_URL}" "${CI_HOME}/${CI_GIT_DIR}/e2e" || exit 1
+
+  # check_e2e_config.sh passed before provisioning, but a hashrelease built
+  # since may have dropped a config the lane names, by renaming it.
+  # shellcheck disable=SC2086
+  e2e_require_configs_published \
+    "${CI_HOME}/${CI_GIT_DIR}/e2e/config" \
+    "${HASHREL_URL}" \
+    ${E2E_TEST_CONFIG:-}
+fi
+
+# Once the downlevel cluster was seeded, the post-upgrade run also selects the
+# scenarios' verify specs. The binary reads both variables.
+if [[ -z "${E2E_UPGRADE_PHASE:-}" && -n "${E2E_UPGRADE_SEEDED:-}" ]]; then
+  export E2E_UPGRADE_PHASE=verify E2E_UPGRADE_FROM="${RELEASE_STREAM}"
 fi
 
 # E2E_BINARY is a set/unset sentinel (its value is not used here -- make
@@ -253,6 +280,51 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
   esac
   mkdir -p "${go_cache}"
 
+  sandcat_sh="$(cd "$(dirname "${BASH_SOURCE[0]}")/../sandcat" && pwd)/sandcat.sh"
+  rm -rf report/sandcat report/report.json "${HOME}/.sandcat-analyzed"
+  sandcat_inline=()
+  sandcat_xtrace=""
+  [[ $- == *x* ]] && sandcat_xtrace=1 && set +x
+  # A second run in one job must disable it: sandcat's job artifacts are
+  # write-once, so the later run's push fails.
+  if [[ "${SANDCAT:-}" != "DISABLED" ]] && sandcat_env=$(SANDCAT_TOTAL_BUDGET="${SANDCAT_TOTAL_BUDGET:-10m}" "${sandcat_sh}" inline-env \
+      --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig" --source-dir "$(pwd)"); then
+    eval "${sandcat_env}"
+    export SANDCAT_GEMINI_KEY="${SANDCAT_INLINE_GEMINI_KEY}"
+    sandcat_inline=(
+      -v "${SANDCAT_INLINE_BIN}:/usr/local/bin/sandcat:ro"
+      -e SANDCAT_INLINE_DIAG=1
+      -e SANDCAT_BIN=/usr/local/bin/sandcat
+      -e SANDCAT_GEMINI_KEY
+      -e E2E_SANDCAT_SOURCE_DIR=/go/src/github.com/projectcalico/calico
+      -e E2E_SANDCAT_OUT_DIR=/go/src/github.com/projectcalico/calico/report/sandcat
+      -e E2E_SANDCAT_E2E_BINARY=/go/src/github.com/projectcalico/calico/e2e/bin/k8s/e2e.test
+      -e "E2E_SANDCAT_SHA=${SANDCAT_INLINE_SHA}"
+      -e E2E_TEST_CONFIG
+      -e "SANDCAT_SIG_DIR=${SANDCAT_SIG_DIR}"
+      -e "SANDCAT_MAX_DIAGNOSES=${SANDCAT_MAX_DIAGNOSES}"
+      -e "SANDCAT_TOTAL_BUDGET=${SANDCAT_TOTAL_BUDGET}"
+      -e SANDCAT_SPEC_INCLUDE -e SANDCAT_SPEC_EXCLUDE
+      -e SANDCAT_DB_URL -e SANDCAT_DB_TOKEN
+      -e CI_WORKFLOW_NAME -e CI_WORKFLOW_URL -e CI_STEP_NAME -e CI_STEP_ID
+      -e CI_GIT_REPO_SLUG -e CI_GIT_BRANCH -e CI_GIT_REF_TYPE
+      -e CI_GIT_PR_BRANCH -e CI_GIT_PR_NUMBER -e CI_GIT_PR_TITLE
+    )
+    if [[ -n "${SANDCAT_INLINE_CALICO_MCP_BIN}" ]]; then
+      sandcat_inline+=(
+        -v "${SANDCAT_INLINE_CALICO_MCP_BIN}:/usr/local/bin/calico-mcp:ro"
+        -e CALICO_MCP_BIN=/usr/local/bin/calico-mcp
+      )
+    fi
+    if [[ -n "${SANDCAT_INLINE_PR_CONTEXT}" ]]; then
+      sandcat_inline+=(
+        -v "${SANDCAT_INLINE_PR_CONTEXT}:/tmp/sandcat-pr-context.json:ro"
+        -e SANDCAT_PR_CONTEXT=/tmp/sandcat-pr-context.json
+      )
+    fi
+  fi
+  [[ -n "${sandcat_xtrace}" ]] && set -x
+
   # Capture the exit code so the JUnit copy below runs even when tests fail
   # (set -e would otherwise bail out before the cp).
   e2e_rc=0
@@ -264,9 +336,12 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
     -e KUBECONFIG=/kubeconfig \
     -e PRODUCT=${PRODUCT:-calico} \
     -e WINDOWS_OS \
+    -e E2E_UPGRADE_PHASE \
+    -e E2E_UPGRADE_FROM \
     ${K8S_E2E_DOCKER_EXTRA_FLAGS:-} \
     "${auth_mount[@]}" \
     "${aws_cred_env[@]}" \
+    ${sandcat_inline[@]+"${sandcat_inline[@]}"} \
     -v "$(pwd)":/go/src/github.com/projectcalico/calico:rw \
     -v "${go_cache}":/go-cache:rw \
     -v "${BZ_LOCAL_DIR}/kubeconfig:/kubeconfig:ro" \
@@ -282,9 +357,20 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
         E2E_JUNIT_REPORT=junit.xml" \
     |& tee "${BZ_LOGS_DIR}/${TEST_TYPE}-tests.log" || e2e_rc=$?
 
-  # Copy JUnit XML to REPORT_DIR so the epilogue publishes it.
+  # Copy every JUnit file, the capability check's included, to REPORT_DIR so
+  # the epilogue publishes them. The check's file is the only one when it stops
+  # the lane before Ginkgo starts.
   mkdir -p "${REPORT_DIR}"
-  cp report/junit.xml "${REPORT_DIR}/junit.xml" 2>/dev/null || true
+  cp report/*.xml "${REPORT_DIR}/" 2>/dev/null || true
+
+  if [[ "${SANDCAT:-}" != "DISABLED" ]]; then
+    ("${sandcat_sh}" push-specs --spec-dir report/sandcat) || true
+    ("${sandcat_sh}" analyze \
+      --report report/report.json \
+      --log-file "${BZ_LOGS_DIR}/${TEST_TYPE}-tests.log" \
+      --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig" \
+      --source-dir "$(pwd)") || true
+  fi
   popd || exit
 
   check_component_logs

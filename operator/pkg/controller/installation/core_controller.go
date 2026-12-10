@@ -81,6 +81,12 @@ import (
 
 const (
 	techPreviewFeatureSeccompApparmor = "tech-preview.operator.tigera.io/node-apparmor-profile"
+
+	// awsNodeName names the AWS VPC CNI's DaemonSet in kube-system, and the service account AWS runs it as.
+	awsNodeName = "aws-node"
+	// awsVPCAnnotationsWarning keys the warning shown while the AWS VPC CNI's annotation is left
+	// unprotected.
+	awsVPCAnnotationsWarning = "aws-vpc-annotations-unprotected"
 )
 
 const InstallationName string = "calico"
@@ -136,7 +142,7 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		return fmt.Errorf("failed to create tigera-installation-controller: %w", err)
 	}
 
-	// Established deferred watches against the v3 API that should succeed after the Enterprise API Server becomes available.
+	// Established deferred watches against the v3 API that should succeed after the API server becomes available.
 	// Watch for changes to Tier, as its status is used as input to determine whether network policy should be reconciled by this controller.
 	go utils.WaitToAddTierWatch(networkpolicy.CalicoTierName, c, opts.K8sClientset, log, ri.tierWatchReady)
 
@@ -200,6 +206,12 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		if err = utils.AddNamespacedWatch(c, obj, &handler.EnqueueRequestForObject{}); err != nil {
 			return fmt.Errorf("tigera-installation-controller failed to watch %s: %w", obj, err)
 		}
+	}
+
+	// On AWS VPC CNI installs, aws-node's service account decides whether its annotation is protected.
+	awsNode := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: awsNodeName, Namespace: metav1.NamespaceSystem}}
+	if err = utils.AddNamespacedWatch(c, awsNode, &handler.EnqueueRequestForObject{}); err != nil {
+		return fmt.Errorf("tigera-installation-controller failed to watch the aws-node DaemonSet: %w", err)
 	}
 
 	// Watch for changes to KubeControllersConfiguration.
@@ -404,7 +416,7 @@ func updateInstallationWithDefaults(ctx context.Context, client client.Client, i
 	}
 
 	awsNode := &appsv1.DaemonSet{}
-	key := types.NamespacedName{Name: "aws-node", Namespace: metav1.NamespaceSystem}
+	key := types.NamespacedName{Name: awsNodeName, Namespace: metav1.NamespaceSystem}
 	err = client.Get(ctx, key, awsNode)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -634,6 +646,12 @@ func fillDefaults(instance *operatorv1.Installation, currentPools *v3.IPPoolList
 	}
 	if instance.Spec.CNI.InstallMode == nil {
 		mode := operatorv1.CNIInstallModeAll
+		if instance.Spec.KubernetesProvider == operatorv1.ProviderKind {
+			// Kind node images already ship the upstream CNI plugins, so skip
+			// the cni-plugins init container. Other providers default to All
+			// for backward compatibility.
+			mode = operatorv1.CNIInstallModeCalicoOnly
+		}
 		instance.Spec.CNI.InstallMode = &mode
 	}
 
@@ -692,19 +710,7 @@ func fillDefaults(instance *operatorv1.Installation, currentPools *v3.IPPoolList
 
 	// If not specified by the user, set the flex volume plugin location based on platform.
 	if len(instance.Spec.FlexVolumePath) == 0 {
-		if instance.Spec.KubernetesProvider.IsOpenShift() {
-			// In OpenShift 4.x, the location for flexvolume plugins has changed.
-			// See: https://bugzilla.redhat.com/show_bug.cgi?id=1667606#c5
-			instance.Spec.FlexVolumePath = "/etc/kubernetes/kubelet-plugins/volume/exec/"
-		} else if instance.Spec.KubernetesProvider.IsGKE() {
-			instance.Spec.FlexVolumePath = "/home/kubernetes/flexvolume/"
-		} else if instance.Spec.KubernetesProvider.IsAKS() {
-			instance.Spec.FlexVolumePath = "/etc/kubernetes/volumeplugins/"
-		} else if instance.Spec.KubernetesProvider.IsRKE2() {
-			instance.Spec.FlexVolumePath = "/var/lib/kubelet/volumeplugins/"
-		} else {
-			instance.Spec.FlexVolumePath = "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/"
-		}
+		instance.Spec.FlexVolumePath = render.DefaultFlexVolumePath(instance.Spec.KubernetesProvider)
 	}
 
 	if len(instance.Spec.KubeletVolumePluginPath) == 0 {
@@ -712,7 +718,7 @@ func fillDefaults(instance *operatorv1.Installation, currentPools *v3.IPPoolList
 	}
 
 	// Default rolling update parameters.
-	one := intstr.FromInt(1)
+	one := intstr.FromInt32(1)
 	if instance.Spec.NodeUpdateStrategy.RollingUpdate == nil {
 		instance.Spec.NodeUpdateStrategy.RollingUpdate = &appsv1.RollingUpdateDaemonSet{}
 	}
@@ -1372,6 +1378,21 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		}
 	}
 
+	// AWS's manifests, add-on and docs run the AWS VPC CNI as kube-system:aws-node, which is who
+	// calico-aws-vpc-annotations is bound to. Under any other account, including a renamed DaemonSet's,
+	// its annotation writes would be refused, failing every CNI ADD, so its annotation is left
+	// unprotected instead.
+	awsVPCUnprotected, err := awsVPCAnnotationsUnprotected(ctx, r.client, defaulted.Spec.CNI)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceReadError, "Unable to read the aws-node DaemonSet", err, reqLogger)
+		return reconcile.Result{}, err
+	}
+	if awsVPCUnprotected != "" {
+		r.status.SetWarning(awsVPCAnnotationsWarning, awsVPCUnprotected+", so the vpc.amazonaws.com/pod-ips pod annotation is not protected")
+	} else {
+		r.status.ClearWarning(awsVPCAnnotationsWarning)
+	}
+
 	// Build a configuration for rendering calico/node.
 	nodeCfg := render.NodeConfiguration{
 		GoldmaneRunning:       goldmaneRunning,
@@ -1390,6 +1411,8 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		CanRemoveCNIFinalizer: canRemoveCNI,
 		FelixConfiguration:    felixConfiguration,
 		V3CRDs:                r.opts.UseV3CRDs,
+
+		OmitAWSVPCAnnotationsGrant: awsVPCUnprotected != "",
 	}
 
 	if bgpConfiguration.Spec.BindMode != nil {
@@ -1457,7 +1480,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		)
 	}
 
-	imageSet, err := imageset.GetImageSet(ctx, r.client, defaulted.Spec.Variant)
+	imageSet, err := imageset.GetImageSet(ctx, r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error getting ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
@@ -1467,7 +1490,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		// There is no imageSet for the configured variant, but check to see if there are any
 		// ImageSets with a different variant so we can give the user some kind of indication
 		// to why an existing ImageSet is being ignored.
-		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client, defaulted.Spec.Variant)
+		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client)
 		if err != nil {
 			r.status.SetDegraded(operatorv1.ResourceReadError, "Error checking for non-variant ImageSet", err, reqLogger)
 			return reconcile.Result{}, err
@@ -1488,6 +1511,13 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		return reconcile.Result{}, err
 	}
 
+	// The AWS VPC CNI's policy comes out before its grant, which the components below remove.
+	if awsVPCUnprotected != "" {
+		if err = r.removeValidatingAdmissionPolicies(ctx, defaulted, reqLogger, admission.PolicySetAWSVPCAnnotations); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
 	for _, component := range components {
 		if err := handler.CreateOrUpdateOrDelete(ctx, component, nil); err != nil {
 			r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error creating / updating resource", err, reqLogger)
@@ -1495,11 +1525,18 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		}
 	}
 
-	// The CNI plugin's ClusterRole, rendered above, carries the permission these policies check, so
-	// they go in only after it. The CRD-only manifests don't carry them, so they're installed whether
-	// or not the operator manages CRDs.
+	// The CNI plugin's ClusterRole, and the AWS VPC CNI's calico-aws-vpc-annotations ClusterRole,
+	// both rendered above, carry the permissions these policies check, so they go in only after
+	// them. The CRD-only manifests don't carry them, so they're installed whether or not the
+	// operator manages CRDs.
 	if err = r.updateValidatingAdmissionPolicies(ctx, defaulted, reqLogger, admission.PolicySetCNIAnnotations); err != nil {
 		return reconcile.Result{}, err
+	}
+
+	if awsVPCUnprotected == "" {
+		if err = r.updateValidatingAdmissionPolicies(ctx, defaulted, reqLogger, admission.PolicySetAWSVPCAnnotations); err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 
 	if err = r.updateMutatingAdmissionPolicies(ctx, defaulted, reqLogger, admission.PolicySetCNIAnnotations); err != nil {
@@ -1889,6 +1926,22 @@ func (r *ReconcileInstallation) updateValidatingAdmissionPolicies(ctx context.Co
 	return r.syncManagedAdmissionPolicies(ctx, install, log, desired, existingVAPs, existingVAPBs, admission.IsValidatingPolicyKind, admission.IsValidatingBindingKind, "Error syncing ValidatingAdmissionPolicy resources")
 }
 
+// removeValidatingAdmissionPolicies deletes the operator's ValidatingAdmissionPolicies in the given set.
+func (r *ReconcileInstallation) removeValidatingAdmissionPolicies(ctx context.Context, install *operatorv1.Installation, log logr.Logger, set admission.PolicySet) error {
+	vapAPIVersion := r.opts.APIDiscovery.ServedVersion(admission.APIGroup, admission.KindValidatingPolicy)
+	if vapAPIVersion == "" {
+		return nil
+	}
+
+	existingVAPs, existingVAPBs, err := admission.ListManagedValidating(ctx, r.client, vapAPIVersion, set)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceReadError, "Error listing managed ValidatingAdmissionPolicy resources", err, log)
+		return err
+	}
+
+	return r.syncManagedAdmissionPolicies(ctx, install, log, nil, existingVAPs, existingVAPBs, admission.IsValidatingPolicyKind, admission.IsValidatingBindingKind, "Error removing ValidatingAdmissionPolicy resources")
+}
+
 // syncManagedAdmissionPolicies creates or updates the desired admission policies and bindings and
 // deletes any operator-managed ones that are no longer desired, in a single pass. isPolicy/isBinding
 // bucket the desired objects by kind so stale existing resources can be identified by name.
@@ -1966,6 +2019,33 @@ func isHostedOpenShift(ctx context.Context, client client.Client) (bool, error) 
 		return false, fmt.Errorf("unable to read OpenShift infrastructure configuration: %w", err)
 	}
 	return (infra.Status.ControlPlaneTopology == "External"), nil
+}
+
+// awsVPCAnnotationsUnprotected says why the AWS VPC CNI's annotation must be left unprotected, or
+// returns "" when it can be protected. Only an AWS VPC CNI install needs aws-node to be let through,
+// and there it must run as kube-system:aws-node. A renamed DaemonSet is treated as missing, since
+// its account is unknown.
+func awsVPCAnnotationsUnprotected(ctx context.Context, c client.Client, cni *operatorv1.CNISpec) (string, error) {
+	if cni == nil || cni.Type != operatorv1.PluginAmazonVPC {
+		return "", nil
+	}
+
+	ds := &appsv1.DaemonSet{}
+	err := c.Get(ctx, types.NamespacedName{Name: awsNodeName, Namespace: metav1.NamespaceSystem}, ds)
+	if apierrors.IsNotFound(err) {
+		return fmt.Sprintf("The AWS VPC CNI is in use but there is no %s/%s DaemonSet", metav1.NamespaceSystem, awsNodeName), nil
+	} else if err != nil {
+		return "", err
+	}
+
+	sa := ds.Spec.Template.Spec.ServiceAccountName
+	if sa == "" {
+		sa = "default"
+	}
+	if sa == awsNodeName {
+		return "", nil
+	}
+	return fmt.Sprintf("The %s DaemonSet runs as service account %q, not %q", awsNodeName, sa, awsNodeName), nil
 }
 
 func updateInstallationForAWSNode(i *operatorv1.Installation, ds *appsv1.DaemonSet) error {

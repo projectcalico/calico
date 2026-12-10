@@ -91,12 +91,15 @@ const (
 	PolicySetV3CRDs PolicySet = "v3-crds"
 	// PolicySetCNIAnnotations protects the Calico CNI plugin's pod annotations.
 	PolicySetCNIAnnotations PolicySet = "cni-annotations"
+	// PolicySetAWSVPCAnnotations protects the AWS VPC CNI's pod IP annotation.
+	PolicySetAWSVPCAnnotations PolicySet = "aws-vpc-annotations"
 )
 
 // policySetDirs maps each PolicySet to the directory of the policy files that hold it.
 var policySetDirs = map[PolicySet]string{
-	PolicySetV3CRDs:         ".",
-	PolicySetCNIAnnotations: "cni-annotations",
+	PolicySetV3CRDs:            ".",
+	PolicySetCNIAnnotations:    "cni-annotations",
+	PolicySetAWSVPCAnnotations: "aws-vpc-annotations",
 }
 
 // policyParseFunc parses a single YAML document into a typed admission policy object at the given
@@ -104,8 +107,8 @@ var policySetDirs = map[PolicySet]string{
 type policyParseFunc func(doc []byte, filename, apiVersion string) (client.Object, error)
 
 var (
-	// variantPolicies holds the admission policies a variant installs. Enterprise
-	// registers its own, which are not generated in this repo.
+	// variantPolicies holds the admission policies a variant built outside this repo
+	// registers for itself.
 	variantPolicies = map[opv1.ProductVariant]fs.FS{}
 
 	lock sync.Mutex

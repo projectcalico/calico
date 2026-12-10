@@ -31,7 +31,7 @@ func main() {
 	// Create a bunch of fake nodes, and assign random IPs to each.
 	numNodes := 150
 	logrus.Info("Creating nodes")
-	done := make(chan error)
+	done := make(chan struct{})
 	for i := range numNodes {
 		go doNode(ctx, cs, c, i, done)
 	}
@@ -56,9 +56,9 @@ func main() {
 	}
 }
 
-func doNode(ctx context.Context, cs *kubernetes.Clientset, c client.Interface, i int, done chan error) {
+func doNode(ctx context.Context, cs *kubernetes.Clientset, c client.Interface, i int, done chan<- struct{}) {
 	defer func() {
-		done <- nil
+		done <- struct{}{}
 	}()
 
 	// Create a node.

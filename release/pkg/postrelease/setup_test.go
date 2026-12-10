@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -16,16 +18,19 @@ var (
 
 var (
 	releaseVersion, operatorVersion, flannelVersion string
-	githubOrg, githubRepo, githubRemote             string
+	githubRemote                                    string
+	githubRepo                                      github.Repo
 	images                                          string
 )
+
+var commandRunner = command.RealRunner
 
 func init() {
 	flag.StringVar(&releaseVersion, "release-version", "", "Version for the release")
 	flag.StringVar(&operatorVersion, "operator-version", "", "Version for Tigera operator")
 	flag.StringVar(&flannelVersion, "flannel-version", "", "Version for flannel")
-	flag.StringVar(&githubOrg, "github-org", defaults.ProjectCalicoOrg, "GitHub organization")
-	flag.StringVar(&githubRepo, "github-repo", defaults.CalicoRepoName, "GitHub repository")
+	flag.StringVar(&githubRepo.Owner, "github-org", defaults.ProjectCalicoOrg, "GitHub organization")
+	flag.StringVar(&githubRepo.Name, "github-repo", defaults.CalicoRepoName, "GitHub repository")
 	flag.StringVar(&githubRemote, "github-repo-remote", defaults.Remote(), "GitHub repository remote")
 	flag.StringVar(&images, "images", "", "List of images to check")
 }

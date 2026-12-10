@@ -2,39 +2,56 @@
 version: condensed-module
 
 defaults:
-  timeout: 2h30m
+  tiers: []
+  timeout: 2h55m
 
 steps:
   - name: node-kind-cluster-tests
-    depends: [build-calico-image, build-node-image, build-whisker-image, check-go]
+    depends: [build-calico-image, build-node-image, build-whisker-image, check-go, build-vm-runner]
     requests: {cpu: 2000m, memory: 4Gi}
-    services:
-      - docker
     secretBundles:
       - name: google-service-account-for-gce
         keys:
           - name: google-service-account-for-gce-key.json
             as: GCE_SERVICE_ACCOUNT_KEY
+    cache:
+      - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: whisker-image, mode: read, path: /cache/whisker-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
+      - name: CALICO_IMAGE_TAR
+        value: /cache/calico-image/calico.tar
+      - name: WHISKER_IMAGE_TAR
+        value: /cache/whisker-image/whisker.tar
+      - name: NODE_IMAGE_TAR
+        value: /cache/node-image/node.tar
       - name: COMPONENT
         value: node
       # In priority order, falling back on a stockout or exhausted quota.  C3
-      # first because the Felix fleets favour C4D.  All take a hyperdisk boot
-      # disk.
+      # first because the Felix fleets favour C4D.
       - name: VM_MACHINE_TYPES
-        value: c3-standard-4 c4d-standard-4 n4d-standard-4 n4-standard-4
+        value: c3-standard-4 c4d-standard-4 n4d-standard-4 n4-standard-4 t2d-standard-4 c3d-standard-4 n1-standard-4 n2-standard-4 c4-standard-4
       - name: VM_DISK_SIZE
         value: 80GB
       - name: CI_GROUP_LABEL
         value: calico
       - name: CI_JOB_LABEL
         value: kind-cluster-tests
-      # The fleet's watchdog, which captures a hung VM's console; the step
-      # timeout leaves it room, and 15 minutes for VM creation retries.
+      # Read only by the one-VM-per-batch runner's watchdog, which captures a
+      # hung VM's console; unused while VM_RUNNER is go.
       - name: JOB_TIMEOUT_MINUTES
         value: "120"
+      # go runs the test on vm-runner; anything else on the bash fleet.
+      - name: VM_RUNNER
+        value: go
+      - name: VM_POOL_SIZE
+        value: "1"
+      # vm-runner starts the 110-minute job only while the deadline, 15
+      # minutes short of this, still leaves room for it and its collection;
+      # 170 gives VM creation and setup 40 minutes, enough for a failed setup
+      # and its replacement.
+      - name: FV_STEP_TIMEOUT_MINUTES
+        value: "170"
     commands: |
       source .argoci/scripts/vm-fleet-setup.sh
       export REGION="${ARGOCI_GCP_REGION}"
@@ -43,7 +60,11 @@ steps:
       cd node
       ./.semaphore/cache-test-artifacts
       cd ..
-      .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
+      if [ "${VM_RUNNER:-}" = go ]; then
+        .semaphore/vms/run-vm-runner "${VM_PREFIX}"
+      else
+        .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
+      fi
     epilogue: |
       # The epilogue sees nothing the commands set, VM_PREFIX included.
       cd "${CI_HOME}/${CI_GIT_DIR}"

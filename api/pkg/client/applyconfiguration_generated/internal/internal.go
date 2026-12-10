@@ -8,7 +8,7 @@ import (
 	fmt "fmt"
 	sync "sync"
 
-	typed "sigs.k8s.io/structured-merge-diff/v6/typed"
+	typed "sigs.k8s.io/structured-merge-diff/v7/typed"
 )
 
 func Parser() *typed.Parser {
@@ -1368,6 +1368,12 @@ var schemaYAML = typed.YAMLObject(`types:
       type:
         scalar: numeric
     - name: vxlanPort
+      type:
+        scalar: numeric
+    - name: vxlanSrcPortMax
+      type:
+        scalar: numeric
+    - name: vxlanSrcPortMin
       type:
         scalar: numeric
     - name: vxlanVNI

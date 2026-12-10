@@ -15,47 +15,39 @@
 package github
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/projectcalico/calico/release/internal/command"
 )
 
 // Pinned to literals: deriving them from the builders would pass for any URL.
-func TestDownloadURL(t *testing.T) {
+func TestRepo(t *testing.T) {
+	r := Repo{Owner: "projectcalico", Name: "calico"}
 	for _, tc := range []struct {
 		name string
-		file []string
+		got  string
 		want string
 	}{
-		{"release", nil, "https://github.com/projectcalico/calico/releases/download/v3.30.0"},
-		{"artifact", []string{"SHA256SUMS"}, "https://github.com/projectcalico/calico/releases/download/v3.30.0/SHA256SUMS"},
+		{"full name", r.FullName(), "projectcalico/calico"},
+		{"clone URL", r.CloneURL(), "git@github.com:projectcalico/calico.git"},
+		{"release downloads", r.DownloadURL("v3.30.0"), "https://github.com/projectcalico/calico/releases/download/v3.30.0"},
+		{"an artifact", r.DownloadURL("v3.30.0", "SHA256SUMS"), "https://github.com/projectcalico/calico/releases/download/v3.30.0/SHA256SUMS"},
+		{"a file on a branch", r.BlobURL("release-v3.30", "release-notes/v3.30.0-release-notes.md"), "https://github.com/projectcalico/calico/blob/release-v3.30/release-notes/v3.30.0-release-notes.md"},
+		{"open PRs from a branch", r.OpenPRsURL("prep"), "https://github.com/projectcalico/calico/pulls?q=is%3Aopen+head%3Aprep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := DownloadURL("projectcalico", "calico", "v3.30.0", tc.file...)
-			if err != nil {
-				t.Fatalf("building url: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+			if tc.got != tc.want {
+				t.Errorf("got %q, want %q", tc.got, tc.want)
 			}
 		})
 	}
 }
 
 func TestResolveToken(t *testing.T) {
-	// A fake gh, so the result does not depend on this machine's login.
-	loggedIn := func(t *testing.T, token string) string {
-		t.Helper()
-		dir := t.TempDir()
-		script := "#!/bin/sh\necho " + token + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return dir
-	}
-
 	for _, tc := range []struct {
 		name string
 		env  string
@@ -73,20 +65,25 @@ func TestResolveToken(t *testing.T) {
 			if tc.env != "" {
 				t.Setenv(TokenEnvVars[0], tc.env)
 			}
-			if tc.cli != "" {
-				t.Setenv("PATH", loggedIn(t, tc.cli))
-			} else {
-				t.Setenv("PATH", t.TempDir())
-			}
+			gh := fakeGH(tc.cli)
 
-			if got := resolveToken(); got != tc.want {
+			if got := resolveToken(gh); got != tc.want {
 				t.Errorf("resolveToken() = %q, want %q", got, tc.want)
 			}
-			if got := Authenticated(); got != (tc.want != "") {
+			if got := Authenticated(gh); got != (tc.want != "") {
 				t.Errorf("Authenticated() = %v, want %v", got, tc.want != "")
 			}
 		})
 	}
+}
+
+func fakeGH(token string) *command.Recorder {
+	return &command.Recorder{Reply: func(c command.Call) (string, error) {
+		if c.Name != "gh" || !slices.Equal(c.Args, []string{"auth", "token"}) || token == "" {
+			return "", errors.New("not logged in")
+		}
+		return token + "\n", nil
+	}}
 }
 
 func TestAuthTransport(t *testing.T) {
@@ -109,7 +106,7 @@ func TestAuthTransport(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := (&GithubAuthTransport{Transport: seen}).RoundTrip(req); err != nil {
+				if _, err := (&authTransport{next: seen}).RoundTrip(req); err != nil {
 					t.Fatal(err)
 				}
 				if got := seen.auth != ""; got != tc.wantAuth {
@@ -119,6 +116,23 @@ func TestAuthTransport(t *testing.T) {
 					t.Error("the caller's request was mutated; it must be cloned")
 				}
 			})
+		}
+	})
+
+	t.Run("asks its runner for the token", func(t *testing.T) {
+		for _, key := range TokenEnvVars {
+			t.Setenv(key, "")
+		}
+		seen := &recordingTransport{}
+		req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/o/r", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&authTransport{next: seen, runner: fakeGH("from-cli")}).RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+		if seen.auth != "Bearer from-cli" {
+			t.Errorf("Authorization = %q, want the CLI's token", seen.auth)
 		}
 	})
 
@@ -138,7 +152,7 @@ func TestAuthTransport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := (&http.Client{Transport: &GithubAuthTransport{}}).Do(req); err != nil {
+		if _, err := (&http.Client{Transport: &authTransport{}}).Do(req); err != nil {
 			t.Fatal(err)
 		}
 		if got != "" {

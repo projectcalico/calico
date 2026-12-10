@@ -458,6 +458,14 @@ var baseTests = []StateList{
 		vxlanWithWEPIPsAndWEP,
 	},
 	{
+		// Node interface CIDRs reach HostMetadataUpdate, including when only the
+		// CIDRs change.
+		vxlanWithWEPIPs,
+		vxlanWithWEPIPsIfaceCIDRs,
+		vxlanWithWEPIPsIfaceCIDRsChanged,
+		vxlanWithWEPIPs,
+	},
+	{
 		// Test corner case where the IP pool and block share a /32.
 		// Should be able to add or remove the block or pool in either order and get the same result.
 		vxlanSlash32,
@@ -629,6 +637,12 @@ var baseTests = []StateList{
 	{localEp1WithPolicyLMSourceWorkloadLevel, localEp1WithPolicy},
 	// Live migration: local WEP as target by direct name, then LM removed.
 	{localEp1WithPolicyLMTargetByName, localEp1WithPolicy},
+	// Live migration: the WEP's UID must depend only on the LiveMigrations that exist, not on
+	// the order they arrived in.  These sequences change the UID without changing the role.
+	{localEp1LMTargetUIDA, localEp1LMTargetUIDsAAndB, localEp1LMTargetUIDB, localEp1WithPolicy},
+	{localEp1LMTargetUIDA, localEp1LMTargetRecreatedUIDB, localEp1WithPolicy},
+	{localEp1LMSelectorUIDA, localEp1LMSelectorUIDsAAndB, localEp1WithPolicy},
+	{localEp1LMSelectorUIDA, localEp1LMDifferentSelectorsUIDsAAndB, localEp1LMOtherSelectorUIDB, localEp1WithPolicy},
 
 	// Istio tests - verify that the all-istio-weps IPSet is populated correctly
 	{
@@ -854,6 +868,9 @@ func expectCorrectDataplaneState(mockDataplane *mock.MockDataplane, state State)
 	Expect(mockDataplane.EndpointToLiveMigrationRole()).To(Equal(state.ExpectedLiveMigrationRoles),
 		"Live migration roles incorrect after moving to state: %v",
 		state.Name)
+	Expect(mockDataplane.EndpointToLiveMigrationUID()).To(Equal(state.ExpectedLiveMigrationUIDs),
+		"Live migration UIDs incorrect after moving to state: %v",
+		state.Name)
 }
 
 func stringifyRoutes(routes set.Set[types.RouteUpdate]) []string {
@@ -975,7 +992,7 @@ func doStateSequenceTest(expandedTest StateList, flushStrategy flushStrategy) {
 		Expect(lastStats.NumPolicies).To(Equal(state.NumPolicies()),
 			"number of policies stat incorrect after moving to state: %v\n%+v",
 			state.Name, spew.Sdump(state.DatastoreState))
-		Expect(lastStats.NumProfiles).To(Equal(state.NumProfileRules()),
+		Expect(lastStats.NumProfiles).To(Equal(state.NumProfiles()),
 			"number of profiles stat incorrect after moving to state: %v\n%+v",
 			state.Name, spew.Sdump(state.DatastoreState))
 		Expect(lastStats.NumALPPolicies).To(Equal(state.NumALPPolicies()),

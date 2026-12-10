@@ -28,6 +28,8 @@ import (
 	"k8s.io/kubernetes/test/e2e/framework"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -37,10 +39,10 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("IPIP"),
-	describe.WithCategory(describe.Networking),
-	describe.RequiresNoEncap(),
-	describe.RequiresBGP(),
+	describe.Covers(area.IPIP),
+	describe.Requires(capability.NoEncap),
+	describe.Requires(capability.BGP),
+	describe.Requires(capability.Operator),
 	describe.WithSerial(),
 	"IP-in-IP tests",
 	func() {

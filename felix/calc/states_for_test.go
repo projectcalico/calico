@@ -21,6 +21,7 @@ import (
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	kapiv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/projectcalico/calico/felix/dataplane/mock"
 	"github.com/projectcalico/calico/felix/proto"
@@ -1321,8 +1322,7 @@ var localEpsWithPolicyUpdatedIPs = localEpsWithPolicy.withKVUpdates(
 
 // withProfile adds a profile to the initialised state.
 var withProfile = initialisedStore.withKVUpdates(
-	KVPair{Key: ProfileRulesKey{ProfileKey: ProfileKey{Name: "prof-1"}}, Value: &profileRules1},
-	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profileLabels1Tag1},
+	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profile1},
 ).withName("profile")
 
 // localEpsWithProfile contains a pair of overlapping IP endpoints and a profile
@@ -1389,7 +1389,7 @@ var localEpsWithNonMatchingProfile = withProfile.withKVUpdates(
 // localEpsWithUpdatedProfile Follows on from localEpsWithProfile, changing the
 // profile to use a different tag and selector.
 var localEpsWithUpdatedProfile = localEpsWithProfile.withKVUpdates(
-	KVPair{Key: ProfileRulesKey{ProfileKey: ProfileKey{Name: "prof-1"}}, Value: &profileRules1TagUpdate},
+	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profile1TagUpdate},
 ).withIPSet(
 	tag1LabelID, nil,
 ).withIPSet(
@@ -1410,14 +1410,13 @@ var localEpsWithUpdatedProfile = localEpsWithProfile.withKVUpdates(
 ).withName("2 local, overlapping IPs & updated profile")
 
 var localEpsWithUpdatedProfileNegatedTags = localEpsWithUpdatedProfile.withKVUpdates(
-	KVPair{Key: ProfileRulesKey{ProfileKey: ProfileKey{Name: "prof-1"}}, Value: &profileRules1NegatedTagSelUpdate},
+	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profile1NegatedTagSelUpdate},
 )
 
 // withProfileTagInherit adds a profile that includes rules that match on
 // tags as labels.  I.e. a tag of name foo should be equivalent to label foo=""
 var withProfileTagInherit = initialisedStore.withKVUpdates(
-	KVPair{Key: ProfileRulesKey{ProfileKey: ProfileKey{Name: "prof-1"}}, Value: &profileRulesWithTagInherit},
-	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profileLabels1Tag1},
+	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profile1WithTagInherit},
 ).withName("profile")
 
 var localEpsWithTagInheritProfile = withProfileTagInherit.withKVUpdates(
@@ -1451,8 +1450,7 @@ var localEpsWithTagInheritProfile = withProfileTagInherit.withKVUpdates(
 ).withName("2 local, overlapping IPs & a tag inherit profile")
 
 var withProfileTagOverridden = initialisedStore.withKVUpdates(
-	KVPair{Key: ProfileRulesKey{ProfileKey: ProfileKey{Name: "prof-1"}}, Value: &profileRulesWithTagInherit},
-	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profileLabelsTag1},
+	KVPair{Key: ResourceKey{Kind: v3.KindProfile, Name: "prof-1"}, Value: profile1WithTagOverridden},
 ).withName("profile")
 
 // localEpsWithTagOverriddenProfile Checks that tags-inherited labels can be
@@ -1690,7 +1688,7 @@ var vxlanWithWEPIPs = empty.withKVUpdates(
 	},
 )
 
-// Adds in an workload on remoteHost2 and expected route.
+// Adds in a workload on remoteHost2 and expected route.
 var vxlanWithWEPIPsAndWEP = vxlanWithWEPIPs.withKVUpdates(
 	KVPair{Key: remoteWlEpKey2, Value: &remoteWlEp1},
 ).withName("VXLAN using WorkloadIPs and a WEP").withRoutes(
@@ -1749,6 +1747,34 @@ var vxlanWithWEPIPsAndWEPDuplicate = vxlanWithWEPIPsAndWEP.withKVUpdates(
 	},
 )
 
+// As vxlanWithWEPIPs, but remoteHost2's Node lists its interface CIDRs. The
+// entries that aren't valid CIDRs should be dropped.
+var vxlanWithWEPIPsIfaceCIDRs = vxlanWithWEPIPs.withKVUpdates(
+	KVPair{Key: remoteNode2ResKey, Value: nodeBGPv4ResWithInterfaces(remoteHostname2, remoteHost2IP,
+		internalapi.NodeInterface{Name: "eth0", CIDRs: []string{remoteHost2IP.String() + "/24", "fd00::3/64"}},
+		internalapi.NodeInterface{Name: "eth1", CIDRs: []string{"10.0.1.3", "not-a-cidr", "10.0.1.3/26"}},
+	)},
+).withName("VXLAN using WorkloadIPs with node interface CIDRs").withHostMetadata(
+	&proto.HostMetadataUpdate{
+		Hostname:       remoteHostname2,
+		Ipv4Addr:       remoteHost2IP.String() + "/32",
+		InterfaceCidrs: []string{remoteHost2IP.String() + "/24", "fd00::3/64", "10.0.1.3/26"},
+	},
+)
+
+// As vxlanWithWEPIPsIfaceCIDRs, but only the interface CIDRs have changed.
+var vxlanWithWEPIPsIfaceCIDRsChanged = vxlanWithWEPIPs.withKVUpdates(
+	KVPair{Key: remoteNode2ResKey, Value: nodeBGPv4ResWithInterfaces(remoteHostname2, remoteHost2IP,
+		internalapi.NodeInterface{Name: "eth0", CIDRs: []string{remoteHost2IP.String() + "/16"}},
+	)},
+).withName("VXLAN using WorkloadIPs with changed node interface CIDRs").withHostMetadata(
+	&proto.HostMetadataUpdate{
+		Hostname:       remoteHostname2,
+		Ipv4Addr:       remoteHost2IP.String() + "/32",
+		InterfaceCidrs: []string{remoteHost2IP.String() + "/16"},
+	},
+)
+
 // Minimal VXLAN set-up using Calico IPAM, all the data needed for a remote VTEP, a pool and a block.
 var vxlanWithBlock = empty.withKVUpdates(
 	KVPair{Key: ipPoolKey, Value: &ipPoolWithVXLAN},
@@ -1801,6 +1827,13 @@ func nodeBGPv4Res(name string, ip calinet.IP) *internalapi.Node {
 			BGP: &internalapi.NodeBGPSpec{IPv4Address: ip.String() + "/32"},
 		},
 	}
+}
+
+// nodeBGPv4ResWithInterfaces is nodeBGPv4Res with the given interfaces.
+func nodeBGPv4ResWithInterfaces(name string, ip calinet.IP, ifaces ...internalapi.NodeInterface) *internalapi.Node {
+	n := nodeBGPv4Res(name, ip)
+	n.Spec.Interfaces = ifaces
+	return n
 }
 
 // As vxlanWithBlock but with a host sharing the same IP.  No route update because we tie-break on host name.
@@ -3423,9 +3456,144 @@ var (
 		Namespace: "default",
 	}
 
-	// A selector that matches localWlEp1's labels (has label "a").
-	liveMigrationTargetSelector = "has(a)"
+	liveMigrationKey2 = ResourceKey{
+		Kind:      internalapi.KindLiveMigration,
+		Name:      "lm-2",
+		Namespace: "default",
+	}
+
+	// Selectors that match localWlEp1's labels (which include "a" and "b").
+	liveMigrationTargetSelector      = "has(a)"
+	liveMigrationOtherTargetSelector = "has(b)"
 )
+
+// liveMigrationTargetingLocalEp1 returns a LiveMigration, with the given key and UID, that
+// migrates a remote WEP to localWlEp1.
+func liveMigrationTargetingLocalEp1(key ResourceKey, uid string) KVPair {
+	return KVPair{Key: key, Value: &internalapi.LiveMigration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      key.Name,
+			Namespace: key.Namespace,
+			UID:       k8stypes.UID(uid),
+		},
+		Spec: internalapi.LiveMigrationSpec{
+			Source: &internalapi.LiveMigrationSource{
+				WorkloadEndpoint: &internalapi.WorkloadEndpointIdentifier{
+					Hostname:       "remote-host",
+					OrchestratorID: "orch",
+					WorkloadID:     "remote-wep",
+					EndpointID:     "ep1",
+				},
+			},
+			Target: &internalapi.LiveMigrationTarget{
+				WorkloadEndpoint: &internalapi.WorkloadEndpointIdentifier{
+					Hostname:       localHostname,
+					OrchestratorID: "orch",
+					WorkloadID:     "wl1",
+					EndpointID:     "ep1",
+				},
+			},
+		},
+	}}
+}
+
+// When more than one LiveMigration targets a WEP, the WEP takes the greatest UID.
+var localEp1LMTargetUIDA = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingLocalEp1(liveMigrationKey1, "uid-a"),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-a",
+).withName("ep1 local, policy, LM target with UID a")
+
+var localEp1LMTargetUIDB = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingLocalEp1(liveMigrationKey2, "uid-b"),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-b",
+).withName("ep1 local, policy, LM target with UID b")
+
+var localEp1LMTargetUIDsAAndB = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingLocalEp1(liveMigrationKey1, "uid-a"),
+	liveMigrationTargetingLocalEp1(liveMigrationKey2, "uid-b"),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-b",
+).withName("ep1 local, policy, LM targets with UIDs a and b")
+
+// liveMigrationTargetingSelector returns a LiveMigration, with the given key and UID, whose target
+// is chosen by the given selector.
+func liveMigrationTargetingSelector(key ResourceKey, uid, selector string) KVPair {
+	return KVPair{Key: key, Value: &internalapi.LiveMigration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      key.Name,
+			Namespace: key.Namespace,
+			UID:       k8stypes.UID(uid),
+		},
+		Spec: internalapi.LiveMigrationSpec{
+			Source: &internalapi.LiveMigrationSource{
+				WorkloadEndpoint: &internalapi.WorkloadEndpointIdentifier{
+					Hostname:       "remote-host",
+					OrchestratorID: "orch",
+					WorkloadID:     "remote-wep",
+					EndpointID:     "ep1",
+				},
+			},
+			Target: &internalapi.LiveMigrationTarget{
+				Selector: stringPtr(selector),
+			},
+		},
+	}}
+}
+
+// Two LiveMigrations with the same target selector.  Adding or removing the second one changes
+// the WEP's UID without any change in which selectors match it.
+var localEp1LMSelectorUIDA = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingSelector(liveMigrationKey1, "uid-a", liveMigrationTargetSelector),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-a",
+).withName("ep1 local, policy, LM target by selector with UID a")
+
+var localEp1LMSelectorUIDsAAndB = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingSelector(liveMigrationKey1, "uid-a", liveMigrationTargetSelector),
+	liveMigrationTargetingSelector(liveMigrationKey2, "uid-b", liveMigrationTargetSelector),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-b",
+).withName("ep1 local, policy, LM targets by selector with UIDs a and b")
+
+// Two LiveMigrations with different target selectors that both match the WEP.  Removing either
+// one must leave the WEP a target of the other.
+var localEp1LMDifferentSelectorsUIDsAAndB = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingSelector(liveMigrationKey1, "uid-a", liveMigrationTargetSelector),
+	liveMigrationTargetingSelector(liveMigrationKey2, "uid-b", liveMigrationOtherTargetSelector),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-b",
+).withName("ep1 local, policy, LM targets by different selectors with UIDs a and b")
+
+var localEp1LMOtherSelectorUIDB = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingSelector(liveMigrationKey2, "uid-b", liveMigrationOtherTargetSelector),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-b",
+).withName("ep1 local, policy, LM target by other selector with UID b")
+
+// The same LiveMigration name, recreated with a new UID.
+var localEp1LMTargetRecreatedUIDB = localEp1WithPolicy.withKVUpdates(
+	liveMigrationTargetingLocalEp1(liveMigrationKey1, "uid-b"),
+).withLiveMigrationRole(
+	localWlEp1Id, proto.LiveMigrationRole_TARGET,
+).withLiveMigrationUID(
+	localWlEp1Id, "uid-b",
+).withName("ep1 local, policy, LM target recreated with UID b")
 
 // Case 1: Local WEP is a live migration source.
 var localEp1WithPolicyLMSource = localEp1WithPolicy.withKVUpdates(

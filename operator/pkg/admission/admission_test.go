@@ -26,6 +26,9 @@ import (
 	opv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant opv1.ProductVariant = "Extended"
+
 var _ = Describe("MutatingAdmissionPolicies", func() {
 	Describe("GetMutatingAdmissionPolicies", func() {
 		It("returns Calico v1beta1 MAPs when v3=true", func() {
@@ -87,18 +90,18 @@ var _ = Describe("MutatingAdmissionPolicies", func() {
 		})
 
 		It("returns the policies a variant registers", func() {
-			RegisterVariantPolicies(opv1.CalicoEnterprise, fstest.MapFS{
-				"policy.yaml": &fstest.MapFile{Data: []byte(enterpriseMAP)},
+			RegisterVariantPolicies(extendedVariant, fstest.MapFS{
+				"policy.yaml": &fstest.MapFile{Data: []byte(variantMAP)},
 			})
-			DeferCleanup(func() { RegisterVariantPolicies(opv1.CalicoEnterprise, nil) })
+			DeferCleanup(func() { RegisterVariantPolicies(extendedVariant, nil) })
 
-			objs := GetMutatingAdmissionPolicies(opv1.CalicoEnterprise, PolicySetV3CRDs, VersionV1)
+			objs := GetMutatingAdmissionPolicies(extendedVariant, PolicySetV3CRDs, VersionV1)
 			Expect(objs).To(HaveLen(1))
 			Expect(objs[0].GetLabels()).To(HaveKeyWithValue(ManagedMAPLabel, ManagedMAPLabelValue))
 		})
 
 		It("returns nothing for a variant whose policies this build does not ship", func() {
-			Expect(GetMutatingAdmissionPolicies(opv1.CalicoEnterprise, PolicySetV3CRDs, VersionV1)).To(BeEmpty())
+			Expect(GetMutatingAdmissionPolicies(extendedVariant, PolicySetV3CRDs, VersionV1)).To(BeEmpty())
 		})
 
 		It("labels each one managed and in the v3 CRD set", func() {
@@ -181,7 +184,7 @@ var _ = Describe("MutatingAdmissionPolicies", func() {
 		})
 
 		It("returns nothing for a variant whose policies this build does not ship", func() {
-			Expect(GetValidatingAdmissionPolicies(opv1.CalicoEnterprise, PolicySetV3CRDs, VersionV1)).To(BeEmpty())
+			Expect(GetValidatingAdmissionPolicies(extendedVariant, PolicySetV3CRDs, VersionV1)).To(BeEmpty())
 		})
 
 		It("labels each one managed and in the v3 CRD set", func() {
@@ -261,21 +264,39 @@ var _ = Describe("MutatingAdmissionPolicies", func() {
 		})
 
 		It("returns nothing for a variant that registers none", func() {
-			RegisterVariantPolicies(opv1.CalicoEnterprise, fstest.MapFS{
-				"policy.yaml": &fstest.MapFile{Data: []byte(enterpriseMAP)},
+			RegisterVariantPolicies(extendedVariant, fstest.MapFS{
+				"policy.yaml": &fstest.MapFile{Data: []byte(variantMAP)},
 			})
-			DeferCleanup(func() { RegisterVariantPolicies(opv1.CalicoEnterprise, nil) })
+			DeferCleanup(func() { RegisterVariantPolicies(extendedVariant, nil) })
 
-			Expect(GetValidatingAdmissionPolicies(opv1.CalicoEnterprise, PolicySetCNIAnnotations, VersionV1)).To(BeEmpty())
+			Expect(GetValidatingAdmissionPolicies(extendedVariant, PolicySetCNIAnnotations, VersionV1)).To(BeEmpty())
 		})
 
 		It("returns empty when apiVersion is empty", func() {
 			Expect(GetValidatingAdmissionPolicies(opv1.Calico, PolicySetCNIAnnotations, "")).To(BeEmpty())
 		})
 	})
+
+	Describe("GetValidatingAdmissionPolicies for the AWS VPC CNI annotation set", func() {
+		It("returns only the AWS policy and its binding, in their own set", func() {
+			objs := GetValidatingAdmissionPolicies(opv1.Calico, PolicySetAWSVPCAnnotations, VersionV1)
+			Expect(objs).To(HaveLen(2))
+			for _, obj := range objs {
+				Expect(obj.GetName()).To(Equal("protect-aws-vpc-annotations.projectcalico.org"))
+				Expect(obj.GetLabels()).To(HaveKeyWithValue(ManagedVAPLabel, ManagedVAPLabelValue))
+				Expect(obj.GetLabels()).To(HaveKeyWithValue(PolicySetLabel, string(PolicySetAWSVPCAnnotations)))
+			}
+		})
+
+		It("is not returned with the Calico CNI's policies", func() {
+			for _, obj := range GetValidatingAdmissionPolicies(opv1.Calico, PolicySetCNIAnnotations, VersionV1) {
+				Expect(obj.GetName()).NotTo(Equal("protect-aws-vpc-annotations.projectcalico.org"))
+			}
+		})
+	})
 })
 
-const enterpriseMAP = `apiVersion: admissionregistration.k8s.io/v1
+const variantMAP = `apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicy
 metadata:
   name: test-policy

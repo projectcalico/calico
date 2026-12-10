@@ -93,6 +93,10 @@ import (
 const (
 	bpfEPManagerHealthName = "BPFEndpointManager"
 	bpfHostIPHealthName    = "BPFHostIP"
+
+	// bpfKernelRequirement states the documented kernel floor and the versions with full feature support.
+	bpfKernelRequirement = "Calico eBPF dataplane requires kernel 5.17+ (RHEL: 5.14+); " +
+		"all features are supported only on 6.6+, and netkit on 6.7+."
 )
 
 var (
@@ -349,6 +353,8 @@ type bpfEndpointManager struct {
 	epToHostAction          string
 	vxlanMTU                int
 	vxlanPort               uint16
+	vxlanSrcPortMin         uint16
+	vxlanSrcPortMax         uint16
 	wgPort                  uint16
 	wg6Port                 uint16
 	dsrEnabled              bool
@@ -626,7 +632,9 @@ func NewBPFEndpointManager(
 		epToHostAction:          config.RulesConfig.EndpointToHostAction,
 		vxlanMTU:                config.VXLANMTU,
 		vxlanPort:               uint16(config.VXLANPort),
-		overlayTunnelID:         uint32(config.RulesConfig.VXLANVNI),
+		vxlanSrcPortMin:         uint16(config.VXLANSrcPortMin),
+		vxlanSrcPortMax:         uint16(config.VXLANSrcPortMax),
+		overlayTunnelID:         bpfOverlayTunnelID(&config.RulesConfig),
 		wgPort:                  uint16(config.Wireguard.ListeningPort),
 		wg6Port:                 uint16(config.Wireguard.ListeningPortV6),
 		dsrEnabled:              config.BPFNodePortDSREnabled,
@@ -713,10 +721,6 @@ func NewBPFEndpointManager(
 	if config.RulesConfig.WireguardEnabledV6 {
 		specialInterfaces = append(specialInterfaces, config.RulesConfig.WireguardInterfaceNameV6)
 		m.encapIfaces.Add(config.RulesConfig.WireguardInterfaceNameV6)
-	}
-
-	if config.RulesConfig.IPIPEnabled || config.RulesConfig.WireguardEnabled || config.RulesConfig.WireguardEnabledV6 {
-		m.overlayTunnelID = 1
 	}
 
 	for i, d := range specialInterfaces {
@@ -878,6 +882,14 @@ func NewBPFEndpointManager(
 	}
 
 	return m, nil
+}
+
+// bpfOverlayTunnelID is the tunnel key ID that BPF sets on all overlay devices, so also the VXLAN VNI.
+func bpfOverlayTunnelID(rc *rules.Config) uint32 {
+	if rc.IPIPEnabled || rc.WireguardEnabled || rc.WireguardEnabledV6 {
+		return 1
+	}
+	return uint32(rc.VXLANVNI)
 }
 
 func newBPFEndpointManagerDataplane(
@@ -1433,6 +1445,11 @@ func (m *bpfEndpointManager) cleanupOldAttach(iface string, ai bpf.EPAttachInfo)
 
 func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 	logrus.Debugf("Interface update for %v, state %v", update.Name, update.State)
+
+	if update.Name == tc.NetkitProbeIface {
+		// Felix's own feature probe, not an endpoint; it is gone before we could configure it.
+		return
+	}
 
 	if !m.isDataIface(update.Name) && !m.isWorkloadIface(update.Name) && !m.isL3Iface(update.Name) {
 		if update.State == ifacemonitor.StateUp {
@@ -2149,7 +2166,7 @@ func (m *bpfEndpointManager) CompleteDeferredWork() error {
 					m.permanentBPFErr = fmt.Errorf("%w: %w", hook.ErrPermanentLoadFailure, err)
 					logrus.WithError(err).Error(
 						"Failed to load default BPF policies (kernel BPF verifier rejected the program). " +
-							"Calico eBPF dataplane requires kernel 5.10+.")
+							bpfKernelRequirement)
 					break
 				}
 				logrus.WithError(err).Warn("Failed to load default policies, some programs may default to DENY.")
@@ -2225,7 +2242,7 @@ func (m *bpfEndpointManager) CompleteDeferredWork() error {
 	} else if m.permanentBPFErr != nil {
 		m.reportHealth(false,
 			"BPF program load failed: program rejected by kernel BPF verifier. "+
-				"Calico eBPF dataplane requires kernel 5.10+. See Felix logs for details.")
+				bpfKernelRequirement+" See Felix logs for details.")
 	} else if names := m.failedOptionalProgFeatureNames(); len(names) > 0 {
 		m.reportHealth(false,
 			fmt.Sprintf("Optional BPF program(s) failed to load: %s. "+
@@ -2602,7 +2619,7 @@ func (m *bpfEndpointManager) applyProgramsToDirtyDataInterfaces() {
 			if errors.Is(err, hook.ErrPermanentLoadFailure) {
 				logrus.WithField("iface", iface).WithError(err).Error(
 					"BPF program load failed permanently (kernel BPF verifier rejected the program). " +
-						"Calico eBPF dataplane requires kernel 5.10+. See logs above for verifier output.")
+						bpfKernelRequirement + " See logs above for verifier output.")
 				m.permanentBPFErr = err
 				m.dirtyIfaceNames.Discard(iface)
 			} else if errors.Is(err, errIPIPDeviceNotL3) {
@@ -2697,7 +2714,7 @@ func (m *bpfEndpointManager) updateWEPsInDataplane() {
 			if errors.Is(err, hook.ErrPermanentLoadFailure) {
 				logrus.WithField("wep", wlID).WithError(err).Error(
 					"BPF program load failed permanently (kernel BPF verifier rejected the program). " +
-						"Calico eBPF dataplane requires kernel 5.10+. See logs above for verifier output.")
+						bpfKernelRequirement + " See logs above for verifier output.")
 				m.permanentBPFErr = err
 				m.dirtyIfaceNames.Discard(ifaceName)
 			} else if isLinkNotFoundError(err) {
@@ -3804,6 +3821,8 @@ func (m *bpfEndpointManager) calculateTCAttachPoint(ifaceName string) *tc.Attach
 	ap.DSROptoutCIDRs = m.dsrOptoutCidrs
 	ap.LogLevel, ap.LogFilter = m.apLogFilter(ap, ifaceName)
 	ap.VXLANPort = m.vxlanPort
+	ap.VXLANSrcPortMin = m.vxlanSrcPortMin
+	ap.VXLANSrcPortMax = m.vxlanSrcPortMax
 	ap.PSNATStart = m.psnatPorts.MinPort
 	ap.PSNATEnd = m.psnatPorts.MaxPort
 	ap.TunnelMTU = uint16(m.vxlanMTU)
@@ -4252,9 +4271,7 @@ func (m *bpfEndpointManager) setRPFilter(iface string, val int) error {
 	// We only support IPv4 for now.
 	path := fmt.Sprintf("/proc/sys/net/ipv4/conf/%s/rp_filter", iface)
 	numval := strconv.Itoa(val)
-	err := writeProcSys(path, numval)
-	if err != nil {
-		logrus.WithField("err", err).Errorf("Failed to  set %s to %s", path, numval)
+	if err := writeProcSys(path, numval); err != nil {
 		return err
 	}
 
@@ -4391,7 +4408,7 @@ func (m *bpfEndpointManager) configureBPFDevices() error {
 
 	if m.v4 != nil {
 		if err := configureProcSysForInterface(dataplanedefs.BPFInDev, 4, "0", writeProcSys); err != nil {
-			return fmt.Errorf("failed to configure %s parameters: %w", dataplanedefs.BPFOutDev, err)
+			return fmt.Errorf("failed to configure %s parameters: %w", dataplanedefs.BPFInDev, err)
 		}
 		if err := configureProcSysForInterface(dataplanedefs.BPFOutDev, 4, "0", writeProcSys); err != nil {
 			return fmt.Errorf("failed to configure %s parameters: %w", dataplanedefs.BPFOutDev, err)

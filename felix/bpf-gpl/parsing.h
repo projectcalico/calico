@@ -56,7 +56,7 @@ static CALI_BPF_INLINE int tc_state_fill_from_nexthdr(struct cali_tc_ctx *ctx, b
 		CALI_DEBUG("IP FRAG: non-first fragment, no L4 header");
 		__builtin_memset(ctx->scratch->l4, 0, TCP_SIZE);
 		ctx->state->flags |= CALI_ST_NO_L4_HDR;
-	} else if (ctx->ipheader_len == 20) {
+	} else if (ctx->ipheader_len == IP_SIZE) {
 		switch (ctx->state->ip_proto) {
 		case IPPROTO_TCP:
 			if (skb_refresh_validate_ptrs(ctx, TCP_SIZE)) {
@@ -138,12 +138,14 @@ static CALI_BPF_INLINE int tc_state_fill_from_nexthdr(struct cali_tc_ctx *ctx, b
 	case IPPROTO_TCP:
 		ctx->state->sport = bpf_ntohs(tcp_hdr(ctx)->source);
 		ctx->state->dport = bpf_ntohs(tcp_hdr(ctx)->dest);
+		ctx->state->pre_nat_sport = ctx->state->sport;
 		ctx->state->pre_nat_dport = ctx->state->dport;
 		CALI_DEBUG("TCP; ports: s=%d d=%d", ctx->state->sport, ctx->state->dport);
 		break;
 	case IPPROTO_UDP:
 		ctx->state->sport = bpf_ntohs(udp_hdr(ctx)->source);
 		ctx->state->dport = bpf_ntohs(udp_hdr(ctx)->dest);
+		ctx->state->pre_nat_sport = ctx->state->sport;
 		ctx->state->pre_nat_dport = ctx->state->dport;
 		CALI_DEBUG("UDP; ports: s=%d d=%d", ctx->state->sport, ctx->state->dport);
 		if (ctx->state->dport == VXLAN_PORT) {

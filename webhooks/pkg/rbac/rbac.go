@@ -30,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	kauth "k8s.io/apiserver/pkg/authorization/authorizer"
-	"k8s.io/apiserver/pkg/authorization/cel"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/plugin/pkg/authorizer/webhook"
 	"k8s.io/apiserver/plugin/pkg/authorizer/webhook/metrics"
@@ -39,6 +38,7 @@ import (
 
 	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/authorizer"
 	"github.com/projectcalico/calico/libcalico-go/lib/names"
+	validator "github.com/projectcalico/calico/libcalico-go/lib/validator/v3"
 	"github.com/projectcalico/calico/webhooks/pkg/utils"
 )
 
@@ -56,9 +56,10 @@ func RegisterHook(cs kubernetes.Interface, tierGetter TierGetter, handleFn utils
 	// Create a new Kubernetes authorizer.
 	bo := webhook.DefaultRetryBackoff()
 	m := &metrics.NoopAuthorizerMetrics{}
-	compl := cel.NewDefaultCompiler()
 
-	authz, err := webhook.NewFromInterface(cs.AuthorizationV1(), 5*time.Second, 5*time.Second, *bo, kauth.DecisionDeny, m, compl)
+	// No conditions review client: conditional authorization is an alpha API that
+	// most clusters do not serve.
+	authz, err := webhook.NewFromInterface(cs.AuthorizationV1(), 5*time.Second, 5*time.Second, *bo, kauth.DecisionDeny, m, nil)
 	if err != nil {
 		logrus.WithError(err).Fatal("Failed to create webhook authorizer")
 	}
@@ -215,9 +216,34 @@ func (h *tieredRBACHook) authorize(ar v1.AdmissionReview) *v1.AdmissionResponse 
 		}
 	}
 
-	// If validation passes, return an allowed response
+	if resp := validatePolicy(logCtx, ar.Request, obj); resp != nil {
+		return resp
+	}
+
 	logCtx.Debug("User is authorized")
 	return &v1.AdmissionResponse{Allowed: true}
+}
+
+// validatePolicy applies Calico's API validation, which the CRD schema can't express (e.g. selector
+// syntax).  Returns an AdmissionResponse if the policy is invalid, or nil if it is valid.
+func validatePolicy(logCtx *logrus.Entry, req *v1.AdmissionRequest, obj client.Object) *v1.AdmissionResponse {
+	// Don't block deletion, including the updates that remove finalizers from a policy that was
+	// admitted before this validation existed.
+	if req.Operation == v1.Delete || obj.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	if err := validator.Validate(obj); err != nil {
+		logCtx.WithError(err).Info("Policy failed validation")
+		return &v1.AdmissionResponse{
+			Allowed: false,
+			Result: &metav1.Status{
+				Status:  metav1.StatusFailure,
+				Message: fmt.Sprintf("Invalid %s: %v", req.Kind.Kind, err),
+				Reason:  metav1.StatusReasonInvalid,
+			},
+		}
+	}
+	return nil
 }
 
 // checkTierExists verifies the tier exists and is not terminating. Returns an AdmissionResponse if

@@ -151,8 +151,8 @@ type InstallationSpec struct {
 	TyphaMetricsPort *int32 `json:"typhaMetricsPort,omitempty"`
 
 	// FlexVolumePath optionally specifies a custom path for FlexVolume. If not specified, FlexVolume will be
-	// enabled by default. If set to 'None', FlexVolume will be disabled. The default is based on the
-	// kubernetesProvider.
+	// enabled by default. If set to 'None', FlexVolume will not be installed, but a driver already installed in
+	// the default path is updated. The default is based on the kubernetesProvider.
 	// +optional
 	FlexVolumePath string `json:"flexVolumePath,omitempty"`
 
@@ -519,11 +519,6 @@ var (
 	// Deprecated: Use CalicoEnterprise instead.
 	TigeraSecureEnterprise ProductVariant = "TigeraSecureEnterprise"
 )
-
-// IsEnterprise returns true if the variant is an enterprise variant (either CalicoEnterprise or TigeraSecureEnterprise).
-func (v ProductVariant) IsEnterprise() bool {
-	return v == CalicoEnterprise || v == TigeraSecureEnterprise
-}
 
 // NonPrivilegedType specifies whether Calico runs as permissioned or not
 //

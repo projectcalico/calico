@@ -157,13 +157,13 @@ spec:
                       properties:
                         key:
                           description:
-                            The key of the secret to select from.  Must be
-                            a valid secret key.
+                            key is the key of the secret to select from.  Must
+                            be a valid secret key.
                           type: string
                         name:
                           default: ""
                           description: |-
-                            Name of the referent.
+                            name of the referent.
                             This field is effectively required, but due to backwards compatibility is
                             allowed to be empty. Instances of this type with an empty value here are
                             almost certainly wrong.
@@ -171,8 +171,8 @@ spec:
                           type: string
                         optional:
                           description:
-                            Specify whether the Secret or its key must be
-                            defined
+                            optional specifies whether the Secret or its
+                            key must be defined
                           type: boolean
                       required:
                         - key
@@ -193,12 +193,12 @@ spec:
                         <IPv4>:<port> or [<IPv6>]:<port>
                       reason: FieldValueInvalid
                       rule:
-                        self == '' || isIP(self) || (self.startsWith('[') && self.contains(']:')
-                        && isIP(self.substring(1, self.lastIndexOf(']:'))) && self.substring(self.lastIndexOf(']:')
-                        + 2).matches('^[0-9]{1,5}$') && int(self.substring(self.lastIndexOf(']:')
+                        self == '' || isIP(self) || (self.startsWith('[') && self.matches('[]]:[0-9]{1,5}$')
+                        && isIP(self.substring(1, self.lastIndexOf(']:'))) && int(self.substring(self.lastIndexOf(']:')
                         + 2)) >= 1 && int(self.substring(self.lastIndexOf(']:') + 2))
-                        <= 65535) || (self.matches('^[0-9.]+:[0-9]{1,5}$') && isIP(self.split(':')[0])
-                        && int(self.split(':')[1]) >= 1 && int(self.split(':')[1]) <=
+                        <= 65535) || (self.matches('^[0-9.]+:[0-9]{1,5}$') && isIP(self.substring(0,
+                        self.lastIndexOf(':'))) && int(self.substring(self.lastIndexOf(':')
+                        + 1)) >= 1 && int(self.substring(self.lastIndexOf(':') + 1)) <=
                         65535)
                 peerSelector:
                   description: |-
@@ -244,6 +244,8 @@ spec:
                     TTLSecurity enables the generalized TTL security mechanism (GTSM) which protects against spoofed packets by
                     ignoring received packets with a smaller than expected TTL value. The provided value is the number of hops
                     (edges) between the peers.
+                  maximum: 255
+                  minimum: 0
                   type: integer
               type: object
               x-kubernetes-validations:

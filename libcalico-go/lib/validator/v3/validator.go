@@ -70,15 +70,6 @@ var (
 	containerIDFmt   = "[a-zA-Z0-9]([-a-zA-Z0-9]*[a-zA-Z0-9])?"
 	containerIDRegex = regexp.MustCompile("^" + containerIDFmt + "$")
 
-	// NetworkPolicy names must either be a simple DNS1123 label format (nameLabelFmt), or
-	// nameLabelFmt.nameLabelFmt (with a single dot), or
-	// must be the standard name format (nameRegex) prefixed with "knp.default" or "ossg.default".
-	networkPolicyNameRegex = regexp.MustCompile("^((" + nameLabelFmt + ")(\\." + nameLabelFmt + ")?|((?:knp|ossg)\\.default\\.(" + nameSubdomainFmt + ")))$")
-
-	// GlobalNetworkPolicy names must be a simple DNS1123 label format (nameLabelFmt) or
-	// have a single dot.
-	globalNetworkPolicyNameRegex = regexp.MustCompile("^(" + nameLabelFmt + "\\.)?" + nameLabelFmt + "$")
-
 	// Hostname  have to be valid ipv4, ipv6 or strings up to 64 characters.
 	prometheusHostRegexp = regexp.MustCompile(`^[a-zA-Z0-9:._+-]{1,64}$`)
 
@@ -462,7 +453,7 @@ func validateSelector(fl validator.FieldLevel) bool {
 	log.Debugf("Validate selector: %s", s)
 
 	// We use the selector parser to validate a selector string.
-	err := selector.Validate(s)
+	err := selector.Validate(s, selector.MaxAPIDepth)
 	if err != nil {
 		log.Debugf("Selector %#v was invalid: %v", s, err)
 		return false
@@ -1063,6 +1054,13 @@ func validateRule(structLevel validator.StructLevel) {
 	// ICMP protocol and IPVersion consistency checks are handled by CEL
 	// XValidation rules on Rule.
 
+	// The CRD schema also limits IPVersion to 4 or 6, but Profile has no CRD, so its rules only get
+	// this check.
+	if rule.IPVersion != nil && *rule.IPVersion != 4 && *rule.IPVersion != 6 {
+		structLevel.ReportError(reflect.ValueOf(*rule.IPVersion),
+			"IPVersion", "", reason("IP version must be 4 or 6"), "")
+	}
+
 	var seenV4, seenV6 bool
 
 	scanNets := func(nets []string, fieldName string) {
@@ -1360,14 +1358,13 @@ func validateNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names (plus knp.default prefixed k8s policies).
-	matched := networkPolicyNameRegex.MatchString(np.Name)
+	matched := nameRegex.MatchString(np.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(np.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}
@@ -1392,14 +1389,13 @@ func validateStagedNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names (plus knp.default prefixed k8s policies).
-	matched := networkPolicyNameRegex.MatchString(staged.Name)
+	matched := nameRegex.MatchString(staged.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(staged.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}
@@ -1532,14 +1528,13 @@ func validateGlobalNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names.
-	matched := globalNetworkPolicyNameRegex.MatchString(gnp.Name)
+	matched := nameRegex.MatchString(gnp.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(gnp.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}
@@ -1563,14 +1558,13 @@ func validateStagedGlobalNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names.
-	matched := globalNetworkPolicyNameRegex.MatchString(staged.Name)
+	matched := nameRegex.MatchString(staged.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(staged.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}

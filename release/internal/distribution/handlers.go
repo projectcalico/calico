@@ -18,90 +18,56 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
+	"cloud.google.com/go/storage"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/sirupsen/logrus"
 
-	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
-	"github.com/projectcalico/calico/release/internal/outputs"
-	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
+
+const MutableCachePolicy = "max-age=60, s-maxage=300, stale-while-revalidate=60"
 
 const (
-	gcloudCmd = "gcloud"
-	awsCmd    = "aws"
-
-	s3Cmd      = "s3"
-	storageCmd = "storage"
-
-	cpVerb    = "cp"
-	syncVerb  = "sync"
-	rsyncVerb = "rsync"
-
-	recursiveFlag    = "--recursive"
-	cacheControlFlag = "--cache-control"
-	excludeFlag      = "--exclude"
-	includeFlag      = "--include"
-
-	MutableCachePolicy = "max-age=60, s-maxage=300, stale-while-revalidate=60"
+	s3Scheme  = "s3"
+	gcsScheme = "gs"
 )
-
-var publicRead = []string{"--acl", "public-read"}
 
 var (
 	_ Handler = S3{}
 	_ Handler = GCS{}
-	_ Handler = GithubRelease{}
 	_ Handler = HashreleaseServer{}
 	_ Handler = Preparer{}
 	_ Handler = Publisher{}
 
-	_ validator = S3{}
-	_ validator = GCS{}
-	_ validator = GithubRelease{}
-	_ validator = HashreleaseServer{}
+	_ Validator = S3{}
+	_ Validator = GCS{}
+	_ Validator = HashreleaseServer{}
+	_ Validator = Preparer{}
 )
 
-// paths is what cloud bucket handlers need to know.
-type paths struct {
-	src  string
-	dest string
-	dir  bool
-}
-
-func newPaths(src, dest string) (paths, error) {
-	dir, err := utils.DirExists(src)
-	if err != nil {
-		return paths{}, fmt.Errorf("reading %s: %w", src, err)
-	}
-	return paths{src: src, dest: dest, dir: dir}, nil
-}
-
-func (p paths) run(r command.CommandRunner, name string, args []string) error {
-	if r == nil {
-		r = &command.RealCommandRunner{}
-	}
-	logrus.WithField("args", args).Debugf("Running %s command", name)
-	if _, err := r.Run(name, args, nil); err != nil {
-		return fmt.Errorf("copying to %s: %w", p.dest, err)
-	}
-	return nil
+// S3Handler points at elem under bucket. The bucket may carry a key prefix,
+// as in "bucket/prefix".
+func S3Handler(profile, bucket string, dryRun bool, elem ...string) S3 {
+	return S3{URL: bucketURL(s3Scheme, bucket, elem...), Profile: profile, DryRun: dryRun}
 }
 
 type S3 struct {
-	URI string
+	URL url.URL
 
 	Sync bool
 
 	Profile string
+
+	// Credentials, when set, are used alone: no env var or shared config is read.
+	Credentials aws.CredentialsProvider
 
 	Private bool
 
@@ -112,70 +78,115 @@ type S3 struct {
 	Exclude []string // Pattern matching for files or objects to exclude
 	Include []string // Pattern matching for files or objects to include.
 
-	Runner command.CommandRunner
+	store objectStore
 }
 
-func (d S3) Name() string { return d.URI }
+func (d S3) Name() string { return d.URL.String() }
 
-func (d S3) Publish(_ context.Context, src string) error {
-	p, err := newPaths(src, d.URI)
+func (d S3) At(elem ...string) S3 {
+	d.URL = joinPrefix(d.URL, elem...)
+	return d
+}
+
+func (d S3) Publish(ctx context.Context, src string) error {
+	// A dry-run copy reads nothing remote, so it needs no client or credentials.
+	t, key, err := d.transfer(ctx, d.DryRun && !d.Sync)
 	if err != nil {
 		return err
 	}
-	err = p.run(d.Runner, awsCmd, d.Args(p.src, p.dest, p.dir))
-	if err != nil {
-		return fmt.Errorf("%s %s: %w", awsCmd, s3Cmd, err)
+	if err := t.upload(ctx, src, key); err != nil {
+		return fmt.Errorf("copying to %s: %w", d.Name(), err)
 	}
 	return nil
 }
 
-// Args returns the aws arguments that copy src to dest, in either direction.
-// dir says whether src is a tree rather than one object.
-func (d S3) Args(src, dest string, dir bool) []string {
-	// A destination without the slash names one object rather than a prefix,
-	// so a directory upload would collapse into a single file.
-	if dir {
-		src, dest = addTrailingSlash(src), addTrailingSlash(dest)
+// Fetch copies the tree under URL, or the one object it names, to dest.
+func (d S3) Fetch(ctx context.Context, dest string) error {
+	t, key, err := d.transfer(ctx, false)
+	if err != nil {
+		return err
 	}
+	if err := t.fetch(ctx, key, dest); err != nil {
+		return fmt.Errorf("copying from %s: %w", d.Name(), err)
+	}
+	return nil
+}
 
-	args := []string{s3Cmd}
-	if d.Profile != "" {
-		args = append(args, "--profile", d.Profile)
+// Uploaded fails while a sync of src would still copy something, so a
+// rebuilt file counts as not uploaded.
+func (d S3) Uploaded(ctx context.Context, src string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", src, err)
 	}
-	if d.Sync {
-		// sync descends on its own, and the CLI rejects --recursive with it.
-		args = append(args, syncVerb)
+	t, key, err := d.transfer(ctx, false)
+	if err != nil {
+		return err
+	}
+	prefix, root := dirKey(key), src
+	var local map[string]object
+	if info.IsDir() {
+		if local, err = localTree(src); err != nil {
+			return err
+		}
 	} else {
-		args = append(args, cpVerb)
-		if dir {
-			args = append(args, recursiveFlag)
+		name := filepath.Base(src)
+		if key != "" && !strings.HasSuffix(key, "/") {
+			prefix, name = path.Dir(key)+"/", path.Base(key)
+		}
+		root = filepath.Dir(src)
+		local = map[string]object{name: {size: info.Size(), modTime: info.ModTime()}}
+	}
+	local = t.filtered(local)
+	remote, err := t.remoteTree(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	srcPath := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
+	left, err := changed(slices.Sorted(maps.Keys(local)), local, remote, srcPath, t.differs)
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%s: not uploaded: %s", d.Name(), strings.Join(left, ", "))
+	}
+	return nil
+}
+
+func (d S3) transfer(ctx context.Context, offline bool) (transfer, string, error) {
+	bucket, key, err := bucketKey(d.URL, s3Scheme)
+	if err != nil {
+		return transfer{}, "", err
+	}
+	rules, err := filterRules(d.Exclude, d.Include)
+	if err != nil {
+		return transfer{}, "", err
+	}
+	store := d.store
+	if store == nil && !offline {
+		if store, err = newS3Store(ctx, bucket, d); err != nil {
+			return transfer{}, "", fmt.Errorf("%s: %w", d.Name(), err)
 		}
 	}
-	args = append(args, src, dest)
-	// aws applies filters left to right, so an Include must follow its Exclude.
-	for _, pattern := range d.Exclude {
-		args = append(args, excludeFlag, pattern)
-	}
-	for _, pattern := range d.Include {
-		args = append(args, includeFlag, pattern)
-	}
-	if !d.Private {
-		args = append(args, publicRead...)
-	}
-	if d.CachePolicy != "" {
-		args = append(args, cacheControlFlag, d.CachePolicy)
-	}
-	if d.DryRun {
-		args = append(args, "--dryrun")
-	}
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		args = append(args, "--debug")
-	}
-	return args
+	return transfer{store: store, sync: d.Sync, dryRun: d.DryRun, rules: rules, differs: newerOrResized}, key, nil
 }
 
 func (d S3) Validate(u Upload) error {
-	return validSource(u)
+	_, _, err := bucketKey(d.URL, s3Scheme)
+	return errors.Join(validSource(u), err)
+}
+
+func bucketURL(scheme, bucket string, elem ...string) url.URL {
+	host, prefix, _ := strings.Cut(bucket, "/")
+	return joinPrefix(url.URL{Scheme: scheme, Host: host, Path: "/" + prefix}, elem...)
+}
+
+// joinPrefix ends in a slash so a file upload lands inside the prefix rather
+// than replace it.
+func joinPrefix(u url.URL, elem ...string) url.URL {
+	u = *u.JoinPath(elem...)
+	u.Path = addTrailingSlash(u.Path)
+	return u
 }
 
 func addTrailingSlash(s string) string {
@@ -185,292 +196,69 @@ func addTrailingSlash(s string) string {
 	return s
 }
 
-type GCS struct {
-	URI string
+// GCSHandler points at elem under bucket. The bucket may carry a key prefix,
+// as in "bucket/prefix".
+func GCSHandler(bucket string, dryRun bool, elem ...string) GCS {
+	return GCS{URL: bucketURL(gcsScheme, bucket, elem...), DryRun: dryRun}
+}
 
+type GCS struct {
+	URL url.URL
+
+	// Sync mirrors the source, deleting objects it no longer has.
 	Sync bool
 
 	DryRun bool
 
-	Runner command.CommandRunner
+	store objectStore
 }
 
-func (d GCS) Name() string { return d.URI }
+func (d GCS) Name() string { return d.URL.String() }
 
-func (d GCS) Publish(_ context.Context, src string) error {
-	p, err := newPaths(src, d.URI)
+func (d GCS) Publish(ctx context.Context, src string) error {
+	t, key, done, err := d.transfer(ctx, d.DryRun && !d.Sync)
 	if err != nil {
 		return err
 	}
-
-	args := []string{storageCmd, cpVerb}
-	switch {
-	case d.Sync:
-		args = []string{storageCmd, rsyncVerb, recursiveFlag, "--delete-unmatched-destination-objects"}
-	case d.DryRun && p.dir:
-		args = []string{storageCmd, rsyncVerb, recursiveFlag}
-	case d.DryRun:
-		// cp has no dry-run of its own and rsync cannot take a file, so a
-		// single file is reported rather than previewed.
-		logrus.WithFields(logrus.Fields{
-			"cmd":  gcloudCmd,
-			"args": append(slices.Clone(args), p.src, p.dest),
-		}).Info("Dry run, not copying")
-		return nil
-	case p.dir:
-		args = append(args, recursiveFlag)
-	}
-	if d.DryRun {
-		args = append(args, "--dry-run")
-	}
-	args = append(args, p.src, p.dest)
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		args = append(args, "--verbosity=debug")
-	}
-	err = p.run(d.Runner, gcloudCmd, args)
-	if err != nil {
-		return fmt.Errorf("%s %s: %w", gcloudCmd, storageCmd, err)
+	defer done()
+	if err := t.upload(ctx, src, key); err != nil {
+		return fmt.Errorf("copying to %s: %w", d.Name(), err)
 	}
 	return nil
 }
 
-func (d GCS) Validate(u Upload) error {
-	return validSource(u)
-}
-
-type GithubRelease struct {
-	Repo  github.Repo
-	Tag   string
-	Title string
-	Body  string
-
-	Draft  bool
-	DryRun bool
-
-	Log *logrus.Entry
-
-	releases *github.Releases
-}
-
-func (d GithubRelease) Name() string { return fmt.Sprintf("%s github release", d.Tag) }
-
-func (d GithubRelease) github() (*github.Releases, error) {
-	if d.releases != nil {
-		return d.releases, nil
-	}
-	return github.NewReleases(d.Repo, nil)
-}
-
-func (d GithubRelease) Publish(ctx context.Context, src string) error {
-	files, err := topLevelFiles(src)
-	if err != nil {
-		return fmt.Errorf("get files: %w", err)
-	}
-	if len(files) == 0 {
-		return fmt.Errorf("no release files %s", d.Tag)
-	}
-	if d.DryRun {
-		d.log().WithField("files", files).Infof("Dry run, not creating %s", d.Name())
-		return nil
-	}
-	// Written by an earlier step, and excluded from the listing so a re-run
-	// does not checksum it into itself.
-	sums := filepath.Join(src, sumsFileName)
-	if _, err := os.Stat(sums); err != nil {
-		return fmt.Errorf("%s: %w", sumsFileName, err)
-	}
-	files = append(files, sums)
-	gh, err := d.github()
-	if err != nil {
-		return fmt.Errorf("github client: %w", err)
-	}
-	rel, err := gh.CreateDraft(ctx, d.Tag, d.releaseName(), d.Body)
-	if err != nil {
-		return fmt.Errorf("create draft: %w", err)
-	}
-
-	assets, err := steps.Go(files, github.NewAsset)
-	if err != nil {
-		return fmt.Errorf("release assets: %w", err)
-	}
-	missing, err := gh.SyncAssets(ctx, rel.GetID(), assets)
-	if err != nil {
-		return fmt.Errorf("check existing assets: %w", err)
-	}
-	d.log().WithFields(logrus.Fields{"upload": len(missing), "attached": len(files) - len(missing)}).Info("Release assets")
-
-	_, err = steps.GoLimit(missing, steps.MaxConcurrency, func(a github.Asset) (struct{}, error) {
-		return struct{}{}, d.upload(ctx, gh, rel.GetID(), a)
-	})
-	if err != nil {
-		return fmt.Errorf("upload assets: %w", err)
-	}
-	if d.Draft {
-		return nil
-	}
-	latest, err := d.makeLatest(ctx)
-	if err != nil {
-		return fmt.Errorf("make latest: %w", err)
-	}
-	return gh.Publish(ctx, d.Tag, latest)
-}
-
-func (d GithubRelease) artifacts(src string) ([]outputs.ArtifactFile, error) {
-	base, err := github.DownloadURL(d.Repo.Org, d.Repo.Name, d.Tag)
-	if err != nil {
-		return nil, fmt.Errorf("download URL: %w", err)
-	}
-	return filesAt(src, base)
-}
-
-func (d GithubRelease) makeLatest(ctx context.Context) (bool, error) {
-	gh, err := d.github()
-	if err != nil {
-		return false, fmt.Errorf("github client: %w", err)
-	}
-	latestTag, err := gh.LatestTag(ctx)
-	if err != nil {
-		return false, fmt.Errorf("get latest tag: %w", err)
-	}
-	// Nothing published yet, so this release is the latest by default.
-	if latestTag == "" {
-		return true, nil
-	}
-	latest, err := d.semver(latestTag)
-	if err != nil {
-		return false, fmt.Errorf("parse latest tag %q: %w", latestTag, err)
-	}
-	this, err := d.semver(d.Tag)
-	if err != nil {
-		return false, fmt.Errorf("parse release tag %q: %w", d.Tag, err)
-	}
-	return this.GreaterThan(latest), nil
-}
-
-func (d GithubRelease) semver(tag string) (*semver.Version, error) {
-	return semver.NewVersion(strings.TrimPrefix(tag, "v"))
-}
-
-func (d GithubRelease) upload(ctx context.Context, gh *github.Releases, releaseID int64, a github.Asset) error {
-	log := d.log().WithField("asset", a.Name())
-	for attempt := 0; ; attempt++ {
-		err := gh.UploadAsset(ctx, releaseID, a.Path)
-		if err == nil {
-			log.Debug("Attached release asset")
-			return nil
-		}
-		if attempt >= steps.MaxRetries {
-			return fmt.Errorf("upload %s: %w", a.Path, err)
-		}
-		log.WithError(err).WithField("attempt", attempt).Warn("Asset upload failed, retrying")
-		// The failure may have been a lost response rather than a lost
-		// upload, which would leave the name taken and reject the retry.
-		complete, stateErr := gh.AssetState(ctx, releaseID, a)
-		if stateErr != nil {
-			return fmt.Errorf("upload %s: %w", a.Path, errors.Join(err, stateErr))
-		}
-		if complete {
-			log.Debug("Asset already landed")
-			return nil
-		}
-	}
-}
-
-func (d GithubRelease) releaseName() string {
-	if d.Title == "" {
-		return d.Tag
-	}
-	return d.Title
-}
-
-func (d GithubRelease) log() *logrus.Entry {
-	if d.Log == nil {
-		return logrus.NewEntry(logrus.StandardLogger())
-	}
-	return d.Log
-}
-
-func (d GithubRelease) Validate(u Upload) error {
-	return validSource(u)
-}
-
-// Create a SHA256 checksum file for all files and write it to the specified directory.
-// Returns the release assets: the files checksummed, plus the sums file.
-// SHA256Sums writes a checksum file covering everything at the top level of
-// dir, and returns dir's files plus that file. Any existing sums file is
-// replaced rather than checksummed into itself.
-func SHA256Sums(dir string) error {
-	files, err := topLevelFiles(dir)
+// Fetch copies the tree under URL, or the one object it names, to dest.
+func (d GCS) Fetch(ctx context.Context, dest string) error {
+	t, key, done, err := d.transfer(ctx, false)
 	if err != nil {
 		return err
 	}
-	if len(files) == 0 {
-		return fmt.Errorf("no files to checksum in %s", dir)
+	defer done()
+	if err := t.fetch(ctx, key, dest); err != nil {
+		return fmt.Errorf("copying from %s: %w", d.Name(), err)
 	}
-	_, err = sha256Sums(dir, files)
-	return err
+	return nil
 }
 
-func sha256Sums(dir string, files []string) ([]string, error) {
-	s, err := newSettings(sumsStep, nil)
+func (d GCS) transfer(ctx context.Context, offline bool) (transfer, string, func(), error) {
+	bucket, key, err := bucketKey(d.URL, gcsScheme)
 	if err != nil {
-		return nil, err
+		return transfer{}, "", nil, err
 	}
-	path := filepath.Join(dir, sumsFileName)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return nil, s.Errorf("removing %s: %w", path, err)
-	}
-	if len(files) == 0 {
-		return nil, s.Errorf("no files to checksum")
-	}
-	// names are relative to dir so the file verifies wherever the assets land.
-	names := make([]string, len(files))
-	for i, f := range files {
-		names[i] = filepath.Base(f)
-	}
-	out, err := s.Runner().RunInDir(dir, "sha256sum", names, nil)
-	if err != nil {
-		s.Logger().Error(out)
-		return nil, s.Errorf("checksumming files: %w", err)
-	}
-	if err := os.WriteFile(path, []byte(out), filePerms); err != nil {
-		return nil, s.Errorf("writing %s: %w", path, err)
-	}
-	s.Logger().WithField("files", len(files)).Info("Wrote checksums")
-	return append(files, path), nil
-}
-
-func filesAt(dir, baseURL string) ([]outputs.ArtifactFile, error) {
-	paths, err := topLevelFiles(dir)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]outputs.ArtifactFile, len(paths))
-	for i, path := range paths {
-		u, err := url.JoinPath(baseURL, filepath.Base(path))
+	store, done := d.store, func() {}
+	if store == nil && !offline {
+		client, err := storage.NewClient(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("url for %s: %w", path, err)
+			return transfer{}, "", nil, fmt.Errorf("%s: storage client: %w", d.Name(), err)
 		}
-		files[i] = outputs.ArtifactFile{Name: filepath.Base(path), Path: path, URL: u}
+		store, done = gcsStore{bucket: client.Bucket(bucket)}, func() { _ = client.Close() }
 	}
-	return files, nil
+	return transfer{store: store, sync: d.Sync, mirror: d.Sync, dryRun: d.DryRun, differs: contentDiffers}, key, done, nil
 }
 
-func topLevelFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", dir, err)
-	}
-	var out []string
-	for _, e := range entries {
-		// The sums file is not a release artifact in its own right: it must
-		// never be checksummed into itself, and its caller adds it back.
-		if e.IsDir() || e.Name() == sumsFileName {
-			continue
-		}
-		out = append(out, filepath.Join(dir, e.Name()))
-	}
-	return out, nil
+func (d GCS) Validate(u Upload) error {
+	_, _, err := bucketKey(d.URL, gcsScheme)
+	return errors.Join(validSource(u), err)
 }
 
 // Hashrelease uploads the whole output tree, then records the hashrelease in
@@ -483,19 +271,13 @@ type HashreleaseServer struct {
 	ProductCode string
 
 	DryRun bool
-
-	Runner command.CommandRunner
 }
 
 func (d HashreleaseServer) Name() string { return fmt.Sprintf("%s hashrelease", d.Release.Name) }
 
 func (d HashreleaseServer) Publish(ctx context.Context, src string) error {
-	bucket := GCS{
-		URI:    d.Release.BucketURI(d.Config),
-		Sync:   true,
-		DryRun: d.DryRun,
-		Runner: d.Runner,
-	}
+	bucket := GCSHandler(d.Config.BucketName, d.DryRun, d.Release.Name)
+	bucket.Sync = true
 	if err := bucket.Publish(ctx, src); err != nil {
 		return err
 	}
@@ -504,10 +286,6 @@ func (d HashreleaseServer) Publish(ctx context.Context, src string) error {
 		return nil
 	}
 	return hashreleaseserver.Record(d.ProductCode, d.Release, d.Config)
-}
-
-func (d HashreleaseServer) artifacts(src string) ([]outputs.ArtifactFile, error) {
-	return filesAt(src, d.Release.URL())
 }
 
 func (d HashreleaseServer) Validate(u Upload) error {
@@ -521,9 +299,17 @@ type Preparer struct {
 	Kind string
 
 	Action func() error
+	Check  func() error
 }
 
 func (d Preparer) Name() string { return d.Kind }
+
+func (d Preparer) Validate(Upload) error {
+	if d.Check == nil {
+		return nil
+	}
+	return d.Check()
+}
 
 func (d Preparer) Publish(context.Context, string) error { return d.Action() }
 

@@ -735,6 +735,7 @@ func configureIPsAndSubnets(node *internalapi.Node, k8sNode *v1.Node, getInterfa
 				return false, err
 			}
 			nodeInterface.Addresses = append(nodeInterface.Addresses, ip.String())
+			nodeInterface.CIDRs = append(nodeInterface.CIDRs, addr.String())
 		}
 		nodeInterfaces = append(nodeInterfaces, nodeInterface)
 	}
@@ -1384,7 +1385,20 @@ func ensureDefaultConfig(
 		return err
 	}
 
-	return ensureDefaultIPAMConfigExists(ctx, c)
+	if calicoIPAMInUse() {
+		if err := ensureDefaultIPAMConfigExists(ctx, c); err != nil {
+			return err
+		}
+	} else {
+		log.WithField("CALICO_IPAM_TYPE", os.Getenv("CALICO_IPAM_TYPE")).Info("Calico IPAM not in use, skipping default IPAMConfiguration")
+	}
+	return nil
+}
+
+// calicoIPAMInUse treats an unset CALICO_IPAM_TYPE as Calico IPAM, since older manifests don't set it.
+func calicoIPAMInUse() bool {
+	ipamType := os.Getenv("CALICO_IPAM_TYPE")
+	return ipamType == "" || strings.EqualFold(ipamType, "Calico")
 }
 
 func ensureDefaultBGPConfigExists(ctx context.Context, c client.Interface) error {
