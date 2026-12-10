@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# felix-bpf-kernels-plan
+#
+# Prints felix-bpf-kernels' BPF_KERNEL_JOBS lines: the full matrix, or the full
+# suite on 6.12 alone when no kernel-sensitive path changed.  Scheduled runs add
+# the full suite on the jitharden kernels.
+
+set -eo pipefail
+
+my_dir="$(cd "$(dirname "$0")" && pwd)"
+kernels_list="$my_dir/../../felix/bpf/ut/kernels/kernels.list"
+
+# Code whose behaviour depends on the kernel's verifier or BPF APIs.
+kernel_paths='^(felix/bpf-gpl/|felix/bpf/(polprog|asm|hook|libbpf|tc|xdp|ut/kernels)/|felix/bpf/(attach|bpf|bpf_syscall[^/]*)\.[a-z]+$|metadata\.mk$)'
+
+# Longest first.  The last range is the others' complement, so no new test falls between them.
+ranges=(
+  "epq ^Test[EPQ]"
+  "c ^TestC"
+  "n ^TestN"
+  "fi ^Test[F-I]"
+  "jm ^Test[J-M]"
+  "abd ^Test[ABD]"
+  "rs ^Test[RS]"
+  "tv ^Test[T-V]"
+  "rest ^([^T]|T[^e]|Te[^s]|Tes[^t]|Test[^A-NP-V])"
+)
+
+suite_kernels() {
+  awk -v s="$1" '!/^#/ && NF && $3 ~ "(^|,)" s "(,|$)" { print $1 }' "$kernels_list"
+}
+
+matrix() {
+  echo "felix-bpf-kernels-plan: full matrix: $1" >&2
+  local n
+  n=$(suite_kernels full | wc -l)
+  # Every full-suite kernel's 3G VM runs at once on the 8-CPU, 32G host.
+  for r in "${ranges[@]:0:3}"; do
+    echo "full-${r%% *} SUITE=full PARALLEL=$n DEADLINE=10m FOCUS=${r#* }"
+  done
+  # One wave: a second would not fit the job timeout if a kernel hangs.
+  echo "load SUITE=load PARALLEL=$(suite_kernels load | wc -l) DEADLINE=8m"
+  for r in "${ranges[@]:3}"; do
+    echo "full-${r%% *} SUITE=full PARALLEL=$n DEADLINE=10m FOCUS=${r#* }"
+  done
+}
+
+# The kernel list's fifth column marks the jitharden kernels.
+jit_kernels() {
+  awk '!/^#/ && NF && $5 == "yes" { print $1 }' "$kernels_list"
+}
+
+if [ -n "${CI_CRON_NAME:-}" ]; then
+  matrix "scheduled run ${CI_CRON_NAME}"
+  for k in $(jit_kernels); do
+    for r in "${ranges[@]}"; do
+      echo "full-${k}-${r%% *} SUITE=full KERNELS=$k DEADLINE=10m FOCUS=${r#* }"
+    done
+  done
+  exit 0
+fi
+if [ -z "${CI_GIT_COMMIT_RANGE:-}" ]; then
+  matrix "no commit range"
+  exit 0
+fi
+if ! changed=$(git diff --name-only "$CI_GIT_COMMIT_RANGE"); then
+  matrix "can't diff $CI_GIT_COMMIT_RANGE"
+  exit 0
+fi
+if [ -z "$changed" ]; then
+  matrix "no changed paths in $CI_GIT_COMMIT_RANGE"
+  exit 0
+fi
+if hit=$(grep -E -m1 "$kernel_paths" <<<"$changed"); then
+  matrix "$hit"
+  exit 0
+fi
+
+echo "felix-bpf-kernels-plan: full suite on 6.12: no kernel-sensitive change in $CI_GIT_COMMIT_RANGE" >&2
+for r in "${ranges[@]}"; do
+  echo "full-6.12-${r%% *} SUITE=full KERNELS=6.12 DEADLINE=8m FOCUS=${r#* }"
+done
