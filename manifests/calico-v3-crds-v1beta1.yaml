@@ -2882,6 +2882,8 @@ spec:
                       net:
                         type: string
                       port:
+                        maximum: 65535
+                        minimum: 1
                         type: integer
                       protocol:
                         type: string
@@ -2906,6 +2908,8 @@ spec:
                       net:
                         type: string
                       port:
+                        maximum: 65535
+                        minimum: 1
                         type: integer
                       protocol:
                         type: string

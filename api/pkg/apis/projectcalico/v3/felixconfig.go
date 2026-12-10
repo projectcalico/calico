@@ -1405,7 +1405,9 @@ func (r RouteTableRanges) NumDesignatedTables() int {
 // ProtoPort is combination of protocol, port, and CIDR. Protocol and port must be specified.
 type ProtoPort struct {
 	Protocol string `json:"protocol,omitempty"`
-	Port     uint16 `json:"port"`
+	// +kubebuilder:validation:Minimum:=1
+	// +kubebuilder:validation:Maximum:=65535
+	Port uint16 `json:"port"`
 	// +optional
 	Net string `json:"net,omitempty"`
 }
