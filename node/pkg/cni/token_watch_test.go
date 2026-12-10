@@ -48,6 +48,7 @@ var _ = Describe("FV tests", func() {
 		Expect(err).ShouldNot(HaveOccurred())
 		tokenSegments := strings.Split(tu.Token, ".")
 		Expect(tokenSegments).To(HaveLen(3))
+
 		// JWT segments are unpadded base64url.
 		decodedClaims, err := base64.RawURLEncoding.DecodeString(tokenSegments[1])
 		Expect(err).ShouldNot(HaveOccurred())

@@ -188,6 +188,7 @@ func TestTokenRefresher_DegradesGracefullyWhenWatcherChannelCloses(t *testing.T)
 			return false, nil, nil
 		}
 		atomic.AddInt32(&callCount, 1)
+
 		// Very short expiry so the refresh falls due within the test timeout
 		// once the watcher channel has closed.
 		return true, &authv1.TokenRequest{
@@ -377,6 +378,7 @@ func TestTokenRefresher_RefreshesAfterSuspendWhileWaiting(t *testing.T) {
 	if err := waitForCalls(callCount, 1, 2*time.Second); err != nil {
 		t.Fatalf("initial UpdateToken did not fire: %v", err)
 	}
+
 	// Give the loop time to make several wall-clock checks; none should
 	// trigger a refresh before the clock jumps.
 	time.Sleep(100 * time.Millisecond)
