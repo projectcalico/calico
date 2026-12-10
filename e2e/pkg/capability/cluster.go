@@ -19,6 +19,7 @@ import (
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
@@ -34,7 +35,31 @@ import (
 type Cluster struct {
 	client    ctrlclient.Client
 	discovery apiDiscovery
-	extNodeIP string
+	extNode   ExternalNodeConfig
+}
+
+// ExternalNodeConfig is how the lane says to reach the machine outside the
+// cluster, from EXT_IP, EXT_KEY and EXT_USER. Specs SSH to it, so they need
+// all three.
+type ExternalNodeConfig struct {
+	IP     string
+	SSHKey string
+	User   string
+}
+
+// unset names the environment variables the lane left empty.
+func (e ExternalNodeConfig) unset() []string {
+	var names []string
+	if e.IP == "" {
+		names = append(names, "EXT_IP")
+	}
+	if e.SSHKey == "" {
+		names = append(names, "EXT_KEY")
+	}
+	if e.User == "" {
+		names = append(names, "EXT_USER")
+	}
+	return names
 }
 
 // apiDiscovery is the slice of API discovery the probes need, to tell which
@@ -46,8 +71,8 @@ type apiDiscovery interface {
 
 // NewCluster connects to the cluster at cfg. The client deliberately doesn't
 // retry an unserved API group, as the specs' client does, since to a probe
-// that's the answer. The lane passes the external node's address in.
-func NewCluster(cfg *rest.Config, extNodeIP string) (*Cluster, error) {
+// that's the answer. The lane passes the external node's SSH details in.
+func NewCluster(cfg *rest.Config, extNode ExternalNodeConfig) (*Cluster, error) {
 	scheme, err := newScheme()
 	if err != nil {
 		return nil, err
@@ -60,7 +85,7 @@ func NewCluster(cfg *rest.Config, extNodeIP string) (*Cluster, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create discovery client: %w", err)
 	}
-	return &Cluster{client: c, discovery: d, extNodeIP: extNodeIP}, nil
+	return &Cluster{client: c, discovery: d, extNode: extNode}, nil
 }
 
 // newScheme registers the typed APIs the probes read. KubeVirt is read
@@ -71,6 +96,7 @@ func newScheme() (*runtime.Scheme, error) {
 		v3.AddToScheme,
 		operatorv1.AddToScheme,
 		corev1.AddToScheme,
+		networkingv1.AddToScheme,
 		apiregistrationv1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {

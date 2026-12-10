@@ -19,12 +19,9 @@ import (
 	"time"
 
 	"github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/kubernetes/test/e2e/framework"
-	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
 	v1 "github.com/projectcalico/calico/operator/api/v1"
@@ -64,13 +61,4 @@ func ExpectedPodMTU(f *framework.Framework) *int32 {
 		}
 	}
 	return nil
-}
-
-func WhiskerInstalled(cli ctrlclient.Client) (bool, error) {
-	k := ctrlclient.ObjectKey{Name: "whisker", Namespace: "calico-system"}
-	err := cli.Get(context.TODO(), k, &appsv1.Deployment{})
-	if errors.IsNotFound(err) {
-		return false, nil
-	}
-	return true, err
 }

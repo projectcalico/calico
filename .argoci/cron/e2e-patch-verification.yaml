@@ -46,7 +46,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/ipv6.yaml
@@ -237,7 +236,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -289,7 +287,6 @@ steps:
           cluster/dataplane/nftables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -540,7 +537,6 @@ steps:
           cluster/dataplane/nftables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
@@ -633,7 +629,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml

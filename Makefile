@@ -355,7 +355,6 @@ KIND_CONFORMANCE_E2E_CONFIG = \
 	cluster/dataplane/iptables.yaml \
 	cluster/cni/calico.yaml \
 	cluster/routing/bgp.yaml \
-	cluster/routing/bgp-mesh.yaml \
 	cluster/platform/kind.yaml \
 	cluster/ip-family/dual-stack.yaml \
 	cluster/capability/host-ports.yaml \
@@ -392,7 +391,6 @@ KIND_MANIFEST_E2E_CONFIG = \
 	cluster/dataplane/iptables.yaml \
 	cluster/cni/calico.yaml \
 	cluster/routing/bgp.yaml \
-	cluster/routing/bgp-mesh.yaml \
 	cluster/platform/kind.yaml \
 	cluster/ip-family/ipv4.yaml \
 	cluster/capability/host-ports.yaml \
