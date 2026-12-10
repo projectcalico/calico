@@ -112,6 +112,7 @@ func orNone(s []string) string {
 type felixSettings struct {
 	CalicoDir          string
 	FVFocus            string
+	FVSkip             string
 	UTFocus            string
 	NFTables           string
 	Netkit             string
@@ -125,6 +126,7 @@ func felixEnv() felixSettings {
 	return felixSettings{
 		CalicoDir:          envOr("CALICO_DIR_NAME", "calico"),
 		FVFocus:            os.Getenv("FV_FOCUS"),
+		FVSkip:             os.Getenv("FV_SKIP"),
 		UTFocus:            os.Getenv("UT_FOCUS"),
 		NFTables:           os.Getenv("FELIX_FV_NFTABLES"),
 		Netkit:             os.Getenv("FELIX_FV_NETKIT"),
@@ -186,6 +188,7 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 				"FV_EXTRA_REPORT_SUFFIX=" + s.ExtraReportSuffix,
 				"FELIX_FV_BPFATTACHTYPE=" + s.BPFAttachType,
 				"GINKGO_FOCUS=" + s.FVFocus,
+				"GINKGO_SKIP=" + s.FVSkip,
 				"FV_NUM_BATCHES=" + strconv.Itoa(batches),
 				"FV_BATCHES_TO_RUN=" + id,
 				"check-wireguard",
