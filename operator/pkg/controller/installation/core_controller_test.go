@@ -966,7 +966,7 @@ var _ = Describe("Testing core-controller installation", func() {
 				cr.Spec.CalicoNetwork.LinuxDataplane = &ipt
 				Expect(c.Update(ctx, cr)).NotTo(HaveOccurred())
 
-				// Reconcile again. This should disble NFTablesMode.
+				// Reconcile again. This should disable NFTablesMode.
 				_, err = r.Reconcile(ctx, reconcile.Request{})
 				Expect(err).ShouldNot(HaveOccurred())
 
