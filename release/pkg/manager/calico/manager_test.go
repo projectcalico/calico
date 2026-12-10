@@ -1342,45 +1342,50 @@ func TestFelixContentShipsOnlyTheBPFTool(t *testing.T) {
 	}
 }
 
-// A hashrelease archive reads manifests from the output dir, which is only
-// populated by collectManifests. buildManifests must run it before the tarball
-// is built, or the archive fails on a missing directory.
-func TestHashreleaseManifestsAreCollectedBeforeTheArchiveReadsThem(t *testing.T) {
-	root := t.TempDir()
-	out := filepath.Join(t.TempDir(), "upload")
-	if err := os.MkdirAll(filepath.Join(root, manifests.DirName), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	f := newFakeRunner()
-	m := &CalicoManager{
-		repoRoot:        root,
-		outputDir:       out,
-		manifests:       true,
-		isHashRelease:   true,
-		runner:          f,
-		imageRegistries: defaultRegistries,
-		calicoVersion:   testVersion(t, "v3.30.0"),
-		operatorVersion: "v1.40.0",
-		operatorImage:   "tigera/operator",
-	}
-	m.hashrelease.Source = out
-	if err := m.buildManifests(); err != nil {
-		t.Fatalf("buildManifests: %v", err)
-	}
-
-	// The archive reads the collected copy, so the copy has to happen while
-	// building the manifests rather than in a later pass.
-	gen := slices.IndexFunc(f.calls(), func(c string) bool { return strings.Contains(c, "gen-manifests") })
-	copied := slices.IndexFunc(f.calls(), func(c string) bool {
-		return strings.Contains(c, filepath.Join(out, manifests.DirName)) ||
-			strings.HasSuffix(c, out)
-	})
-	if gen < 0 || copied < 0 {
-		t.Fatalf("expected a manifest build and a copy, ran: %v", f.calls())
-	}
-	if copied < gen {
-		t.Errorf("manifests were copied before they were generated, ran: %v", f.calls())
+func TestBuildManifests(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		isHashRelease bool
+		wantCollected bool
+		wantGenerated bool
+	}{
+		// The hashrelease archive reads the manifests from the upload dir.
+		{name: "a hashrelease collects into the upload dir", isHashRelease: true, wantCollected: true, wantGenerated: true},
+		// A release ships the manifests in the archive instead.
+		{name: "a release does not collect", isHashRelease: false, wantCollected: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, manifests.DirName), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, manifests.DirName, "calico.yaml"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f := newFakeRunner()
+			m := &CalicoManager{
+				repoRoot:        root,
+				outputDir:       filepath.Join(t.TempDir(), "upload"),
+				manifests:       true,
+				isHashRelease:   tc.isHashRelease,
+				runner:          f,
+				imageRegistries: defaultRegistries,
+				calicoVersion:   testVersion(t, "v3.30.0"),
+				operatorVersion: "v1.40.0",
+				operatorImage:   "tigera/operator",
+			}
+			if err := m.buildManifests(); err != nil {
+				t.Fatalf("buildManifests: %v", err)
+			}
+			generated := slices.ContainsFunc(f.calls(), func(c string) bool { return strings.Contains(c, "gen-manifests") })
+			if generated != tc.wantGenerated {
+				t.Errorf("generated = %v, want %v, ran: %v", generated, tc.wantGenerated, f.calls())
+			}
+			_, err := os.Stat(filepath.Join(m.uploadDir(), manifests.DirName, "calico.yaml"))
+			if collected := err == nil; collected != tc.wantCollected {
+				t.Errorf("collected = %v, want %v (stat: %v)", collected, tc.wantCollected, err)
+			}
+		})
 	}
 }
 
