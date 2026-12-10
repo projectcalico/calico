@@ -179,8 +179,9 @@ what retires the fork.
   from the datastore, so they outlive the BGP session and the assertion fails.
   Such a lane must pin the mode — in CI, via the
   `hack/test/kind/infra/values-bird-routing.yaml` overlay — rather than rely on
-  the default, which no longer means BIRD for IPIP.  The `bgp` e2e suite guards
-  this itself in `requireBGPIsSoleRoutingMechanism`.
+  the default, which no longer means BIRD for IPIP.  The `bgp` e2e suite avoids
+  the trap by asserting on the routes BIRD learned (`CalicoNodeStatus`) rather
+  than on traffic.
 
 ## 3. Deprecation of BIRD-programmed IPIP cluster routes
 

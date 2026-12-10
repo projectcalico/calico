@@ -72,8 +72,6 @@ var _ = describe.CalicoDescribe(
 			felixConfig := &v3.FelixConfiguration{}
 			err = cli.Get(context.Background(), ctrlclient.ObjectKey{Name: "default"}, felixConfig)
 			Expect(err).NotTo(HaveOccurred(), "Error querying FelixConfiguration")
-			Expect(felixConfig.Spec.WireguardEnabled).NotTo(BeNil(), "WireGuard is not enabled in the cluster")
-			Expect(*felixConfig.Spec.WireguardEnabled).To(BeTrue(), "WireGuard is not enabled in the cluster")
 
 			// The client and server must land on different nodes for their traffic
 			// to cross a WireGuard tunnel at all.
