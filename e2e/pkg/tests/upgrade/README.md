@@ -170,7 +170,7 @@ provision → install → seed_images → configure → **pre_upgrade** → migr
 
 | Phase | What happens |
 |---|---|
-| `pre_upgrade.sh` | On lanes that name `suite/upgrade-scenarios.yaml`, runs `run_tests.sh` with `E2E_UPGRADE_PHASE=seed`, writing `junit-upgrade-seed.xml`. A failure doesn't stop the job: the scenario's verify then fails with "no seed record". Every upgrade lane names `suite/upgrade-scenarios.yaml`, so a hashrelease that predates it skips the lane, because older binaries ignore `E2E_UPGRADE_PHASE` and would seed with the whole lane. |
+| `pre_upgrade.sh` | On lanes that name `suite/upgrade-scenarios.yaml`, runs `run_tests.sh` with `E2E_UPGRADE_PHASE=seed`, writing `junit-upgrade-seed.xml`. A failure doesn't stop the job: the scenario's verify then fails with "no seed record". Every `e2e-upgrade` lane names `suite/upgrade-scenarios.yaml`, so a hashrelease that predates it skips the lane, because older binaries ignore `E2E_UPGRADE_PHASE` and would seed with the whole lane. |
 | `migrate.sh` | Writes ConfigMap `e2e-upgrade-system/upgrade-window` (`start`, `end`, `result`). `end` is recorded once calico-node, kube-controllers, typha and the TigeraStatuses have settled, not when `bz upgrade` returns. A failed `bz upgrade` stops the job; a rollout that doesn't settle records `result=failed` and the suite still runs, so every scenario's verify fails on it. |
 | `run_tests.sh` | The normal post-upgrade suite, plus the verify specs. |
 
