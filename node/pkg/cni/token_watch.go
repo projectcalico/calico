@@ -354,6 +354,9 @@ func (t *TokenRefresher) getRefreshTime(creationTime, expiryTime time.Time) time
 	}
 
 	validPeriod := expiryTime.Sub(creationTime)
+	// Divide before multiplying so that long-lived tokens can't overflow.
+	maxFreshPeriod := validPeriod / 10 * 9
+
 	var freshPeriod time.Duration
 	if override := freshPeriodOverride(); override > 0 {
 		freshPeriod = override
@@ -363,13 +366,15 @@ func (t *TokenRefresher) getRefreshTime(creationTime, expiryTime time.Time) time
 		freshPeriod = validPeriod / t.defaultRefreshFraction
 	}
 
-	// Add jitter to avoid thundering herd.
-	extraJitter := rand.Float32() * float32(freshPeriod)
-	freshPeriod += time.Duration(extraJitter)
-
-	// Clamp to deal with out-of-range override values.
+	// Clamp to deal with out-of-range override values.  Clamping before
+	// adding jitter, and capping the jitter at the remaining headroom, keeps
+	// the sum from overflowing.
 	freshPeriod = max(freshPeriod, t.minTokenRetryDuration)
-	freshPeriod = min(freshPeriod, validPeriod*90/100)
+	freshPeriod = min(freshPeriod, maxFreshPeriod)
+
+	// Add jitter to avoid thundering herd.
+	jitter := time.Duration(rand.Float32() * float32(freshPeriod))
+	freshPeriod += min(jitter, maxFreshPeriod-freshPeriod)
 
 	return creationTime.Add(freshPeriod)
 }

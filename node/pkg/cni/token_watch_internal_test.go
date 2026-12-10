@@ -894,6 +894,48 @@ func TestTokenRefresher_NoGoroutineLeakOnRunStopCycle(t *testing.T) {
 	}
 }
 
+// TestGetRefreshTime_StaysWithinValidity checks that the refresh time, jitter
+// included, lands between the un-jittered refresh period and 90% of the
+// token's validity, even for inputs large enough to overflow a time.Duration.
+func TestGetRefreshTime_StaysWithinValidity(t *testing.T) {
+	const year = 365 * 24 * time.Hour
+	cases := []struct {
+		name     string
+		override time.Duration
+		validity time.Duration
+	}{
+		{name: "default 24h token", validity: 24 * time.Hour},
+		{name: "override shorter than validity", override: time.Hour, validity: 24 * time.Hour},
+		{name: "override longer than validity", override: 48 * time.Hour, validity: 24 * time.Hour},
+		{name: "huge override", override: 2000000 * time.Hour, validity: 24 * time.Hour},
+		{name: "100 year token", validity: 100 * year},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := tc.validity / defaultRefreshFraction
+			if tc.override > 0 {
+				t.Setenv("CNI_TOKEN_REFRESH_INTERVAL", tc.override.String())
+				base = tc.override
+			}
+			tr := NewTokenRefresher(fake.NewSimpleClientset(), "kube-system", "calico-cni-plugin")
+			creation := time.Now().Round(0)
+			expiry := creation.Add(tc.validity)
+			maxPeriod := tc.validity / 10 * 9
+			earliest := creation.Add(min(max(base, tr.minTokenRetryDuration), maxPeriod))
+			latest := creation.Add(maxPeriod)
+
+			// Repeat to cover the range of jitter.
+			for range 1000 {
+				refresh := tr.getRefreshTime(creation, expiry)
+				if refresh.Before(earliest) || refresh.After(latest) {
+					t.Fatalf("refresh %v after creation, want between %v and %v",
+						refresh.Sub(creation), earliest.Sub(creation), latest.Sub(creation))
+				}
+			}
+		})
+	}
+}
+
 // TestTokenRefresher_StopIsIdempotent confirms repeated Stop calls are safe.
 // Calling Stop more than once is plausible (e.g. one goroutine on ctx.Done
 // and another via defer during teardown), and a naive close(stopChan) would
