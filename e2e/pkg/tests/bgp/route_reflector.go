@@ -223,7 +223,7 @@ var _ = describe.CalicoDescribe(
 			})
 
 			// Wait for BGP to converge.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// The route reflectors carry the server's route, and traffic still flows.
 			expectLearnedRoutes(v3.RouteSourceTypeBGPPeer)
@@ -243,14 +243,14 @@ var _ = describe.CalicoDescribe(
 			checker.Execute()
 
 			// Wait for BGP to converge again after the node restarts.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// Now, remove one of the RRs and verify connectivity is maintained.
 			ginkgo.By("Removing one of the route reflectors")
 			setNodeAsNotRouteReflector(cli, &nodes.Items[1])
 
 			// Wait for BGP to converge.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// Verify connectivity is maintained.
 			checker.ResetExpectations()
@@ -295,7 +295,7 @@ var _ = describe.CalicoDescribe(
 			})
 
 			// Wait until BGP has converged.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// At this point, both full mesh and route reflection are enabled, so connectivity
 			// should be fine.
@@ -305,7 +305,7 @@ var _ = describe.CalicoDescribe(
 			disableFullMesh(cli)
 
 			// Wait until BGP has converged again, plus a little extra time to ensure stability.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 			time.Sleep(5 * time.Second)
 
 			checkpoint.ExpectSuccess("after disabling full mesh")
