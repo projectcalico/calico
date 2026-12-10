@@ -30,6 +30,7 @@ export VM_NAME="${VM_NAME:-$1}"
 # shellcheck disable=SC2016 # expanded on the VM
 remote='set -e
 calico_dir="$1"
+probe_repo="$2"
 remove_containers() {
   local containers
   containers="$(docker ps -aq)"
@@ -59,9 +60,9 @@ if [ -n "$left" ]; then
 fi
 # A daemon that lists cleanly can still fail to stop a container, which fails
 # the next batch in its teardown.
-image="$(docker images --format "{{.Repository}}:{{.Tag}}" felix-test | head -1)"
+image="$(docker images --format "{{.Repository}}:{{.Tag}}" "$probe_repo" | head -1)"
 if [ -z "$image" ]; then
-  echo "clean-fv-vm: no felix-test image to probe docker with" >&2
+  echo "clean-fv-vm: no $probe_repo image to probe docker with" >&2
   exit 1
 fi
 probe_failed() {
@@ -72,4 +73,4 @@ probe_failed() {
 timeout 60 docker run -d --rm --name clean-fv-vm-probe --entrypoint sleep "$image" 300 >/dev/null ||
   probe_failed start
 timeout 20 docker stop -t0 clean-fv-vm-probe >/dev/null || probe_failed stop'
-"$repo_dir/.semaphore/vms/on-test-vm" "bash -c $(printf %q "$remote") _ $(printf %q "${CALICO_DIR_NAME:-calico}")"
+"$repo_dir/.semaphore/vms/on-test-vm" "bash -c $(printf %q "$remote") _ $(printf %q "${CALICO_DIR_NAME:-calico}") $(printf %q "${CLEAN_PROBE_IMAGE:-felix-test}")"

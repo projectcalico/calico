@@ -17,8 +17,8 @@
 #
 # Runs a lane on a reused VM pool.  It reads the same env, and leaves the same
 # artifacts and memo entries, as the one-VM-per-batch runner, so the epilogue
-# can't tell which ran.  VM_POOL_SIZE sets the
-# pool; COMPONENT picks felix's FV batches or node's kind test.
+# can't tell which ran.  VM_POOL_SIZE sets the pool; COMPONENT picks felix's
+# FV batches, node's kind test or the BPF kernel matrix's BPF_KERNEL_JOBS.
 
 set -eo pipefail
 
@@ -79,6 +79,55 @@ case "${COMPONENT:-felix}" in
 EOF
     hooks=(--setup "$my_dir/configure-test-vm" --snapshot "$my_dir/snapshot-test-vm")
     ;;
+  bpf-kernels)
+    # QEMU needs KVM inside the VM, and the PR's code runs there.
+    export VM_NESTED_VIRTUALIZATION=true VM_NO_CREDENTIALS=true
+    # Every hook ssh-es with -A; no agent may reach a VM running PR code.
+    unset SSH_AUTH_SOCK
+    # These VMs never get felix-test; every job runs go-build.
+    export CLEAN_PROBE_IMAGE=calico/go-build
+    # vm-runner drops a job that can't finish, and be collected, by the lane
+    # deadline; that should be a config error here, not a lane of NOT-RUNs.
+    timeout=${BPF_KERNEL_JOB_TIMEOUT_MINUTES:-45}
+    window=$((${FV_STEP_TIMEOUT_MINUTES:-135} - 15))
+    if [ $((timeout + 5 + 10)) -gt "$window" ]; then
+      echo "run-vm-runner: BPF_KERNEL_JOB_TIMEOUT_MINUTES=$timeout leaves no time to create a VM and collect" \
+        "the job before the deadline, $window minutes in; raise FV_STEP_TIMEOUT_MINUTES" >&2
+      exit 2
+    fi
+    all_batches=()
+    kernel_jobs=()
+    # One job per line: an id, then ut-bpf-kernels' make variables.  -o: the
+    # prerequisites come built in the working copy, and make would otherwise
+    # recompile the phony test binaries on every VM.  REPO_ROOT: the working
+    # copy has no .git for make to find it from.  A value may be a test regex,
+    # so it is single-quoted for the VM's shell; a quote or backslash would
+    # break that or the JSON, and make would expand a $.
+    var_re='^[A-Za-z0-9_]+=[^'"'"'"\\$`]*$'
+    while read -r id args; do
+      [ -n "$id" ] || continue
+      read -ra vars <<<"$args"
+      cmd="make -C $calico_dir/felix -o ut-bpf-prereqs ut-bpf-kernels REPO_ROOT=\$HOME/$calico_dir"
+      ok=true
+      [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || ok=false
+      for a in "${vars[@]}"; do
+        [[ "$a" =~ $var_re ]] || ok=false
+        cmd+=" '$a'"
+      done
+      if [ "$ok" != true ]; then
+        echo "run-vm-runner: BPF_KERNEL_JOBS line is not 'id VAR=value...' without quotes, backslashes or \$: $id $args" >&2
+        exit 2
+      fi
+      kernel_jobs+=("{\"id\": \"$id\", \"timeoutMinutes\": $timeout, \"command\": [\"bash\", \"-c\", \"$cmd\"], \"outputs\": [\"$calico_dir/felix/report/kernels\"]}")
+      all_batches+=("$id")
+    done <<<"${BPF_KERNEL_JOBS:-}"
+    if [ ${#kernel_jobs[@]} -eq 0 ]; then
+      echo "run-vm-runner: BPF_KERNEL_JOBS names no jobs" >&2
+      exit 2
+    fi
+    (IFS=,; echo "[${kernel_jobs[*]}]") >"$jobs_file"
+    hooks=(--setup "$my_dir/configure-test-vm" --clean "$repo_dir/felix/.semaphore/clean-fv-vm")
+    ;;
   *)
     echo "run-vm-runner: no jobs for COMPONENT=${COMPONENT}" >&2
     exit 2
@@ -99,6 +148,13 @@ else
       $spot_types
     scores=(--capacity-scores "$artifacts_dir/.capacity-scores")
   fi
+  host=()
+  if [ "${VM_NESTED_VIRTUALIZATION:-}" = true ]; then
+    host+=(--nested-virtualization)
+  fi
+  if [ "${VM_NO_CREDENTIALS:-}" = true ]; then
+    host+=(--service-account=)
+  fi
   disk="${VM_DISK_SIZE:-20GB}"
   # The step's last 15 minutes are left for collection and the epilogue.
   deadline="$(date -u -d "@$((start + (${FV_STEP_TIMEOUT_MINUTES:-135} - 15) * 60))" +%Y-%m-%dT%H:%M:%SZ)"
@@ -111,7 +167,7 @@ else
     --startup-script "$my_dir/vm-bootstrap.sh" "${hooks[@]}" \
     --deadline "$deadline" --artifacts "$artifacts_dir" --labels "$(vm_labels)" \
     --lane-id "$(spot_lane_id)" --simulate-preempt "${FV_SIMULATE_PREEMPT_BATCHES:-}" \
-    "${scores[@]}" &
+    "${host[@]}" "${scores[@]}" &
   runner_pid=$!
   # A stop TERMs the whole process group, more than once; vm-runner winds
   # down on the first, and this shell must outlive it to report the lane.
