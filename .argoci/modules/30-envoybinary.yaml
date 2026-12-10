@@ -1,0 +1,92 @@
+# The full two-arch Envoy build, at about $4 a run on the large VMs. It stays
+# out of the basic tier, so a PR pays for it only once it drops basic-ci.
+#
+# PR steps build and push nothing, and never see the quay keys. Merge steps
+# rebuild from reviewed code and publish to quay.io/calico and docker.io/calico.
+version: condensed-module
+
+defaults:
+  tiers: []
+  timeout: 4h
+  services:
+    - docker
+
+steps:
+  # Each list is in order of preference, and every machine type is tried in
+  # every zone of one region before the next region. Hyperdisk because every
+  # current-generation family needs one; IOPS and throughput are bought
+  # separately from size.
+  #
+  # Keys are listed rather than whole bundles: a whole bundle stays on the pod
+  # and never reaches a VM step. On a PR, Docker Hub only lifts the pull rate
+  # limit.
+  - name: envoybinary-pr-build-amd64
+    when: "'{{workflow.parameters.CI_GIT_REF_TYPE}}' == 'PR'"
+    runOn: vm
+    runAsNonRoot: true
+    secretBundles: &hub
+      - name: docker-hub
+        keys: [{name: DOCKERHUB_USERNAME}, {name: DOCKERHUB_PASSWORD}]
+    vm: &amd64
+      image: argoci-image-ubuntu2204
+      machineTypes:
+        - c4d-standard-48
+        - c4-standard-48
+        - c3d-standard-60
+        - c3-standard-44
+      zones: [us-central1, us-east4, us-east1]
+      diskType: hyperdisk-balanced
+      diskSize: 200GB
+      provisionedIops: 6000
+      provisionedThroughput: 400
+    commands: |
+      third_party/envoybinary/ci/build.sh build amd64
+
+  - name: envoybinary-pr-build-arm64
+    when: "'{{workflow.parameters.CI_GIT_REF_TYPE}}' == 'PR'"
+    runOn: vm
+    runAsNonRoot: true
+    secretBundles: *hub
+    vm: &arm64
+      image: argoci-image-arm64
+      machineTypes:
+        - c4a-standard-72
+        - c4a-standard-48
+      zones: [us-central1, us-east4, us-east1]
+      diskType: hyperdisk-balanced
+      diskSize: 200GB
+      provisionedIops: 6000
+      provisionedThroughput: 400
+    commands: |
+      third_party/envoybinary/ci/build.sh build arm64
+
+  - name: envoybinary-build-amd64
+    when: "'{{workflow.parameters.CI_GIT_REF_TYPE}}' == 'MERGE'"
+    runOn: vm
+    runAsNonRoot: true
+    secretBundles: &push
+      - name: docker-hub
+        keys: [{name: DOCKERHUB_USERNAME}, {name: DOCKERHUB_PASSWORD}]
+      - name: quay-repo-push-access-public-repos
+        keys: [{name: QUAY_USERNAME}, {name: QUAY_TOKEN}]
+    vm: *amd64
+    commands: |
+      third_party/envoybinary/ci/build.sh build amd64
+
+  - name: envoybinary-build-arm64
+    when: "'{{workflow.parameters.CI_GIT_REF_TYPE}}' == 'MERGE'"
+    runOn: vm
+    runAsNonRoot: true
+    secretBundles: *push
+    vm: *arm64
+    commands: |
+      third_party/envoybinary/ci/build.sh build arm64
+
+  - name: envoybinary-publish
+    when: "'{{workflow.parameters.CI_GIT_REF_TYPE}}' == 'MERGE'"
+    depends: [envoybinary-build-amd64, envoybinary-build-arm64]
+    timeout: 30m
+    requests: {cpu: 500m, memory: 1Gi}
+    secretBundles: *push
+    commands: |
+      third_party/envoybinary/ci/build.sh publish

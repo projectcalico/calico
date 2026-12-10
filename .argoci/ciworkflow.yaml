@@ -311,6 +311,28 @@ includes:
         - (^|/)README\.md$
         - (^|/)LICENSE$
 
+  # Not gated on metadata.mk or lib.Makefile: Envoy builds in its own
+  # container, so neither reaches the patches or the binary.
+  - path: .argoci/modules/20-envoybinary-check.yaml
+    changes:
+      in:
+        - ^third_party/envoybinary/
+        - ^\.argoci/modules/20-envoybinary-check\.yaml$
+      exclude:
+        - (^|/)\.gitignore$
+        - (^|/)README\.md$
+
+  # The tag hashes only the dir's build inputs, but ci/ drives the build, so it
+  # re-runs too.
+  - path: .argoci/modules/30-envoybinary.yaml
+    changes:
+      in:
+        - ^third_party/envoybinary/
+        - ^\.argoci/modules/30-envoybinary\.yaml$
+      exclude:
+        - (^|/)\.gitignore$
+        - (^|/)README\.md$
+
   - path: .argoci/modules/20-envoy-proxy.yaml
     changes:
       in:
