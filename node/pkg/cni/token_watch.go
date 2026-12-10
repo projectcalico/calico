@@ -364,8 +364,8 @@ func (t *TokenRefresher) getRefreshTime(creationTime, expiryTime time.Time) time
 
 	validPeriod := expiryTime.Sub(creationTime)
 	var freshPeriod time.Duration
-	if freshPeriodOverride := freshPeriodOverride(); freshPeriodOverride > 0 {
-		freshPeriod = freshPeriodOverride
+	if override := freshPeriodOverride(); override > 0 {
+		freshPeriod = override
 	} else {
 		// Default to refreshing after a fraction of the validity period of the
 		// token.
