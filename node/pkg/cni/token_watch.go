@@ -46,6 +46,11 @@ type TokenRefresher struct {
 	minTokenRetryDuration  time.Duration
 	defaultRefreshFraction time.Duration
 
+	// nowWallTime returns the current time without a monotonic reading, so
+	// that comparisons use the wall clock.  Tests replace it to fake a
+	// suspend.
+	nowWallTime func() time.Time
+
 	clientset kubernetes.Interface
 
 	namespace          string
@@ -99,12 +104,15 @@ func NewTokenRefresherWithCustomTiming(clientset kubernetes.Interface, namespace
 		tokenValiditySeconds:   tokenValiditySeconds,
 		minTokenRetryDuration:  minTokenRetryDuration,
 		defaultRefreshFraction: defaultRefreshFraction,
-		clientset:              clientset,
-		namespace:              namespace,
-		serviceAccountName:     serviceAccountName,
-		tokenFilePath:          winutils.GetHostPath(tokenFile),
-		tokenChan:              make(chan TokenUpdate),
-		stopChan:               make(chan struct{}),
+		nowWallTime: func() time.Time {
+			return time.Now().Round(0)
+		},
+		clientset:          clientset,
+		namespace:          namespace,
+		serviceAccountName: serviceAccountName,
+		tokenFilePath:      winutils.GetHostPath(tokenFile),
+		tokenChan:          make(chan TokenUpdate),
+		stopChan:           make(chan struct{}),
 	}
 	return t
 }
@@ -148,7 +156,7 @@ func (t *TokenRefresher) Stop() {
 
 func (t *TokenRefresher) Run() {
 	// Wake up immediately when kubelet rotates our projected SA token,
-	// without waiting for the next timer tick (up to ~12 h with default
+	// without waiting for the scheduled refresh (up to ~12 h with default
 	// settings). Particularly relevant on signing-key rotation, which
 	// invalidates every previously-issued token while their exp claim is
 	// still in the future.
@@ -164,45 +172,54 @@ func (t *TokenRefresher) Run() {
 	defer t.notifier.Close()
 	rotated := t.notifier.Events()
 
-	var nextExpiration time.Time
+	var tokenC chan TokenUpdate
+	var lastTokenUpdate TokenUpdate
 	for {
+		// Record the creation time before t.UpdateToken() so that the token
+		// looks stale if the machine suspends/resumes.
+		tokenCreationTime := t.nowWallTime()
 		tu, err := t.UpdateToken()
+		var nextRefreshTime time.Time
 		if err != nil {
-			logrus.WithError(err).Error("Failed to update CNI token, retrying...")
-			// Reset nextExpiration to retry directly
-			nextExpiration = time.Time{}
+			// Leaving nextRefreshTime as the zero time makes the next wall
+			// clock check retry.  Any undelivered token from an earlier
+			// refresh is still sent.
+			logrus.WithError(err).Error("Failed to update CNI token, will retry...")
 		} else {
-			nextExpiration = tu.ExpirationTime
+			// Unmask the channel so we send the new token to the main goroutine.
+			lastTokenUpdate = tu
+			tokenC = t.tokenChan
+			nextRefreshTime = t.getRefreshTime(tokenCreationTime, tu.ExpirationTime)
+		}
+
+		// Deliver the token while waiting, so that a slow consumer can't hold
+		// up the wall clock checks or Stop.
+	wait:
+		for {
 			select {
-			case t.tokenChan <- tu:
+			case tokenC <- lastTokenUpdate:
+				// Delivered; mask the channel until we have a new token.
+				tokenC = nil
+			case <-time.After(t.minTokenRetryDuration):
+				// Go timers run on the monotonic clock, which stops while the
+				// host is suspended, so poll the wall clock rather than sleeping
+				// until the refresh time.  Each wait is a full period, which
+				// also rate limits retries.
+				if t.nowWallTime().After(nextRefreshTime) {
+					break wait
+				}
+			case _, ok := <-rotated:
+				if !ok {
+					// A nil channel never fires, which disables this case.
+					logrus.Warn("Token directory watcher channel closed unexpectedly; falling back to timer-only refresh")
+					rotated = nil
+					continue
+				}
+				logrus.Info("Projected service account token changed; refreshing CNI kubeconfig immediately")
+				break wait
 			case <-t.stopChan:
 				return
 			}
-
-		}
-		// Do some basic rate limiting to prevent flooding the kube apiserver with requests
-		sleepTime := t.getSleepTime(&nextExpiration)
-		if logrus.IsLevelEnabled(logrus.DebugLevel) {
-			logrus.Debugf("Going to sleep for %s", sleepTime.String())
-		}
-		timer := time.NewTimer(sleepTime)
-		select {
-		case <-timer.C:
-		case _, ok := <-rotated:
-			if !timer.Stop() {
-				<-timer.C
-			}
-			if !ok {
-				logrus.Warn("Token directory watcher channel closed unexpectedly; falling back to timer-only refresh")
-				rotated = nil
-			} else {
-				logrus.Info("Projected service account token changed; refreshing CNI kubeconfig immediately")
-			}
-		case <-t.stopChan:
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return
 		}
 	}
 }
@@ -323,27 +340,54 @@ type noopFileNotifier struct{}
 func (noopFileNotifier) Events() <-chan struct{} { return nil }
 func (noopFileNotifier) Close()                  {}
 
-func (t *TokenRefresher) getSleepTime(nextExpiration *time.Time) time.Duration {
-	now := time.Now()
-	sleepTime := nextExpiration.Sub(now) / t.defaultRefreshFraction
+// getRefreshTime returns the wall clock time at which a token created at
+// creationTime and expiring at expiryTime should be refreshed.  It uses the
+// CNI_TOKEN_REFRESH_INTERVAL override or a fraction of the token's validity
+// period, plus jitter, clamped to the minimum retry interval and 90% of the
+// validity period.
+func (t *TokenRefresher) getRefreshTime(creationTime, expiryTime time.Time) time.Time {
+	// Make sure we base the calculation on wall time.
+	creationTime = creationTime.Round(0)
+	if expiryTime.Before(creationTime) {
+		// Defensive; expiry time in the past?
+		return expiryTime
+	}
+
+	validPeriod := expiryTime.Sub(creationTime)
+	var freshPeriod time.Duration
+	if override := freshPeriodOverride(); override > 0 {
+		freshPeriod = override
+	} else {
+		// Default to refreshing after a fraction of the validity period of the
+		// token.
+		freshPeriod = validPeriod / t.defaultRefreshFraction
+	}
+
+	// Add jitter to avoid thundering herd.
+	extraJitter := rand.Float32() * float32(freshPeriod)
+	freshPeriod += time.Duration(extraJitter)
+
+	// Clamp to deal with out-of-range override values.
+	freshPeriod = max(freshPeriod, t.minTokenRetryDuration)
+	freshPeriod = min(freshPeriod, validPeriod*90/100)
+
+	return creationTime.Add(freshPeriod)
+}
+
+// freshPeriodOverride returns the refresh interval set by
+// CNI_TOKEN_REFRESH_INTERVAL, or -1 if it is unset or invalid.
+func freshPeriodOverride() time.Duration {
 	const cniTokenRefreshIntervalName = "CNI_TOKEN_REFRESH_INTERVAL"
 	cniTokenRefreshInterval := os.Getenv(cniTokenRefreshIntervalName)
 	if cniTokenRefreshInterval != "" {
 		duration, err := time.ParseDuration(cniTokenRefreshInterval)
 		if err == nil {
 			logrus.WithField("interval", duration).Debugf("Detected a valid %s", cniTokenRefreshIntervalName)
-			sleepTime = duration
-		} else {
-			logrus.WithError(err).WithField(cniTokenRefreshIntervalName, cniTokenRefreshInterval).Errorf("Detected an invalid %s.", cniTokenRefreshIntervalName)
+			return duration
 		}
+		logrus.WithError(err).WithField(cniTokenRefreshIntervalName, cniTokenRefreshInterval).Errorf("Detected an invalid %s.", cniTokenRefreshIntervalName)
 	}
-	if nextExpiration.Before(now.Add(t.minTokenRetryDuration * t.defaultRefreshFraction)) {
-		sleepTime = t.minTokenRetryDuration
-	}
-	rand := rand.New(rand.NewSource(time.Now().UnixNano()))
-	jitter := rand.Float32() * float32(sleepTime)
-	sleepTime += time.Duration(jitter)
-	return sleepTime
+	return -1
 }
 
 func (t *TokenRefresher) tokenRequestSupported(clientset kubernetes.Interface) bool {
