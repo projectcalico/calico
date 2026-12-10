@@ -16,7 +16,8 @@
 # felix-bpf-kernels-plan
 #
 # Prints felix-bpf-kernels' BPF_KERNEL_JOBS lines: the full matrix, or the full
-# suite on 6.12 alone when no kernel-sensitive path changed.
+# suite on 6.12 alone when no kernel-sensitive path changed.  Scheduled runs add
+# the full suite on the jitharden kernels.
 
 set -eo pipefail
 
@@ -58,8 +59,18 @@ matrix() {
   done
 }
 
+# The kernel list's fifth column marks the jitharden kernels.
+jit_kernels() {
+  awk '!/^#/ && NF && $5 == "yes" { print $1 }' "$kernels_list"
+}
+
 if [ -n "${CI_CRON_NAME:-}" ]; then
   matrix "scheduled run ${CI_CRON_NAME}"
+  for k in $(jit_kernels); do
+    for r in "${ranges[@]}"; do
+      echo "full-${k}-${r%% *} SUITE=full KERNELS=$k DEADLINE=10m FOCUS=${r#* }"
+    done
+  done
   exit 0
 fi
 if [ -z "${CI_GIT_COMMIT_RANGE:-}" ]; then

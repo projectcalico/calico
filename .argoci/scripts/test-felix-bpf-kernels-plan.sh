@@ -61,6 +61,7 @@ run_plan() {
 
 full_kernels=$(awk '!/^#/ && NF && $3 ~ /(^|,)full(,|$)/' "$kernels_list" | wc -l)
 load_kernels=$(awk '!/^#/ && NF && $3 ~ /(^|,)load(,|$)/' "$kernels_list" | wc -l)
+jit_kernels=$(awk '!/^#/ && NF && $5 == "yes"' "$kernels_list" | wc -l)
 is_matrix() {
   [ "$rc" = 0 ] && [ "$(wc -l <"$out")" = 10 ] && has "^load SUITE=load PARALLEL=$load_kernels DEADLINE=8m$" "$out" &&
     [ "$(grep -c "^full-[a-z]* SUITE=full PARALLEL=$full_kernels DEADLINE=10m FOCUS=" "$out")" = 9 ] &&
@@ -92,6 +93,10 @@ check "the matrix names the path that chose it" has "felix/bpf/polprog/pol_prog_
 
 plan_paths felix/bpf/maps/maps.go
 run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_CRON_NAME=nightly
+check "a scheduled run adds the full suite on each jitharden kernel" \
+  [ "$(grep -c "^full-[^ ]* SUITE=full KERNELS=rhel9\.7-jit DEADLINE=10m FOCUS=" "$out")" = 9 ]
+check "there is a jitharden kernel to run" [ "$jit_kernels" -ge 1 ]
+grep -v "KERNELS=" "$out" >"$work/sched" && cp "$work/sched" "$out"
 check "a scheduled run runs the matrix" is_matrix
 
 run_plan
