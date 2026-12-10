@@ -21,12 +21,15 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 )
 
-const legacyPatternYAML = `
+// datapathExclusion drops a spec by name with no ticket, so it is a plain
+// exclusion and not a quarantine.
+var datapathExclusion = configFile{path: "quarantine/datapath.yaml", content: `
+kind: quarantine
 exclude:
   namePatterns:
     - pattern: "DataPath"
       reason: "directory-based test name, not a Ginkgo label"
-`
+`}
 
 // dropCase is a spec and the reason the lane should give for dropping it, or
 // "" when the lane should keep it.
@@ -36,17 +39,9 @@ type dropCase struct {
 	reason string
 }
 
-func loadDropper(t *testing.T, yamls ...string) (*Config, *Dropper) {
+func loadDropper(t *testing.T, files ...configFile) (*Config, *Dropper) {
 	t.Helper()
-	dir := t.TempDir()
-	var paths []string
-	for i, y := range yamls {
-		paths = append(paths, writeFile(t, dir, string(rune('a'+i))+".yaml", y))
-	}
-	cfg, err := LoadAll(paths)
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, files...)
 	dropper, err := NewDropper(cfg)
 	if err != nil {
 		t.Fatalf("NewDropper: %v", err)
@@ -57,7 +52,7 @@ func loadDropper(t *testing.T, yamls ...string) (*Config, *Dropper) {
 // Every kind of drop reports the reason its category promises, and a spec the
 // lane keeps reports none.
 func TestDropperReasons(t *testing.T) {
-	cfg, dropper := loadDropper(t, policySuiteYAML, calicoCNIYAML, eksYAML, legacyPatternYAML, quarantineYAML)
+	cfg, dropper := loadDropper(t, networkPolicySuite, slowPolicy, calicoCNICluster, eksCluster, datapathExclusion, hostEndpointQuarantine)
 
 	cases := []dropCase{
 		{name: "kept", spec: Spec{Text: "policy allows traffic", Labels: []string{"sig-calico", "Covers:NetworkPolicy", "Requires:CalicoCNI"}}},
@@ -80,7 +75,7 @@ func TestDropperReasons(t *testing.T) {
 // A spec dropped by several rules is reported once, under the first of: a
 // missing capability, an upstream gap, a label, a name pattern, a quarantine.
 func TestDropperReportsFirstReason(t *testing.T) {
-	_, dropper := loadDropper(t, policySuiteYAML, calicoCNIYAML, eksYAML, legacyPatternYAML, quarantineYAML)
+	_, dropper := loadDropper(t, networkPolicySuite, slowPolicy, calicoCNICluster, eksCluster, datapathExclusion, hostEndpointQuarantine)
 
 	cases := []dropCase{
 		{
@@ -114,13 +109,14 @@ func TestDropperReportsFirstReason(t *testing.T) {
 // Without a ticket a name pattern is a plain exclusion, even with a date, so
 // only a ticketed entry counts as a quarantine.
 func TestDropperRequiresTicketForQuarantine(t *testing.T) {
-	_, dropper := loadDropper(t, `
+	_, dropper := loadDropper(t, configFile{path: "quarantine/broken.yaml", content: `
+kind: quarantine
 exclude:
   namePatterns:
     - pattern: "broken spec"
       reason: "being rewritten"
       quarantined: 2026-09-18
-`)
+`})
 	got, dropped := dropper.Reason(Spec{Text: "a broken spec"})
 	if !dropped || got != "excluded: being rewritten" {
 		t.Errorf("Reason = %q, %v; want the plain exclusion", got, dropped)
@@ -129,7 +125,7 @@ exclude:
 
 // A lane that never declared provides keeps specs whatever they require.
 func TestDropperWithoutProvidesIgnoresRequires(t *testing.T) {
-	_, dropper := loadDropper(t, policySuiteYAML)
+	_, dropper := loadDropper(t, networkPolicySuite, slowPolicy)
 	if got, dropped := dropper.Reason(Spec{Text: "x", Labels: []string{"Requires:BGP"}}); dropped {
 		t.Errorf("Reason = %q, want the spec kept", got)
 	}
@@ -153,7 +149,7 @@ func TestTicketRef(t *testing.T) {
 
 // IncludeOnly keeps what the suites select and nothing that drops specs.
 func TestIncludeOnlyDropsNoSpec(t *testing.T) {
-	cfg, _ := loadDropper(t, policySuiteYAML, calicoCNIYAML, eksYAML, quarantineYAML)
+	cfg, _ := loadDropper(t, networkPolicySuite, slowPolicy, calicoCNICluster, eksCluster, hostEndpointQuarantine)
 	dropper, err := NewDropper(cfg.IncludeOnly())
 	if err != nil {
 		t.Fatalf("NewDropper: %v", err)
