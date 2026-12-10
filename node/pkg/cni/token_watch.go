@@ -188,6 +188,9 @@ func (t *TokenRefresher) Run() {
 
 		var nextRefreshTime time.Time
 		if err != nil {
+			// Leaving nextRefreshTime as the zero time makes the next tick
+			// retry.  Any undelivered token from an earlier refresh is still
+			// sent.
 			logrus.WithError(err).Error("Failed to update CNI token, will retry...")
 		} else {
 			// Unmask the channel so we send the new token to the main goroutine.
@@ -196,17 +199,23 @@ func (t *TokenRefresher) Run() {
 			nextRefreshTime = t.getRefreshTime(tokenCreationTime, tu.ExpirationTime)
 		}
 
+		// Deliver the token while waiting, so that a slow consumer can't hold
+		// up the wall clock checks or Stop.
 	wait:
 		for {
 			select {
 			case tokenC <- lastTokenUpdate:
+				// Delivered; mask the channel until we have a new token.
 				tokenC = nil
 			case <-ticker.C:
+				// On each tick, check the wall clock.  If the refresh time has
+				// passed (including while the host was suspended), we refresh.
 				if t.nowWallTime().After(nextRefreshTime) {
 					break wait
 				}
 			case _, ok := <-rotated:
 				if !ok {
+					// A nil channel never fires, which disables this case.
 					logrus.Warn("Token directory watcher channel closed unexpectedly; falling back to timer-only refresh")
 					rotated = nil
 					continue
