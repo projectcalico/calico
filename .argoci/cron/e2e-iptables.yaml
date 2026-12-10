@@ -582,6 +582,10 @@ steps:
           cluster/capability/connection-limits.yaml
       - name: ENABLE_AUTOHEP
         value: "true"
+      # Manifests carry admissionregistration.k8s.io/v1 MutatingAdmissionPolicy,
+      # which Kubernetes serves from 1.36; the default stable-3 can't apply them.
+      - name: K8S_VERSION
+        value: stable-1
       - name: PROVISIONER
         value: local-kind
       - name: USE_API_SERVER
@@ -1020,6 +1024,11 @@ steps:
           cluster/capability/host-network-services.yaml
           cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
+      # The manifest installer applies the v1-CRD calico.yaml even with
+      # USE_API_SERVER=false, so the tests reach projectcalico.org/v3 through a
+      # calicoctl pod rather than v3 CRDs.
+      - name: CALICOCTL_INSTALL_TYPE
+        value: k8s-pod
       - name: PROVISIONER
         value: aws-kubeadm
       - name: USE_API_SERVER
@@ -1029,10 +1038,12 @@ steps:
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
-      - name: stable-3
+      # Manifests carry admissionregistration.k8s.io/v1 MutatingAdmissionPolicy,
+      # which Kubernetes serves from 1.36.
+      - name: stable-1
         env:
           - name: K8S_VERSION
-            value: stable-3
+            value: stable-1
     commands: |
       .argoci/scripts/body_standard.sh
   - name: wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay
@@ -1289,6 +1300,14 @@ steps:
         value: Felix
       - name: USE_API_SERVER
         value: "true"
+      # Manifests carry admissionregistration.k8s.io/v1 MutatingAdmissionPolicy,
+      # which Kubernetes serves from 1.36; the default stable-3 can't apply them.
+      - name: K8S_VERSION
+        value: stable-1
+    # Every cell needs an explicit Calico API mode: unset, 1.36 defaults to v3
+    # CRD mode, but the manifest installer still applies the v1-CRD calico.yaml.
+    # Ubuntu overrides to the calicoctl-pod mode; the rest keep the step's
+    # aggregated API server.
     matrix:
       - name: ubuntu-2404-lts-gcp-kubeadm
         env:
@@ -1296,12 +1315,56 @@ steps:
             value: ubuntu-2404-lts-amd64
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: CALICOCTL_INSTALL_TYPE
+            value: k8s-pod
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/manifest.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: ubuntu-2204-lts-gcp-kubeadm
         env:
           - name: CLUSTER_IMAGE
             value: ubuntu-2204-lts
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: CALICOCTL_INSTALL_TYPE
+            value: k8s-pod
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/manifest.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: rhel-10-gcp-kubeadm
         env:
           - name: CLUSTER_IMAGE
