@@ -34,9 +34,13 @@ cp -r node/filesystem node/patches node/clean-up-filesystem.sh "$out/"
 eval "$(vars NFT_RPMS_TAG NFTABLES_VER NFTABLES_SHA256 LIBNFTNL_VER LIBNFTNL_SHA256)"
 nft_image="calico/nftables-rpms:${NFT_RPMS_TAG}-${arch}"
 
-if crane manifest "docker.io/${nft_image}" >/dev/null 2>&1; then
+if crane_err=$(crane manifest "docker.io/${nft_image}" 2>&1 >/dev/null); then
   echo "stage-node-image: ${nft_image} is published; the build pulls it"
   nft_stage="FROM ${nft_image} AS nft-rpms"
+elif [[ "$crane_err" != *MANIFEST_UNKNOWN* ]]; then
+  # A rate limit or outage isn't an unpublished tag, and rebuilding the RPMs for
+  # one would hide it.
+  fail "checking for ${nft_image}: ${crane_err}"
 else
   # A recipe change, whose tag is only published once it merges.
   echo "stage-node-image: ${nft_image} is not published; the build makes its RPMs"
@@ -69,4 +73,20 @@ first_from=$(grep -n '^FROM ' "$dockerfile" | head -n 1 | cut -d: -f1)
   echo "LIBNFTNL_VER=${LIBNFTNL_VER}"
   echo "LIBNFTNL_SHA256=${LIBNFTNL_SHA256}"
 } >"$out/build-args"
+
+# The list above copies node's image rule. A build arg added there that this
+# misses would quietly build with the Dockerfile's default, so fail instead. Only
+# those the Dockerfile declares count: DOCKER_BUILD passes every image's args.
+rule_args=$(
+  {
+    # shellcheck disable=SC2016 # The Makefile's own text, not an expansion.
+    sed -n '/^$(NODE_CONTAINER_CREATED): .*|/,/^$/p' node/Makefile
+    vars DOCKER_BUILD
+  } | grep -o -- '--build-arg [A-Z_]*' | cut -d' ' -f2 | sort -u
+)
+[ -n "$rule_args" ] || fail "found no --build-arg in node/Makefile's image rule; update how this reads it"
+declared=$(sed -n 's/^ARG \([A-Za-z_]*\).*/\1/p' node/Dockerfile | sort -u)
+for arg in $(comm -12 <(echo "$rule_args") <(echo "$declared")); do
+  grep -q "^${arg}=" "$out/build-args" || fail "node/Makefile builds the image with --build-arg ${arg}; add it to build-args"
+done
 cat "$out/build-args"
