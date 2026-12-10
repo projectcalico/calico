@@ -26,9 +26,11 @@ cache:
   # run, so a change that recompiles most packages lands on top of the old outputs.
   size: 64Gi
   storageClass: premium-rwo
-  # A PR's next run starts go-cache from what its last one built. Go's caches are
+  # A PR's next run starts go-cache from what its last one built, or its first
+  # from its branch's, which this workflow's merge runs keep. Go's caches are
   # content-addressed, so what is stale goes unused rather than wrong.
   persist: [go]
+  persistBranches: true
 
 # A promotion runs at the source run's commit, so an old build republishes
 # itself rather than master.
