@@ -13,14 +13,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import array
+import fcntl
 import functools
 from importlib.metadata import version
+import queue
+import termios
+import time
 
+from etcd3gw import watch as etcd3gw_watch
 from etcd3gw.client import Etcd3Client
 from etcd3gw.exceptions import Etcd3Exception
 from etcd3gw.lease import Lease
 from etcd3gw.utils import _encode
 from etcd3gw.utils import _increment_last_byte
+
+import eventlet
 
 from oslo_config import cfg
 
@@ -416,6 +424,14 @@ _client = None
 # here so that test code can override it after importing this file.
 _possible_etcd_api_paths = ["/v3/", "/v3beta/", "/v3alpha/"]
 
+# The key that Etcd3AuthClient.status() reads, to get etcd's response header.  It
+# needn't exist; it just has to be readable, so it's a key that networking-calico
+# itself reads and writes.  Calico's docs give the etcd access that each component
+# needs (reference/etcd-rbac/calico-etcdv3-paths), and for both neutron-server and
+# the DHCP agent that includes reading /calico/resources/v3/projectcalico.org/*,
+# which covers this key.
+_STATUS_KEY = "/calico/resources/v3/projectcalico.org/clusterinformations/default"
+
 
 # Wrap Etcd3Client to authenticate when needed and add an
 # Authorization header to the session headers.
@@ -494,6 +510,22 @@ class Etcd3AuthClient(Etcd3Client):
                 if not possible_api_paths:
                     raise
 
+    def status(self):
+        """Get the etcd response header, with the cluster ID and current revision.
+
+        etcd3gw's status() calls the maintenance Status API, which etcd v3.4.42 made
+        admin-only, as did v3.5.28 to v3.5.31 and v3.6.9 to v3.6.11
+        (CVE-2026-33413).  So when etcd auth is enabled, that fails for the non-admin
+        user that networking-calico normally runs as.  Instead, do a count-only read
+        of a key under /calico/, which that user can read.  Its response has the
+        same header as a Status response, and the header is all that our callers
+        use.
+        """
+        return self.post(
+            self.get_url("/kv/range"),
+            json={"key": _encode(_STATUS_KEY), "count_only": True},
+        )
+
     def authenticate(self):
         # When authenticating, there mustn't be an Authorization
         # header with an old token, or else etcd responds with
@@ -549,6 +581,70 @@ class Etcd3AuthClient(Etcd3Client):
 
             # Otherwise re-raise.
             raise
+
+    def watch(self, key, **kwargs):
+        """Watch a key or range of keys, with drain-then-cancel semantics.
+
+        This reimplements etcd3gw's Client.watch, differing only in what
+        happens on cancellation.  etcd3gw's version discards events that the
+        server has already delivered but that have not yet been consumed -
+        both events parsed and queued by its reader thread, and bytes still
+        unread in the watch socket - because its cancel thunk marks the
+        iterator as cancelled before anything drains.  Our EtcdWatcher
+        (etcdutils) cancels any watch that goes WATCH_TIMEOUT_SECS without
+        delivering an event, so whenever this process stalls past that
+        deadline - e.g. under load - with an event in flight, that discard
+        loses the event.  In the DHCP agent this was observed to lose
+        WorkloadEndpoint deletions, leaving stale dnsmasq instances running.
+
+        Here, instead, cancel() first waits briefly for the reader to drain
+        any bytes already received on the watch socket, then puts the
+        end-of-stream sentinel *behind* whatever the reader has queued.  The
+        events iterator yields everything up to the sentinel, so
+        already-delivered events are processed rather than thrown away.
+        """
+        event_queue = queue.Queue()
+
+        def callback(event):
+            event_queue.put(event)
+
+        watcher = etcd3gw_watch.Watcher(self, key, callback, **kwargs)
+
+        def cancel():
+            # Drain phase: while the watch socket still has unread bytes,
+            # yield so that the reader thread can consume them and queue the
+            # corresponding events.  Bounded, so that a steady inbound flood
+            # cannot postpone cancellation indefinitely.
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    fd = watcher._response.raw._fp.fileno()
+                    pending = array.array("i", [0])
+                    fcntl.ioctl(fd, termios.FIONREAD, pending)
+                except Exception:
+                    # Response or socket already closed, or otherwise
+                    # unreadable; nothing more can be drained.
+                    break
+                if pending[0] == 0:
+                    break
+                eventlet.sleep(0.05)
+
+            # Stop the reader and close the connection; then add the
+            # end-of-stream sentinel behind any queued events.  This order
+            # means that any events that the reader manages to parse and
+            # queue while the connection is being torn down still land ahead
+            # of the sentinel and so are delivered.
+            watcher.stop()
+            event_queue.put(None)
+
+        def iterator():
+            while True:
+                event = event_queue.get()
+                if event is None:
+                    return
+                yield event
+
+        return iterator(), cancel
 
 
 def _get_client():

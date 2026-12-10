@@ -74,6 +74,7 @@ func (c ipamConfigurationVersionConverter) ConvertFromK8s(r Resource) (Resource,
 				AutoAllocateBlocks:           o.Spec.AutoAllocateBlocks,
 				MaxBlocksPerHost:             int32(o.Spec.MaxBlocksPerHost),
 				KubeVirtVMAddressPersistence: kubeVirtVMAddressPersistence,
+				IPCooldownSeconds:            int32(o.Spec.IPCooldownSeconds),
 			},
 		}, nil
 	case *v3.IPAMConfiguration:
@@ -111,6 +112,12 @@ func (c *v3IPAMConfigurationClient) Update(ctx context.Context, kvp *model.KVPai
 	kvp.Value.(*v3.IPAMConfiguration).TypeMeta = c.getBackingTypeMeta()
 
 	return c.rc.Update(ctx, kvp)
+}
+
+// SupportsDryRun reports that writes honor api.WithDryRun, since they all go through
+// the CRD client.
+func (c *v3IPAMConfigurationClient) SupportsDryRun() bool {
+	return c.rc.SupportsDryRun()
 }
 
 func (c *v3IPAMConfigurationClient) DeleteKVP(ctx context.Context, kvp *model.KVPair) (*model.KVPair, error) {

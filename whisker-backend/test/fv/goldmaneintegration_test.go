@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -68,6 +68,11 @@ func TestGoldmaneIntegration_FlowWatching(t *testing.T) {
 		clientCertFile, clientKeyFile := createKeyCertPair(tmpDir)
 		defer func() { _ = certFile.Close() }()
 		defer func() { _ = keyFile.Close() }()
+
+		// Generate a self-signed certificate for Whisker's HTTPS server.
+		serverCertFile, serverKeyFile := createKeyCertPair(tmpDir)
+		defer func() { _ = serverCertFile.Close() }()
+		defer func() { _ = serverKeyFile.Close() }()
 		aggrWindow := time.Second * 5
 		cfg := gmdaemon.Config{
 			LogLevel:          "debug",
@@ -92,6 +97,9 @@ func TestGoldmaneIntegration_FlowWatching(t *testing.T) {
 			CACertPath:   certFile.Name(),
 			TLSCertPath:  clientCertFile.Name(),
 			TLSKeyPath:   clientKeyFile.Name(),
+
+			ServerTLSCertPath: serverCertFile.Name(),
+			ServerTLSKeyPath:  serverKeyFile.Name(),
 		}
 		whiskerCfg.ConfigureLogging()
 		wg.Go(func() {
@@ -108,7 +116,7 @@ func TestGoldmaneIntegration_FlowWatching(t *testing.T) {
 
 		realtime.Sleep(time.Second * 5)
 
-		req, err := http.NewRequest(http.MethodGet, "http://localhost:8080/flows", nil)
+		req, err := http.NewRequest(http.MethodGet, "https://localhost:8080/flows", nil)
 		Expect(err).ShouldNot(HaveOccurred())
 
 		query := req.URL.Query()
@@ -119,7 +127,7 @@ func TestGoldmaneIntegration_FlowWatching(t *testing.T) {
 		req.URL.RawQuery = query.Encode()
 		req.Header.Set("Accept", "text/event-stream")
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := newHTTPSClient(serverCertFile.Name()).Do(req)
 		Expect(err).ShouldNot(HaveOccurred())
 
 		go func() {
@@ -179,6 +187,11 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 	defer func() { _ = certFile.Close() }()
 	defer func() { _ = keyFile.Close() }()
 
+	// Generate a self-signed certificate for Whisker's HTTPS server.
+	serverCertFile, serverKeyFile := createKeyCertPair(tmpDir)
+	defer func() { _ = serverCertFile.Close() }()
+	defer func() { _ = serverKeyFile.Close() }()
+
 	aggrWindow := time.Second * 5
 	cfg := gmdaemon.Config{
 		LogLevel:          "debug",
@@ -200,6 +213,9 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 		CACertPath:   certFile.Name(),
 		TLSCertPath:  clientCertFile.Name(),
 		TLSKeyPath:   clientKeyFile.Name(),
+
+		ServerTLSCertPath: serverCertFile.Name(),
+		ServerTLSKeyPath:  serverKeyFile.Name(),
 	}
 	whiskerCfg.ConfigureLogging()
 
@@ -218,14 +234,19 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 	_, err = chanutil.ReadWithDeadline(ctx, cli.Connect(ctx), time.Minute*20)
 	Expect(err).Should(Equal(chanutil.ErrChannelClosed))
 
+	// Goldmane leaves out flows seen only in the still-open bucket, which a query with no end time
+	// would land in. Stamping the flows two aggregation windows back puts them in a closed bucket.
+	closedStart := time.Now().Add(-2 * aggrWindow).Unix()
+	closedEnd := closedStart + 1
+
 	cli.Push(types.ProtoToFlow(&proto.Flow{
 		Key: &proto.FlowKey{
 			SourceName:      "test-source-2",
 			SourceNamespace: "test-namespace-3",
 			Action:          proto.Action_Deny,
 		},
-		StartTime: time.Now().Add(-1 * time.Second).Unix(),
-		EndTime:   time.Now().Unix(),
+		StartTime: closedStart,
+		EndTime:   closedEnd,
 	}))
 
 	cli.Push(types.ProtoToFlow(&proto.Flow{
@@ -234,8 +255,8 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 			SourceNamespace: "test-namespace-3",
 			Action:          proto.Action_Deny,
 		},
-		StartTime: time.Now().Add(-1 * time.Second).Unix(),
-		EndTime:   time.Now().Unix(),
+		StartTime: closedStart,
+		EndTime:   closedEnd,
 	}))
 
 	cli.Push(types.ProtoToFlow(&proto.Flow{
@@ -244,11 +265,11 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 			SourceNamespace: "test-namespace-4",
 			Action:          proto.Action_Deny,
 		},
-		StartTime: time.Now().Add(-1 * time.Second).Unix(),
-		EndTime:   time.Now().Unix(),
+		StartTime: closedStart,
+		EndTime:   closedEnd,
 	}))
 
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://localhost:8080/%s", whiskerv1.FlowsFilterHintsPath), nil)
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:8080/%s", whiskerv1.FlowsFilterHintsPath), nil)
 	Expect(err).ShouldNot(HaveOccurred())
 
 	query := req.URL.Query()
@@ -258,7 +279,7 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 	}))
 	req.URL.RawQuery = query.Encode()
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newHTTPSClient(serverCertFile.Name()).Do(req)
 	Expect(err).ShouldNot(HaveOccurred())
 	defer func() { _ = resp.Body.Close() }()
 	byts, err := io.ReadAll(resp.Body)

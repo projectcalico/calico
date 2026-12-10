@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package defaults exposes flag-default values sourced from the repo's
-// build metadata. Values resolve once per process via sync.OnceValue.
+// Package defaults holds the per-repo values the release tool defaults to,
+// read from the repo's build metadata. Values resolve once per process.
 //
 // Constant names match metadata.mk variable names verbatim. Unknown keys
 // resolve to empty, so additional keys are added by adding a constant and
@@ -25,7 +25,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -48,17 +47,25 @@ const (
 var driverLine = regexp.MustCompile(`^([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$`)
 
 const (
-	KeyOrganization         = "ORGANIZATION"
-	KeyGitRepo              = "GIT_REPO"
-	KeyGitRemote            = "GIT_REMOTE"
-	KeyReleaseBranchPrefix  = "RELEASE_BRANCH_PREFIX"
-	KeyDevTagSuffix         = "DEV_TAG_SUFFIX"
-	KeyOperatorBranch       = "OPERATOR_BRANCH"
-	KeyOperatorOrganization = "OPERATOR_ORGANIZATION"
-	KeyOperatorGitRepo      = "OPERATOR_GIT_REPO"
+	KeyOrganization        = "ORGANIZATION"
+	KeyGitRepo             = "GIT_REPO"
+	KeyGitRemote           = "GIT_REMOTE"
+	KeyReleaseBranchPrefix = "RELEASE_BRANCH_PREFIX"
+	KeyDevTagSuffix        = "DEV_TAG_SUFFIX"
 )
 
-var load = sync.OnceValue(readMetadata)
+const MetadataFile = "metadata.mk"
+
+var (
+	runner command.CommandRunner
+	load   = sync.OnceValue(readMetadata)
+)
+
+// UseRunner sets the runner that reads metadata.mk; nil reads it for real.
+func UseRunner(r command.CommandRunner) {
+	runner = r
+	load = sync.OnceValue(readMetadata)
+}
 
 func readMetadata() map[string]string {
 	if len(embeddedMetadata) > 0 {
@@ -69,12 +76,12 @@ func readMetadata() map[string]string {
 		}
 		return m
 	}
-	root, err := command.GitDir()
+	root, err := command.Git(command.Runner(runner)).RepoRoot()
 	if err != nil {
 		logrus.WithError(err).Warn("Failed to locate git root for metadata.mk; release flag defaults will be empty")
 		return map[string]string{}
 	}
-	data, err := os.ReadFile(filepath.Join(root, "metadata.mk"))
+	data, err := os.ReadFile(filepath.Join(root, MetadataFile))
 	if err != nil {
 		logrus.WithError(err).Warn("Failed to read metadata.mk; release flag defaults will be empty")
 		return map[string]string{}
@@ -87,22 +94,21 @@ func readMetadata() map[string]string {
 	return m
 }
 
+// ParseMetadata resolves the variables a metadata.mk sets, such as one read
+// from another branch.
+func ParseMetadata(data []byte) (map[string]string, error) {
+	return parseMetadata(data)
+}
+
 // parseMetadata wraps data with a driver makefile and runs make on it via
 // stdin, so make resolves $(...) references and ?= precedence naturally.
 // The driver prints only the variables introduced by the included data.
 func parseMetadata(data []byte) (map[string]string, error) {
-	var stdin bytes.Buffer
-	stdin.WriteString(driverPrefix)
-	stdin.Write(data)
-	stdin.WriteString(driverSuffix)
-
-	cmd := exec.Command("make", "--quiet", "-f", "-", "_defaults_print")
-	cmd.Stdin = &stdin
-	out, err := cmd.CombinedOutput()
+	out, err := command.Make(command.Runner(runner), "").Run([]string{"--quiet", "-f", "-", "_defaults_print"}, command.WithStdin(driverPrefix+string(data)+driverSuffix))
 	if err != nil {
-		return nil, fmt.Errorf("make: %w: %s", err, out)
+		return nil, fmt.Errorf("make: %w", err)
 	}
-	return parseDriverOutput(string(out))
+	return parseDriverOutput(out)
 }
 
 // parseDriverOutput reads the driver's $(info) output (one `KEY = VALUE` per
@@ -124,13 +130,32 @@ func parseDriverOutput(out string) (map[string]string, error) {
 	return m, nil
 }
 
-func get(key string) string { return load()[key] }
+var builtin = map[string]*string{
+	KeyOrganization:        &organization,
+	KeyGitRepo:             &repo,
+	KeyGitRemote:           &remote,
+	KeyReleaseBranchPrefix: &releaseBranchPrefix,
+	KeyDevTagSuffix:        &devTagSuffix,
+}
 
-func Organization() string         { return get(KeyOrganization) }
-func Repo() string                 { return get(KeyGitRepo) }
-func Remote() string               { return get(KeyGitRemote) }
-func ReleaseBranchPrefix() string  { return get(KeyReleaseBranchPrefix) }
-func DevTagSuffix() string         { return get(KeyDevTagSuffix) }
-func OperatorBranch() string       { return get(KeyOperatorBranch) }
-func OperatorOrganization() string { return get(KeyOperatorOrganization) }
-func OperatorRepo() string         { return get(KeyOperatorGitRepo) }
+// Builtin is key's value when metadata.mk does not set it. It reads no
+// metadata, so it is safe to call at package init.
+func Builtin(key string) string {
+	if v, ok := builtin[key]; ok {
+		return *v
+	}
+	return ""
+}
+
+func value(key string) string {
+	if v := load()[key]; v != "" {
+		return v
+	}
+	return Builtin(key)
+}
+
+func Organization() string        { return value(KeyOrganization) }
+func Repo() string                { return value(KeyGitRepo) }
+func Remote() string              { return value(KeyGitRemote) }
+func ReleaseBranchPrefix() string { return value(KeyReleaseBranchPrefix) }
+func DevTagSuffix() string        { return value(KeyDevTagSuffix) }

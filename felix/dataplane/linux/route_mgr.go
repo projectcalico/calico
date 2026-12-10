@@ -16,11 +16,13 @@ package intdataplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,9 +32,11 @@ import (
 	"github.com/projectcalico/calico/felix/dataplane/linux/dataplanedefs"
 	"github.com/projectcalico/calico/felix/ethtool"
 	"github.com/projectcalico/calico/felix/ip"
-	"github.com/projectcalico/calico/felix/logutils"
+	"github.com/projectcalico/calico/felix/netlinkshim"
 	"github.com/projectcalico/calico/felix/proto"
 	"github.com/projectcalico/calico/felix/routetable"
+	"github.com/projectcalico/calico/lib/logrusr"
+	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
 
 type routeManager struct {
@@ -40,6 +44,7 @@ type routeManager struct {
 	routeTable           routetable.Interface
 	routeClassTunnel     routetable.RouteClass
 	routeClassSameSubnet routetable.RouteClass
+	routeClassBlackhole  routetable.RouteClass
 	ipVersion            uint8
 	ippoolType           proto.IPPoolType
 
@@ -62,13 +67,13 @@ type routeManager struct {
 
 	// Indicates if configuration has changed since the last apply.
 	routesDirty   bool
-	nlHandle      netlinkHandle
+	nlHandle      netlinkshim.Interface
 	dpConfig      Config
 	routeProtocol netlink.RouteProtocol
 
 	// Log context
 	logCtx     *logrus.Entry
-	opRecorder logutils.OpRecorder
+	opRecorder logrusr.OpRecorder
 
 	// In dual-stack setup in ebpf mode, for the sake of simplicity, we still
 	// run 2 instance of the vxlan manager, one for each ip version - like in
@@ -76,6 +81,19 @@ type routeManager struct {
 	// created and maintained by the V4 manager and the V6 manager is
 	// responsible only for assigning the right V6 IP to the device.
 	maintainIPOnly bool
+
+	// tunnelVNIs, if set, is the exact VNI filter of a VNI-filtering VXLAN device.
+	tunnelVNIs []uint32
+	// vniFilterSupported starts from feature detection and is cleared if the kernel drops the filter.
+	vniFilterSupported bool
+
+	// tunnelIfindex is the tunnel device's ifindex as last reported, 0 before that.
+	tunnelIfindex int
+	// onTunnelIfindex, if set, is called whenever the tunnel device's ifindex changes, so a replacement gets repointed.
+	onTunnelIfindex func(device string, ifindex int)
+	// deferVNIFilterRecreate keeps a working unfiltered device; a new device has no programs until the first apply.
+	deferVNIFilterRecreate  atomic.Bool
+	loggedVNIFilterDeferred bool
 }
 
 func newRouteManager(
@@ -87,14 +105,15 @@ func newRouteManager(
 	ipVersion uint8,
 	mtu int,
 	dpConfig Config,
-	opRecorder logutils.OpRecorder,
-	nlHandle netlinkHandle,
+	opRecorder logrusr.OpRecorder,
+	nlHandle netlinkshim.Interface,
 ) *routeManager {
 	return &routeManager{
 		hostname:             dpConfig.Hostname,
 		routeTable:           mainRouteTable,
 		routeClassTunnel:     routeClassTunnel,
 		routeClassSameSubnet: routeClassSameSubnet,
+		routeClassBlackhole:  blackholeRouteClass(ippoolType),
 		routesByDest:         map[string]*proto.RouteUpdate{},
 		localIPAMBlocks:      map[string]*proto.RouteUpdate{},
 		tunnelChangedC:       make(chan struct{}, 1),
@@ -110,6 +129,24 @@ func newRouteManager(
 			"ipVersion":    ipVersion,
 			"tunnelDevice": tunnelDevice,
 		}),
+	}
+}
+
+// ipamBlockDropRouteClass returns the route class to use for the blackhole "drop" routes programmed
+// by this manager. For example, to cover local affine blocks. Each encap type gets its own class to
+// avoid conflicts when multiple encapsulation types are enabled.
+func blackholeRouteClass(ippoolType proto.IPPoolType) routetable.RouteClass {
+	switch ippoolType {
+	case proto.IPPoolType_VXLAN:
+		return routetable.RouteClassBlackholeVXLAN
+	case proto.IPPoolType_IPIP:
+		return routetable.RouteClassBlackholeIPIP
+	case proto.IPPoolType_NO_ENCAP:
+		return routetable.RouteClassBlackholeNoEncap
+	default:
+		logrus.WithField("ippoolType", ippoolType).Error(
+			"Unexpected IP pool type for IPAM block blackhole routes; blackhole routes may be missing.")
+		return routetable.RouteClassBlackholeNoEncap
 	}
 }
 
@@ -164,7 +201,7 @@ func (m *routeManager) OnUpdate(protoBufMsg any) {
 		m.deleteRoute(msg.Dst)
 
 		// Process remote IPAM blocks.
-		if isType(msg, proto.RouteType_REMOTE_WORKLOAD) && msg.IpPoolType == m.ippoolType {
+		if isRemoteWorkload(msg) && msg.IpPoolType == m.ippoolType {
 			m.logCtx.WithField("msg", msg).Debug("Route manager received route update")
 			m.routesByDest[msg.Dst] = msg
 			m.routesDirty = true
@@ -213,11 +250,30 @@ func (m *routeManager) triggerRouteUpdate() {
 	m.routesDirty = true
 }
 
+// allowVNIFilterRecreate lets the device thread replace an unfiltered device and kicks it to do so now.
+func (m *routeManager) allowVNIFilterRecreate() {
+	if !m.deferVNIFilterRecreate.Swap(false) {
+		return
+	}
+	select {
+	case m.tunnelChangedC <- struct{}{}:
+	default:
+	}
+}
+
 func (m *routeManager) updateParentIfaceAddr(addr string) {
 	m.parentDeviceLock.Lock()
-	defer m.parentDeviceLock.Unlock()
 	m.parentDeviceAddr = addr
-	m.tunnelChangedC <- struct{}{}
+	m.parentDeviceLock.Unlock()
+
+	// Kick the device-sync goroutine so that it picks up the new address without
+	// waiting for its next poll. The kick must not block to avoid a deadlock. If there's already
+	// a kick pending, we can just ride that one.
+	select {
+	case m.tunnelChangedC <- struct{}{}:
+	default:
+		m.logCtx.Debug("Tunnel-changed kick already pending, not sending another.")
+	}
 }
 
 func (m *routeManager) parentIfaceAddr() string {
@@ -232,6 +288,12 @@ func (m *routeManager) vxlanEnabled() bool {
 
 func isType(msg *proto.RouteUpdate, t proto.RouteType) bool {
 	return msg.Types&t == t
+}
+
+// A borrowed IP is flagged both local and remote; LocalWorkload is the calc
+// graph's tie-break and wins.
+func isRemoteWorkload(msg *proto.RouteUpdate) bool {
+	return isType(msg, proto.RouteType_REMOTE_WORKLOAD) && !msg.LocalWorkload
 }
 
 func (m *routeManager) routeIsLocalBlock(msg *proto.RouteUpdate) bool {
@@ -254,6 +316,7 @@ func (m *routeManager) routeIsLocalBlock(msg *proto.RouteUpdate) bool {
 	if err != nil {
 		logrus.WithError(err).WithField("msg", msg).
 			Warning("Unable to parse destination into a CIDR. Treating block as external.")
+		return false
 	}
 	// Ignore exact routes, i.e. /32 (ipv4) or /128 (ipv6) routes in any case for two reasons:
 	// * If we have a /32 or /128 block then our blackhole route would stop the CNI plugin from
@@ -320,12 +383,15 @@ func (m *routeManager) CompleteDeferredWork() error {
 	return nil
 }
 
-func (m *routeManager) OnParentDeviceUpdate(name string) {
+// OnParentDeviceUpdate records a new parent device, reporting whether anything changed so the
+// caller knows to kick an apply.
+func (m *routeManager) OnParentDeviceUpdate(name string) bool {
 	if name == "" {
 		m.logCtx.Warn("Empty parent interface name? Ignoring.")
+		return false
 	}
 	if name == m.parentDevice {
-		return
+		return false
 	}
 	if m.parentDevice != "" {
 		// We're changing parent interface, remove the old routes.
@@ -333,6 +399,7 @@ func (m *routeManager) OnParentDeviceUpdate(name string) {
 	}
 	m.parentDevice = name
 	m.routesDirty = true
+	return true
 }
 
 func (m *routeManager) updateRoutes() {
@@ -369,7 +436,7 @@ func (m *routeManager) updateRoutes() {
 
 	bhRoutes := blackholeRoutes(m.localIPAMBlocks, m.routeProtocol)
 	m.logCtx.WithField("routes", bhRoutes).Debug("Route manager setting blackhole routes")
-	m.routeTable.SetRoutes(routetable.RouteClassIPAMBlockDrop, routetable.InterfaceNone, bhRoutes)
+	m.routeTable.SetRoutes(m.routeClassBlackhole, routetable.InterfaceNone, bhRoutes)
 
 	if m.parentDevice != "" {
 		m.logCtx.WithFields(logrus.Fields{
@@ -554,7 +621,8 @@ func (m *routeManager) keepDeviceInSync(
 func (m *routeManager) configureTunnelDevice(
 	newLink netlink.Link,
 	addr string,
-	mtu int, xsumBroken bool) error {
+	mtu int, xsumBroken bool,
+) error {
 	if newLink == nil {
 		return fmt.Errorf("no tunnel link provided")
 	}
@@ -565,6 +633,7 @@ func (m *routeManager) configureTunnelDevice(
 	logCtx.Debug("Configuring tunnel device")
 	// Try to get the device.
 	link, err := m.nlHandle.LinkByName(m.tunnelDevice)
+	created := false
 	if err != nil {
 		m.logCtx.WithError(err).Info("Failed to get tunnel device, assuming it isn't present")
 		if m.maintainIPOnly {
@@ -576,6 +645,8 @@ func (m *routeManager) configureTunnelDevice(
 		} else if err != nil {
 			// Error other than "device exists" - return it.
 			return err
+		} else {
+			created = true
 		}
 
 		// The device now exists - requery it to check that the link exists and is our tunnel device.
@@ -584,18 +655,33 @@ func (m *routeManager) configureTunnelDevice(
 			return fmt.Errorf("can't locate created tunnel device %v", m.tunnelDevice)
 		}
 	}
-
 	if m.maintainIPOnly {
 		if err := m.ensureAddressOnLink(addr, link); err != nil {
 			return fmt.Errorf("failed to ensure address of interface: %s", err)
 		}
 		return nil
 	}
+	// Before any recreate below, so the device being replaced is known.
+	m.reportTunnelIfindex(link.Attrs().Index)
 
+	vniFilterDeferred := false
 	if m.vxlanEnabled() {
+		if vx, ok := newLink.(*netlink.Vxlan); ok && !m.vniFilterSupported {
+			vx.VniFilter = false
+		}
 		// At this point, we have successfully queried the existing device, or made sure it exists if it didn't
 		// already. Check for mismatched configuration. If they don't match, recreate the device.
-		if incompat := vxlanLinksIncompat(newLink, link); incompat != "" {
+		incompat := vxlanLinksIncompat(newLink, link)
+		if incompat != "" && !created && m.deferVNIFilterRecreate.Load() && onlyVNIFilterMissing(newLink, link) {
+			// The unfiltered device still works; a new one has no programs until the first apply.
+			if !m.loggedVNIFilterDeferred {
+				m.logCtx.Info("Tunnel device lacks the VNI filter; recreating it after the first dataplane update.")
+				m.loggedVNIFilterDeferred = true
+			}
+			vniFilterDeferred = true
+			incompat = ""
+		}
+		if incompat != "" {
 			// Existing device doesn't match desired configuration - delete it and recreate.
 			logrus.Warningf("%q exists with incompatible configuration: %v; recreating device", m.tunnelDevice, incompat)
 			if err = m.nlHandle.LinkDel(link); err != nil {
@@ -612,6 +698,21 @@ func (m *routeManager) configureTunnelDevice(
 				return err
 			}
 		}
+		if !vniFilterDeferred && vniFilterDropped(newLink, link) {
+			// Only a FeatureDetectOverride can request the filter from a kernel that lacks it.
+			m.logCtx.Error("Kernel created the VXLAN device without the VNI filter; using it unfiltered. " +
+				"Check FeatureDetectOverride for VXLANVNIFilter=true.")
+			m.vniFilterSupported = false
+		}
+	}
+
+	m.reportTunnelIfindex(link.Attrs().Index)
+
+	// Checked every pass: other programs manage VNIs on the shared port and may remove ours.
+	if m.vniFilterSupported && !vniFilterDeferred {
+		if err := m.ensureVNIFilter(link); err != nil {
+			return fmt.Errorf("failed to set VNI filter: %w", err)
+		}
 	}
 
 	// Make sure the MTU is set correctly.
@@ -626,7 +727,9 @@ func (m *routeManager) configureTunnelDevice(
 		}
 	}
 
-	// Make sure the IP address is configured.
+	// Reconcile the tunnel device address. When addr is empty (BPF mode without an overlay device
+	// IP) this removes any previously-assigned address so a stale IP doesn't linger and influence
+	// source-IP selection.
 	if err := m.ensureAddressOnLink(addr, link); err != nil {
 		return fmt.Errorf("failed to ensure address of interface: %s", err)
 	}
@@ -651,8 +754,102 @@ func (m *routeManager) configureTunnelDevice(
 	return nil
 }
 
-// ensureAddressOnLink ensures that the provided IP address is configured on the provided Link. If there are other
-// addresses, this function will remove them, ensuring that the desired IP address is the _only_ address on the Link.
+func (m *routeManager) reportTunnelIfindex(ifindex int) {
+	if ifindex == m.tunnelIfindex {
+		return
+	}
+	m.tunnelIfindex = ifindex
+	if m.onTunnelIfindex != nil {
+		m.onTunnelIfindex(m.tunnelDevice, ifindex)
+	}
+}
+
+// vniFilterDropped reports whether want asks for a VNI filter that the kernel left off got.
+func vniFilterDropped(want, got netlink.Link) bool {
+	w, ok := want.(*netlink.Vxlan)
+	if !ok || !w.VniFilter {
+		return false
+	}
+	g, ok := got.(*netlink.Vxlan)
+	return ok && !g.VniFilter
+}
+
+// onlyVNIFilterMissing reports whether got matches want except for lacking the VNI filter that want asks for.
+func onlyVNIFilterMissing(want, got netlink.Link) bool {
+	w, ok := want.(*netlink.Vxlan)
+	if !ok || !w.VniFilter {
+		return false
+	}
+	g, ok := got.(*netlink.Vxlan)
+	if !ok || g.VniFilter {
+		return false
+	}
+	unfiltered := *w
+	unfiltered.VniFilter = false
+	return vxlanLinksIncompat(&unfiltered, got) == ""
+}
+
+// ensureVNIFilter makes the device's VNI filter exactly tunnelVNIs, leaving other VNIs on its port free.
+func (m *routeManager) ensureVNIFilter(link netlink.Link) error {
+	all, err := m.nlHandle.BridgeVniList()
+	if err != nil {
+		return fmt.Errorf("failed to list VNI filters: %w", err)
+	}
+	desired := set.FromArray(m.tunnelVNIs)
+	present := set.New[uint32]()
+	for _, info := range all[int32(link.Attrs().Index)] {
+		start, end := info.Vni, max(info.VniEnd, info.Vni)
+		if allDesired(start, end, desired) {
+			for vni := start; vni <= end; vni++ {
+				present.Add(vni)
+			}
+			continue
+		}
+		m.logCtx.WithFields(logrus.Fields{"start": start, "end": end}).Info("Removing stale VNIs from tunnel device filter")
+		var err error
+		if end > start {
+			err = m.nlHandle.BridgeVniDelRange(link, start, end)
+		} else {
+			err = m.nlHandle.BridgeVniDel(link, start)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to remove VNIs %d-%d: %w", start, end, err)
+		}
+	}
+
+	for vni := range desired.All() {
+		if present.Contains(vni) {
+			continue
+		}
+		m.logCtx.WithField("vni", vni).Info("Adding VNI to tunnel device filter")
+		if err := m.nlHandle.BridgeVniAdd(link, vni); errors.Is(err, syscall.EEXIST) {
+			return fmt.Errorf("VNI %d is already used by another VXLAN device on port %d; "+
+				"change VXLANVNI or the other device's VNI: %w", vni, m.dpConfig.RulesConfig.VXLANPort, err)
+		} else if err != nil {
+			return fmt.Errorf("failed to add VNI %d: %w", vni, err)
+		}
+	}
+	return nil
+}
+
+// allDesired reports whether every VNI in [start, end] is desired; a range longer than the set cannot be.
+func allDesired(start, end uint32, desired set.Set[uint32]) bool {
+	if end-start >= uint32(desired.Len()) {
+		return false
+	}
+	for vni := start; vni <= end; vni++ {
+		if !desired.Contains(vni) {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureAddressOnLink reconciles the Calico-managed address on the tunnel device so that the desired
+// address (ipStr) is the _only_ such address on the Link: any other address of the relevant family is
+// removed. The kernel-managed IPv6 link-local address is always left in place. If ipStr is empty no
+// address is desired, so all Calico-managed addresses are removed; this is used in BPF mode where the
+// dataplane handles encap/decap itself and does not need an IP on the overlay device.
 func (m *routeManager) ensureAddressOnLink(ipStr string, link netlink.Link) error {
 	suffix := "/32"
 	family := netlink.FAMILY_V4
@@ -660,11 +857,16 @@ func (m *routeManager) ensureAddressOnLink(ipStr string, link netlink.Link) erro
 		suffix = "/128"
 		family = netlink.FAMILY_V6
 	}
-	_, net, err := net.ParseCIDR(ipStr + suffix)
-	if err != nil {
-		return err
+
+	var desired *netlink.Addr
+	if ipStr != "" {
+		_, ipNet, err := net.ParseCIDR(ipStr + suffix)
+		if err != nil {
+			return err
+		}
+		desired = &netlink.Addr{IPNet: ipNet}
 	}
-	addr := netlink.Addr{IPNet: net}
+
 	existingAddrs, err := m.nlHandle.AddrList(link, family)
 	if err != nil {
 		return err
@@ -673,8 +875,14 @@ func (m *routeManager) ensureAddressOnLink(ipStr string, link netlink.Link) erro
 	// Remove any addresses which we don't want.
 	addrPresent := false
 	for _, existing := range existingAddrs {
-		if reflect.DeepEqual(existing.IPNet, addr.IPNet) {
+		if desired != nil && reflect.DeepEqual(existing.IPNet, desired.IPNet) {
 			addrPresent = true
+			continue
+		}
+		// Never strip the kernel-managed IPv6 link-local address. Guard on the address being IPv6
+		// (To4() == nil), since IsLinkLocalUnicast() also matches IPv4 169.254.0.0/16, which we do
+		// want to remove when reconciling to "no address".
+		if existing.IP.To4() == nil && existing.IP.IsLinkLocalUnicast() {
 			continue
 		}
 		m.logCtx.WithFields(logrus.Fields{
@@ -687,9 +895,9 @@ func (m *routeManager) ensureAddressOnLink(ipStr string, link netlink.Link) erro
 	}
 
 	// Actually add the desired address to the interface if needed.
-	if !addrPresent {
-		m.logCtx.WithFields(logrus.Fields{"address": addr}).Info("Assigning address to tunnel device")
-		if err := m.nlHandle.AddrAdd(link, &addr); err != nil {
+	if desired != nil && !addrPresent {
+		m.logCtx.WithFields(logrus.Fields{"address": *desired}).Info("Assigning address to tunnel device")
+		if err := m.nlHandle.AddrAdd(link, desired); err != nil {
 			return fmt.Errorf("failed to add IP address")
 		}
 	}

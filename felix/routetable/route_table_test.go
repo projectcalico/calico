@@ -27,19 +27,24 @@ import (
 
 	"github.com/projectcalico/calico/felix/ifacemonitor"
 	"github.com/projectcalico/calico/felix/ip"
-	"github.com/projectcalico/calico/felix/logutils"
 	mocknetlink "github.com/projectcalico/calico/felix/netlinkshim/mocknetlink"
 	. "github.com/projectcalico/calico/felix/routetable"
 	"github.com/projectcalico/calico/felix/routetable/ownershippol"
 	"github.com/projectcalico/calico/felix/testutils"
 	"github.com/projectcalico/calico/felix/timeshim/mocktime"
+	"github.com/projectcalico/calico/lib/logrusr"
 )
 
 const routePriorityForTest int = 48931
 
 // routeKeyStr builds a mock dataplane route key string that includes table, CIDR, and priority.
 func routeKeyStr(table int, cidr string, priority int) string {
-	return fmt.Sprintf("%d-%s-%d", table, cidr, priority)
+	dst := ip.MustParseCIDROrIP(cidr).ToIPNet()
+	return mocknetlink.KeyForRoute(&netlink.Route{
+		Table:    table,
+		Dst:      &dst,
+		Priority: priority,
+	})
 }
 
 // mainRouteKey builds a route key string for the main routing table with the standard test priority.
@@ -83,7 +88,7 @@ var _ = Describe("RouteTable v6", func() {
 			FelixRouteProtocol,
 			true,
 			0,
-			logutils.NewSummarizer("test"),
+			logrusr.NewSummarizer("test"),
 			dataplane,
 			WithTimeShim(t),
 			WithConntrackShim(dataplane),
@@ -132,7 +137,7 @@ var _ = Describe("RouteTable v6", func() {
 		}
 		rt.SetRoutes(RouteClassLocalWorkload, noopLink.LinkAttrs.Name, []Target{{
 			RouteKey: RouteKey{
-				CIDR:     ip.MustParseCIDROrIP("10.0.0.4/32"),
+				CIDR:     ip.MustParseCIDROrIP("fd00::4/128"),
 				Priority: routePriorityForTest,
 			},
 			DestMAC: mac1,
@@ -143,7 +148,7 @@ var _ = Describe("RouteTable v6", func() {
 		deleteLink := dataplane.AddIface(5, "cali5", true, true)
 		deleteRoute := netlink.Route{
 			LinkIndex: deleteLink.LinkAttrs.Index,
-			Dst:       mustParseCIDR("10.0.0.1/32"),
+			Dst:       mustParseCIDR("fd00::1/128"),
 			Type:      syscall.RTN_UNICAST,
 			Protocol:  FelixRouteProtocol,
 			Scope:     netlink.SCOPE_LINK,
@@ -152,7 +157,7 @@ var _ = Describe("RouteTable v6", func() {
 		dataplane.AddMockRoute(&deleteRoute)
 		deleteRoute2 := netlink.Route{
 			LinkIndex: deleteLink.LinkAttrs.Index,
-			Dst:       mustParseCIDR("10.0.0.2/32"),
+			Dst:       mustParseCIDR("fd00::2/128"),
 			Type:      syscall.RTN_UNICAST,
 			Protocol:  FelixRouteProtocol,
 			Scope:     netlink.SCOPE_LINK,
@@ -194,6 +199,29 @@ var _ = Describe("RouteTable v6", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(dataplane.RouteKeyToRoute).NotTo(HaveKey(routeKeyStr(254, "fd00::1/128", 1024)))
 	})
+
+	DescribeTable("should not reprogram unchanged routes on resync",
+		func(targetType TargetType) {
+			link := dataplane.AddIface(10, "cali10", true, true)
+			rt.OnIfaceStateChanged(link.LinkAttrs.Name, link.LinkAttrs.Index, ifacemonitor.StateUp)
+			rt.RouteUpdate(RouteClassLocalWorkload, link.LinkAttrs.Name, Target{
+				RouteKey: RouteKey{CIDR: ip.MustParseCIDROrIP("fd00::1/128")},
+				Type:     targetType,
+			})
+			Expect(rt.Apply()).To(Succeed())
+			Expect(dataplane.RouteKeyToRoute).To(HaveKey(routeKeyStr(254, "fd00::1/128", 1024)))
+
+			dataplane.ResetDeltas()
+			rt.QueueResync()
+			Expect(rt.Apply()).To(Succeed())
+			Expect(dataplane.UpdatedRouteKeys).To(BeEmpty())
+			Expect(dataplane.AddedRouteKeys).To(BeEmpty())
+		},
+		Entry("workload route (link scope on IPv4)", TargetType("")),
+		Entry("link-local unicast", TargetTypeLinkLocalUnicast),
+		Entry("local (host scope on IPv4)", TargetTypeLocal),
+		Entry("VXLAN", TargetTypeVXLAN),
+	)
 })
 
 var _ = Describe("RouteTable", func() {
@@ -215,7 +243,7 @@ var _ = Describe("RouteTable", func() {
 			FelixRouteProtocol,
 			true,
 			0,
-			logutils.NewSummarizer("test"),
+			logrusr.NewSummarizer("test"),
 			dataplane,
 			WithRouteCleanupGracePeriod(10*time.Second),
 			WithStaticARPEntries(true),
@@ -279,6 +307,7 @@ var _ = Describe("RouteTable", func() {
 			}
 			dataplane.AddMockRoute(&cali3Route)
 			gatewayRoute = netlink.Route{
+				Dst:       mustParseCIDR("0.0.0.0/0"),
 				Family:    unix.AF_INET,
 				LinkIndex: eth0.LinkAttrs.Index,
 				Type:      syscall.RTN_UNICAST,
@@ -372,7 +401,7 @@ var _ = Describe("RouteTable", func() {
 					FelixRouteProtocol,
 					true,
 					0,
-					logutils.NewSummarizer("test"),
+					logrusr.NewSummarizer("test"),
 					dataplane,
 					WithTimeShim(t),
 					WithStaticARPEntries(true),
@@ -804,7 +833,7 @@ var _ = Describe("RouteTable", func() {
 					deviceRouteProtocol,
 					true,
 					0,
-					logutils.NewSummarizer("test"),
+					logrusr.NewSummarizer("test"),
 					dataplane,
 					WithTimeShim(t),
 					WithConntrackShim(dataplane),
@@ -883,7 +912,6 @@ var _ = Describe("RouteTable", func() {
 					Protocol:  deviceRouteProtocol,
 					Scope:     netlink.SCOPE_UNIVERSE,
 					Table:     unix.RT_TABLE_MAIN,
-					Flags:     syscall.RTNH_F_ONLINK,
 					MultiPath: []*netlink.NexthopInfo{
 						{
 							LinkIndex: addLink.LinkAttrs.Index,
@@ -967,7 +995,6 @@ var _ = Describe("RouteTable", func() {
 					Protocol:  deviceRouteProtocol,
 					Scope:     netlink.SCOPE_UNIVERSE,
 					Table:     unix.RT_TABLE_MAIN,
-					Flags:     syscall.RTNH_F_ONLINK,
 					MultiPath: []*netlink.NexthopInfo{
 						{
 							LinkIndex: addLink.LinkAttrs.Index,
@@ -992,8 +1019,17 @@ var _ = Describe("RouteTable", func() {
 				err = rt.Apply()
 				Expect(err).ToNot(HaveOccurred())
 				// It's ok to have one interface down on a multi-path route.
-				// Kernel keeps the route in place.
-				Expect(dataplane.RouteKeyToRoute[mainRouteKey("10.0.0.0/24")]).To(Equal(expectedRoute),
+				// Kernel keeps the route in place, marking the next hop dead.
+				routeWithDeadNextHop := expectedRoute
+				routeWithDeadNextHop.MultiPath = []*netlink.NexthopInfo{
+					{
+						LinkIndex: addLink.LinkAttrs.Index,
+						Gw:        net.ParseIP("10.0.0.6").To4(),
+						Flags:     unix.RTNH_F_ONLINK | unix.RTNH_F_DEAD | unix.RTNH_F_LINKDOWN,
+					},
+					expectedRoute.MultiPath[1],
+				}
+				Expect(dataplane.RouteKeyToRoute[mainRouteKey("10.0.0.0/24")]).To(Equal(routeWithDeadNextHop),
 					"Route should not be removed when only one interface is down")
 
 				By("Bringing other interface down")
@@ -1059,7 +1095,6 @@ var _ = Describe("RouteTable", func() {
 					Protocol:  deviceRouteProtocol,
 					Scope:     netlink.SCOPE_UNIVERSE,
 					Table:     unix.RT_TABLE_MAIN,
-					Flags:     syscall.RTNH_F_ONLINK,
 					MultiPath: []*netlink.NexthopInfo{
 						{
 							LinkIndex: addLink.LinkAttrs.Index,
@@ -1087,6 +1122,70 @@ var _ = Describe("RouteTable", func() {
 				// invalid.
 				Expect(dataplane.RouteKeyToRoute[mainRouteKey("10.0.0.0/24")]).To(BeZero(),
 					"Route should be removed when one interface deleted")
+			})
+			It("Should program MTU on a multi-path route and correct an incorrect MTU on resync", func() {
+				By("Creating interfaces")
+				addLink := dataplane.AddIface(6, "cali6", true, true)
+				addLink2 := dataplane.AddIface(7, "cali7", true, true)
+
+				By("Setting a multi-path route with MTU")
+				rt.SetRoutes(RouteClassLocalWorkload, InterfaceNone, []Target{{
+					Type: TargetTypeVXLAN,
+					RouteKey: RouteKey{
+						CIDR:     ip.MustParseCIDROrIP("10.0.0.0/24"),
+						Priority: routePriorityForTest,
+					},
+					MTU: 1400,
+					MultiPath: []NextHop{
+						{
+							IfaceName: addLink.LinkAttrs.Name,
+							Gw:        ip.FromString("10.0.0.6"),
+						},
+						{
+							IfaceName: addLink2.LinkAttrs.Name,
+							Gw:        ip.FromString("10.0.0.7"),
+						},
+					},
+				}})
+				err := rt.Apply()
+				Expect(err).ToNot(HaveOccurred())
+
+				expectedRoute := netlink.Route{
+					Family:   unix.AF_INET,
+					Dst:      mustParseCIDR("10.0.0.0/24"),
+					Type:     syscall.RTN_UNICAST,
+					Protocol: deviceRouteProtocol,
+					Scope:    netlink.SCOPE_UNIVERSE,
+					Table:    unix.RT_TABLE_MAIN,
+					MTU:      1400,
+					MultiPath: []*netlink.NexthopInfo{
+						{
+							LinkIndex: addLink.LinkAttrs.Index,
+							Gw:        net.ParseIP("10.0.0.6").To4(),
+							Flags:     syscall.RTNH_F_ONLINK,
+						},
+						{
+							LinkIndex: addLink2.LinkAttrs.Index,
+							Gw:        net.ParseIP("10.0.0.7").To4(),
+							Flags:     syscall.RTNH_F_ONLINK,
+						},
+					},
+					Priority: routePriorityForTest,
+				}
+				Expect(dataplane.RouteKeyToRoute[mainRouteKey("10.0.0.0/24")]).To(Equal(expectedRoute),
+					"MTU should be programmed on the multi-path route")
+
+				By("Corrupting the MTU in the dataplane behind the RouteTable's back")
+				corrupted := expectedRoute
+				corrupted.MTU = 9000
+				dataplane.RouteKeyToRoute[mainRouteKey("10.0.0.0/24")] = corrupted
+
+				By("Triggering a resync")
+				rt.QueueResync()
+				err = rt.Apply()
+				Expect(err).ToNot(HaveOccurred())
+				Expect(dataplane.RouteKeyToRoute[mainRouteKey("10.0.0.0/24")]).To(Equal(expectedRoute),
+					"resync should have corrected the incorrect MTU on the multi-path route")
 			})
 			It("Should add multiple routes with a protocol", func() {
 				// Route that needs to be added
@@ -1683,6 +1782,7 @@ var _ = Describe("RouteTable", func() {
 							LinkIndex: cali1.LinkAttrs.Index,
 							Dst:       mustParseCIDR("10.0.0.22/32"),
 							Type:      syscall.RTN_UNICAST,
+							Protocol:  FelixRouteProtocol,
 							Scope:     netlink.SCOPE_LINK,
 							Table:     unix.RT_TABLE_MAIN,
 						}
@@ -1835,7 +1935,7 @@ var _ = Describe("RouteTable with multiple priorities", func() {
 			FelixRouteProtocol,
 			true,
 			0,
-			logutils.NewSummarizer("test"),
+			logrusr.NewSummarizer("test"),
 			dataplane,
 			WithRouteCleanupGracePeriod(10*time.Second),
 			WithTimeShim(t),
@@ -2321,6 +2421,115 @@ var _ = Describe("RouteTable with multiple priorities", func() {
 				Expect(dataplane.DeletedRouteKeys).To(HaveKey(felixKey))
 			})
 		})
+
+		Describe("OnProgrammed callbacks", func() {
+			const cidr = "10.0.0.7/32"
+			var numCalls int
+			key := routeKeyStr(254, cidr, highPriority)
+
+			targetWithCallback := func() Target {
+				return Target{
+					RouteKey: RouteKey{
+						CIDR:     ip.MustParseCIDROrIP(cidr),
+						Priority: highPriority,
+					},
+					OnProgrammed: func() { numCalls++ },
+				}
+			}
+
+			// Simulates something other than Felix deleting the route, so that the next resync
+			// has to write it again.
+			removeRouteBehindFelixsBack := func() {
+				route := dataplane.RouteKeyToRoute[key]
+				dataplane.RemoveMockRoute(&route)
+				rt.QueueResync()
+			}
+
+			BeforeEach(func() {
+				numCalls = 0
+			})
+
+			It("should call the callback once the route is written, and not again while it is unchanged", func() {
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{targetWithCallback()})
+				Expect(numCalls).To(Equal(0), "callback should not be called before Apply")
+				Expect(rt.Apply()).To(Succeed())
+				Expect(dataplane.RouteKeyToRoute).To(HaveKey(key))
+				Expect(numCalls).To(Equal(1))
+
+				Expect(rt.Apply()).To(Succeed())
+				rt.QueueResync()
+				Expect(rt.Apply()).To(Succeed())
+				Expect(numCalls).To(Equal(1))
+			})
+
+			It("should call the callback only after a failed write has been retried", func() {
+				// Apply() fails the first write, then retries inline, so both attempts happen
+				// within the one Apply() call.  The callback checks the dataplane itself, to show
+				// that it is only called once the route is really there.
+				var routeInKernelAtEachCall []bool
+				target := targetWithCallback()
+				target.OnProgrammed = func() {
+					_, inKernel := dataplane.RouteKeyToRoute[key]
+					routeInKernelAtEachCall = append(routeInKernelAtEachCall, inKernel)
+				}
+				dataplane.FailuresToSimulate = mocknetlink.FailNextRouteReplace
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{target})
+				Expect(rt.Apply()).To(Succeed())
+
+				Expect(dataplane.FailuresToSimulate).To(BeZero(), "the simulated write failure should have been used")
+				Expect(dataplane.RouteKeyToRoute).To(HaveKey(key))
+				Expect(routeInKernelAtEachCall).To(Equal([]bool{true}),
+					"callback should be called once, after the successful retry, and not for the failed write")
+			})
+
+			It("should call the callback again when a resync has to rewrite the route", func() {
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{targetWithCallback()})
+				Expect(rt.Apply()).To(Succeed())
+				removeRouteBehindFelixsBack()
+				Expect(rt.Apply()).To(Succeed())
+				Expect(dataplane.RouteKeyToRoute).To(HaveKey(key))
+				Expect(numCalls).To(Equal(2))
+			})
+
+			It("should not call the callback for a route that the kernel already has", func() {
+				dataplane.AddMockRoute(&netlink.Route{
+					Family:    unix.AF_INET,
+					LinkIndex: cali1.LinkAttrs.Index,
+					Dst:       mustParseCIDR(cidr),
+					Type:      syscall.RTN_UNICAST,
+					Protocol:  FelixRouteProtocol,
+					Scope:     netlink.SCOPE_LINK,
+					Table:     unix.RT_TABLE_MAIN,
+					Priority:  highPriority,
+				})
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{targetWithCallback()})
+				dataplane.ResetDeltas()
+				Expect(rt.Apply()).To(Succeed())
+				Expect(dataplane.AddedRouteKeys).NotTo(HaveKey(key), "route should not have been rewritten")
+				Expect(dataplane.UpdatedRouteKeys).NotTo(HaveKey(key), "route should not have been rewritten")
+				Expect(numCalls).To(Equal(0))
+			})
+
+			It("should forget the callback when the target is replaced by one without", func() {
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{targetWithCallback()})
+				Expect(rt.Apply()).To(Succeed())
+				target := targetWithCallback()
+				target.OnProgrammed = nil
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{target})
+				removeRouteBehindFelixsBack()
+				Expect(rt.Apply()).To(Succeed())
+				Expect(dataplane.RouteKeyToRoute).To(HaveKey(key))
+				Expect(numCalls).To(Equal(1))
+			})
+
+			It("should forget the callback when the route is removed", func() {
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", []Target{targetWithCallback()})
+				Expect(rt.Apply()).To(Succeed())
+				rt.SetRoutes(RouteClassLocalWorkload, "cali1", nil)
+				Expect(rt.Apply()).To(Succeed())
+				Expect(rt.OnProgrammedCallbacksLen()).To(Equal(0))
+			})
+		})
 	})
 })
 
@@ -2343,7 +2552,7 @@ var _ = Describe("RouteTable (main table)", func() {
 			FelixRouteProtocol,
 			true,
 			0,
-			logutils.NewSummarizer("test"),
+			logrusr.NewSummarizer("test"),
 			dataplane,
 			WithRouteCleanupGracePeriod(10*time.Second),
 			WithTimeShim(t),
@@ -2383,6 +2592,7 @@ var _ = Describe("RouteTable (main table)", func() {
 			}
 			dataplane.AddMockRoute(&cali1RouteTable100)
 			gatewayRoute = netlink.Route{
+				Dst:       mustParseCIDR("0.0.0.0/0"),
 				Family:    unix.AF_INET,
 				LinkIndex: eth0.LinkAttrs.Index,
 				Type:      syscall.RTN_UNICAST,
@@ -2447,7 +2657,7 @@ var _ = Describe("RouteTable (table 100)", func() {
 			FelixRouteProtocol,
 			true,
 			100,
-			logutils.NewSummarizer("test"),
+			logrusr.NewSummarizer("test"),
 			dataplane,
 			WithRouteCleanupGracePeriod(10*time.Second),
 			WithTimeShim(t),
@@ -2487,6 +2697,7 @@ var _ = Describe("RouteTable (table 100)", func() {
 			}
 			dataplane.AddMockRoute(&caliRouteTable100)
 			gatewayRoute = netlink.Route{
+				Dst:       mustParseCIDR("0.0.0.0/0"),
 				Family:    unix.AF_INET,
 				LinkIndex: eth0.LinkAttrs.Index,
 				Type:      syscall.RTN_UNICAST,
@@ -2683,7 +2894,7 @@ var _ = Describe("RouteTable (table 100)", func() {
 
 		Describe("after configuring a throw route and then replacing it with a blackhole route", func() {
 			JustBeforeEach(func() {
-				rt.RouteUpdate(RouteClassIPAMBlockDrop, InterfaceNone, Target{
+				rt.RouteUpdate(RouteClassBlackholeVXLAN, InterfaceNone, Target{
 					RouteKey: RouteKey{
 						CIDR:     ip.MustParseCIDROrIP("10.10.10.10/32"),
 						Priority: routePriorityForTest,
@@ -2692,7 +2903,7 @@ var _ = Describe("RouteTable (table 100)", func() {
 				})
 				err := rt.Apply()
 				Expect(err).ToNot(HaveOccurred())
-				rt.RouteUpdate(RouteClassIPAMBlockDrop, InterfaceNone, Target{
+				rt.RouteUpdate(RouteClassBlackholeVXLAN, InterfaceNone, Target{
 					RouteKey: RouteKey{
 						CIDR:     ip.MustParseCIDROrIP("10.10.10.10/32"),
 						Priority: routePriorityForTest,
@@ -2720,7 +2931,7 @@ var _ = Describe("RouteTable (table 100)", func() {
 
 		Describe("after configuring a blackhole route and then replacing it with a prohibit route", func() {
 			JustBeforeEach(func() {
-				rt.RouteUpdate(RouteClassIPAMBlockDrop, InterfaceNone, Target{
+				rt.RouteUpdate(RouteClassBlackholeVXLAN, InterfaceNone, Target{
 					RouteKey: RouteKey{
 						CIDR:     ip.MustParseCIDROrIP("10.10.10.10/32"),
 						Priority: routePriorityForTest,
@@ -2729,7 +2940,7 @@ var _ = Describe("RouteTable (table 100)", func() {
 				})
 				err := rt.Apply()
 				Expect(err).ToNot(HaveOccurred())
-				rt.RouteUpdate(RouteClassIPAMBlockDrop, InterfaceNone, Target{
+				rt.RouteUpdate(RouteClassBlackholeVXLAN, InterfaceNone, Target{
 					RouteKey: RouteKey{
 						CIDR:     ip.MustParseCIDROrIP("10.10.10.10/32"),
 						Priority: routePriorityForTest,
@@ -2811,13 +3022,196 @@ var _ = Describe("Tests to verify ip version is policed", func() {
 				FelixRouteProtocol,
 				true,
 				100,
-				logutils.NewSummarizer("test"),
+				logrusr.NewSummarizer("test"),
 				dataplane,
 				WithTimeShim(t),
 				WithConntrackShim(dataplane),
 				WithNetlinkHandleShim(dataplane.NewMockNetlink),
 			)
 		}).To(Panic())
+	})
+})
+
+var _ = Describe("RouteTable resync repair of externally modified routes", func() {
+	var dataplane *mocknetlink.MockNetlinkDataplane
+	var t *mocktime.MockTime
+	var rt *RouteTable
+
+	BeforeEach(func() {
+		dataplane = mocknetlink.New()
+		t = mocktime.New()
+		rt = New(
+			&defaultOwnershipPolicy,
+			4,
+			10*time.Second,
+			nil,
+			FelixRouteProtocol,
+			true,
+			0,
+			logrusr.NewSummarizer("test"),
+			dataplane,
+			WithTimeShim(t),
+			WithConntrackShim(dataplane),
+			WithNetlinkHandleShim(dataplane.NewMockNetlink),
+		)
+	})
+
+	// programAndModifyRoute programs a route, then modifies it in the mock
+	// dataplane behind the RouteTable's back, keeping the same key
+	// (CIDR/TOS/priority) but changing the route's attributes.  It returns
+	// the mock dataplane key and the original (desired) route.
+	programAndModifyRoute := func() (key string, want netlink.Route) {
+		dataplane.AddIface(2, "cali1", true, true)
+		rt.RouteUpdate(RouteClassLocalWorkload, "cali1", Target{
+			RouteKey: RouteKey{CIDR: ip.MustParseCIDROrIP("10.0.0.1/32")},
+			Type:     TargetTypeLinkLocalUnicast,
+		})
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+
+		key = routeKeyStr(254, "10.0.0.1/32", 0)
+		var ok bool
+		want, ok = dataplane.RouteKeyToRoute[key]
+		Expect(ok).To(BeTrue(), "route was not programmed")
+
+		modified := want
+		modified.Src = net.ParseIP("1.2.3.4")
+		dataplane.RouteKeyToRoute[key] = modified
+		return
+	}
+
+	It("should repair an externally modified route on full resync", func() {
+		key, want := programAndModifyRoute()
+		rt.QueueResync()
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(dataplane.RouteKeyToRoute[key]).To(Equal(want),
+			"full resync should have repaired the externally modified route")
+	})
+
+	It("should repair an externally modified route on interface resync", func() {
+		key, want := programAndModifyRoute()
+		rt.QueueResyncIface("cali1")
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(dataplane.RouteKeyToRoute[key]).To(Equal(want),
+			"interface resync should have repaired the externally modified route")
+	})
+})
+
+var _ = Describe("RouteTable IPv6 multi-path routes", func() {
+	var dataplane *mocknetlink.MockNetlinkDataplane
+	var t *mocktime.MockTime
+	var rt *RouteTable
+
+	deviceRouteProtocol := netlink.RouteProtocol(10)
+	ownershipPol := defaultOwnershipPolicy
+	ownershipPol.AllRouteProtocols = []netlink.RouteProtocol{deviceRouteProtocol}
+	ownershipPol.ExclusiveRouteProtocols = []netlink.RouteProtocol{deviceRouteProtocol}
+
+	BeforeEach(func() {
+		dataplane = mocknetlink.New()
+		t = mocktime.New()
+		rt = New(
+			&ownershipPol,
+			6,
+			10*time.Second,
+			nil,
+			deviceRouteProtocol,
+			true,
+			0,
+			logrusr.NewSummarizer("test"),
+			dataplane,
+			WithTimeShim(t),
+			WithConntrackShim(dataplane),
+			WithNetlinkHandleShim(dataplane.NewMockNetlink),
+		)
+	})
+
+	It("should not reprogram an unchanged multi-path route on resync", func() {
+		dataplane.AddIface(10, "cali10", true, true)
+		dataplane.AddIface(11, "cali11", true, true)
+		rt.SetRoutes(RouteClassVXLANTunnel, InterfaceNone, []Target{{
+			Type:     TargetTypeVXLAN,
+			RouteKey: RouteKey{CIDR: ip.MustParseCIDROrIP("fd00:10::/64")},
+			MultiPath: []NextHop{
+				{IfaceName: "cali10", Gw: ip.FromString("fe80::10")},
+				{IfaceName: "cali11", Gw: ip.FromString("fe80::11")},
+			},
+		}})
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		key := routeKeyStr(254, "fd00:10::/64", 1024)
+		Expect(dataplane.RouteKeyToRoute).To(HaveKey(key))
+
+		// A resync should read back exactly what we programmed and so
+		// shouldn't touch the route.  (IPv6 is the interesting case here:
+		// InterfaceNone maps to ifindex 1 on IPv6 but the kernel reports
+		// multi-path routes with no top-level OIF.)
+		dataplane.UpdatedRouteKeys.Clear()
+		rt.QueueResync()
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(dataplane.UpdatedRouteKeys.Contains(key)).To(BeFalse(),
+			"resync should not reprogram an unchanged multi-path route")
+	})
+})
+
+var _ = Describe("RouteTable grace-period bookkeeping", func() {
+	var dataplane *mocknetlink.MockNetlinkDataplane
+	var t *mocktime.MockTime
+	var rt *RouteTable
+
+	const gracePeriod = 100 * time.Second
+
+	BeforeEach(func() {
+		dataplane = mocknetlink.New()
+		t = mocktime.New()
+		t.SetAutoIncrement(0)
+		rt = New(
+			&defaultOwnershipPolicy,
+			4,
+			10*time.Second,
+			nil,
+			FelixRouteProtocol,
+			true,
+			0,
+			logrusr.NewSummarizer("test"),
+			dataplane,
+			WithTimeShim(t),
+			WithConntrackShim(dataplane),
+			WithNetlinkHandleShim(dataplane.NewMockNetlink),
+			WithRouteCleanupGracePeriod(gracePeriod),
+		)
+	})
+
+	It("should clean up records for deleted ifaces, at most once per grace period", func() {
+		// Tell the RouteTable about an interface.  The first Apply()'s full
+		// resync won't find it in the (empty) mock dataplane, so it will be
+		// marked not-present, leaving just its grace-period record behind.
+		rt.OnIfaceStateChanged("cali1", 2, ifacemonitor.StateUp)
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(rt.GraceInfoCount()).To(Equal(1),
+			"grace-period record should be retained within the grace period")
+
+		// Second interface seen 60s later, then deleted.
+		t.IncrementTime(60 * time.Second)
+		rt.OnIfaceStateChanged("cali2", 3, ifacemonitor.StateUp)
+		rt.OnIfaceStateChanged("cali2", 3, ifacemonitor.StateNotPresent)
+		Expect(rt.GraceInfoCount()).To(Equal(2))
+
+		// 120s after start: the cleanup scan runs (it last ran at t0);
+		// cali1's record has aged out, cali2's hasn't.
+		t.IncrementTime(60 * time.Second)
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(rt.GraceInfoCount()).To(Equal(1))
+
+		// 180s: cali2's record is now stale too, but the cleanup scan is
+		// throttled (it last ran 60s ago), so the record survives.
+		t.IncrementTime(60 * time.Second)
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(rt.GraceInfoCount()).To(Equal(1),
+			"cleanup scan should be throttled to once per grace period")
+
+		// 240s: throttle has expired; the stale record gets cleaned up.
+		t.IncrementTime(60 * time.Second)
+		Expect(rt.Apply()).NotTo(HaveOccurred())
+		Expect(rt.GraceInfoCount()).To(Equal(0))
 	})
 })
 

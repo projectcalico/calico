@@ -31,8 +31,19 @@ retry() {
   return 1
 }
 
+# Nothing reads the translations, and on a crawling mirror they cost minutes.
+echo 'Acquire::Languages "none";' > /etc/apt/apt.conf.d/99-no-translations
+
+# Everything here is in main; universe's index alone is 14MB on a slow mirror.
+if [ -f /etc/apt/sources.list ]; then
+  sed -i -E '/^deb(-src)? /{s/ (universe|multiverse)\b//g; /^deb(-src)? +(\[[^]]*\] +)?[^ ]+ +[^ ]+ *$/d}' /etc/apt/sources.list
+fi
+if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+  sed -i -E '/^Components:/s/ (universe|multiverse)\b//g' /etc/apt/sources.list.d/ubuntu.sources
+fi
+
 retry apt-get update -y
-retry apt-get install -y --no-install-recommends apt-transport-https ca-certificates curl software-properties-common
+retry apt-get install -y --no-install-recommends ca-certificates curl software-properties-common
 
 # Add Docker's official GPG key:
 install -m 0755 -d /etc/apt/keyrings
@@ -50,28 +61,39 @@ Components: stable
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 
-# Pin the docker version; the node tests use an older docker client so we can't
-# let it float.
+# Pinned so a docker release can't change the test environment under a PR.
+# buildx is pinned too: a newer one can need a newer daemon API than the
+# pinned engine serves.
 docker_version=""
 buildx_version=""
 if [ "$ubuntu_codename" = "jammy" ]; then
-  docker_version="=5:20.10.14~3-0~ubuntu-jammy"
-  # Need to pin because download.docker.com now has a newer buildx that tries to use an API version
-  # that is too new for the Docker daemon.
-  buildx_version="=0.29.0-0~ubuntu.22.04~jammy"
+  docker_version="=5:27.5.1-1~ubuntu.22.04~jammy"
+  buildx_version="=0.39.1-1~ubuntu.22.04~jammy"
 elif [ "$ubuntu_codename" = "noble" ]; then
   docker_version="=5:27.5.1-1~ubuntu.24.04~noble"
+  buildx_version="=0.39.1-1~ubuntu.24.04~noble"
 elif [ "$ubuntu_codename" = "plucky" ]; then
   docker_version="=5:28.3.3-1~ubuntu.25.04~plucky"
+  buildx_version="=0.31.1-1~ubuntu.25.04~plucky"
+elif [ "$ubuntu_codename" = "resolute" ]; then
+  # 26.04's repo starts at docker 29.
+  docker_version="=5:29.10.1-1~ubuntu.26.04~resolute"
+  buildx_version="=0.39.1-1~ubuntu.26.04~resolute"
 fi
 
 retry apt-get update -y
-retry apt-get install -y --no-install-recommends git docker-ce"${docker_version}" docker-ce-cli"${docker_version}" docker-buildx-plugin"${buildx_version}" containerd.io make iproute2 wireguard zstd
+retry apt-get install -y --no-install-recommends git docker-ce"${docker_version}" docker-ce-cli"${docker_version}" docker-buildx-plugin"${buildx_version}" containerd.io make iproute2 wireguard-tools zstd
 usermod -a -G docker ubuntu
 
 # The IPIP module is loaded on demand, but pre-loading it prevents flakes in
 # the first test that needs it.
 modprobe ipip
+
+# nftables flowtable offload needs these modules. Without them Felix's feature
+# probe disables offload, so the flowtable FV tests fail (they assert the
+# flowtable is programmed) instead of exercising the feature.
+modprobe nf_flow_table
+modprobe nft_flow_offload
 
 if [ -s /etc/docker/daemon.json ] ; then
   cat /etc/docker/daemon.json | sed "\$d" | sed "\$s/\$/,/" > /tmp/daemon.json

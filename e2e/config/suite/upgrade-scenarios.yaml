@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# Selects nothing in a normal run, since ci-base.yaml excludes the label, and
+# E2E_UPGRADE_PHASE replaces it with the phase's own selection. Upgrade lanes
+# name it so that a hashrelease whose binary predates E2E_UPGRADE_PHASE lacks
+# it, and the lane waits instead of seeding with the lane's whole suite.
+
+kind: suite
+
+include:
+  - Upgrade:Seed

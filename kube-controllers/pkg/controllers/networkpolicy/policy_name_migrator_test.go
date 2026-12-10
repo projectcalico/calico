@@ -40,7 +40,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
-var _ = Describe("policy name migration tests (etcd mode)", func() {
+var _ = Describe("policy name migration tests (etcd mode)", Label("docker"), func() {
 	var (
 		etcd              *containers.Container
 		kubectrl          *containers.Container
@@ -51,11 +51,6 @@ var _ = Describe("policy name migration tests (etcd mode)", func() {
 		controllerManager *containers.Container
 		err               error
 	)
-
-	// Define an interface to access the backend client from the Calico client.
-	type accessor interface {
-		Backend() bapi.Client
-	}
 
 	BeforeEach(func() {
 		// Run etcd.
@@ -74,7 +69,7 @@ var _ = Describe("policy name migration tests (etcd mode)", func() {
 		cli = testutils.GetCalicoClient(mode, etcd.IP, kubeconfig)
 		k8sClient, err = testutils.GetK8sClient(kubeconfig)
 		Expect(err).NotTo(HaveOccurred())
-		bcli = cli.(accessor).Backend()
+		bcli = cli.(bapi.BackendAccessor).Backend()
 
 		// Wait for the apiserver to be available.
 		Eventually(func() error {
@@ -375,7 +370,7 @@ func expectNotFound(bcli bapi.Client, name, ns, kind string) {
 // Kubernetes CRD backend needs separate tests since the v1 API behavior is different such that it does not allow us
 // to write objects with mismatched v3 and v1 names. Instead, we'll access the CRD API directly to create the mismatched
 // objects.
-var _ = Describe("policy name migration tests (kdd mode)", func() {
+var _ = Describe("policy name migration tests (kdd mode)", Label("docker"), func() {
 	var (
 		etcd              *containers.Container
 		kubectrl          *containers.Container

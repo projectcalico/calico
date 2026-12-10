@@ -1,32 +1,39 @@
-// Copyright (c) 2015-2021 Tigera, Inc. All rights reserved.
+// Copyright (c) 2015-2026 Tigera, Inc. All rights reserved.
 
 package main_test
 
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
+	cnitypes "github.com/containernetworking/cni/pkg/types"
 	cniv1 "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/plugins/pkg/ns"
 	cnitestutils "github.com/containernetworking/plugins/pkg/testutils"
+	"github.com/gofrs/flock"
 	"github.com/mcuadros/go-version"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	api "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
+	log "github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,7 +47,9 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s"
 	k8sconversion "github.com/projectcalico/calico/libcalico-go/lib/backend/k8s/conversion"
+	k8sresources "github.com/projectcalico/calico/libcalico-go/lib/backend/k8s/resources"
 	client "github.com/projectcalico/calico/libcalico-go/lib/clientv3"
+	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	"github.com/projectcalico/calico/libcalico-go/lib/names"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
@@ -61,6 +70,25 @@ func generateName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, counterByPrefix[prefix])
 }
 
+// renameVeth renames a host interface, which makes a later ADD's networking fail.
+func renameVeth(from, to string) {
+	output, err := exec.Command("ip", "link", "set", from, "down").CombinedOutput()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Output: %s", output))
+	output, err = exec.Command("ip", "link", "set", from, "name", to).CombinedOutput()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Output: %s", output))
+	output, err = exec.Command("ip", "link", "set", to, "up").CombinedOutput()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), fmt.Sprintf("Output: %s", output))
+}
+
+// occupyPodInterface puts a dummy eth0 in netNS, which makes a later ADD's networking fail
+// until a DEL removes it.
+func occupyPodInterface(netNS ns.NetNS) {
+	err := netNS.Do(func(ns.NetNS) error {
+		return netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "eth0"}})
+	})
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+}
+
 func ensureNamespace(clientset *kubernetes.Clientset, name string) {
 	ns := &v1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -70,6 +98,36 @@ func ensureNamespace(clientset *kubernetes.Clientset, name string) {
 		return
 	}
 	Expect(err).NotTo(HaveOccurred())
+}
+
+// waitForFlockWaiter blocks until a process is queued for the flock held on path.
+func waitForFlockWaiter(path string) {
+	EventuallyWithOffset(1, func() int { return flockWaiters(path) }, 10*time.Second, 50*time.Millisecond).
+		Should(BeNumerically(">", 0), "nothing queued for the lock on %s", path)
+}
+
+// flockWaiters counts the processes queued for the flock held on path.
+func flockWaiters(path string) int {
+	info, err := os.Stat(path)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	ExpectWithOffset(1, ok).To(BeTrue())
+
+	// The kernel prints the device as hex major:minor, so the inode alone could match a file on
+	// another filesystem.
+	fileID := fmt.Sprintf("%02x:%02x:%d", unix.Major(uint64(stat.Dev)), unix.Minor(uint64(stat.Dev)), stat.Ino)
+
+	locks, err := os.ReadFile("/proc/locks")
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	waiters := 0
+	for line := range strings.SplitSeq(string(locks), "\n") {
+		// A waiter reads "N: -> FLOCK ADVISORY WRITE <pid> <maj:min:inode> <start> <end>".
+		fields := strings.Fields(line)
+		if len(fields) >= 7 && fields[1] == "->" && fields[6] == fileID {
+			waiters++
+		}
+	}
+	return waiters
 }
 
 func ensurePodCreated(clientset *kubernetes.Clientset, namespace string, pod *v1.Pod) *v1.Pod {
@@ -320,7 +378,11 @@ var _ = Describe("Kubernetes CNI tests", func() {
 			// Assert if the host side route is programmed correctly.
 			nlHandle, err := netlink.NewHandle(syscall.NETLINK_ROUTE)
 			Expect(err).ShouldNot(HaveOccurred())
-			defer nlHandle.Close()
+			defer func() {
+				if err := nlHandle.Close(); err != nil {
+					log.WithError(err).Warn("Failed to close netlink handle")
+				}
+			}()
 			hostRoutes, err := netlinkutils.RouteListRetryEINTR(nlHandle, hostVeth, syscall.AF_INET)
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(hostRoutes[0]).Should(Equal(netlink.Route{
@@ -1782,6 +1844,761 @@ var _ = Describe("Kubernetes CNI tests", func() {
 		})
 	})
 
+	Context("using calico-ipam with the ipAddrs annotation", func() {
+		// A Pod's addresses are projected from Pod.Status or the podIP annotation, so
+		// these cover who may take over an address the annotation names (CORE-13173).
+		var nc types.NetConf
+		var netconf string
+		ipPool := "10.123.0.0/24"
+		var clientset *kubernetes.Clientset
+
+		BeforeEach(func() {
+			if os.Getenv("DATASTORE_TYPE") != "kubernetes" {
+				// The attack relies on the WorkloadEndpoint being projected from
+				// the Pod.  With the etcd datastore the WEP is a stored object and
+				// the podIP annotation does not feed Spec.IPNetworks.
+				Skip("WorkloadEndpoint IPs are only projected from the Pod in the Kubernetes datastore")
+			}
+
+			nc = types.NetConf{
+				CNIVersion:           cniVersion,
+				Name:                 "calico-uts",
+				Type:                 "calico",
+				EtcdEndpoints:        fmt.Sprintf("http://%s:2379", os.Getenv("ETCD_IP")),
+				DatastoreType:        os.Getenv("DATASTORE_TYPE"),
+				Kubernetes:           types.Kubernetes{Kubeconfig: "/home/user/certs/kubeconfig"},
+				Policy:               types.Policy{PolicyType: "k8s"},
+				NodenameFileOptional: true,
+				LogLevel:             "debug",
+				Nodename:             testNodeName,
+				CalicoAPIGroup:       k8s.BackendAPIGroup(&config.Spec),
+			}
+			nc.IPAM.Type = "calico-ipam"
+			ncb, err := json.Marshal(nc)
+			Expect(err).NotTo(HaveOccurred())
+			netconf = string(ncb)
+
+			testutils.MustCreateNewIPPool(calicoClient, ipPool, false, false, true)
+
+			clientset = getKubernetesClient()
+			ensureNamespace(clientset, testutils.K8S_TEST_NS)
+		})
+
+		AfterEach(func() {
+			ensurePodDeleted(clientset, testutils.K8S_TEST_NS, testPodName)
+			testutils.MustDeleteIPPool(calicoClient, ipPool)
+		})
+
+		It("must not release an IP owned by another workload via the podIP annotation", func() {
+			// Stand in for a victim workload by reserving an IP under a handle we
+			// control, so ownership can be checked before and after the attack.
+			victimIP := "10.123.0.42"
+			victimHandle := "victim-workload"
+			err := calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:          cnet.IP{IP: net.ParseIP(victimIP)},
+				HandleID:    &victimHandle,
+				Hostname:    testNodeName,
+				IntendedUse: api.IPPoolAllowedUseWorkload,
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			ips, err := calicoClient.IPAM().IPsByHandle(ctx, victimHandle)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ips).To(HaveLen(1))
+			Expect(ips[0].String()).To(Equal(victimIP))
+
+			// The attacker asks for a legitimate IP via ipAddrs, but names the victim's
+			// address in the podIP annotation, which KDD projects into the endpoint's
+			// Spec.IPNetworks.
+			attackerIP := "10.123.0.99"
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", attackerIP),
+						"cni.projectcalico.org/podIP":   victimIP,
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{
+						Name:  testPodName,
+						Image: "ignore",
+					}},
+					NodeName: testNodeName,
+				},
+			})
+
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainer(netconf, testPodName, testutils.K8S_TEST_NS, "")
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_, err := testutils.DeleteContainer(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS)
+				Expect(err).ShouldNot(HaveOccurred())
+			}()
+
+			// The attacker's Pod is networked with the IP it actually asked for.
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(attackerIP))
+
+			// The victim must still own its IP.  On current master it does not:
+			// the attacker's ADD released it, so the handle is now empty.
+			ips, err = calicoClient.IPAM().IPsByHandle(ctx, victimHandle)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ips).To(HaveLen(1), "attacker Pod released the victim's IP via the podIP annotation")
+			Expect(ips[0].String()).To(Equal(victimIP))
+
+			// Clean up the victim's reservation.
+			err = calicoClient.IPAM().ReleaseByHandle(ctx, victimHandle)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("hands the requested IP over to a new sandbox of the same pod", func() {
+			// A new sandbox for the same Pod gets a new container ID, and so a new IPAM
+			// handle, while the Pod still holds the address under the old one.
+			containerIDX := "container-id-ipaddrs-x"
+			containerIDY := "container-id-ipaddrs-y"
+			podIP := "10.123.0.55"
+
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", podIP),
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{
+						Name:  testPodName,
+						Image: "ignore",
+					}},
+					NodeName: testNodeName,
+				},
+			})
+
+			_, _, _, contAddresses, _, contNsX, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerIDX)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNsX.Path(), testPodName, testutils.K8S_TEST_NS, containerIDX)
+				Expect(err).ShouldNot(HaveOccurred())
+			}()
+
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(podIP))
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred())
+			handleX := *attrs.HandleID
+			Expect(handleX).To(ContainSubstring(containerIDX))
+
+			// Deliberately no DEL for container X first. The address stays allocated under
+			// handle X, which is what makes the second ADD conflict and go through the
+			// transfer rather than a plain assignment.
+			ips, err := calicoClient.IPAM().IPsByHandle(ctx, handleX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ips).To(HaveLen(1))
+
+			_, _, _, contAddresses, _, contNsY, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerIDY)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNsY.Path(), testPodName, testutils.K8S_TEST_NS, containerIDY)
+				Expect(err).ShouldNot(HaveOccurred())
+			}()
+
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(podIP))
+
+			attrs, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*attrs.HandleID).To(ContainSubstring(containerIDY))
+			Expect(attrs.ActiveOwnerAttrs[ipam.AttributePod]).To(Equal(testPodName))
+			Expect(attrs.ActiveOwnerAttrs[ipam.AttributeNamespace]).To(Equal(testutils.K8S_TEST_NS))
+
+			// The old handle should no longer own anything.
+			_, err = calicoClient.IPAM().IPsByHandle(ctx, handleX)
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("tolerates kubelet retrying ADD with the same container ID", func() {
+			// kubelet retries ADD on the same sandbox after a partial failure, say a
+			// dual-stack pod whose IPv6 allocation failed after the IPv4 one landed.
+			containerID := "container-id-ipaddrs-retry"
+			podIP := "10.123.0.70"
+
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", podIP),
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{
+						Name:  testPodName,
+						Image: "ignore",
+					}},
+					NodeName: testNodeName,
+				},
+			})
+
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerID)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, containerID)
+				Expect(err).ShouldNot(HaveOccurred())
+			}()
+
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(podIP))
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred())
+			handle := *attrs.HandleID
+
+			// Same container ID, same interface, no DEL in between.
+			result, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerID, "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IPs).To(HaveLen(1))
+			Expect(result.IPs[0].Address.IP.String()).To(Equal(podIP))
+
+			// Still the same allocation, under the same handle.
+			attrs, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*attrs.HandleID).To(Equal(handle))
+
+			ips, err := calicoClient.IPAM().IPsByHandle(ctx, handle)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ips).To(HaveLen(1))
+			Expect(ips[0].String()).To(Equal(podIP))
+		})
+
+		It("keeps a moved ipAddrs address when networking fails after the move", func() {
+			podIP := "10.123.0.60"
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", podIP),
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{
+						Name:  testPodName,
+						Image: "ignore",
+					}},
+					NodeName: testNodeName,
+				},
+			})
+
+			const sandboxX, sandboxY, sandboxZ = "container-id-ipaddrs-keep-x", "container-id-ipaddrs-keep-y", "container-id-ipaddrs-keep-z"
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(podIP))
+			DeferCleanup(func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxZ)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			// Renaming the veth makes sandbox Y's networking fail after its address move.
+			realVeth := k8sconversion.NewConverter().VethNameForWorkload(testutils.K8S_TEST_NS, testPodName)
+			tweakedVeth := strings.Replace(realVeth, "cali", "sali", 1)
+			renameVeth(realVeth, tweakedVeth)
+			restored := false
+			restoreVeth := func() {
+				if !restored {
+					restored = true
+					renameVeth(tweakedVeth, realVeth)
+				}
+			}
+			DeferCleanup(restoreVeth)
+
+			_, _, _, _, err = testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxY, "eth0", contNs)
+			Expect(err).To(HaveOccurred())
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred(), "the failed ADD released the pod's address")
+			Expect(attrs.HandleID).NotTo(BeNil())
+			Expect(*attrs.HandleID).To(Equal(ipam.PodHandleID("calico-uts", sandboxY)))
+			Expect(attrs.ActiveOwnerAttrs).To(HaveKeyWithValue(ipam.AttributePod, testPodName))
+
+			restoreVeth()
+			result, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxZ, "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IPs).To(HaveLen(1))
+			Expect(result.IPs[0].Address.IP.String()).To(Equal(podIP))
+		})
+
+		It("keeps a moved address after a dual-stack ipAddrs ADD fails and its sandbox is deleted", func() {
+			const podIPv6Pool = "fd80:123::/96"
+			testutils.MustCreateNewIPPool(calicoClient, podIPv6Pool, false, false, true)
+			DeferCleanup(func() { testutils.MustDeleteIPPool(calicoClient, podIPv6Pool) })
+
+			podIPv4, podIPv6 := "10.123.0.61", "fd80:123::61"
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q, %q]", podIPv4, podIPv6),
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{Name: testPodName, Image: "ignore"}},
+					NodeName:   testNodeName,
+				},
+			})
+
+			const sandboxX, sandboxY = "container-id-ipaddrs-del-x", "container-id-ipaddrs-del-y"
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(2))
+			DeferCleanup(func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxX)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			// Another workload takes the IPv6 address, so sandbox Y cannot hold both.
+			victimHandle := "victim-workload"
+			v6 := cnet.IP{IP: net.ParseIP(podIPv6)}
+			_, _, err = calicoClient.IPAM().ReleaseIPs(ctx, ipam.ReleaseOptions{Address: podIPv6})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:          v6,
+				HandleID:    &victimHandle,
+				Hostname:    testNodeName,
+				IntendedUse: api.IPPoolAllowedUseWorkload,
+			})).To(Succeed())
+			DeferCleanup(func() {
+				Expect(calicoClient.IPAM().ReleaseByHandle(ctx, victimHandle)).To(Succeed())
+			})
+
+			sandboxYHandle := ipam.PodHandleID("calico-uts", sandboxY)
+			DeferCleanup(func() {
+				// Not needed when the plugin leaves nothing here, which is also fine.
+				Expect(calicoClient.IPAM().ReleaseByHandle(ctx, sandboxYHandle)).To(Or(Succeed(), BeAssignableToTypeOf(cerrors.ErrorResourceDoesNotExist{})))
+			})
+			_, _, _, _, err = testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxY, "eth0", contNs)
+			Expect(err).To(HaveOccurred())
+			var cniErr *cnitypes.Error
+			Expect(stderrors.As(err, &cniErr)).To(BeTrue(), "expected a CNI error, got: %v", err)
+			Expect(cniErr.Code).To(BeEquivalentTo(types.ErrCodeAddressNotOurs))
+
+			// The runtime deletes the failed sandbox.
+			exitCode, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxY)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(exitCode).To(Equal(0))
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIPv4)})
+			Expect(err).NotTo(HaveOccurred(), "the sandbox DEL released the pod's address")
+			Expect(attrs.ActiveOwnerAttrs).To(HaveKeyWithValue(ipam.AttributePod, testPodName))
+
+			victimIPs, err := calicoClient.IPAM().IPsByHandle(ctx, victimHandle)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(victimIPs).To(HaveLen(1))
+			Expect(victimIPs[0].String()).To(Equal(podIPv6))
+		})
+
+		It("keeps a moved address for a virt-launcher-named pod that is not a VM after a failed ADD and its DEL", func() {
+			// The name alone must not skip the keep rule: only a VM with address
+			// persistence uses a VM handle, and this pod has no VMI owner.
+			podName := "virt-launcher-" + testPodName
+			podIP := "10.123.0.63"
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: podName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", podIP),
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{Name: podName, Image: "ignore"}},
+					NodeName:   testNodeName,
+				},
+			})
+			DeferCleanup(func() { ensurePodDeleted(clientset, testutils.K8S_TEST_NS, podName) })
+
+			const sandboxX, sandboxY = "container-id-virt-launcher-keep-x", "container-id-virt-launcher-keep-y"
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, podName, testutils.K8S_TEST_NS, "", sandboxX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(podIP))
+			DeferCleanup(func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), podName, testutils.K8S_TEST_NS, sandboxX)
+				Expect(err).NotTo(HaveOccurred())
+			})
+			sandboxYHandle := ipam.PodHandleID("calico-uts", sandboxY)
+			DeferCleanup(func() {
+				Expect(calicoClient.IPAM().ReleaseByHandle(ctx, sandboxYHandle)).To(Or(Succeed(), BeAssignableToTypeOf(cerrors.ErrorResourceDoesNotExist{})))
+			})
+
+			// Renaming the veth makes sandbox Y's networking fail after its address move.
+			realVeth := k8sconversion.NewConverter().VethNameForWorkload(testutils.K8S_TEST_NS, podName)
+			tweakedVeth := strings.Replace(realVeth, "cali", "sali", 1)
+			renameVeth(realVeth, tweakedVeth)
+			restored := false
+			restoreVeth := func() {
+				if !restored {
+					restored = true
+					renameVeth(tweakedVeth, realVeth)
+				}
+			}
+			DeferCleanup(restoreVeth)
+
+			_, _, _, _, err = testutils.RunCNIPluginWithId(netconf, podName, testutils.K8S_TEST_NS, "", sandboxY, "eth0", contNs)
+			Expect(err).To(HaveOccurred())
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred(), "the failed ADD released the pod's address")
+			Expect(attrs.HandleID).NotTo(BeNil())
+			Expect(*attrs.HandleID).To(Equal(sandboxYHandle))
+
+			// The runtime deletes the failed sandbox.
+			restoreVeth()
+			exitCode, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), podName, testutils.K8S_TEST_NS, sandboxY)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(exitCode).To(Equal(0))
+
+			attrs, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred(), "the sandbox DEL released the pod's address")
+			Expect(attrs.ActiveOwnerAttrs).To(HaveKeyWithValue(ipam.AttributePod, podName))
+		})
+
+		It("releases only this sandbox's unlisted addresses on a stale DEL", func() {
+			const victimIP, unlistedIP = "10.123.0.42", "10.123.0.62"
+			const sandboxX, sandboxY = "container-id-stale-del-x", "container-id-stale-del-y"
+
+			victimHandle := "victim-workload"
+			Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:          cnet.IP{IP: net.ParseIP(victimIP)},
+				HandleID:    &victimHandle,
+				Hostname:    testNodeName,
+				IntendedUse: api.IPPoolAllowedUseWorkload,
+			})).To(Succeed())
+			DeferCleanup(func() {
+				Expect(calicoClient.IPAM().ReleaseByHandle(ctx, victimHandle)).To(Succeed())
+			})
+
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": `["10.123.0.63"]`,
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{Name: testPodName, Image: "ignore"}},
+					NodeName:   testNodeName,
+				},
+			})
+			_, _, _, _, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxX)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxX)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			// The endpoint is projected from the pod, and the plural podIPs annotation takes
+			// precedence over podIP. Pointing both at the victim's address makes the endpoint
+			// list an address sandbox Y does not hold.
+			pod, err := clientset.CoreV1().Pods(testutils.K8S_TEST_NS).Get(ctx, testPodName, metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			pod.Annotations["cni.projectcalico.org/podIP"] = victimIP + "/32"
+			pod.Annotations["cni.projectcalico.org/podIPs"] = victimIP + "/32"
+			_, err = clientset.CoreV1().Pods(testutils.K8S_TEST_NS).Update(ctx, pod, metav1.UpdateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+
+			endpoints, err := calicoClient.WorkloadEndpoints().List(ctx, options.ListOptions{Namespace: testutils.K8S_TEST_NS})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(endpoints.Items).To(HaveLen(1))
+			Expect(endpoints.Items[0].Spec.IPNetworks).To(ContainElement(victimIP + "/32"))
+
+			// Sandbox Y's handle holds an address the endpoint does not list.
+			sandboxYHandle := ipam.PodHandleID("calico-uts", sandboxY)
+			Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:          cnet.IP{IP: net.ParseIP(unlistedIP)},
+				HandleID:    &sandboxYHandle,
+				Hostname:    testNodeName,
+				IntendedUse: api.IPPoolAllowedUseWorkload,
+			})).To(Succeed())
+			DeferCleanup(func() {
+				Expect(calicoClient.IPAM().ReleaseByHandle(ctx, sandboxYHandle)).To(Or(Succeed(), BeAssignableToTypeOf(cerrors.ErrorResourceDoesNotExist{})))
+			})
+
+			exitCode, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxY)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(exitCode).To(Equal(0))
+
+			_, err = calicoClient.IPAM().IPsByHandle(ctx, sandboxYHandle)
+			Expect(err).To(BeAssignableToTypeOf(cerrors.ErrorResourceDoesNotExist{}), "the unlisted address stayed on sandbox Y's handle")
+			ips, err := calicoClient.IPAM().IPsByHandle(ctx, victimHandle)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ips).To(HaveLen(1))
+			Expect(ips[0].String()).To(Equal(victimIP))
+		})
+
+		It("leaves the pod-scoped workload handle alone when a stale DEL keeps nothing", func() {
+			const sandboxX, sandboxY = "container-id-stale-nothing-x", "container-id-stale-nothing-y"
+			const workloadHandleIP = "10.123.0.200"
+
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: testPodName},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{Name: testPodName, Image: "ignore"}},
+					NodeName:   testNodeName,
+				},
+			})
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(1))
+			DeferCleanup(func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxX)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			// The <namespace>.<pod> handle is what IPAM's DEL also releases for upgraded pods.
+			workloadHandle := testutils.K8S_TEST_NS + "." + testPodName
+			Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:          cnet.IP{IP: net.ParseIP(workloadHandleIP)},
+				HandleID:    &workloadHandle,
+				Hostname:    testNodeName,
+				IntendedUse: api.IPPoolAllowedUseWorkload,
+			})).To(Succeed())
+			DeferCleanup(func() {
+				Expect(calicoClient.IPAM().ReleaseByHandle(ctx, workloadHandle)).To(Or(Succeed(), BeAssignableToTypeOf(cerrors.ErrorResourceDoesNotExist{})))
+			})
+
+			// Sandbox Y never allocated anything, so releasing its unlisted addresses keeps nothing.
+			exitCode, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxY)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(exitCode).To(Equal(0))
+
+			ips, err := calicoClient.IPAM().IPsByHandle(ctx, workloadHandle)
+			Expect(err).NotTo(HaveOccurred(), "the stale DEL released the workload handle")
+			Expect(ips).To(HaveLen(1))
+			Expect(ips[0].String()).To(Equal(workloadHandleIP))
+			_, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: contAddresses[0].IP})
+			Expect(err).NotTo(HaveOccurred(), "the stale DEL released the live sandbox's address")
+		})
+
+		It("assigns a fresh address to a default pod whose endpoint address is in cooldown", func() {
+			const sandboxX, sandboxY = "container-id-default-cooldown-x", "container-id-default-cooldown-y"
+
+			cfg, err := calicoClient.IPAM().GetIPAMConfig(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() {
+				Expect(calicoClient.IPAM().SetIPAMConfig(ctx, *cfg)).To(Succeed())
+			})
+			cooldownCfg := *cfg
+			cooldownCfg.IPCooldownSeconds = 300
+			Expect(calicoClient.IPAM().SetIPAMConfig(ctx, cooldownCfg)).To(Succeed())
+
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: testPodName},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{Name: testPodName, Image: "ignore"}},
+					NodeName:   testNodeName,
+				},
+			})
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(1))
+			podIP := contAddresses[0].IP.String()
+			DeferCleanup(func() {
+				_, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, sandboxY)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			// Releasing sandbox X's handle puts the address into cooldown while the endpoint still lists it.
+			Expect(calicoClient.IPAM().ReleaseByHandle(ctx, ipam.PodHandleID("calico-uts", sandboxX))).To(Succeed())
+			_, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).To(BeAssignableToTypeOf(cerrors.ErrorIPInCooldown{}))
+			endpoints, err := calicoClient.WorkloadEndpoints().List(ctx, options.ListOptions{Namespace: testutils.K8S_TEST_NS})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(endpoints.Items).To(HaveLen(1))
+			Expect(endpoints.Items[0].Spec.IPNetworks).To(ContainElement(podIP + "/32"))
+
+			result, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", sandboxY, "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IPs).To(HaveLen(1))
+			Expect(result.IPs[0].Address.IP.String()).NotTo(Equal(podIP), "the ADD reclaimed an address in cooldown")
+
+			_, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).To(BeAssignableToTypeOf(cerrors.ErrorIPInCooldown{}))
+		})
+
+		It("reports the cooldown when the requested IP has not finished its cooldown", func() {
+			// GetAssignmentAttributes refuses to name an owner for an address in
+			// cooldown, so the transfer is never reached. The pod still fails, but the
+			// error has to say why rather than blaming a bare conflict.
+			podIP := "10.123.0.80"
+
+			cfg, err := calicoClient.IPAM().GetIPAMConfig(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(calicoClient.IPAM().SetIPAMConfig(ctx, *cfg)).To(Succeed())
+			}()
+			cooldownCfg := *cfg
+			cooldownCfg.IPCooldownSeconds = 300
+			Expect(calicoClient.IPAM().SetIPAMConfig(ctx, cooldownCfg)).To(Succeed())
+
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+					Annotations: map[string]string{
+						"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", podIP),
+					},
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{
+						Name:  testPodName,
+						Image: "ignore",
+					}},
+					NodeName: testNodeName,
+				},
+			})
+
+			containerID := "container-id-ipaddrs-cooldown"
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(1))
+			Expect(contAddresses[0].IP.String()).To(Equal(podIP))
+
+			// DEL puts the address into cooldown rather than freeing it outright.
+			_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, containerID)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).To(BeAssignableToTypeOf(cerrors.ErrorIPInCooldown{}))
+
+			// A new sandbox asking for the same address cannot have it yet.
+			_, _, _, _, _, contNs2, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", "container-id-ipaddrs-cooldown-2")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cooldown"))
+
+			_, err = testutils.DeleteContainerWithId(netconf, contNs2.Path(), testPodName, testutils.K8S_TEST_NS, "container-id-ipaddrs-cooldown-2")
+			Expect(err).ShouldNot(HaveOccurred())
+		})
+
+		DescribeTable("reports a CNI error code when the requested address can't be the pod's",
+			func(requestedIP string, arrange func() (cleanup func()), wantMsg string) {
+				ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: testPodName,
+						Annotations: map[string]string{
+							"cni.projectcalico.org/ipAddrs": fmt.Sprintf("[%q]", requestedIP),
+						},
+					},
+					Spec: v1.PodSpec{
+						Containers: []v1.Container{{
+							Name:  testPodName,
+							Image: "ignore",
+						}},
+						NodeName: testNodeName,
+					},
+				})
+
+				cleanup := arrange()
+				defer cleanup()
+
+				containerID := "container-id-ipaddrs-not-ours"
+				_, _, _, _, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerID)
+				if contNs != nil {
+					defer func() {
+						_, derr := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, containerID)
+						Expect(derr).ShouldNot(HaveOccurred())
+					}()
+				}
+				Expect(err).To(HaveOccurred())
+
+				var cniErr *cnitypes.Error
+				Expect(stderrors.As(err, &cniErr)).To(BeTrue(), "expected a CNI error, got: %v", err)
+				Expect(cniErr.Code).To(BeEquivalentTo(types.ErrCodeAddressNotOurs))
+				Expect(cniErr.Msg).To(ContainSubstring(wantMsg))
+			},
+			Entry("another pod owns it", "10.123.0.90", func() func() {
+				handle := ipam.PodHandleID("calico-uts", "other-sandbox")
+				Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+					IP:       cnet.IP{IP: net.ParseIP("10.123.0.90")},
+					HandleID: &handle,
+					Attrs: map[string]string{
+						ipam.AttributePod:       "other-pod",
+						ipam.AttributeNamespace: "test",
+					},
+					Hostname:    testNodeName,
+					IntendedUse: api.IPPoolAllowedUseWorkload,
+				})).To(Succeed())
+				return func() {
+					Expect(calicoClient.IPAM().ReleaseByHandle(ctx, handle)).To(Succeed())
+				}
+			}, "owned by another pod"),
+			Entry("a non-pod handle holds it", "10.123.0.91", func() func() {
+				handle := "victim-workload"
+				Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+					IP:          cnet.IP{IP: net.ParseIP("10.123.0.91")},
+					HandleID:    &handle,
+					Hostname:    testNodeName,
+					IntendedUse: api.IPPoolAllowedUseWorkload,
+				})).To(Succeed())
+				return func() {
+					Expect(calicoClient.IPAM().ReleaseByHandle(ctx, handle)).To(Succeed())
+				}
+			}, "not on a pod sandbox's handle"),
+			Entry("it's in no configured pool", "1.1.1.1", func() func() {
+				return func() {}
+			}, "cannot be assigned to a workload"),
+			Entry("its pool disallows workloads", "10.124.0.5", func() func() {
+				testutils.MustCreateNewIPPoolAllowedUses(calicoClient, "10.124.0.0/16", []api.IPPoolAllowedUse{api.IPPoolAllowedUseTunnel})
+				return func() {
+					testutils.MustDeleteIPPool(calicoClient, "10.124.0.0/16")
+				}
+			}, "cannot be assigned to a workload"),
+			Entry("strict affinity puts its block on another node", "10.123.0.130", func() func() {
+				cfg, err := calicoClient.IPAM().GetIPAMConfig(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				strictCfg := *cfg
+				strictCfg.StrictAffinity = true
+				Expect(calicoClient.IPAM().SetIPAMConfig(ctx, strictCfg)).To(Succeed())
+				DeferCleanup(func() {
+					Expect(calicoClient.IPAM().SetIPAMConfig(ctx, *cfg)).To(Succeed())
+				})
+
+				// Claims 10.123.0.128/26 for the other node.
+				otherNode := testNodeName + "-other"
+				Expect(testutils.AddNode(calicoClient, k8sClient, otherNode)).To(Succeed())
+				DeferCleanup(func() {
+					Expect(testutils.DeleteNode(calicoClient, k8sClient, otherNode)).To(Succeed())
+				})
+				handle := "other-node-workload"
+				Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+					IP:          cnet.IP{IP: net.ParseIP("10.123.0.131")},
+					HandleID:    &handle,
+					Hostname:    otherNode,
+					IntendedUse: api.IPPoolAllowedUseWorkload,
+				})).To(Succeed())
+				DeferCleanup(func() {
+					Expect(calicoClient.IPAM().ReleaseByHandle(ctx, handle)).To(Succeed())
+				})
+				return func() {}
+			}, "cannot be assigned on this node"),
+			Entry("it's in cooldown", "10.123.0.92", func() func() {
+				cfg, err := calicoClient.IPAM().GetIPAMConfig(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(func() {
+					Expect(calicoClient.IPAM().SetIPAMConfig(ctx, *cfg)).To(Succeed())
+				})
+				cooldownCfg := *cfg
+				cooldownCfg.IPCooldownSeconds = 300
+				Expect(calicoClient.IPAM().SetIPAMConfig(ctx, cooldownCfg)).To(Succeed())
+
+				// Claim the address under a sandbox of the same pod, then DEL it into cooldown.
+				firstID := "container-id-ipaddrs-not-ours-first"
+				_, _, _, _, _, firstNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", firstID)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = testutils.DeleteContainerWithId(netconf, firstNs.Path(), testPodName, testutils.K8S_TEST_NS, firstID)
+				Expect(err).NotTo(HaveOccurred())
+				return func() {}
+			}, "cooldown"),
+		)
+	})
+
 	Context("using ipAddrsNoIpam annotation to assign IP address to a pod, bypassing IPAM", func() {
 		var clientset *kubernetes.Clientset
 		var netconf string
@@ -2376,6 +3193,11 @@ var _ = Describe("Kubernetes CNI tests", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(exitCode).Should(Equal(0))
 
+			// The stale DEL had no handle of its own to release and must leave Y's address alone.
+			yHandleIPs, err := calicoClient.IPAM().IPsByHandle(ctx, utils.GetHandleID("calico-uts", cniContainerIDY, wrkloadY))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(yHandleIPs).Should(HaveLen(1))
+
 			// Assert that the endpoint with container ID "Y" is still in the datastore.
 			endpoints, err = calicoClient.WorkloadEndpoints().List(ctx, options.ListOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
@@ -2502,15 +3324,19 @@ var _ = Describe("Kubernetes CNI tests", func() {
 		var contNs ns.NetNS
 		var result *cniv1.Result
 
-		checkIPAMReservation := func() {
+		checkIPAMReservationFor := func(handleContainerID string) {
 			// IPAM reservation should still be in place.
-			handleID := utils.GetHandleID("calico-uts", containerID, workloadName)
+			handleID := utils.GetHandleID("calico-uts", handleContainerID, workloadName)
 			ipamIPs, err := calicoClient.IPAM().IPsByHandle(context.Background(), handleID)
 			ExpectWithOffset(1, err).NotTo(HaveOccurred(), "error getting IPs")
 			ExpectWithOffset(1, ipamIPs).To(HaveLen(1),
 				"There should be an IPAM handle for endpoint")
-			Expect(endpointSpec.IPNetworks).To(HaveLen(1))
+			ExpectWithOffset(1, endpointSpec.IPNetworks).To(HaveLen(1))
 			ExpectWithOffset(1, ipamIPs[0].String()+"/32").To(Equal(endpointSpec.IPNetworks[0]))
+		}
+
+		checkIPAMReservation := func() {
+			checkIPAMReservationFor(containerID)
 		}
 
 		BeforeEach(func() {
@@ -2538,6 +3364,7 @@ var _ = Describe("Kubernetes CNI tests", func() {
 
 			// Now create a K8s pod.
 			clientset = getKubernetesClient()
+			ensureNamespace(clientset, testutils.K8S_TEST_NS)
 			ensurePodCreated(clientset, testutils.K8S_TEST_NS,
 				&v1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
@@ -2597,19 +3424,17 @@ var _ = Describe("Kubernetes CNI tests", func() {
 			ensurePodDeleted(clientset, testutils.K8S_TEST_NS, testPodName)
 		})
 
-		It("a second ADD for the same container should work, assigning a new IP", func() {
+		It("a second ADD for the same pod should keep the address the endpoint already holds", func() {
 			// Try to create the same pod with a different container (so CNI receives the ADD for the same endpoint again)
 			resultSecondAdd, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", "new-container-id", "eth0", contNs)
 			Expect(err).NotTo(HaveOccurred())
 
-			// The IP addresses shouldn't be the same, since we'll reassign one.
-			Expect(resultSecondAdd.IPs).ShouldNot(Equal(result.IPs))
-
-			// Otherwise, they should be the same.
-			resultSecondAdd.IPs = nil
-			result.IPs = nil
-
-			// Routes are derived from the allocated IPs, so they will differ too.
+			// The pod keeps its address, and still gets a route to it. The mask differs
+			// because a specific-IP assignment returns a host route where auto-assign
+			// returns the block's.
+			Expect(resultSecondAdd.IPs).Should(Equal(result.IPs))
+			Expect(resultSecondAdd.Routes).Should(HaveLen(1))
+			Expect(resultSecondAdd.Routes[0].Dst.IP).Should(Equal(result.Routes[0].Dst.IP))
 			resultSecondAdd.Routes = nil
 			result.Routes = nil
 
@@ -2625,21 +3450,190 @@ var _ = Describe("Kubernetes CNI tests", func() {
 
 			Expect(resultSecondAdd).Should(Equal(result))
 
-			// IPAM reservation should still be in place.
-			checkIPAMReservation()
+			// The allocation moved to the new sandbox's handle, so the old one owns nothing.
+			checkIPAMReservationFor("new-container-id")
+			_, err = calicoClient.IPAM().IPsByHandle(ctx, utils.GetHandleID("calico-uts", containerID, workloadName))
+			Expect(err).To(HaveOccurred())
+
+			_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, "new-container-id")
+			Expect(err).ShouldNot(HaveOccurred())
+		})
+
+		It("a second ADD should assign a new IP when another pod holds the endpoint's address", func() {
+			// Hand the address to a different workload behind the plugin's back. The endpoint
+			// still names it, so only the ownership check stops the new sandbox taking it.
+			oldIP := cnet.IP{IP: net.ParseIP(strings.TrimSuffix(endpointSpec.IPNetworks[0], "/32"))}
+			Expect(calicoClient.IPAM().ReleaseByHandle(ctx, utils.GetHandleID("calico-uts", containerID, workloadName))).To(Succeed())
+
+			otherHandle := utils.GetHandleID("calico-uts", "other-container-id", "other-workload")
+			Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:       oldIP,
+				HandleID: &otherHandle,
+				Hostname: testNodeName,
+				Attrs: map[string]string{
+					ipam.AttributePod:       "other-pod",
+					ipam.AttributeNamespace: testutils.K8S_TEST_NS,
+				},
+			})).To(Succeed())
+
+			resultSecondAdd, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", "new-container-id", "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resultSecondAdd.IPs).To(HaveLen(1))
+			Expect(resultSecondAdd.IPs[0].Address.IP.String()).NotTo(Equal(oldIP.String()))
+
+			// The other workload keeps what it was given.
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, oldIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*attrs.HandleID).To(Equal(otherHandle))
+
+			_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, "new-container-id")
+			Expect(err).ShouldNot(HaveOccurred())
+		})
+
+		It("runs IPAM with no calico-ipam binary on CNI_PATH", func() {
+			binDir := GinkgoT().TempDir()
+			plugin := os.Getenv("PLUGIN")
+			Expect(os.Symlink(filepath.Join(os.Getenv("BIN"), plugin), filepath.Join(binDir, plugin))).To(Succeed())
+			GinkgoT().Setenv("BIN", binDir)
+
+			resultSecondAdd, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", "new-container-id", "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resultSecondAdd.IPs).To(Equal(result.IPs))
+			checkIPAMReservationFor("new-container-id")
+
+			_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, "new-container-id")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = calicoClient.IPAM().IPsByHandle(ctx, utils.GetHandleID("calico-uts", "new-container-id", workloadName))
+			Expect(err).To(HaveOccurred(), "the DEL did not release the address")
+		})
+
+		Context("when an ADD for an abandoned sandbox is waiting on the IPAM lock", func() {
+			const staleContainerID = "stale-container-id"
+			const newContainerID = "new-container-id"
+
+			var liveIP cnet.IP
+			var originalHandle, ipamLockPath string
+			var staleNs ns.NetNS
+
+			BeforeEach(func() {
+				liveIP = cnet.IP{IP: net.ParseIP(strings.TrimSuffix(endpointSpec.IPNetworks[0], "/32"))}
+				originalHandle = utils.GetHandleID("calico-uts", containerID, workloadName)
+				ipamLockPath = filepath.Join(GinkgoT().TempDir(), "ipam.lock")
+
+				var err error
+				staleNs, _, err = testutils.CreateContainerNamespace()
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(staleNs.Close)
+			})
+
+			// marshalNetconf gives the plugin its own IPAM lock file, so the test can hold it.
+			marshalNetconf := func(lockPath string) string {
+				conf := nc
+				conf.IPAMLockFile = lockPath
+				b, err := json.Marshal(conf)
+				Expect(err).NotTo(HaveOccurred())
+				return string(b)
+			}
+
+			holdFlock := func(path string) *flock.Flock {
+				lock := flock.New(path)
+				Expect(lock.Lock()).To(Succeed())
+				DeferCleanup(lock.Unlock)
+				return lock
+			}
+
+			startStaleAdd := func(ctx context.Context) <-chan error {
+				done := make(chan error, 1)
+				go func() {
+					defer GinkgoRecover()
+					_, _, _, _, err := testutils.RunCNIPluginWithIdContext(ctx, marshalNetconf(ipamLockPath), testPodName, testutils.K8S_TEST_NS, "", staleContainerID, "eth0", staleNs)
+					done <- err
+				}()
+				return done
+			}
+
+			// takeOver does to the pod what a newer sandbox's ADD does: moves the address onto
+			// its own handle with a fresh timestamp, and records itself on the endpoint.
+			takeOver := func() {
+				attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, liveIP)
+				Expect(err).NotTo(HaveOccurred())
+				newAttrs := maps.Clone(attrs.ActiveOwnerAttrs)
+				newAttrs[ipam.AttributeTimestamp] = time.Now().UTC().String()
+				Expect(calicoClient.IPAM().MoveIPToHandle(ctx, liveIP, ipam.MoveOptions{
+					ToHandle:       utils.GetHandleID("calico-uts", newContainerID, workloadName),
+					Attrs:          newAttrs,
+					ExpectedHandle: originalHandle,
+					ExpectedOwner:  &ipam.AttributeOwner{Namespace: testutils.K8S_TEST_NS, Name: testPodName},
+				})).To(Succeed())
+
+				wep, err := calicoClient.WorkloadEndpoints().Get(ctx, testutils.K8S_TEST_NS, workloadName, options.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				wep.Spec.ContainerID = newContainerID
+				_, err = utils.CreateOrUpdate(k8sresources.ContextWithPatchMode(ctx, k8sresources.PatchModeCNI), calicoClient, wep)
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			expectAddressHeldBy := func(holderContainerID string) {
+				attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, liveIP)
+				ExpectWithOffset(1, err).NotTo(HaveOccurred(), "the pod's address was released")
+				ExpectWithOffset(1, attrs.HandleID).NotTo(BeNil())
+				ExpectWithOffset(1, *attrs.HandleID).To(Equal(utils.GetHandleID("calico-uts", holderContainerID, workloadName)))
+			}
+
+			It("leaves nothing running to take the newer sandbox's address", func() {
+				ipamLock := holdFlock(ipamLockPath)
+				addCtx, kill := context.WithCancel(context.Background())
+				done := startStaleAdd(addCtx)
+				waitForFlockWaiter(ipamLockPath)
+
+				// containerd kills the plugin when kubelet's sandbox deadline passes.
+				kill()
+				Expect(<-done).To(HaveOccurred())
+				Eventually(func() int { return flockWaiters(ipamLockPath) }, 5*time.Second, 50*time.Millisecond).
+					Should(BeZero(), "an IPAM call outlived the plugin the runtime killed")
+
+				// kubelet builds a newer sandbox, and the runtime cleans up the one it killed.
+				takeOver()
+				Expect(ipamLock.Unlock()).To(Succeed())
+				_, err := testutils.DeleteContainerWithId(marshalNetconf(ipamLockPath), staleNs.Path(), testPodName, testutils.K8S_TEST_NS, staleContainerID)
+				Expect(err).NotTo(HaveOccurred())
+				expectAddressHeldBy(newContainerID)
+			})
+
+			It("fails an ADD that is not killed once a newer sandbox has taken the address", func() {
+				ipamLock := holdFlock(ipamLockPath)
+				done := startStaleAdd(context.Background())
+				waitForFlockWaiter(ipamLockPath)
+
+				// Under a meta-plugin such as Multus, the runtime kills the meta-plugin and calico
+				// keeps waiting while kubelet builds a newer sandbox.
+				takeOver()
+				Expect(ipamLock.Unlock()).To(Succeed())
+				Expect(<-done).To(MatchError(ContainSubstring("claimed by a newer sandbox")))
+				expectAddressHeldBy(newContainerID)
+
+				_, err := testutils.DeleteContainerWithId(marshalNetconf(ipamLockPath), staleNs.Path(), testPodName, testutils.K8S_TEST_NS, staleContainerID)
+				Expect(err).NotTo(HaveOccurred())
+				expectAddressHeldBy(newContainerID)
+			})
+
+			It("lets an ADD take the address once it gets the lock if no newer sandbox has", func() {
+				ipamLock := holdFlock(ipamLockPath)
+				done := startStaleAdd(context.Background())
+				waitForFlockWaiter(ipamLockPath)
+				Expect(ipamLock.Unlock()).To(Succeed())
+
+				Expect(<-done).NotTo(HaveOccurred())
+				expectAddressHeldBy(staleContainerID)
+
+				_, err := testutils.DeleteContainerWithId(marshalNetconf(ipamLockPath), staleNs.Path(), testPodName, testutils.K8S_TEST_NS, staleContainerID)
+				Expect(err).NotTo(HaveOccurred())
+			})
 		})
 
 		Context("with networking rigged to fail", func() {
-			renameVeth := func(from, to string) {
-				output, err := exec.Command("ip", "link", "set", from, "down").CombinedOutput()
-				Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("Output: %s", output))
-				output, err = exec.Command("ip", "link", "set", from, "name", to).CombinedOutput()
-				Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("Output: %s", output))
-				output, err = exec.Command("ip", "link", "set", to, "up").CombinedOutput()
-				Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("Output: %s", output))
-			}
-
 			var realVethName, tweakedVethName string
+			var vethRenamed bool
 
 			BeforeEach(func() {
 				// To prevent the networking attempt from succeeding, rename the old veth.
@@ -2647,6 +3641,7 @@ var _ = Describe("Kubernetes CNI tests", func() {
 				realVethName = endpointSpec.InterfaceName
 				tweakedVethName = strings.Replace(realVethName, "cali", "sali", 1)
 				renameVeth(realVethName, tweakedVethName)
+				vethRenamed = true
 			})
 
 			It("a second ADD should fail, but not clean up the original IPAM allocation", func() {
@@ -2655,14 +3650,287 @@ var _ = Describe("Kubernetes CNI tests", func() {
 				_, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", "new-container-id", "eth0", contNs)
 				Expect(err).Should(HaveOccurred())
 
-				// IPAM reservation should still be in place.
-				checkIPAMReservation()
+				// The failed ADD had already taken the address onto its own handle. It stays
+				// there, so the pod keeps the address and a DEL for that sandbox can free it.
+				checkIPAMReservationFor("new-container-id")
+
+				// The runtime then deletes the failed sandbox. The endpoint still names the
+				// old sandbox and lists the address, so the DEL must leave the address alone.
+				exitCode, err := testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, "new-container-id")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(exitCode).To(Equal(0))
+				vethRenamed = false
+				checkIPAMReservationFor("new-container-id")
+
+				endpoints, err := calicoClient.WorkloadEndpoints().List(ctx, options.ListOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(endpoints.Items).To(HaveLen(1))
+				Expect(endpoints.Items[0].Spec.IPNetworks).To(Equal(endpointSpec.IPNetworks))
+
+				// The DEL removed the renamed veth, so the next sandbox's ADD has a clean
+				// slate and must still find the address.
+				resultThird, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", "third-container-id", "eth0", contNs)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resultThird.IPs).To(Equal(result.IPs))
+			})
+
+			It("keeps the pod on one address through repeated failed rebuilds", func() {
+				handles := []string{utils.GetHandleID("calico-uts", containerID, workloadName)}
+
+				// expectOnlyPodAddress checks that the pod's sandbox handles hold its address and nothing else.
+				expectOnlyPodAddress := func() {
+					var held []string
+					for _, handle := range handles {
+						ips, err := calicoClient.IPAM().IPsByHandle(ctx, handle)
+						if stderrors.As(err, &cerrors.ErrorResourceDoesNotExist{}) {
+							continue
+						}
+						ExpectWithOffset(1, err).NotTo(HaveOccurred())
+						for _, ip := range ips {
+							held = append(held, ip.String()+"/32")
+						}
+					}
+					ExpectWithOffset(1, held).To(Equal(endpointSpec.IPNetworks))
+				}
+
+				for i := range 3 {
+					failedID := fmt.Sprintf("failed-container-id-%d", i)
+					handles = append(handles, utils.GetHandleID("calico-uts", failedID, workloadName))
+					if i > 0 {
+						occupyPodInterface(contNs)
+					}
+
+					_, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", failedID, "eth0", contNs)
+					Expect(err).To(HaveOccurred())
+					expectOnlyPodAddress()
+
+					_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, failedID)
+					Expect(err).NotTo(HaveOccurred())
+					vethRenamed = false
+					expectOnlyPodAddress()
+				}
+
+				const rebuiltID = "rebuilt-container-id"
+				handles = append(handles, utils.GetHandleID("calico-uts", rebuiltID, workloadName))
+				rebuilt, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", rebuiltID, "eth0", contNs)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(rebuilt.IPs).To(Equal(result.IPs))
+				expectOnlyPodAddress()
+
+				_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, rebuiltID)
+				Expect(err).NotTo(HaveOccurred())
 			})
 
 			AfterEach(func() {
 				// So the tear-down succeeds, put the veth back.
-				renameVeth(tweakedVethName, realVethName)
+				if vethRenamed {
+					renameVeth(tweakedVethName, realVethName)
+				}
 			})
+		})
+	})
+
+	Context("after a dual-stack pod has already been networked once", func() {
+		const ipPool4 = "30.0.0.0/24"
+		const ipPool6 = "fd80:30::/96"
+
+		var netconf string
+		var clientset *kubernetes.Clientset
+
+		BeforeEach(func() {
+			testutils.MustCreateNewIPPool(calicoClient, ipPool4, false, false, true)
+			DeferCleanup(func() { testutils.MustDeleteIPPool(calicoClient, ipPool4) })
+			testutils.MustCreateNewIPPool(calicoClient, ipPool6, false, false, true)
+			DeferCleanup(func() { testutils.MustDeleteIPPool(calicoClient, ipPool6) })
+
+			netconf = fmt.Sprintf(`{
+				"cniVersion": "%s",
+				"name": "calico-uts",
+				"type": "calico",
+				"etcd_endpoints": "http://%s:2379",
+				"datastore_type": "%s",
+				"nodename_file_optional": true,
+				"ipam": {"type": "calico-ipam", "assign_ipv4": "true", "assign_ipv6": "true"},
+				"kubernetes": {"kubeconfig": "/home/user/certs/kubeconfig"},
+				"policy": {"type": "k8s"},
+				"log_level": "debug",
+				"nodename": "%s",
+				"calico_api_group": "%s"
+			}`, cniVersion, os.Getenv("ETCD_IP"), os.Getenv("DATASTORE_TYPE"), testNodeName, k8s.BackendAPIGroup(&config.Spec))
+
+			clientset = getKubernetesClient()
+			ensureNamespace(clientset, testutils.K8S_TEST_NS)
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: testPodName},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{Name: testPodName, Image: "ignore"}},
+					NodeName:   testNodeName,
+				},
+			})
+			DeferCleanup(func() { ensurePodDeleted(clientset, testutils.K8S_TEST_NS, testPodName) })
+		})
+
+		It("keeps the reused IPv4 and assigns a fresh IPv6 when another workload took the IPv6", func() {
+			const newContainerID = "new-container-id"
+
+			containerID, result, _, _, _, contNs, err := testutils.CreateContainer(netconf, testPodName, testutils.K8S_TEST_NS, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IPs).To(HaveLen(2))
+
+			var oldV4, oldV6 cnet.IP
+			for _, ip := range result.IPs {
+				if ip.Address.IP.To4() != nil {
+					oldV4 = cnet.IP{IP: ip.Address.IP}
+				} else {
+					oldV6 = cnet.IP{IP: ip.Address.IP}
+				}
+			}
+			Expect(oldV4.IP).NotTo(BeNil())
+			Expect(oldV6.IP).NotTo(BeNil())
+
+			ids := names.WorkloadEndpointIdentifiers{
+				Node:         testNodeName,
+				Orchestrator: api.OrchestratorKubernetes,
+				Endpoint:     "eth0",
+				Pod:          testPodName,
+				ContainerID:  containerID,
+			}
+			workloadName, err := ids.CalculateWorkloadEndpointName(false)
+			Expect(err).NotTo(HaveOccurred())
+			originalHandle := utils.GetHandleID("calico-uts", containerID, workloadName)
+
+			// Hand the IPv6 address to a different workload behind the plugin's back. The
+			// endpoint still names it.
+			_, _, err = calicoClient.IPAM().ReleaseIPs(ctx, ipam.ReleaseOptions{Address: oldV6.String(), Handle: originalHandle})
+			Expect(err).NotTo(HaveOccurred())
+			victimHandle := "victim-workload"
+			Expect(calicoClient.IPAM().AssignIP(ctx, ipam.AssignIPArgs{
+				IP:       oldV6,
+				HandleID: &victimHandle,
+				Hostname: testNodeName,
+				Attrs: map[string]string{
+					ipam.AttributePod:       "victim-pod",
+					ipam.AttributeNamespace: testutils.K8S_TEST_NS,
+				},
+			})).To(Succeed())
+
+			resultSecondAdd, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", newContainerID, "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resultSecondAdd.IPs).To(HaveLen(2))
+
+			var newV4, newV6 cnet.IP
+			for _, ip := range resultSecondAdd.IPs {
+				if ip.Address.IP.To4() != nil {
+					newV4 = cnet.IP{IP: ip.Address.IP}
+				} else {
+					newV6 = cnet.IP{IP: ip.Address.IP}
+				}
+			}
+			Expect(newV4.String()).To(Equal(oldV4.String()), "the IPv4 address is kept")
+			Expect(newV6.IP).NotTo(BeNil())
+			Expect(newV6.String()).NotTo(Equal(oldV6.String()), "the lost IPv6 address is replaced")
+
+			newHandle := utils.GetHandleID("calico-uts", newContainerID, workloadName)
+			ips, err := calicoClient.IPAM().IPsByHandle(ctx, newHandle)
+			Expect(err).NotTo(HaveOccurred())
+			held := []string{}
+			for _, ip := range ips {
+				held = append(held, ip.String())
+			}
+			Expect(held).To(ConsistOf(newV4.String(), newV6.String()))
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, oldV6)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*attrs.HandleID).To(Equal(victimHandle), "the victim keeps its IPv6 address")
+
+			_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, newContainerID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(calicoClient.IPAM().ReleaseByHandle(ctx, victimHandle)).To(Succeed())
+		})
+	})
+
+	Context("when the pod's IP pool has no spare capacity", func() {
+		var netconf string
+		var clientset *kubernetes.Clientset
+
+		// A pool of exactly one address: whatever the pod holds is all there is, so an ADD
+		// that asks for a second address cannot succeed.
+		const poolCIDR = "10.100.0.0/32"
+
+		BeforeEach(func() {
+			testutils.MustCreateNewIPPoolBlockSize(calicoClient, poolCIDR, false, false, true, 32)
+
+			nc := types.NetConf{
+				CNIVersion:           cniVersion,
+				Name:                 "calico-uts",
+				Type:                 "calico",
+				EtcdEndpoints:        fmt.Sprintf("http://%s:2379", os.Getenv("ETCD_IP")),
+				DatastoreType:        os.Getenv("DATASTORE_TYPE"),
+				Kubernetes:           types.Kubernetes{Kubeconfig: "/home/user/certs/kubeconfig"},
+				Policy:               types.Policy{PolicyType: "k8s"},
+				NodenameFileOptional: true,
+				LogLevel:             "debug",
+				Nodename:             testNodeName,
+				CalicoAPIGroup:       k8s.BackendAPIGroup(&config.Spec),
+			}
+			nc.IPAM.Type = "calico-ipam"
+			ncb, err := json.Marshal(nc)
+			Expect(err).NotTo(HaveOccurred())
+			netconf = string(ncb)
+
+			clientset = getKubernetesClient()
+			ensureNamespace(clientset, testutils.K8S_TEST_NS)
+			ensurePodCreated(clientset, testutils.K8S_TEST_NS, &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: testPodName,
+				},
+				Spec: v1.PodSpec{
+					Containers: []v1.Container{{
+						Name:  testPodName,
+						Image: "ignore",
+					}},
+					NodeName: testNodeName,
+				},
+			})
+		})
+
+		AfterEach(func() {
+			ensurePodDeleted(clientset, testutils.K8S_TEST_NS, testPodName)
+		})
+
+		It("rebuilds the sandbox on the pod's own address", func() {
+			containerIDX := "container-id-full-pool-x"
+			containerIDY := "container-id-full-pool-y"
+
+			_, _, _, contAddresses, _, contNs, err := testutils.CreateContainerWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerIDX)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(contAddresses).To(HaveLen(1))
+			podIP := contAddresses[0].IP.String()
+
+			// No DEL for the old sandbox: kubelet rebuilds it in place, so the address is
+			// still allocated under handle X when the new sandbox asks for one.
+			resultY, _, _, _, err := testutils.RunCNIPluginWithId(netconf, testPodName, testutils.K8S_TEST_NS, "", containerIDY, "eth0", contNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resultY.IPs).To(HaveLen(1))
+			Expect(resultY.IPs[0].Address.IP.String()).To(Equal(podIP))
+
+			// Host-side routes are only skipped for KubeVirt migration targets, so a reused
+			// address still has to come back with its route.
+			Expect(resultY.Routes).To(HaveLen(1))
+			Expect(resultY.Routes[0].Dst.IP.String()).To(Equal(podIP))
+			Expect(resultY.Routes[0].Dst.Mask).To(Equal(net.CIDRMask(32, 32)))
+
+			attrs, err := calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*attrs.HandleID).To(ContainSubstring(containerIDY))
+
+			// The DEL for the sandbox that now owns the address frees it, so the allocation
+			// is never stranded on a handle no DEL can name.
+			_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), testPodName, testutils.K8S_TEST_NS, containerIDY)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = calicoClient.IPAM().GetAssignmentAttributes(ctx, cnet.IP{IP: net.ParseIP(podIP)})
+			Expect(err).To(HaveOccurred())
 		})
 	})
 
@@ -3661,11 +4929,11 @@ func checkInterfaceConfig(name, ipVersion string) error {
 			return err
 		}
 	case "6":
-		err = testutils.CheckSysctlValue(fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/proxy_ndp", name), "1")
-		if err != nil {
-			return err
-		}
-
+		// No proxy_ndp check: we deliberately don't set it (it is not the IPv6
+		// equivalent of proxy_arp and does nothing without NUD_PROXY entries).
+		// Asserting it is 0 would depend on the host's conf/default, so the
+		// regression guard lives in Felix's endpoint manager UT, whose
+		// /proc/sys expectations are matched exactly.
 		err = testutils.CheckSysctlValue(fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/forwarding", name), "1")
 		if err != nil {
 			return err

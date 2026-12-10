@@ -79,7 +79,7 @@ endif
 .PHONY: register
 register:
 ifneq ($(BUILDARCH),$(ARCH))
-	docker run --privileged --rm calico/binfmt:qemu-v10.1.4 --install all || true
+	docker run --privileged --rm calico/binfmt:qemu-v11.1.3 --install all || true
 endif
 
 # If this is a release, also tag and push additional images.
@@ -166,9 +166,9 @@ endif
 # slow QEMU emulation for CGO builds.
 #
 # Map Go ARCH names to clang target triples.
-# Only arm64 and ppc64le need cross-compilation support (CGO is not enabled for s390x).
 CLANG_CROSS_TRIPLE_arm64   := aarch64-linux-gnu
 CLANG_CROSS_TRIPLE_ppc64le := powerpc64le-linux-gnu
+CLANG_CROSS_TRIPLE_s390x   := s390x-linux-gnu
 
 # Rust target triple (long form). Injected as CARGO_BUILD_TARGET so cargo
 # cross-compiles transparently. Linker/sysroot side uses CROSS_TRIPLE below.
@@ -188,40 +188,32 @@ endif
 endif
 endif
 
+# The build macros below use $(DOCKER_GO_BUILD_RECURSIVE) (defined with DOCKER_RUN, further down)
+# as their container prefix; they keep their env and mkdir inside the sh -c so it is the
+# only container-vs-native difference.
+
 # Use this when building binaries that need cgo (e.g. for libbpf).
 define build_cgo_binary
-	$(DOCKER_RUN) \
-		-e CGO_ENABLED=1 \
-		$(if $(CROSS_CC),-e CC="$(CROSS_CC)") \
-		-e CGO_CFLAGS=$(CGO_CFLAGS) \
-		-e CGO_LDFLAGS=$(CGO_LDFLAGS) \
-		$(CALICO_BUILD) \
-		sh -c '$(GIT_CONFIG_SSH) go build -o $(2) -v -buildvcs=false -ldflags "$(LDFLAGS)" $(1)'
+	$(DOCKER_GO_BUILD_RECURSIVE) \
+		sh -c '$(GIT_CONFIG_SSH) mkdir -p $(dir $(2)) && CGO_ENABLED=1 $(if $(CROSS_CC),CC="$(CROSS_CC)") CGO_CFLAGS=$(CGO_CFLAGS) CGO_LDFLAGS=$(CGO_LDFLAGS) go build -o $(2) -v -buildvcs=false -ldflags "$(LDFLAGS)" $(1)'
 endef
 
 # For binaries that do not require cgo.
 define build_binary
-	$(DOCKER_RUN) \
-		-e CGO_ENABLED=0 \
-		$(CALICO_BUILD) \
-		sh -c '$(GIT_CONFIG_SSH) go build -o $(2) -v -buildvcs=false -ldflags "$(LDFLAGS)" $(1)'
+	$(DOCKER_GO_BUILD_RECURSIVE) \
+		sh -c '$(GIT_CONFIG_SSH) mkdir -p $(dir $(2)) && CGO_ENABLED=0 go build -o $(2) -v -buildvcs=false -ldflags "$(LDFLAGS)" $(1)'
 endef
 
 define build_binary_dir
-	$(DOCKER_RUN) \
-		-e CGO_ENABLED=0 \
-		$(CALICO_BUILD) \
-		sh -c '$(GIT_CONFIG_SSH) go build -C $(1) -o $(3) -v -buildvcs=false -ldflags "$(LDFLAGS)" $(2)'
+	$(DOCKER_GO_BUILD_RECURSIVE) \
+		sh -c '$(GIT_CONFIG_SSH) mkdir -p $(1)/$(dir $(3)) && CGO_ENABLED=0 go build -C $(1) -o $(3) -v -buildvcs=false -ldflags "$(LDFLAGS)" $(2)'
 endef
 
-# For windows builds that do not require cgo.
+# For windows builds that do not require cgo. The target is set inside the shell,
+# where it overrides the GOOS and GOARCH a native build exports.
 define build_windows_binary
-	$(DOCKER_RUN) \
-		-e CGO_ENABLED=0 \
-		-e GOARCH=amd64 \
-		-e GOOS=windows \
-		$(CALICO_BUILD) \
-		sh -c '$(GIT_CONFIG_SSH) go build -o $(2) -v -buildvcs=false -ldflags "$(LDFLAGS) -s -w" $(1)'
+	$(DOCKER_GO_BUILD_RECURSIVE) \
+		sh -c '$(GIT_CONFIG_SSH) CGO_ENABLED=0 GOARCH=amd64 GOOS=windows go build -o $(2) -v -buildvcs=false -ldflags "$(LDFLAGS) -s -w" $(1)'
 endef
 
 # Images used in build / test across multiple directories.
@@ -245,10 +237,14 @@ endif
 # can't parse, and Windows builds (e.g. fluentd-base) don't link Go binaries that
 # embed buildinfo. Each $(shell git ...) call would otherwise spawn PowerShell on
 # every sub-make recursion, multiplying parse time noticeably.
+#
+# Every git describe matches this, so a tag that is not a vX.Y.Z version (another
+# project's release, a stream name like v3.25) near HEAD never becomes the version.
+GIT_VERSION_TAG_MATCH := v[0-9]*.[0-9]*.[0-9]*
 ifneq ($(OS),Windows_NT)
-GIT_VERSION ?= $(shell git describe --tags --dirty --always --abbrev=12 --long)
+GIT_VERSION ?= $(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --always --abbrev=12 --long)
 ifeq ($(RELEASE),true)
-	GIT_VERSION := $(shell git describe --tags --dirty --always --abbrev=12)
+	GIT_VERSION := $(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --always --abbrev=12)
 endif
 
 # Figure out version information.  To support builds from release tarballs, we default to
@@ -259,8 +255,13 @@ BUILD_ID:=$(shell git rev-parse HEAD || uuidgen | sed 's/-//g')
 # Lazily set the git version we embed into the binaries we build. We want the
 # git tag at the time we build the binary.
 # Variables elsewhere that depend on this (such as LDFLAGS) must also be lazy.
-GIT_DESCRIPTION=$(shell git describe --tags --dirty --always --abbrev=12 || echo '<unknown>')
+GIT_DESCRIPTION=$(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --always --abbrev=12 || echo '<unknown>')
 endif
+
+# cd-common publishes every image at BRANCH_NAME, so that is the tag a build which names
+# no version of its own can pull. CI exports it; fall back to the checked-out branch, or
+# for a PR to its base, which is what SEMAPHORE_GIT_BRANCH holds.
+BRANCH_IMAGE_TAG ?= $(if $(BRANCH_NAME),$(BRANCH_NAME),$(if $(SEMAPHORE_GIT_BRANCH),$(SEMAPHORE_GIT_BRANCH),$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)))
 
 # Calculate a timestamp for any build artifacts.
 ifneq ($(OS),Windows_NT)
@@ -319,6 +320,13 @@ EXTRA_DOCKER_ARGS += -v $(GOMOD_CACHE):/go/pkg/mod:rw
 #   DOCKER_CPUSET_CPUS=0-3  Pin container to specific cores (true affinity).
 #   GOMAXPROCS=N            Cap goroutine parallelism inside each go invocation
 #                           (linker, vet, etc.); complements -p=N from GOFLAGS.
+#   DOCKER_MEMORY=8g        Hard cap on container memory. The kernel OOM-kills
+#                           the container at this limit, so a runaway compile or
+#                           link fails the build ("signal: killed") rather than
+#                           driving the whole host into swap thrash.
+#   DOCKER_MEMORY_SWAP=8g   Cap on memory+swap combined (requires DOCKER_MEMORY).
+#                           Must be >= DOCKER_MEMORY or -1; defaults to DOCKER_MEMORY
+#                           (denies container swap entirely, keeps it off host swap).
 ifneq ($(DOCKER_CPUS),)
 EXTRA_DOCKER_ARGS += --cpus=$(DOCKER_CPUS)
 endif
@@ -327,6 +335,14 @@ EXTRA_DOCKER_ARGS += --cpuset-cpus=$(DOCKER_CPUSET_CPUS)
 endif
 ifneq ($(GOMAXPROCS),)
 EXTRA_DOCKER_ARGS += -e GOMAXPROCS=$(GOMAXPROCS)
+endif
+# By name, so docker reads the value from the environment: a proxy list can hold
+# a `|`, which spliced into the recipe would reach the shell as a pipe.
+ifneq ($(GOPROXY),)
+EXTRA_DOCKER_ARGS += -e GOPROXY
+endif
+ifneq ($(DOCKER_MEMORY),)
+EXTRA_DOCKER_ARGS += --memory=$(DOCKER_MEMORY) --memory-swap=$(if $(DOCKER_MEMORY_SWAP),$(DOCKER_MEMORY_SWAP),$(DOCKER_MEMORY))
 endif
 
 # Define go architecture flags
@@ -339,6 +355,20 @@ endif
 # Location of certificates used in UTs.
 REPO_ROOT := $(shell git rev-parse --show-toplevel)
 CERTS_PATH := $(REPO_ROOT)/hack/test/certs
+
+# The test apiserver's certs and admin kubeconfig as the tests see them, and the
+# go-build prefix that makes them visible there. The kubeconfig names its certs
+# by the path the containers mount them at.
+ifeq ($(NATIVE_GO_BUILD),true)
+LOCAL_SERVICES_DIR := /tmp/calico-local-services
+TEST_CERTS_DIR := $(CERTS_PATH)
+TEST_KUBECONFIG := $(LOCAL_SERVICES_DIR)/kubeconfig
+DOCKER_GO_BUILD_WITH_CERTS :=
+else
+TEST_CERTS_DIR := /home/user/certs
+TEST_KUBECONFIG := /home/user/certs/kubeconfig
+DOCKER_GO_BUILD_WITH_CERTS = $(DOCKER_RUN) -v $(CERTS_PATH):/home/user/certs $(CALICO_BUILD)
+endif
 
 # Support for git worktrees.  In a worktree, .git is a file pointing to
 # <main-repo>/.git/worktrees/<name>.  When Docker containers need git access,
@@ -398,13 +428,37 @@ DOCKER_BUILD=docker buildx build --load --platform=linux/$(ARCH) $(DOCKER_PULL) 
 	--build-arg GIT_VERSION=$(GIT_VERSION) \
 	--build-arg UBI_IMAGE=$(UBI_IMAGE)
 
-DOCKER_RUN_PRIV_NET := mkdir -p $(REPO_ROOT)/.go-pkg-cache bin $(GOMOD_CACHE) && \
+# Fail a clone that needs credentials instead of blocking on git's terminal
+# prompt, which hangs a CI job until the pipeline timeout.
+export GIT_TERMINAL_PROMPT ?= 0
+
+# Other repos download this file as their Makefile.common and have no hack/ scripts.
+fetch_file = $(if $(wildcard $(REPO_ROOT)/hack/fetch-file),$(REPO_ROOT)/hack/fetch-file $(1) $(2),curl -sSfL --retry 5 -o $(2) $(1))
+fetch_repo = $(REPO_ROOT)/hack/fetch-repo $(1) $(2) $(3)
+
+DEFAULT_GO_CACHE_PATH := $(REPO_ROOT)/.go-pkg-cache
+GOENV_GOCACHE := $(strip $(shell go env GOCACHE 2>/dev/null))
+
+# Mount source for the Go build cache, first match wins:
+#   1. LOCAL_GO_PKG_CACHE from the environment
+#   2. GOCACHE, when the Go tools resolve it to an absolute path (it is either
+#      that or the literal "off"; a relative path would make docker -v fail)
+#   3. the repo-local .go-pkg-cache
+#
+# override, not ?=: `LOCAL_GO_PKG_CACHE= make ...` to opt out leaves the
+# variable defined-but-empty, which ?= keeps, yielding `docker run -v :/go-cache`.
+ifeq ($(strip $(LOCAL_GO_PKG_CACHE)),)
+override LOCAL_GO_PKG_CACHE := $(or $(filter /%,$(GOENV_GOCACHE)),$(DEFAULT_GO_CACHE_PATH))
+endif
+
+DOCKER_RUN_PRIV_NET := mkdir -p $(LOCAL_GO_PKG_CACHE) bin $(GOMOD_CACHE) && \
 	docker run --rm \
 		--init \
 		$(EXTRA_DOCKER_ARGS) \
 		$(DOCKER_GIT_WORKTREE_ARGS) \
 		-e LOCAL_USER_ID=$(LOCAL_USER_ID) \
 		-e GOCACHE=/go-cache \
+		-e GIT_TERMINAL_PROMPT=$(GIT_TERMINAL_PROMPT) \
 		$(GOARCH_FLAGS) \
 		-e GOPATH=/go \
 		-e OS=$(BUILDOS) \
@@ -412,15 +466,47 @@ DOCKER_RUN_PRIV_NET := mkdir -p $(REPO_ROOT)/.go-pkg-cache bin $(GOMOD_CACHE) &&
 		-e CALICO_API_GROUP=$(CALICO_API_GROUP) \
 		-e "GOFLAGS=$(GOFLAGS)" \
 		-v $(REPO_ROOT):/go/src/github.com/projectcalico/calico:rw \
-		-v $(REPO_ROOT)/.go-pkg-cache:/go-cache:rw \
+		-v $(LOCAL_GO_PKG_CACHE):/go-cache:rw \
 		-w /go/src/$(PACKAGE_NAME)
 
 DOCKER_RUN := $(DOCKER_RUN_PRIV_NET) --net=host
 
+# Prefix for targets anchored at the repo root (the kind install's GOBIN, fix-all, ...).
+# Immediate (:=) so a sub-Makefile that overrides DOCKER_RUN after this include (api/Makefile)
+# can't change it -- those targets must keep the repo-root mount.
 DOCKER_GO_BUILD := $(DOCKER_RUN) $(CALICO_BUILD)
+
+# Prefix for the build_* macros. Recursive (=) so it honors a sub-Makefile's DOCKER_RUN
+# override -- api/Makefile mounts itself as .../api for its own local builds (e.g. list-gnp).
+DOCKER_GO_BUILD_RECURSIVE = $(DOCKER_RUN) $(CALICO_BUILD)
+
+# The repo root as a go-build recipe sees it: the container's mount, or the checkout itself
+# natively. For absolute paths handed to the build, e.g. CGO include and library dirs.
+BUILD_REPO_ROOT := /go/src/github.com/projectcalico/calico
+
+# NATIVE_GO_BUILD=true (already inside calico/go-build, e.g. a CI go-build pod): null the
+# go-build prefixes so those recipes run on the host, and export the Go env the container
+# used to pass via -e. Targets that spell out their own docker invocation keep
+# DOCKER_RUN/CALICO_BUILD.
+ifeq ($(NATIVE_GO_BUILD),true)
+DOCKER_GO_BUILD :=
+DOCKER_GO_BUILD_RECURSIVE :=
+BUILD_REPO_ROOT := $(REPO_ROOT)
+export GOARCH := $(ARCH)
+export GOOS := $(BUILDOS)
+export GOFLAGS := $(GOFLAGS)
+ifeq ($(ARCH),amd64)
+export GOAMD64 := v2
+endif
+endif
 
 # Cross-compile env for Rust + cc-rs / bindgen. Same gate as the Go side.
 # Key suffixes use the long Rust triple (cc-rs convention); extend for ppc64le.
+#
+# Build scripts reuse CFLAGS to link probe programs. -B points clang at the
+# cross binutils for those links; unlike -fuse-ld, it is not reported unused on
+# compile-only calls, where that warning fails -Werror feature probes such as
+# those in aws-lc-sys.
 ifeq ($(BUILDARCH),amd64)
 ifneq ($(ARCH),amd64)
 RUST_CROSS_ENV := \
@@ -429,11 +515,69 @@ RUST_CROSS_ENV := \
 	-e CC_aarch64_unknown_linux_gnu=clang \
 	-e CXX_aarch64_unknown_linux_gnu=clang++ \
 	-e AR_aarch64_unknown_linux_gnu=$(CROSS_TRIPLE)-ar \
-	-e CFLAGS_aarch64_unknown_linux_gnu="--sysroot=$(CROSS_SYSROOT) -fuse-ld=lld" \
-	-e CXXFLAGS_aarch64_unknown_linux_gnu="--sysroot=$(CROSS_SYSROOT) -fuse-ld=lld" \
+	-e CFLAGS_aarch64_unknown_linux_gnu="--sysroot=$(CROSS_SYSROOT) -B/usr/bin/$(CROSS_TRIPLE)-" \
+	-e CXXFLAGS_aarch64_unknown_linux_gnu="--sysroot=$(CROSS_SYSROOT) -B/usr/bin/$(CROSS_TRIPLE)-" \
 	-e BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu="--target=$(CROSS_TRIPLE) --sysroot=$(CROSS_SYSROOT) -I$(CROSS_SYSROOT)/usr/include"
 endif
 endif
+
+###############################################################################
+# Calico-patched controller-gen
+#
+# CRD generation uses a controller-gen with Calico-specific patches (see the
+# *.patch files under //hack/cmd/calico-controller-gen): NumOrString/Port/
+# Protocol/DSCP int-or-string union schemas, and nullable slice-of-pointer
+# elements. The projectcalico/toolchain repo bakes a (NumOrString-only) patched
+# binary into the calico/go-build image; we build our own patched binary
+# in-repo instead (download tarball -> apply patches -> go build), so CRD
+# generation owns its patches and does not depend on the image's controller-gen.
+#
+# The controller-tools version is pinned inside build.sh (its VERSION line, the
+# single source of truth). build.sh checks it against the controller-gen baked
+# into the calico/go-build image and, on a mismatch, rewrites that line and
+# fails so the bump is committed deliberately. We read the pin here cheaply (no
+# container) for the cache key.
+CONTROLLER_TOOLS_VERSION := $(shell sed -n 's/^VERSION="\(v[0-9][0-9.]*\)".*/\1/p' $(REPO_ROOT)/hack/cmd/calico-controller-gen/build.sh | head -1)
+CONTROLLER_TOOLS_VERSION := $(or $(CONTROLLER_TOOLS_VERSION),v0.18.0)
+
+# The binary is built into the shared Go build cache (mounted as /go-cache in
+# every component container, including api/'s isolated mount). It is stamped
+# with the go-build image version, the controller-tools version, and a hash of
+# build.sh and the patches: bumping the image (which may carry a new
+# controller-gen), the pinned version, or editing either file yields a new path
+# and triggers a rebuild — and a rebuild re-runs the image-vs-pin check in
+# build.sh. build.sh is hashed because checkouts sharing the cache share the
+# output file, which defeats Make's prerequisite check.
+CALICO_CONTROLLER_GEN_HASH := $(shell cat $(REPO_ROOT)/hack/cmd/calico-controller-gen/build.sh $(REPO_ROOT)/hack/cmd/calico-controller-gen/*.patch 2>/dev/null | sha256sum | cut -c1-12)
+CALICO_CONTROLLER_GEN_STAMP := $(GO_BUILD_VER)-$(CONTROLLER_TOOLS_VERSION)-$(CALICO_CONTROLLER_GEN_HASH)
+# Two views of the same file: the host path Make uses as a build target, and
+# the in-container path (/go-cache is the bind-mount of LOCAL_GO_PKG_CACHE) used to
+# invoke it from inside the build containers.
+CALICO_CONTROLLER_GEN_BIN := $(LOCAL_GO_PKG_CACHE)/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
+CALICO_CONTROLLER_GEN     := /go-cache/bin/calico-controller-gen-$(CALICO_CONTROLLER_GEN_STAMP)
+ifeq ($(NATIVE_GO_BUILD),true)
+CALICO_CONTROLLER_GEN := $(CALICO_CONTROLLER_GEN_BIN)
+endif
+
+# Real file target (not .PHONY): Make skips it entirely — no container spin-up —
+# when the binary already exists. Patch edits and version-pin bumps both land in
+# the filename above (via the hash and the pinned version), so they yield a new
+# target and trigger a rebuild. build.sh is an order-only prerequisite for that
+# reason: its contents are already in the stamp, and comparing mtimes instead
+# would rebuild whenever a fresh checkout gave build.sh a timestamp newer than a
+# valid binary another checkout left in the shared cache. The recipe
+# needs the repo root mounted (for build.sh and the patches), so components in
+# their own module (api/) reach it via:
+#   $(MAKE) -C $(REPO_ROOT) $(CALICO_CONTROLLER_GEN_BIN)
+$(CALICO_CONTROLLER_GEN_BIN): | hack/cmd/calico-controller-gen/build.sh
+	$(DOCKER_GO_BUILD) sh -c \
+		'./hack/cmd/calico-controller-gen/build.sh $(CALICO_CONTROLLER_GEN)'
+	@# `go clean -cache` only empties the cache's hex subdirectories, so stamps
+	@# from superseded image/version/patch combinations would accumulate here
+	@# forever. Drop the ones untouched for a month; a checkout still pinned to
+	@# such a stamp just rebuilds it.
+	@find $(dir $(CALICO_CONTROLLER_GEN_BIN)) -maxdepth 1 -type f \
+		-name 'calico-controller-gen-*' -mtime +30 -delete 2>/dev/null || true
 
 DOCKER_RUST_BUILD := mkdir -p bin && \
 	docker run --rm \
@@ -528,47 +672,6 @@ define update_replace_pin
 		fi'
 endef
 
-# Get the latest release tag from projectcalico/go-build.
-GO_BUILD_REPO=https://github.com/projectcalico/go-build.git
-define get_go_build_version
-	$(shell git ls-remote --tags --refs --sort=-version:refname $(GO_BUILD_REPO) | head -n 1 | awk -F '/' '{print $$NF}')
-endef
-
-# update_go_build_pin updates the GO_BUILD_VER in metadata.mk or Makefile.
-# for annotated git tags, we need to remove the trailing `^{}`.
-# for the obsoleted vx.y go-build version, we need to remove the leading `v` for bash string comparison to work properly.
-define update_go_build_pin
-	$(eval new_ver := $(subst ^{},,$(call get_go_build_version)))
-	$(eval old_ver := $(shell grep -E "^GO_BUILD_VER" $(1) | cut -d'=' -f2 | xargs | sed 's/^v//'))
-
-	@echo "current GO_BUILD_VER=$(old_ver)"
-	@echo "latest GO_BUILD_VER=$(new_ver)"
-
-	bash -c '\
-		if [[ "$(new_ver)" > "$(old_ver)" ]]; then \
-			sed -i "s/^GO_BUILD_VER[[:space:]]*=.*/GO_BUILD_VER=$(new_ver)/" $(1); \
-			echo "GO_BUILD_VER is updated to $(new_ver)"; \
-		else \
-			echo "no need to update GO_BUILD_VER"; \
-		fi'
-endef
-
-# update_calico_base_pin updates the CALICO_BASE_VER in metadata.mk.
-define update_calico_base_pin
-	$(eval new_ver := $(shell curl -s "https://hub.docker.com/v2/repositories/calico/base/tags/?page_size=100" | jq -r '.results[].name' | grep -E "^ubi9-[0-9]+$$" | sort -r | head -n 1))
-	$(eval old_ver := $(shell grep -E "^CALICO_BASE_VER" $(1) | cut -d'=' -f2 | xargs))
-
-	@echo "current CALICO_BASE_VER=$(old_ver)"
-	@echo "latest CALICO_BASE_VER=$(new_ver)"
-
-	bash -c '\
-		if [[ "$(new_ver)" > "$(old_ver)" ]]; then \
-			sed -i "s/^CALICO_BASE_VER[[:space:]]*=.*/CALICO_BASE_VER=$(new_ver)/" $(1); \
-			echo "CALICO_BASE_VER is updated to $(new_ver)"; \
-		else \
-			echo "no need to update CALICO_BASE_VER"; \
-		fi'
-endef
 
 API_BRANCH?=$(PIN_BRANCH)
 API_REPO?=github.com/projectcalico/calico/api
@@ -625,11 +728,6 @@ update-cni-plugin-pin:
 replace-cni-pin:
 	$(call update_replace_pin,github.com/projectcalico/calico/cni-plugin,$(CNI_REPO),$(CNI_BRANCH))
 
-update-go-build-pin:
-	$(call update_go_build_pin,$(GIT_GO_BUILD_UPDATE_COMMIT_FILE))
-
-update-calico-base-pin:
-	$(call update_calico_base_pin,$(GIT_GO_BUILD_UPDATE_COMMIT_FILE))
 
 git-status:
 	git status --porcelain
@@ -704,7 +802,6 @@ GIT_PR_BRANCH_BASE?=$(SEMAPHORE_GIT_BRANCH)
 PIN_UPDATE_BRANCH?=semaphore-auto-pin-updates-$(GIT_PR_BRANCH_BASE)
 GIT_PR_BRANCH_HEAD?=$(PIN_UPDATE_BRANCH)
 GIT_PIN_UPDATE_COMMIT_FILES?=go.mod go.sum
-GIT_GO_BUILD_UPDATE_COMMIT_FILE?=metadata.mk
 GIT_PIN_UPDATE_COMMIT_EXTRA_FILES?=$(GIT_COMMIT_EXTRA_FILES)
 GIT_COMMIT_FILES?=$(GIT_PIN_UPDATE_COMMIT_FILES) $(GIT_PIN_UPDATE_COMMIT_EXTRA_FILES)
 
@@ -819,30 +916,46 @@ LINT_ARGS ?= --max-issues-per-linter 0 --max-same-issues 0 --timeout 8m
 
 .PHONY: golangci-lint
 golangci-lint: $(GENERATED_FILES)
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) golangci-lint run $(LINT_ARGS)'
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(GIT_CONFIG_SSH) golangci-lint run $(LINT_ARGS)'
 
 REPO_REL_DIR=$(shell if [ -e hack/format-changed-files.sh ]; then echo '.'; else echo '..'; fi )
 
 .PHONY: fix-changed go-fmt-changed goimports-changed
 # Format changed files only.
+# The parent-branch probe needs an upstream remote, which a fork's clone lacks,
+# so skip it when CI supplies the range.
 fix-changed go-fmt-changed goimports-changed:
 	if [ "$(SKIP_FIX_CHANGED)" != "true" ]; then \
-	  parent_branch=`release_prefix=$(RELEASE_BRANCH_PREFIX)-v git_repo_slug=$(GIT_REPO_SLUG) $(REPO_REL_DIR)/hack/find-parent-release-branch.sh`; \
-	  $(DOCKER_RUN) -e release_prefix=$(RELEASE_BRANCH_PREFIX)-v \
-	                -e git_repo_slug=$(GIT_REPO_SLUG) \
-	                -e parent_branch=$$parent_branch \
-	                $(CALICO_BUILD) $(REPO_REL_DIR)/hack/format-changed-files.sh; \
+	  if [ -z "$(CI_GIT_COMMIT_RANGE)" ]; then \
+	    parent_branch=`release_prefix=$(RELEASE_BRANCH_PREFIX)-v git_repo_slug=$(GIT_REPO_SLUG) $(REPO_REL_DIR)/hack/find-parent-release-branch.sh`; \
+	  fi; \
+	  $(call run_with_env,release_prefix=$(RELEASE_BRANCH_PREFIX)-v git_repo_slug=$(GIT_REPO_SLUG) parent_branch=$$parent_branch CI_GIT_COMMIT_RANGE=$(CI_GIT_COMMIT_RANGE),$(REPO_REL_DIR)/hack/format-changed-files.sh); \
 	fi
 
+# $(call run_with_env,VAR=val ...,command): in the go-build container, or directly
+# under NATIVE_GO_BUILD. Values must not contain spaces.
+ifeq ($(NATIVE_GO_BUILD),true)
+run_with_env = env $(1) $(2)
+else
+run_with_env = $(DOCKER_RUN) $(addprefix -e ,$(1)) $(CALICO_BUILD) $(2)
+endif
+
+# $(call format_crd_yaml,dir): format the CRD YAML files in dir in place, as
+# prettier would. -C because api/ is a module of its own; GOOS/GOARCH cleared so
+# the tool builds for where it runs.
+format_crd_yaml = $(DOCKER_GO_BUILD) sh -c 'GOOS= GOARCH= go -C $(BUILD_REPO_ROOT) tool format-crd-yaml \
+	$(BUILD_REPO_ROOT)/$(patsubst $(REPO_ROOT)/%,%,$(CURDIR))/$(1)/*.yaml'
+
 .PHONY: fix-all go-fmt-all goimports-all
+# $(DOCKER_GO_BUILD) is empty under NATIVE_GO_BUILD, so this runs the formatter directly.
 fix-all go-fmt-all goimports-all:
-	$(DOCKER_RUN) $(CALICO_BUILD) $(REPO_REL_DIR)/hack/format-all-files.sh
+	$(DOCKER_GO_BUILD) $(REPO_REL_DIR)/hack/format-all-files.sh
 
 GOMODDER=$(REPO_REL_DIR)/hack/cmd/gomodder/main.go
 
 .PHONY: verify-go-mods
 verify-go-mods:
-	$(DOCKER_RUN) $(CALICO_BUILD) go run $(GOMODDER)
+	$(DOCKER_GO_BUILD_RECURSIVE) go run $(GOMODDER)
 
 .PHONY: pre-commit
 pre-commit:
@@ -888,7 +1001,7 @@ check-module-path-projectcalico-api:
 # go mod helpers
 ###############################################################################
 mod-download:
-	-$(DOCKER_RUN) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) go mod download'
+	-$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(GIT_CONFIG_SSH) go mod download'
 
 mod-tidy:
 	-$(DOCKER_RUN) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) go mod tidy'
@@ -1193,7 +1306,7 @@ push-manifests-with-tag: var-require-one-of-CONFIRM-DRYRUN var-require-all-BRANC
 # and BRANCH_NAME env variables to figure out what to tag and where to push it to.
 cd-common: var-require-one-of-CONFIRM-DRYRUN var-require-all-BRANCH_NAME
 	$(MAKE) retag-build-images-with-registries push-images-to-registries IMAGETAG=$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(BRANCH_NAME) VALIDARCHES="$(VALIDARCHES)"
-	$(MAKE) retag-build-images-with-registries push-images-to-registries IMAGETAG=$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(shell git describe --tags --dirty --long --always --abbrev=12) VALIDARCHES="$(VALIDARCHES)"
+	$(MAKE) retag-build-images-with-registries push-images-to-registries IMAGETAG=$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --long --always --abbrev=12) VALIDARCHES="$(VALIDARCHES)"
 
 ###############################################################################
 # Release targets and helpers
@@ -1230,11 +1343,11 @@ fetch-all:
 	git fetch --all -q
 
 # git-dev-tag retrieves the dev tag for the current commit (the one are dev images are tagged with).
-git-dev-tag = $(shell git describe --tags --long --always --abbrev=12 --match "*dev*")
+git-dev-tag = $(shell git describe --tags --long --always --abbrev=12 --match "$(GIT_VERSION_TAG_MATCH)dev*")
 # git-release-tag-from-dev-tag gets the release version from the current commits dev tag.
 git-release-tag-from-dev-tag = $(shell echo $(call git-dev-tag) | grep -P -o "^v\d*.\d*.\d*")
 # git-release-tag-for-current-commit gets the release tag for the current commit if there is one.
-git-release-tag-for-current-commit = $(shell git describe --tags --exact-match --exclude "*dev*")
+git-release-tag-for-current-commit = $(shell git describe --tags --exact-match --match "$(GIT_VERSION_TAG_MATCH)" --exclude "*dev*")
 
 # release-branch-for-tag finds the latest branch that corresponds to the given tag.
 release-branch-for-tag = $(firstword $(shell git --no-pager branch --format='%(refname:short)' --contains $1 | grep -P "^release"))
@@ -1280,6 +1393,11 @@ var-require-one-of-%:
 # still needs BUILD_IMAGES set so the retag/push machinery iterates over it).
 build-images: var-require-all-BUILD_IMAGES
 	@echo $(sort $(BUILD_IMAGES) $(WINDOWS_IMAGE))
+
+# image-tag-prefix echoes the prefix this component's published tags carry, which
+# a variant selects through its own environment. Empty for an unprefixed build.
+image-tag-prefix:
+	@echo $(IMAGETAG_PREFIX)
 
 # sem-cut-release triggers the cut-release pipeline (or test-cut-release if CONFIRM is not specified) in semaphore to
 # cut the release. The pipeline is triggered for the current commit, and the branch it's triggered on is calculated
@@ -1459,11 +1577,11 @@ check-dirty:
 bin/yq:
 	mkdir -p bin
 	$(eval TMP := $(shell mktemp -d))
-	curl -sSf -L --retry 5 -o $(TMP)/yq4.tar.gz https://github.com/mikefarah/yq/releases/download/v4.34.2/yq_linux_$(BUILDARCH).tar.gz
+	$(call fetch_file,https://github.com/mikefarah/yq/releases/download/v4.34.2/yq_linux_$(BUILDARCH).tar.gz,$(TMP)/yq4.tar.gz)
 	tar -zxvf $(TMP)/yq4.tar.gz -C $(TMP)
 	mv $(TMP)/yq_linux_$(BUILDARCH) bin/yq
 
-# This setup is used to download and install the `crane` binary into $(REPOROOT)/bin/crane.
+# This setup is used to download and install the `crane` binary into $(REPO_ROOT)/bin/crane.
 # Normalize architecture for go-containerregistry filenames
 CRANE_ARCH = $(subst amd64,x86_64,$(BUILDARCH))
 ifeq ($(OS),Windows_NT)
@@ -1471,53 +1589,116 @@ CRANE_OS = Windows
 else
 CRANE_OS = $(shell uname -s)
 endif
+CRANE_VERSION ?= v0.21.6
 CRANE_URL = https://github.com/google/go-containerregistry/releases/download/$(CRANE_VERSION)/go-containerregistry_$(CRANE_OS)_$(CRANE_ARCH).tar.gz
 
 .PHONY: bin/crane
 bin/crane: $(REPO_ROOT)/bin/crane
+# Moved into place last: a half-extracted binary looks complete to make.
 $(REPO_ROOT)/bin/crane:
 	$(info ::: Downloading crane from $(CRANE_URL))
 	@mkdir -p $(REPO_ROOT)/bin
-	@curl -sSfL --retry 5 $(CRANE_URL) | tar xz -C $(REPO_ROOT)/bin crane
+	@tmp=$$(mktemp -d $(REPO_ROOT)/bin/.crane.XXXXXX) && trap 'rm -rf "$$tmp"' EXIT && \
+		$(call fetch_file,$(CRANE_URL),"$$tmp/crane.tar.gz") && \
+		tar xz -C "$$tmp" -f "$$tmp/crane.tar.gz" crane && \
+		chmod +x "$$tmp/crane" && \
+		mv "$$tmp/crane" "$@"
 
 ###############################################################################
 # Common functions for launching a local Kubernetes control plane.
 ###############################################################################
+# Shell test that passes only while the named container is up. A stopped container
+# still answers docker inspect, so checking for existence alone reuses a dead one.
+container_running = [ "$$(docker inspect -f '{{.State.Running}}' $(1) 2>/dev/null)" = "true" ]
+
 ## Kubernetes apiserver used for tests
 APISERVER_NAME := calico-local-apiserver
+K8S_APISERVER_ARGS = \
+	--etcd-servers=http://$(LOCAL_IP_ENV):2379 \
+	--service-cluster-ip-range=10.101.0.0/16,fd00:96::/112 \
+	--authorization-mode=RBAC \
+	--service-account-key-file=$(TEST_CERTS_DIR)/service-account.pem \
+	--service-account-signing-key-file=$(TEST_CERTS_DIR)/service-account-key.pem \
+	--service-account-issuer=https://localhost:443 \
+	--api-audiences=kubernetes.default \
+	--client-ca-file=$(TEST_CERTS_DIR)/ca.pem \
+	--tls-cert-file=$(TEST_CERTS_DIR)/kubernetes.pem \
+	--tls-private-key-file=$(TEST_CERTS_DIR)/kubernetes-key.pem \
+	--enable-priority-and-fairness=false \
+	--max-mutating-requests-inflight=0 \
+	--max-requests-inflight=0 \
+	--enable-aggregator-routing \
+	--requestheader-client-ca-file=$(TEST_CERTS_DIR)/ca.pem \
+	--requestheader-allowed-names=kubernetes \
+	--requestheader-username-headers=X-Remote-User \
+	--requestheader-group-headers=X-Remote-Group \
+	--requestheader-extra-headers-prefix=X-Remote-Extra- \
+	--proxy-client-cert-file=$(TEST_CERTS_DIR)/kubernetes.pem \
+	--proxy-client-key-file=$(TEST_CERTS_DIR)/kubernetes-key.pem
+K8S_CONTROLLER_MANAGER_ARGS = \
+	--master=https://127.0.0.1:6443 \
+	--kubeconfig=$(TEST_CERTS_DIR)/kube-controller-manager.kubeconfig \
+	--min-resync-period=3m \
+	--allocate-node-cidrs=true \
+	--cluster-cidr=192.168.0.0/16 \
+	--v=5 \
+	--service-account-private-key-file=$(TEST_CERTS_DIR)/service-account-key.pem \
+	--root-ca-file=$(TEST_CERTS_DIR)/ca.pem
+
+ifeq ($(NATIVE_GO_BUILD),true)
+# Natively the test services are processes on this machine, each with a pidfile
+# where a container would have its name.
+
+# $(call start_service,name,command): starts command in the background unless the
+# last one started under that name is still running.
+start_service = if [ -f $(LOCAL_SERVICES_DIR)/$(1).pid ] && kill -0 $$(cat $(LOCAL_SERVICES_DIR)/$(1).pid) 2>/dev/null; then \
+		echo "$(1) already running"; \
+	else \
+		mkdir -p $(LOCAL_SERVICES_DIR); \
+		nohup $(2) > $(LOCAL_SERVICES_DIR)/$(1).log 2>&1 & echo $$! > $(LOCAL_SERVICES_DIR)/$(1).pid; \
+	fi
+stop_service = if [ -f $(LOCAL_SERVICES_DIR)/$(1).pid ]; then \
+		kill $$(cat $(LOCAL_SERVICES_DIR)/$(1).pid) 2>/dev/null || true; \
+		rm -f $(LOCAL_SERVICES_DIR)/$(1).pid; \
+	fi
+test_kubectl = kubectl --kubeconfig=$(TEST_KUBECONFIG)
+
+$(TEST_KUBECONFIG): $(CERTS_PATH)/kubeconfig
+	mkdir -p $(@D)
+	sed 's#/home/user/certs#$(CERTS_PATH)#g' $< > $@
+
+run-k8s-apiserver: run-etcd $(TEST_KUBECONFIG)
+	@$(call start_service,kube-apiserver,kube-apiserver $(K8S_APISERVER_ARGS))
+	@while ! $(test_kubectl) get nodes; do echo "Waiting for apiserver to come up..."; sleep 2; done
+	@while ! $(test_kubectl) get clusterrolebinding anonymous-admin >/dev/null 2>&1 && \
+		! $(test_kubectl) create clusterrolebinding anonymous-admin \
+		--clusterrole=cluster-admin --user=system:anonymous 2>/dev/null; \
+		do echo "Waiting for kube-apiserver to come up"; sleep 1; done
+	@while ! $(test_kubectl) apply -f $(REPO_ROOT)/$(CALICO_CRD_PATH); do echo "Trying to create CRDs"; sleep 1; done
+
+stop-k8s-apiserver:
+	@$(call stop_service,kube-apiserver)
+
+run-k8s-controller-manager: run-k8s-apiserver
+	@$(call start_service,kube-controller-manager,kube-controller-manager $(K8S_CONTROLLER_MANAGER_ARGS))
+
+stop-k8s-controller-manager:
+	@$(call stop_service,kube-controller-manager)
+else
 run-k8s-apiserver: run-etcd
-	@if docker inspect $(APISERVER_NAME) >/dev/null 2>&1; then \
+	@if $(call container_running,$(APISERVER_NAME)); then \
 		echo "$(APISERVER_NAME) already running"; \
 	else \
+		docker rm -f $(APISERVER_NAME) >/dev/null 2>&1 || true; \
 		docker run --detach --net=host \
 			--name $(APISERVER_NAME) \
 			-v $(REPO_ROOT):/go/src/github.com/projectcalico/calico \
 			-v $(CERTS_PATH):/home/user/certs \
 			-e KUBECONFIG=/home/user/certs/kubeconfig \
-			$(CALICO_BUILD) kube-apiserver \
-			--etcd-servers=http://$(LOCAL_IP_ENV):2379 \
-			--service-cluster-ip-range=10.101.0.0/16,fd00:96::/112 \
-			--authorization-mode=RBAC \
-			--service-account-key-file=/home/user/certs/service-account.pem \
-			--service-account-signing-key-file=/home/user/certs/service-account-key.pem \
-			--service-account-issuer=https://localhost:443 \
-			--api-audiences=kubernetes.default \
-			--client-ca-file=/home/user/certs/ca.pem \
-			--tls-cert-file=/home/user/certs/kubernetes.pem \
-			--tls-private-key-file=/home/user/certs/kubernetes-key.pem \
-			--enable-priority-and-fairness=false \
-			--max-mutating-requests-inflight=0 \
-			--max-requests-inflight=0 \
-			--enable-aggregator-routing \
-			--requestheader-client-ca-file=/home/user/certs/ca.pem \
-			--requestheader-allowed-names=kubernetes \
-			--requestheader-username-headers=X-Remote-User \
-			--requestheader-group-headers=X-Remote-Group \
-			--requestheader-extra-headers-prefix=X-Remote-Extra- \
-			--proxy-client-cert-file=/home/user/certs/kubernetes.pem \
-			--proxy-client-key-file=/home/user/certs/kubernetes-key.pem; \
+			$(CALICO_BUILD) kube-apiserver $(K8S_APISERVER_ARGS); \
 		while ! docker exec $(APISERVER_NAME) kubectl get nodes; do echo "Waiting for apiserver to come up..."; sleep 2; done; \
-		while ! docker exec $(APISERVER_NAME) kubectl create \
+		while ! docker exec $(APISERVER_NAME) kubectl get clusterrolebinding anonymous-admin >/dev/null 2>&1 && \
+			! docker exec $(APISERVER_NAME) kubectl create \
 			clusterrolebinding anonymous-admin \
 			--clusterrole=cluster-admin \
 			--user=system:anonymous 2>/dev/null; \
@@ -1538,31 +1719,30 @@ stop-k8s-apiserver:
 # Run a local Kubernetes controller-manager in a docker container, useful for tests.
 CONTROLLER_MANAGER_NAME := calico-local-controller-manager
 run-k8s-controller-manager: run-k8s-apiserver
-	@if docker inspect $(CONTROLLER_MANAGER_NAME) >/dev/null 2>&1; then \
+	@if $(call container_running,$(CONTROLLER_MANAGER_NAME)); then \
 		echo "$(CONTROLLER_MANAGER_NAME) already running"; \
 	else \
+		docker rm -f $(CONTROLLER_MANAGER_NAME) >/dev/null 2>&1 || true; \
 		docker run --detach --net=host \
 			--name $(CONTROLLER_MANAGER_NAME) \
 			-v $(CERTS_PATH):/home/user/certs \
-			$(CALICO_BUILD) kube-controller-manager \
-			--master=https://127.0.0.1:6443 \
-			--kubeconfig=/home/user/certs/kube-controller-manager.kubeconfig \
-			--min-resync-period=3m \
-			--allocate-node-cidrs=true \
-			--cluster-cidr=192.168.0.0/16 \
-			--v=5 \
-			--service-account-private-key-file=/home/user/certs/service-account-key.pem \
-			--root-ca-file=/home/user/certs/ca.pem; \
+			$(CALICO_BUILD) kube-controller-manager $(K8S_CONTROLLER_MANAGER_ARGS); \
 	fi
 
 ## Stop Kubernetes controller manager
 stop-k8s-controller-manager:
 	@-docker rm -f $(CONTROLLER_MANAGER_NAME)
+endif
 
 ###############################################################################
 # Common functions for create a local kind cluster.
 ###############################################################################
 KIND_DIR := $(REPO_ROOT)/hack/test/kind
+
+# The operator CRDs a Calico install ships, named by the list the operator and the
+# manifest generator both read.
+CALICO_OPERATOR_CRDS = $(addprefix -f $(REPO_ROOT)/operator/pkg/crds/operator/,\
+	$(shell grep -v '^\#' $(REPO_ROOT)/operator/pkg/crds/calico_operator_crds.txt 2>/dev/null))
 KIND ?= $(KIND_DIR)/kind
 KUBECTL ?= $(KIND_DIR)/kubectl
 
@@ -1570,6 +1750,10 @@ KUBECTL ?= $(KIND_DIR)/kubectl
 KIND_CONFIG ?= $(KIND_DIR)/kind.config
 KIND_NAME = $(basename $(notdir $(KIND_CONFIG)))
 KIND_KUBECONFIG?=$(KIND_DIR)/$(KIND_NAME)-kubeconfig.yaml
+
+# The external node runs docker-in-docker. Pinned so a new upstream tag cannot
+# change the lane under us. See external-node.sh.
+EXTERNAL_NODE_IMAGE?=docker:$(DOCKER_DIND_VERSION)-dind
 
 .PHONY: kind-registry-up kind-registry-destroy
 ## Start the local kind image registry (idempotent). Persists across cluster recreates.
@@ -1603,7 +1787,7 @@ $(REPO_ROOT)/.$(KIND_NAME).created: $(KUBECTL) $(KIND) kind-registry-up
 
 	# Wait for controller manager to be running and healthy, then create Calico CRDs.
 	while ! KUBECONFIG=$(KIND_KUBECONFIG) $(KUBECTL) get serviceaccount default; do echo "Waiting for default serviceaccount to be created..."; sleep 2; done
-	while ! KUBECONFIG=$(KIND_KUBECONFIG) $(KUBECTL) create -f $(REPO_ROOT)/charts/crd.projectcalico.org.v1/templates/; do echo "Waiting for operator CRDs to be created"; sleep 2; done
+	while ! KUBECONFIG=$(KIND_KUBECONFIG) $(KUBECTL) create $(CALICO_OPERATOR_CRDS); do echo "Waiting for operator CRDs to be created"; sleep 2; done
 	while ! KUBECONFIG=$(KIND_KUBECONFIG) $(KUBECTL) create -f $(REPO_ROOT)/$(CALICO_CRD_PATH); do echo "Waiting for calico CRDs to be created"; sleep 2; done
 
 	# These may have already been created, depending on where we're getting our CRDs from. So use apply.
@@ -1614,9 +1798,15 @@ ifeq ($(CALICO_API_GROUP),projectcalico.org/v3)
 	while ! KUBECONFIG=$(KIND_KUBECONFIG) $(KUBECTL) apply -f $(REPO_ROOT)/api/admission/; do echo "Waiting for mutating admission policies to be created"; sleep 2; done
 endif
 
+	# Install the CNI annotation admission policies, which apply whatever the API group.
+	while ! KUBECONFIG=$(KIND_KUBECONFIG) $(KUBECTL) apply -f $(REPO_ROOT)/api/admission/cni-annotations/; do echo "Waiting for admission policies to be created"; sleep 2; done
+
 	touch $@
 
 kind-cluster-destroy kind-down: $(KIND) $(KUBECTL)
+	# Tear down the e2e external node (if any) alongside the cluster. Idempotent
+	# and a no-op when no external node was created (e.g. non-BPF jobs).
+	-$(KIND_DIR)/external-node.sh down
 	# We need to drain the cluster gracefully when shutting down to avoid a netdev unregister error from the kernel.
 	# This requires we execute CNI del on pods with pod networking.
 	-$(KIND) delete cluster --name $(KIND_NAME)
@@ -1674,6 +1864,21 @@ helm: bin/helm
 bin/helm: bin/.helm-updated-$(HELM_VERSION)
 
 ###############################################################################
+# Dev image build variables. Used by the root Makefile's image and push
+# targets, and by the operator image marker below.
+###############################################################################
+DEV_IMAGE_PATH ?= calico
+DEV_IMAGE_TAG ?= $(GIT_VERSION)
+DEV_IMAGE_REGISTRY ?= docker.io
+DEV_STAMP_DIR := $(REPO_ROOT)/.dev-stamps
+
+# Map calico/<name>:test-build → $(DEV_IMAGE_REGISTRY)/$(DEV_IMAGE_PATH)/<name>:$(DEV_IMAGE_TAG)
+# filter-registry strips "docker.io/" since Docker Hub doesn't use it in image refs.
+DEV_IMAGE_PREFIX = $(if $(filter docker.io,$(DEV_IMAGE_REGISTRY)),$(DEV_IMAGE_PATH),$(DEV_IMAGE_REGISTRY)/$(DEV_IMAGE_PATH))
+DEV_CALICO_IMAGES = $(foreach img,$(KIND_CALICO_IMAGES),$(DEV_IMAGE_PREFIX)/$(subst calico/,,$(firstword $(subst :, ,$(img)))):$(DEV_IMAGE_TAG))
+DEV_OPERATOR_IMAGE = $(DEV_IMAGE_PREFIX)/operator:$(DEV_IMAGE_TAG)
+
+###############################################################################
 # Common functions for setting up a kind cluster with Calico for testing.
 ###############################################################################
 KIND_INFRA_DIR := $(REPO_ROOT)/hack/test/kind/infra
@@ -1690,7 +1895,8 @@ KIND_CALICO_IMAGES = \
 	calico/calico:$(KIND_TEST_BUILD_TAG) \
 	calico/envoy-gateway:$(KIND_TEST_BUILD_TAG) \
 	calico/envoy-proxy:$(KIND_TEST_BUILD_TAG) \
-	calico/envoy-ratelimit:$(KIND_TEST_BUILD_TAG)
+	calico/envoy-ratelimit:$(KIND_TEST_BUILD_TAG) \
+	calico/third-party-cni-plugins:$(KIND_TEST_BUILD_TAG)
 
 # .image.created markers: the per-component image build stamp files.
 # Each depends on its source files via deps.txt so Make knows when
@@ -1700,10 +1906,11 @@ KIND_IMAGE_MARKERS = \
 	$(REPO_ROOT)/node/.image.created-$(ARCH) \
 	$(REPO_ROOT)/whisker/.image.created-$(ARCH) \
 	$(REPO_ROOT)/cmd/calico/.image.created-$(ARCH) \
-	$(REPO_ROOT)/key-cert-provisioner/.image.created-$(ARCH) \
+	$(REPO_ROOT)/operator/.image.created-$(ARCH) \
 	$(REPO_ROOT)/third_party/envoy-gateway/.envoy-gateway.created-$(ARCH) \
 	$(REPO_ROOT)/third_party/envoy-proxy/.envoy-proxy.created-$(ARCH) \
-	$(REPO_ROOT)/third_party/envoy-ratelimit/.envoy-ratelimit.created-$(ARCH)
+	$(REPO_ROOT)/third_party/envoy-ratelimit/.envoy-ratelimit.created-$(ARCH) \
+	$(REPO_ROOT)/third_party/cni-plugins/.cni-plugins.created-$(ARCH)
 
 # Shared libbpf marker. Both node and cmd/calico (and the felix
 # sub-make steps invoked from them) need libbpf, and `kind-build-images`
@@ -1714,6 +1921,10 @@ KIND_IMAGE_MARKERS = \
 # paths). Point both image markers at the compiled libbpf.a so Make
 # builds it exactly once, serially, before the parallel image builds
 # start.
+#
+# Order-only, because a libbpf.a compiled during this job is newer than a
+# marker restored from the CI image cache, and a normal prereq would rebuild
+# the image the cache just supplied.
 LIBBPF_MARKER = $(REPO_ROOT)/felix/bpf-gpl/libbpf/src/$(ARCH)/libbpf.a
 
 $(LIBBPF_MARKER):
@@ -1730,7 +1941,8 @@ MISSING-IMAGE:
 
 $(REPO_ROOT)/node/.image.created-$(ARCH): \
     $(shell $(REPO_ROOT)/hack/image-exists $(REPO_ROOT)/node/.image.created-$(ARCH)) \
-    $(LIBBPF_MARKER) $(call local-deps-go-files,node) $(call local-deps-go-files,cmd)
+    $(call local-deps-go-files,node) $(call local-deps-go-files,cmd) \
+    | $(LIBBPF_MARKER)
 	rm -f $@
 	$(MAKE) -C $(REPO_ROOT)/node image
 	echo "node:latest-$(ARCH)" > $@
@@ -1743,17 +1955,24 @@ $(REPO_ROOT)/whisker/.image.created-$(ARCH): \
 
 $(REPO_ROOT)/cmd/calico/.image.created-$(ARCH): \
     $(shell $(REPO_ROOT)/hack/image-exists $(REPO_ROOT)/cmd/calico/.image.created-$(ARCH)) \
-    $(LIBBPF_MARKER) $(call local-deps-go-files,cmd)
+    $(call local-deps-go-files,cmd) \
+    | $(LIBBPF_MARKER)
 	rm -f $@
 	$(MAKE) -C $(REPO_ROOT)/cmd/calico image
 	echo "calico:latest-$(ARCH)" > $@
 
-$(REPO_ROOT)/key-cert-provisioner/.image.created-$(ARCH): \
-    $(shell $(REPO_ROOT)/hack/image-exists $(REPO_ROOT)/key-cert-provisioner/.image.created-$(ARCH)) \
-    $(call local-deps-go-files,key-cert-provisioner)
+# The operator bakes the component refs it installs into the image, so
+# image-exists gets the expected ref: a changed DEV_IMAGE_* triple must
+# rebuild even though the recorded image still exists.
+$(REPO_ROOT)/operator/.image.created-$(ARCH): \
+    $(shell $(REPO_ROOT)/hack/image-exists $(REPO_ROOT)/operator/.image.created-$(ARCH) $(DEV_OPERATOR_IMAGE)) \
+    $(call local-deps-go-files,operator)
 	rm -f $@
-	$(MAKE) -C $(REPO_ROOT)/key-cert-provisioner image
-	echo "test-signer:latest-$(ARCH)" > $@
+	DEV_IMAGE_TAG=$(DEV_IMAGE_TAG) \
+	  DEV_IMAGE_REGISTRY=$(DEV_IMAGE_REGISTRY) \
+	  DEV_IMAGE_PATH=$(DEV_IMAGE_PATH) \
+	  $(KIND_INFRA_DIR)/build-operator.sh
+	echo "$(DEV_OPERATOR_IMAGE)" > $@
 
 # Envoy components: the third_party/envoy-* sub-makes use their own marker
 # names (.envoy-<comp>.created-$(ARCH)). The sub-make handles fetching
@@ -1767,6 +1986,21 @@ $(REPO_ROOT)/third_party/envoy-proxy/.envoy-proxy.created-$(ARCH):
 $(REPO_ROOT)/third_party/envoy-ratelimit/.envoy-ratelimit.created-$(ARCH):
 	$(MAKE) -C $(REPO_ROOT)/third_party/envoy-ratelimit image
 
+# third-party-cni-plugins clones the upstream CNI and flannel sources and
+# compiles them, tagging the image as calico/third-party-cni-plugins:latest-$(ARCH).
+$(REPO_ROOT)/third_party/cni-plugins/.cni-plugins.created-$(ARCH):
+	$(MAKE) -C $(REPO_ROOT)/third_party/cni-plugins image
+
+# The registry/path/tag every kind lane bakes into its images.
+# hack/test/kind/infra/values.yaml pins the same triple, and the operator FV
+# stamps it into the test binary.
+KIND_IMAGE_REGISTRY = localhost:5000
+KIND_IMAGE_PATH     = calico
+KIND_DEV_IMAGE_ARGS = \
+	    DEV_IMAGE_REGISTRY=$(KIND_IMAGE_REGISTRY) \
+	    DEV_IMAGE_PATH=$(KIND_IMAGE_PATH) \
+	    DEV_IMAGE_TAG=$(KIND_TEST_BUILD_TAG)
+
 ## Build all component images and push them to the local kind registry.
 # This invokes the same `make push` pipeline used by the release flow, with
 # kind-flavored DEV_IMAGE_REGISTRY/PATH/TAG so images land at
@@ -1776,10 +2010,14 @@ $(REPO_ROOT)/third_party/envoy-ratelimit/.envoy-ratelimit.created-$(ARCH):
 # inside the kind nodes mirrors localhost:5000 to http://kind-registry:5000.
 .PHONY: kind-build-images
 kind-build-images: kind-registry-up
-	$(MAKE) -C $(REPO_ROOT) push \
-	    DEV_IMAGE_REGISTRY=localhost:5000 \
-	    DEV_IMAGE_PATH=calico \
-	    DEV_IMAGE_TAG=$(KIND_TEST_BUILD_TAG)
+	$(MAKE) -C $(REPO_ROOT) push $(KIND_DEV_IMAGE_ARGS)
+
+## Build only the operator image, with the kind component references baked in.
+# CI's "Build: operator image" block runs this and caches the result so the
+# kind lanes load it instead of compiling the operator per job.
+.PHONY: kind-operator-image
+kind-operator-image:
+	$(MAKE) -C $(REPO_ROOT) operator-image $(KIND_DEV_IMAGE_ARGS)
 
 # Create a kind cluster and deploy Calico on it via Helm. Assumes images are
 # already built and tagged as test-build in the local Docker daemon. If a
@@ -1820,29 +2058,65 @@ kind-reload:
 # Common functions for setting up a local envtest environment.
 ###############################################################################
 ENVTEST_DIR := $(REPO_ROOT)/hack/test/envtest
-ENVTEST_CONTAINER_DIR := /go/src/github.com/projectcalico/calico/hack/test/envtest
+# The same directory as the go-build recipes see it: the container's mount, or the
+# checkout itself natively.
+ENVTEST_CONTAINER_DIR := $(BUILD_REPO_ROOT)/hack/test/envtest
 # Derive major.minor from K8S_VERSION (e.g. v1.34.3 -> 1.34.x) for setup-envtest.
 # Envtest publishes binaries per minor version, not per patch, so we use a wildcard.
 # Skip on Windows: envtest is Linux-only test infra; bash sed/cut would error otherwise.
 ifneq ($(OS),Windows_NT)
 ENVTEST_K8S_VERSION ?= $(shell echo $(K8S_VERSION) | sed 's/^v//' | cut -d. -f1,2).x
 endif
-ENVTEST_ASSETS_MARKER := $(ENVTEST_DIR)/.envtest-$(ENVTEST_K8S_VERSION)
+# Key the marker off the full K8S_VERSION rather than the minor wildcard. The
+# fallback below stores its assets under k8s/<full version>-<os>-<arch>, so a
+# bump inside one minor (rc to GA, say) has to force a fresh setup.
+ENVTEST_ASSETS_MARKER := $(ENVTEST_DIR)/.envtest-$(K8S_VERSION:v%=%)
 
-## Download envtest binaries (kube-apiserver, etcd) for use by tests that use controller-runtime envtest.
+## Download envtest binaries (kube-apiserver, etcd, kubectl) for use by tests that use controller-runtime envtest.
 .PHONY: setup-envtest
 setup-envtest: $(ENVTEST_ASSETS_MARKER)
 $(ENVTEST_ASSETS_MARKER):
 	@echo "Setting up envtest binaries for Kubernetes $(ENVTEST_K8S_VERSION)..."
 	mkdir -p $(ENVTEST_DIR)
 	rm -f $(ENVTEST_DIR)/.envtest-*
-	$(DOCKER_GO_BUILD) sh -c \
-		'go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest \
-		use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_K8S_VERSION)'
+	# Prefer the bundle controller-tools publishes. It only exists for minors it
+	# has already cut an envtest release for, which trails the Kubernetes release
+	# by anywhere from hours to a fortnight, and it never covers most
+	# pre-releases. Assemble the same layout from the release binaries when it is
+	# missing, so a Kubernetes bump is never blocked waiting on that release; the
+	# published bundle takes over again on the next clean setup once it lands.
+	# -alpha is excluded either way: too unstable to pin, so it fails loudly.
+	$(DOCKER_GO_BUILD) sh -c 'set -e; \
+		case "$(K8S_VERSION)" in \
+			*-alpha*) echo "K8S_VERSION $(K8S_VERSION) is an alpha; envtest does not pin to alphas." >&2; exit 1;; \
+		esac; \
+		if go -C $(BUILD_REPO_ROOT) tool setup-envtest \
+			use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_K8S_VERSION); then \
+			exit 0; \
+		fi; \
+		echo "No published envtest bundle for $(ENVTEST_K8S_VERSION); assembling one from the $(K8S_VERSION) release binaries."; \
+		base=https://dl.k8s.io/release/$(K8S_VERSION)/bin/$(BUILDOS)/$(BUILDARCH); \
+		d=$(ENVTEST_CONTAINER_DIR)/k8s/$(K8S_VERSION:v%=%)-$(BUILDOS)-$(BUILDARCH); \
+		mkdir -p $$d; \
+		for b in kube-apiserver kubectl; do \
+			curl -fsSL --retry 5 -o $$d/$$b $$base/$$b; \
+			curl -fsSL --retry 5 -o $$d/$$b.sha256 $$base/$$b.sha256; \
+			echo "$$(cat $$d/$$b.sha256)  $$d/$$b" | sha256sum -c -; \
+			rm -f $$d/$$b.sha256; \
+		done; \
+		etcd_tgz=etcd-$(ETCD_VERSION)-$(BUILDOS)-$(BUILDARCH).tar.gz; \
+		etcd_url=https://github.com/etcd-io/etcd/releases/download/$(ETCD_VERSION); \
+		curl -fsSL --retry 5 -o /tmp/$$etcd_tgz $$etcd_url/$$etcd_tgz; \
+		curl -fsSL --retry 5 -o /tmp/etcd.SHA256SUMS $$etcd_url/SHA256SUMS; \
+		echo "$$(grep -F "$$etcd_tgz" /tmp/etcd.SHA256SUMS | cut -d" " -f1)  /tmp/$$etcd_tgz" | sha256sum -c -; \
+		tar -xzf /tmp/$$etcd_tgz -C /tmp; \
+		mv /tmp/etcd-$(ETCD_VERSION)-$(BUILDOS)-$(BUILDARCH)/etcd $$d/etcd; \
+		chmod +x $$d/kube-apiserver $$d/kubectl $$d/etcd'
 	touch $@
 
-# Minimum supported Kubernetes version for CEL IP/CIDR library (available in 1.31+).
-MIN_K8S_VERSION ?= v1.31.0
+# Minimum supported Kubernetes version. 1.34 is the first release whose CEL cost
+# estimate honours maxLength on int-or-string list items, which the port-range rules need.
+MIN_K8S_VERSION ?= v1.34.0
 ifneq ($(OS),Windows_NT)
 ENVTEST_MIN_K8S_VERSION ?= $(shell echo $(MIN_K8S_VERSION) | sed 's/^v//' | cut -d. -f1,2).x
 # Major.minor prefix for globbing the downloaded envtest directory (e.g. "1.29").
@@ -1857,23 +2131,9 @@ $(ENVTEST_MIN_ASSETS_MARKER):
 	@echo "Setting up envtest binaries for minimum K8s $(ENVTEST_MIN_K8S_VERSION)..."
 	mkdir -p $(ENVTEST_DIR)
 	$(DOCKER_GO_BUILD) sh -c \
-		'go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest \
+		'go -C $(BUILD_REPO_ROOT) tool setup-envtest \
 		use --bin-dir $(ENVTEST_CONTAINER_DIR) -p path $(ENVTEST_MIN_K8S_VERSION)'
 	touch $@
-
-###############################################################################
-# Dev image build variables. Targets that use these are in the root Makefile.
-###############################################################################
-DEV_IMAGE_PATH ?= calico
-DEV_IMAGE_TAG ?= $(GIT_VERSION)
-DEV_IMAGE_REGISTRY ?= docker.io
-DEV_STAMP_DIR := $(REPO_ROOT)/.dev-stamps
-
-# Map calico/<name>:test-build → $(DEV_IMAGE_REGISTRY)/$(DEV_IMAGE_PATH)/<name>:$(DEV_IMAGE_TAG)
-# filter-registry strips "docker.io/" since Docker Hub doesn't use it in image refs.
-DEV_IMAGE_PREFIX = $(if $(filter docker.io,$(DEV_IMAGE_REGISTRY)),$(DEV_IMAGE_PATH),$(DEV_IMAGE_REGISTRY)/$(DEV_IMAGE_PATH))
-DEV_CALICO_IMAGES = $(foreach img,$(KIND_CALICO_IMAGES),$(DEV_IMAGE_PREFIX)/$(subst calico/,,$(firstword $(subst :, ,$(img)))):$(DEV_IMAGE_TAG))
-DEV_OPERATOR_IMAGE = $(DEV_IMAGE_PREFIX)/operator:$(DEV_IMAGE_TAG)
 
 ###############################################################################
 # Common functions for launching a local etcd instance.
@@ -1881,19 +2141,46 @@ DEV_OPERATOR_IMAGE = $(DEV_IMAGE_PREFIX)/operator:$(DEV_IMAGE_TAG)
 ## Run etcd as a container (calico-etcd)
 # TODO: We shouldn't need to enable the v2 API, but some of our test code still relies on it.
 .PHONY: run-etcd stop-etcd
+ETCD_ARGS = \
+	--enable-v2 \
+	--advertise-client-urls "http://$(LOCAL_IP_ENV):2379,http://127.0.0.1:2379,http://$(LOCAL_IP_ENV):4001,http://127.0.0.1:4001" \
+	--listen-client-urls "http://0.0.0.0:2379,http://0.0.0.0:4001"
+
+ifeq ($(NATIVE_GO_BUILD),true)
+# The release ETCD_IMAGE is built from.
+ETCD_BIN := $(REPO_ROOT)/bin/etcd-$(ETCD_VERSION)
+
+# A container started with an empty data dir, so a fresh start does too.
+run-etcd: $(ETCD_BIN)
+	@if ! { [ -f $(LOCAL_SERVICES_DIR)/etcd.pid ] && kill -0 $$(cat $(LOCAL_SERVICES_DIR)/etcd.pid) 2>/dev/null; }; then \
+		rm -rf $(LOCAL_SERVICES_DIR)/etcd-data; \
+	fi
+	@$(call start_service,etcd,$(ETCD_BIN) --data-dir $(LOCAL_SERVICES_DIR)/etcd-data $(ETCD_ARGS))
+
+stop-etcd:
+	@$(call stop_service,etcd)
+
+# Written under a temporary name: a half-extracted binary looks complete to make.
+$(ETCD_BIN):
+	$(call fetch_file,https://github.com/etcd-io/etcd/releases/download/$(ETCD_VERSION)/etcd-$(ETCD_VERSION)-linux-$(ARCH).tar.gz,$@.tar.gz)
+	tar -xzf $@.tar.gz -O etcd-$(ETCD_VERSION)-linux-$(ARCH)/etcd > $@.tmp
+	chmod +x $@.tmp
+	mv $@.tmp $@
+	rm -f $@.tar.gz
+else
 run-etcd:
-	@if ! docker inspect calico-etcd >/dev/null 2>&1; then \
+	@if ! $(call container_running,calico-etcd); then \
+		docker rm -f calico-etcd >/dev/null 2>&1 || true; \
+		$(call retry_docker_cmd,pull $(ETCD_IMAGE),docker pull -q $(ETCD_IMAGE),$(MANIFEST_RETRIES),$(MANIFEST_RETRY_DELAY)); \
 		docker run --detach \
 			--net=host \
 			--entrypoint=/usr/local/bin/etcd \
-			--name calico-etcd $(ETCD_IMAGE) \
-			--enable-v2 \
-			--advertise-client-urls "http://$(LOCAL_IP_ENV):2379,http://127.0.0.1:2379,http://$(LOCAL_IP_ENV):4001,http://127.0.0.1:4001" \
-			--listen-client-urls "http://0.0.0.0:2379,http://0.0.0.0:4001"; \
+			--name calico-etcd $(ETCD_IMAGE) $(ETCD_ARGS); \
 	fi
 
 stop-etcd:
 	@-docker rm -f calico-etcd
+endif
 
 ###############################################################################
 # Helpers
@@ -1937,15 +2224,20 @@ else
 DOCKER_MANIFEST = echo [DRY RUN] $(DOCKER_MANIFEST_CMD)
 endif
 
+# Named per component so two components' Windows builds do not remove each other's.
+WINDOWS_BUILDER = calico-windows-builder-$(notdir $(CURDIR))
+
 # Clean up the docker builder used to create Windows image tarballs.
 .PHONY: clean-windows-builder
 clean-windows-builder:
+	-docker buildx rm $(WINDOWS_BUILDER)
+	# Drain the shared builder earlier releases left selected on the host with --use.
 	-docker buildx rm calico-windows-builder
 
 # Set up the docker builder used to create Windows image tarballs.
 .PHONY: setup-windows-builder
 setup-windows-builder: clean-windows-builder
-	docker buildx create --name=calico-windows-builder --use --platform windows/amd64
+	docker buildx create --name=$(WINDOWS_BUILDER) --platform windows/amd64
 
 # FIXME: Use WINDOWS_HPC_VERSION and image instead of nanoserver and WINDOWS_VERSIONS when containerd v1.6 is EOL'd
 # .PHONY: image-windows release-windows
@@ -1967,7 +2259,7 @@ setup-windows-builder: clean-windows-builder
 # 			--no-cache \
 # 			--build-arg GIT_VERSION=$(GIT_VERSION) \
 # 			--build-arg WINDOWS_HPC_VERSION=$(WINDOWS_HPC_VERSION) \
-# 			-f Dockerfile-windows .; \
+# 			-f Dockerfile.windows .; \
 # 	done ;
 
 # image-windows: var-require-all-BRANCH_NAME
@@ -2008,15 +2300,16 @@ windows-sub-image-%: var-require-all-GIT_VERSION-WINDOWS_IMAGE-WINDOWS_DIST-WIND
 	# ensure dir for windows image tars exits
 	-mkdir -p $(WINDOWS_DIST)
 	docker buildx build \
+		--builder $(WINDOWS_BUILDER) \
 		--platform windows/amd64 \
 		--output=type=docker,dest=$(CURDIR)/$(WINDOWS_DIST)/$(WINDOWS_IMAGE)-$(GIT_VERSION)-$*.tar \
 		$(DOCKER_PULL) \
 		-t $(WINDOWS_IMAGE):latest \
 		--build-arg GIT_VERSION=$(GIT_VERSION) \
 		--build-arg=WINDOWS_VERSION=$* \
-		-f Dockerfile-windows .
+		-f Dockerfile.windows .
 
-.PHONY: image-windows release-windows release-windows-with-tag
+.PHONY: image-windows release-windows release-windows-with-tag retag-windows-image-with-registries
 image-windows: setup-windows-builder var-require-all-WINDOWS_VERSIONS
 	for version in $(WINDOWS_VERSIONS); do \
 		$(MAKE) windows-sub-image-$${version}; \
@@ -2045,8 +2338,16 @@ release-windows-with-tag: var-require-one-of-CONFIRM-DRYRUN var-require-all-IMAG
 		$(RELEASE_PY3) $(QUAY_SET_EXPIRY_SCRIPT) add --expiry-days=$(QUAY_EXPIRE_DAYS) $${manifest_image} $${all_images} || true; \
 	done;
 
+# retag-windows-image-with-registries copies the Windows image from DEV_TAG to
+# IMAGETAG in each registry. Windows images are single-arch manifests built by
+# buildx, so they have no local per-arch images to retag.
+retag-windows-image-with-registries: var-require-one-of-CONFIRM-DRYRUN var-require-all-DEV_REGISTRIES-WINDOWS_IMAGE-DEV_TAG-IMAGETAG bin/crane
+	for registry in $(DEV_REGISTRIES); do \
+		$(CRANE) cp $${registry}/$(WINDOWS_IMAGE):$(DEV_TAG) $${registry}/$(WINDOWS_IMAGE):$(IMAGETAG); \
+	done;
+
 release-windows: var-require-one-of-CONFIRM-DRYRUN var-require-all-DEV_REGISTRIES-WINDOWS_IMAGE var-require-one-of-VERSION-BRANCH_NAME bin/crane
-	describe_tag=$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(shell git describe --tags --dirty --long --always --abbrev=12); \
+	describe_tag=$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --long --always --abbrev=12); \
 	release_tag=$(if $(VERSION),$(VERSION),$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(BRANCH_NAME)); \
 	$(MAKE) release-windows-with-tag IMAGETAG=$${describe_tag}; \
 	for registry in $(DEV_REGISTRIES); do \

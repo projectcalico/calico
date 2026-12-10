@@ -524,8 +524,13 @@ func readDroppedNoHostIPCounter(g Gomega, felix *infrastructure.Felix, ifName st
 		if strings.TrimSpace(strings.ToLower(fields[0])) == "dropped" {
 			inDropped = true
 		}
-		if inDropped && strings.TrimSpace(strings.ToLower(fields[1])) ==
-			"vxlan encap when host ip unknown" {
+		// The counter name "VXLAN encap when host IP unknown" exceeds the
+		// counters-dump TYPE column width and wraps onto a second line
+		// ("...host IP" / "unknown"), so match on the unique prefix that
+		// survives on the first line — the counts live on that first line
+		// either way. HasPrefix also matches the unwrapped (wide-table) form.
+		if inDropped && strings.HasPrefix(strings.TrimSpace(strings.ToLower(fields[1])),
+			"vxlan encap when host ip") {
 			iCount, _ = strconv.Atoi(strings.TrimSpace(fields[2]))
 			eCount, _ = strconv.Atoi(strings.TrimSpace(fields[3]))
 			return iCount, eCount
@@ -562,11 +567,6 @@ func describeBPFDualStackProxyHealthTests() bool {
 
 			tc, _ = infrastructure.StartNNodeTopology(2, opts, infra)
 			k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
-		})
-
-		AfterEach(func() {
-			tc.Stop()
-			infra.Stop()
 		})
 
 		It("should have kube-proxy health check working over both IPv4 and IPv6", func() {
@@ -659,11 +659,6 @@ func describeBPFProxyHealthDisabledTests() bool {
 			opts.BPFProxyHealthzPort = 0
 
 			tc, _ = infrastructure.StartNNodeTopology(1, opts, infra)
-		})
-
-		AfterEach(func() {
-			tc.Stop()
-			infra.Stop()
 		})
 
 		It("should not listen on the kube-proxy health check port", func() {
@@ -781,7 +776,7 @@ func k8sServiceForDualStack(name string, clusterIPs []string, w *workload.Worklo
 					Port:       int32(port),
 					NodePort:   nodePort,
 					Name:       fmt.Sprintf("port-%d", tgtPort),
-					TargetPort: intstr.FromInt(tgtPort),
+					TargetPort: intstr.FromInt32(int32(tgtPort)),
 				},
 			},
 		},

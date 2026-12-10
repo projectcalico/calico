@@ -63,15 +63,21 @@ import (
 	"github.com/projectcalico/calico/felix/environment"
 	"github.com/projectcalico/calico/felix/idalloc"
 	"github.com/projectcalico/calico/felix/ip"
-	"github.com/projectcalico/calico/felix/logutils"
 	"github.com/projectcalico/calico/felix/proto"
+	"github.com/projectcalico/calico/lib/logrusr"
 )
 
 var canTestMarks bool
 
 func init() {
-	logutils.ConfigureEarlyLogging()
+	logrusr.ConfigureEarlyLoggingFromEnv("felix")
 	log.SetLevel(log.DebugLevel)
+
+	// These tests use port 666 as an arbitrary NAT backend port and expect
+	// gopacket to leave the UDP payload opaque. gopacket v1.6.1 started
+	// dissecting port 666 as AGUE, which leaves the packet with no
+	// application layer.
+	layers.RegisterUDPPortLayerType(666, gopacket.LayerTypePayload)
 
 	fd := environment.NewFeatureDetector(make(map[string]string))
 	if ok, err := fd.KernelIsAtLeast("5.9.0"); err == nil && ok {
@@ -83,6 +89,7 @@ func init() {
 const (
 	natTunnelMTU      = uint16(700)
 	testVxlanPort     = uint16(5665)
+	testWGPort        = uint16(5666)
 	testMaglevLUTSize = uint32(31)
 )
 
@@ -96,14 +103,12 @@ var (
 			}},
 		}},
 	}
-	node1ip    = net.IPv4(10, 10, 0, 1).To4()
-	node1ip2   = net.IPv4(10, 10, 2, 1).To4()
-	node1tunIP = net.IPv4(11, 11, 0, 1).To4()
-	node2ip    = net.IPv4(10, 10, 0, 2).To4()
-	node3ip    = net.IPv4(10, 10, 0, 3).To4()
-	node3tunIP = net.IPv4(11, 11, 0, 3).To4()
-	intfIP     = net.IPv4(10, 10, 0, 3).To4()
-	node1CIDR  = net.IPNet{
+	node1ip   = net.IPv4(10, 10, 0, 1).To4()
+	node1ip2  = net.IPv4(10, 10, 2, 1).To4()
+	node2ip   = net.IPv4(10, 10, 0, 2).To4()
+	node3ip   = net.IPv4(10, 10, 0, 3).To4()
+	intfIP    = net.IPv4(10, 10, 0, 3).To4()
+	node1CIDR = net.IPNet{
 		IP:   node1ip,
 		Mask: net.IPv4Mask(255, 255, 255, 255),
 	}
@@ -116,14 +121,12 @@ var (
 		Mask: net.IPv4Mask(255, 255, 255, 255),
 	}
 
-	node1ipV6    = net.ParseIP("abcd::ffff:0a0a:0001").To16()
-	node1ip2V6   = net.ParseIP("abcd::ffff:0a0a:0201").To16()
-	node1tunIPV6 = net.ParseIP("abcd::ffff:0b0b:0001").To16()
-	node2ipV6    = net.ParseIP("abcd::ffff:0a0a:0002").To16()
-	node3ipV6    = net.ParseIP("abcd::ffff:0a0a:0004").To16()
-	node3tunIPV6 = net.ParseIP("abcd::ffff:0b0b:0004").To16()
-	intfIPV6     = net.ParseIP("abcd::ffff:0a0a:0003").To16()
-	node1CIDRV6  = net.IPNet{
+	node1ipV6   = net.ParseIP("abcd::ffff:0a0a:0001").To16()
+	node1ip2V6  = net.ParseIP("abcd::ffff:0a0a:0201").To16()
+	node2ipV6   = net.ParseIP("abcd::ffff:0a0a:0002").To16()
+	node3ipV6   = net.ParseIP("abcd::ffff:0a0a:0004").To16()
+	intfIPV6    = net.ParseIP("abcd::ffff:0a0a:0003").To16()
+	node1CIDRV6 = net.IPNet{
 		IP:   node1ipV6,
 		Mask: net.CIDRMask(128, 128),
 	}
@@ -337,7 +340,9 @@ func stopBPFLogging(cmd *exec.Cmd) {
 	case <-time.After(3 * time.Second):
 		log.Warn("bpftool did not exit after SIGTERM, sending SIGKILL")
 		_ = cmd.Process.Kill()
-		<-done
+		if waitErr := <-done; waitErr != nil {
+			log.WithError(waitErr).Debug("bpftool exited after SIGKILL")
+		}
 	}
 }
 
@@ -367,10 +372,6 @@ func setupAndRun(logger testLogger, loglevel, section string, rules *polprog.Rul
 	err = os.Mkdir(bpfFsDir, os.ModePerm)
 	Expect(err).NotTo(HaveOccurred())
 	defer os.RemoveAll(bpfFsDir)
-
-	err = os.Mkdir(bpfFsDir+"_v6", os.ModePerm)
-	Expect(err).NotTo(HaveOccurred())
-	defer os.RemoveAll(bpfFsDir + "v6")
 
 	obj := "../../bpf-gpl/bin/test_xdp_debug"
 	if !topts.xdp {
@@ -542,15 +543,20 @@ func runBpfTest(t *testing.T, section string, rules *polprog.Rules, testFn func(
 
 	ctxIn := make([]byte, 18*4)
 	binary.LittleEndian.PutUint32(ctxIn[2*4:3*4], skbMark)
-	if xdp {
-		// XDP tests cannot take context and would fail.
-		ctxIn = nil
-	}
 
 	topts := testOpts{}
 
 	for _, o := range opts {
 		o(&topts)
+	}
+
+	if topts.ingressIfindex != 0 {
+		// __sk_buff.ingress_ifindex; BPF_PROG_RUN copies it to skb->skb_iif.
+		binary.LittleEndian.PutUint32(ctxIn[9*4:10*4], topts.ingressIfindex)
+	}
+	if xdp {
+		// XDP tests cannot take context and would fail.
+		ctxIn = nil
 	}
 
 	cllr := caller(2)
@@ -623,7 +629,7 @@ var (
 	policyJumpMap                                                                                                                                            []maps.Map
 	ringBufMap, ringBufDropsMap                                                                                                                              maps.Map
 	profilingMap, ipfragsMapTmp                                                                                                                              maps.Map
-	qosMap                                                                                                                                                   maps.Map
+	qosMap, qosConnMap                                                                                                                                       maps.Map
 	ctlbProgsMap                                                                                                                                             []maps.Map
 	progMap                                                                                                                                                  []maps.Map
 	allMaps                                                                                                                                                  []maps.Map
@@ -662,6 +668,7 @@ func initMapsOnce() {
 		ctlbProgsMap = nat.ProgramsMaps()
 		progMap = hook.NewProgramsMaps()
 		qosMap = qos.Map()
+		qosConnMap = qos.ConnMap()
 		maglevMap = nat.MaglevMap()
 		maglevMapV6 = nat.MaglevMapV6()
 		allowSourcesMap = allowsources.Map()
@@ -673,7 +680,7 @@ func initMapsOnce() {
 		allMaps = []maps.Map{natMap, natBEMap, natMapV6, natBEMapV6, ctMap, ctMapV6, ctCleanupMap, ctCleanupMapV6, rtMap, rtMapV6, ipsMap, ipsMapV6,
 			stateMap, testStateMap, affinityMap, affinityMapV6, arpMap, arpMapV6, fsafeMap, fsafeMapV6,
 			countersMap, ipfragsMap, ipfragsMapTmp, ipfragsFwdMap, ifstateMap, profilingMap,
-			policyJumpMap[0], policyJumpMap[1], policyJumpMapXDP, ctlbProgsMap[0], ctlbProgsMap[1], ctlbProgsMap[2], qosMap, maglevMap, maglevMapV6,
+			policyJumpMap[0], policyJumpMap[1], policyJumpMapXDP, ctlbProgsMap[0], ctlbProgsMap[1], ctlbProgsMap[2], qosMap, qosConnMap, maglevMap, maglevMapV6,
 			allowSourcesMap, allowSourcesMapV6, ringBufMap, ringBufDropsMap}
 		for _, m := range allMaps {
 			err := m.EnsureExists()
@@ -827,10 +834,18 @@ func tcUpdateJumpMap(obj *libbpf.Obj, progs []int, hasPolicyProg, hasHostConflic
 	return nil
 }
 
+// objLoadMaps are the program and jump maps that the last objLoad opened.
+var objLoadMaps []maps.Map
+
 func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostConflictProg, hasMaglev, useIngressProgMap bool) (*libbpf.Obj, error) {
 	log.WithField("program", fname).Debug("Loading BPF program")
 
 	forXDP := topts.xdp
+
+	// Open fds keep replaced program arrays, and every program in them, alive.
+	for _, m := range objLoadMaps {
+		_ = m.Close()
+	}
 
 	// XXX we do not need to create both sets of maps, but, well, who cares here ;-)
 	progMap = hook.NewProgramsMaps()
@@ -857,6 +872,7 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 	Expect(err).NotTo(HaveOccurred())
 	err = policyJumpMapXDP.EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	objLoadMaps = []maps.Map{progMap[hook.Ingress], progMap[hook.Egress], policyJumpMap[hook.Ingress], policyJumpMap[hook.Egress], progMapXDP, policyJumpMapXDP}
 
 	obj, err := libbpf.OpenObject(fname)
 	if err != nil {
@@ -889,21 +905,28 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 			} else {
 				ifaceLog := topts.progLog + "-" + bpfIfaceName
 				globals := libbpf.TcGlobalData{
-					Tmtu:          natTunnelMTU,
-					VxlanPort:     testVxlanPort,
-					PSNatStart:    uint16(topts.psnaStart),
-					PSNatLen:      uint16(topts.psnatEnd-topts.psnaStart) + 1,
-					Flags:         libbpf.GlobalsNoDSRCidrs,
-					LogFilterJmp:  0xffffffff,
-					IfaceName:     setLogPrefix(ifaceLog),
-					MaglevLUTSize: testMaglevLUTSize,
-					IPFragTimeout: topts.ipfragTimeout,
+					Tmtu:            natTunnelMTU,
+					VxlanPort:       testVxlanPort,
+					VxlanSrcPortMin: topts.vxlanSrcPortMin,
+					VxlanSrcPortMax: topts.vxlanSrcPortMax,
+					PSNatStart:      uint16(topts.psnaStart),
+					PSNatLen:        uint16(topts.psnatEnd-topts.psnaStart) + 1,
+					Flags:           libbpf.GlobalsNoDSRCidrs,
+					LogFilterJmp:    0xffffffff,
+					IfaceName:       setLogPrefix(ifaceLog),
+					MaglevLUTSize:   testMaglevLUTSize,
+					IPFragTimeout:   topts.ipfragTimeout,
+					ExtToSvcMark:    topts.extToSvcMark,
+					WgPort:          topts.wgPort,
 				}
 				if topts.flowLogsEnabled {
 					globals.Flags |= libbpf.GlobalsFlowLogsEnabled
 				}
 				if topts.natOutExcludeHosts {
 					globals.Flags |= libbpf.GlobalsNATOutgoingExcludeHosts
+				}
+				if topts.ifaceEncaps {
+					globals.Flags |= libbpf.GlobalsIfaceEncaps
 				}
 
 				if topts.ingressQoSPacketRate {
@@ -926,6 +949,18 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 					globals.Flags |= libbpf.GlobalsWorkloadSrcSpoofingConfigured
 				}
 
+				if topts.redirectPeer {
+					globals.Flags |= libbpf.GlobalsRedirectPeer
+				}
+
+				if topts.rpfEnabled {
+					globals.Flags |= libbpf.GlobalsRPFOptionEnabled
+				}
+				if topts.rpfStrict {
+					globals.Flags |= libbpf.GlobalsRPFOptionEnabled |
+						libbpf.GlobalsRPFOptionStrict
+				}
+
 				globals.DSCP = -1
 				if topts.dscp >= 0 {
 					globals.DSCP = topts.dscp
@@ -934,7 +969,6 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 				globals.IstioDSCP = topts.istioDSCP
 
 				if topts.ipv6 {
-					copy(globals.HostTunnelIPv6[:], node1tunIPV6.To16())
 					copy(globals.HostIPv6[:], hostIP.To16())
 					copy(globals.IntfIPv6[:], intfIPV6.To16())
 
@@ -946,7 +980,6 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 				} else {
 					copy(globals.HostIPv4[0:4], hostIP)
 					copy(globals.IntfIPv4[0:4], intfIP)
-					copy(globals.HostTunnelIPv4[0:4], node1tunIP.To4())
 
 					for i := range tcdefs.ProgIndexEnd {
 						globals.Jumps[i] = uint32(i)
@@ -971,6 +1004,7 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 			log.WithError(err).Debug("error getting map FD by pin")
 		} else {
 			mapInfo, err := maps.GetMapInfo(fd)
+			_ = fd.Close()
 			if err != nil {
 				log.WithError(err).Debug("error getting mapInfo by FD")
 			} else {
@@ -1059,20 +1093,20 @@ func objUTLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHos
 				continue
 			}
 			globals := libbpf.TcGlobalData{
-				Tmtu:          natTunnelMTU,
-				VxlanPort:     testVxlanPort,
-				PSNatStart:    uint16(topts.psnaStart),
-				PSNatLen:      uint16(topts.psnatEnd-topts.psnaStart) + 1,
-				Flags:         libbpf.GlobalsNoDSRCidrs,
-				IfaceName:     setLogPrefix(topts.progLog + "-" + bpfIfaceName),
-				MaglevLUTSize: testMaglevLUTSize,
+				Tmtu:            natTunnelMTU,
+				VxlanPort:       testVxlanPort,
+				VxlanSrcPortMin: topts.vxlanSrcPortMin,
+				VxlanSrcPortMax: topts.vxlanSrcPortMax,
+				PSNatStart:      uint16(topts.psnaStart),
+				PSNatLen:        uint16(topts.psnatEnd-topts.psnaStart) + 1,
+				Flags:           libbpf.GlobalsNoDSRCidrs,
+				IfaceName:       setLogPrefix(topts.progLog + "-" + bpfIfaceName),
+				MaglevLUTSize:   testMaglevLUTSize,
 			}
 			if topts.ipv6 {
-				copy(globals.HostTunnelIPv6[:], node1tunIPV6.To16())
 				copy(globals.HostIPv6[:], hostIP.To16())
 				copy(globals.IntfIPv6[:], intfIPV6.To16())
 			} else {
-				copy(globals.HostTunnelIPv4[0:4], node1tunIP.To4())
 				copy(globals.HostIPv4[0:4], hostIP.To4())
 				copy(globals.IntfIPv4[0:4], intfIP.To4())
 			}
@@ -1088,6 +1122,7 @@ func objUTLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHos
 			log.WithError(err).Debug("error getting map FD by pin")
 		} else {
 			mapInfo, err := maps.GetMapInfo(fd)
+			_ = fd.Close()
 			if err != nil {
 				log.WithError(err).Debug("error getting mapInfo by FD")
 			} else {
@@ -1305,6 +1340,7 @@ type testOpts struct {
 	objname                       string
 	flowLogsEnabled               bool
 	natOutExcludeHosts            bool
+	ifaceEncaps                   bool
 	ingressQoSPacketRate          bool
 	egressQoSPacketRate           bool
 	ingressQoSConnLimit           bool
@@ -1313,9 +1349,37 @@ type testOpts struct {
 	istioDSCP                     int8
 	workloadSrcSpoofingConfigured bool
 	ipfragTimeout                 uint32
+	extToSvcMark                  uint32
+	wgPort                        uint16
+	redirectPeer                  bool
+	rpfEnabled                    bool
+	rpfStrict                     bool
+	ingressIfindex                uint32
+	vxlanSrcPortMin               uint16
+	vxlanSrcPortMax               uint16
 }
 
 type testOption func(opts *testOpts)
+
+func withRPFEnabled() testOption {
+	return func(o *testOpts) {
+		o.rpfEnabled = true
+	}
+}
+
+func withRPFStrict() testOption {
+	return func(o *testOpts) {
+		o.rpfStrict = true
+	}
+}
+
+// withIngressIfindex sets __sk_buff.ingress_ifindex for the test run, which is
+// what hep_rpf_check compares the reverse route's device against.
+func withIngressIfindex(ifindex uint32) testOption {
+	return func(o *testOpts) {
+		o.ingressIfindex = ifindex
+	}
+}
 
 func withSubtests(v bool) testOption {
 	return func(o *testOpts) {
@@ -1374,6 +1438,12 @@ func withNATOutExcludeHosts() testOption {
 	}
 }
 
+func withIfaceEncaps() testOption {
+	return func(o *testOpts) {
+		o.ifaceEncaps = true
+	}
+}
+
 func withIngressQoSPacketRate() testOption {
 	return func(o *testOpts) {
 		o.ingressQoSPacketRate = true
@@ -1422,6 +1492,13 @@ func withWorkloadSrcSpoofingConfigured() testOption {
 	}
 }
 
+func withVXLANSrcPortRange(min, max uint16) testOption {
+	return func(o *testOpts) {
+		o.vxlanSrcPortMin = min
+		o.vxlanSrcPortMax = max
+	}
+}
+
 func withIstioDSCP(value uint8) testOption {
 	return func(o *testOpts) {
 		o.istioDSCP = int8(value)
@@ -1431,6 +1508,24 @@ func withIstioDSCP(value uint8) testOption {
 func withIPFragTimeout(timeout uint32) testOption {
 	return func(o *testOpts) {
 		o.ipfragTimeout = timeout
+	}
+}
+
+func withExtToSvcMark(mark uint32) testOption {
+	return func(o *testOpts) {
+		o.extToSvcMark = mark
+	}
+}
+
+func withWgPort(port uint16) testOption {
+	return func(o *testOpts) {
+		o.wgPort = port
+	}
+}
+
+func withRedirectPeer() testOption {
+	return func(o *testOpts) {
+		o.redirectPeer = true
 	}
 }
 
@@ -2014,8 +2109,9 @@ func (pkt *Packet) handleL3() error {
 		} else {
 			pkt.ipv6.NextHeader = pkt.l4Protocol
 		}
-		pkt.length += 40
+		// payload_len excludes the 40-byte base header, unlike IPv4 tot_len.
 		pkt.ipv6.Length = uint16(pkt.length)
+		pkt.length += 40
 		pkt.layers = append(pkt.layers, pkt.ipv6)
 	default:
 		return fmt.Errorf("unrecognized l3 layer type %t", pkt.l3)
@@ -2230,6 +2326,7 @@ func resetBPFMaps() {
 	resetMap(natMap)
 	resetMap(natBEMap)
 	resetMap(qosMap)
+	resetMap(qosConnMap)
 	resetMap(maglevMap)
 }
 
@@ -2338,11 +2435,13 @@ func TestMapIterWithDeleteLastOfBatch(t *testing.T) {
 func TestJumpMap(t *testing.T) {
 	RegisterTestingT(t)
 
-	progMap = hook.NewProgramsMaps()
+	progMap := hook.NewProgramsMaps()
 	err := progMap[hook.Ingress].EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	defer progMap[hook.Ingress].Close()
 	err = progMap[hook.Egress].EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	defer progMap[hook.Egress].Close()
 
 	jumpMapFD := progMap[hook.Ingress].MapFD()
 	pg := polprog.NewBuilder(idalloc.New(), ipsMap.MapFD(), stateMap.MapFD(), jumpMapFD, policyJumpMap[hook.Ingress].MapFD(),
@@ -2353,6 +2452,7 @@ func TestJumpMap(t *testing.T) {
 	Expect(insns).To(HaveLen(1))
 	progFD, err := bpf.LoadBPFProgramFromInsns(insns[0], "calico_policy", "Apache-2.0", unix.BPF_PROG_TYPE_SCHED_CLS)
 	Expect(err).NotTo(HaveOccurred())
+	defer progFD.Close()
 
 	k := make([]byte, 4)
 	v := make([]byte, 4)

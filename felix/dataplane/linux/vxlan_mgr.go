@@ -25,15 +25,16 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 
+	bpfnat "github.com/projectcalico/calico/felix/bpf/nat"
 	dpsets "github.com/projectcalico/calico/felix/dataplane/ipsets"
 	"github.com/projectcalico/calico/felix/ip"
 	"github.com/projectcalico/calico/felix/ipsets"
-	"github.com/projectcalico/calico/felix/logutils"
 	"github.com/projectcalico/calico/felix/netlinkshim"
 	"github.com/projectcalico/calico/felix/proto"
 	"github.com/projectcalico/calico/felix/routetable"
 	"github.com/projectcalico/calico/felix/rules"
 	"github.com/projectcalico/calico/felix/vxlanfdb"
+	"github.com/projectcalico/calico/lib/logrusr"
 )
 
 type vxlanManager struct {
@@ -53,11 +54,14 @@ type vxlanManager struct {
 	myVTEP     *proto.VXLANTunnelEndpointUpdate
 
 	// VXLAN configuration.
-	vxlanDevice string
-	vxlanID     int
-	vxlanPort   int
-	ipVersion   uint8
-	mtu         int
+	vxlanDevice     string
+	vxlanID         int
+	vxlanPort       int
+	vxlanSrcPortMin int
+	vxlanSrcPortMax int
+	ipVersion       uint8
+	mtu             int
+	vniFilter       bool
 
 	// Indicates if configuration has changed since the last apply.
 	vtepsDirty        bool
@@ -66,7 +70,7 @@ type vxlanManager struct {
 
 	// Log context
 	logCtx     *logrus.Entry
-	opRecorder logutils.OpRecorder
+	opRecorder logrusr.OpRecorder
 }
 
 type vxlanMgrOption func(m *vxlanManager)
@@ -74,6 +78,26 @@ type vxlanMgrOption func(m *vxlanManager)
 func vxlanMgrWithDualStack() vxlanMgrOption {
 	return func(m *vxlanManager) {
 		m.routeMgr.maintainIPOnly = true
+	}
+}
+
+// vxlanMgrWithTunnelIfindexCallback reports the tunnel device's ifindex so the legs of a replaced device can be repointed.
+func vxlanMgrWithTunnelIfindexCallback(cb func(device string, ifindex int)) vxlanMgrOption {
+	return func(m *vxlanManager) {
+		m.routeMgr.onTunnelIfindex = cb
+	}
+}
+
+// vxlanMgrWithVNIFilter makes the flow-based BPF device accept only Calico's VNIs, so
+// other VXLAN devices can share its port. overlayVNI is the VNI that BPF encapsulates with.
+// BPF decaps the NodePort VNI on host endpoints, so the filter only reserves it.
+// An existing unfiltered device is replaced only after allowVNIFilterRecreate.
+func vxlanMgrWithVNIFilter(overlayVNI uint32) vxlanMgrOption {
+	return func(m *vxlanManager) {
+		m.vniFilter = true
+		m.routeMgr.vniFilterSupported = true
+		m.routeMgr.deferVNIFilterRecreate.Store(true)
+		m.routeMgr.tunnelVNIs = []uint32{overlayVNI, bpfnat.NodePortVXLANTunnelVNI}
 	}
 }
 
@@ -89,7 +113,7 @@ func newVXLANManager(
 	ipVersion uint8,
 	mtu int,
 	dpConfig Config,
-	opRecorder logutils.OpRecorder,
+	opRecorder logrusr.OpRecorder,
 	opts ...vxlanMgrOption,
 ) *vxlanManager {
 	nlHandle, _ := netlinkshim.NewRealNetlink()
@@ -115,8 +139,8 @@ func newVXLANManagerWithShims(
 	ipVersion uint8,
 	mtu int,
 	dpConfig Config,
-	opRecorder logutils.OpRecorder,
-	nlHandle netlinkHandle,
+	opRecorder logrusr.OpRecorder,
+	nlHandle netlinkshim.Interface,
 	opts ...vxlanMgrOption,
 ) *vxlanManager {
 	m := &vxlanManager{
@@ -132,6 +156,8 @@ func newVXLANManagerWithShims(
 		vxlanDevice:       deviceName,
 		vxlanID:           dpConfig.RulesConfig.VXLANVNI,
 		vxlanPort:         dpConfig.RulesConfig.VXLANPort,
+		vxlanSrcPortMin:   dpConfig.VXLANSrcPortMin,
+		vxlanSrcPortMax:   dpConfig.VXLANSrcPortMax,
 		ipVersion:         ipVersion,
 		mtu:               mtu,
 		externalNodeCIDRs: dpConfig.ExternalNodesCidrs,
@@ -329,10 +355,18 @@ func (m *vxlanManager) device(parent netlink.Link) (netlink.Link, string, error)
 	vxlan := &netlink.Vxlan{
 		LinkAttrs: la,
 		Port:      m.vxlanPort,
+		PortLow:   m.vxlanSrcPortMin,
+		PortHigh:  m.vxlanSrcPortMax,
 	}
 
 	if m.dpConfig.BPFEnabled {
 		vxlan.FlowBased = true
+		vxlan.VniFilter = m.vniFilter
+		if !m.dpConfig.BPFOverlayIPOnDevice {
+			// BPF dataplane handles encap/decap and source IP selection itself,
+			// so it doesn't need an IP assigned to the overlay device.
+			addr = ""
+		}
 	} else {
 		vxlan.VxlanId = m.vxlanID
 		vxlan.VtepDevIndex = parent.Attrs().Index
@@ -359,6 +393,11 @@ func vxlanLinksIncompat(l1, l2 netlink.Link) string {
 		return fmt.Sprintf("flow-based mode: %v vs %v", v1.FlowBased, v2.FlowBased)
 	}
 
+	// The kernel cannot toggle VNI filtering on an existing device.
+	if v1.VniFilter != v2.VniFilter {
+		return fmt.Sprintf("vni filter: %v vs %v", v1.VniFilter, v2.VniFilter)
+	}
+
 	if v1.VxlanId != v2.VxlanId {
 		return fmt.Sprintf("vni: %v vs %v", v1.VxlanId, v2.VxlanId)
 	}
@@ -383,6 +422,14 @@ func vxlanLinksIncompat(l1, l2 netlink.Link) string {
 		return fmt.Sprintf("port: %v vs %v", v1.Port, v2.Port)
 	}
 
+	// Only the desired range is don't-care when unset; an existing 0/0 range is the kernel default.
+	if v1.PortLow != 0 || v1.PortHigh != 0 {
+		if v1.PortLow != v2.PortLow || v1.PortHigh != v2.PortHigh {
+			return fmt.Sprintf("source port range: [%d,%d] vs [%d,%d]",
+				v1.PortLow, v1.PortHigh, v2.PortLow, v2.PortHigh)
+		}
+	}
+
 	if v1.GBP != v2.GBP {
 		return fmt.Sprintf("gbp: %v vs %v", v1.GBP, v2.GBP)
 	}
@@ -402,5 +449,42 @@ func parseMacForIPVersion(vtep *proto.VXLANTunnelEndpointUpdate, ipVersion uint8
 		return net.ParseMAC(vtep.MacV6)
 	default:
 		return nil, fmt.Errorf("invalid IP version")
+	}
+}
+
+func cleanUpVXLANDevice(deviceName string) {
+	// If VXLAN is not enabled, check to see if there is a VXLAN device and delete it if there is.
+	logrus.Debug("Checking if we need to clean up the VXLAN device")
+
+	var errFound bool
+	for i := 0; i <= maxCleanupRetries; i++ {
+		errFound = false
+		if i > 0 {
+			logrus.Debugf("Retrying %v/%v times", i, maxCleanupRetries)
+		}
+		link, err := netlink.LinkByName(deviceName)
+		if err != nil {
+			if _, ok := err.(netlink.LinkNotFoundError); ok {
+				logrus.Debug("VXLAN disabled and no VXLAN device found")
+				return
+			}
+			logrus.WithError(err).Warn("VXLAN disabled and failed to query VXLAN device.")
+			errFound = true
+
+			// Sleep for 1 second before retrying
+			time.Sleep(1 * time.Second)
+			continue
+		}
+		if err = netlink.LinkDel(link); err != nil {
+			logrus.WithError(err).Error("VXLAN disabled and failed to delete unwanted VXLAN device.")
+			errFound = true
+
+			// Sleep for 1 second before retrying
+			time.Sleep(1 * time.Second)
+			continue
+		}
+	}
+	if errFound {
+		logrus.Warnf("Giving up trying to clean up VXLAN device after retrying %v times", maxCleanupRetries)
 	}
 }

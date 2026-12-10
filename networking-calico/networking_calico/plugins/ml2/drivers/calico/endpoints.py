@@ -23,6 +23,7 @@ from neutron.db import models_v2
 from neutron.db.models.l3 import FloatingIP
 from neutron.db.qos import models as qos_models
 from neutron_lib import exceptions as n_exc
+from neutron_lib.db import api as db_api
 
 from oslo_config import cfg
 
@@ -34,6 +35,7 @@ from networking_calico.common import config as calico_config
 from networking_calico.plugins.ml2.drivers.calico.policy import SG_LABEL_PREFIX
 from networking_calico.plugins.ml2.drivers.calico.policy import SG_NAME_LABEL_PREFIX
 from networking_calico.plugins.ml2.drivers.calico.policy import SG_NAME_MAX_LENGTH
+from networking_calico.plugins.ml2.drivers.calico.syncer import MAX_CAS_ATTEMPTS
 from networking_calico.plugins.ml2.drivers.calico.syncer import ResourceGone
 from networking_calico.plugins.ml2.drivers.calico.syncer import ResourceSyncer
 
@@ -80,8 +82,12 @@ NETWORK_NAME_MAX_LENGTH = datamodel_v3.SANITIZE_LABEL_MAX_LENGTH
 
 
 class WorkloadEndpointSyncer(ResourceSyncer):
-    def __init__(self, db, policy_syncer):
-        super(WorkloadEndpointSyncer, self).__init__(db, "WorkloadEndpoint")
+    def __init__(self, db, policy_syncer, inject_per_item_delay_ms=0):
+        super(WorkloadEndpointSyncer, self).__init__(
+            db,
+            "WorkloadEndpoint",
+            inject_per_item_delay_ms=inject_per_item_delay_ms,
+        )
         self.policy_syncer = policy_syncer
         self.keystone = make_keystone_client()
         self.proj_data_cache = {}
@@ -158,21 +164,25 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         #                       the same reason as dest-wep.
         neutron_map = {}
         for port in endpoint_ports:
-            neutron_map["wep " + endpoint_name(port)] = port
-            # binding:profile may carry migrating_to=None (or be missing entirely) after
-            # a migration completes or is cancelled.  Only generate destination-side
-            # entries when migrating_to is a truthy host string - calling endpoint_name
-            # with host_id=None would raise.  Matches the truthy-check pattern used in
-            # mech_calico.py's update_port_postcommit / status handling.
+            device_id = port.get("device_id")
+            if self._wep_desired_present(port, port.get("binding:host_id"), device_id):
+                neutron_map["wep " + endpoint_name(port)] = port
+
+            # The dest-side names come from a transient copy with the dest host
+            # overlaid.  We don't keep the copy - the neutron_map value is (port,
+            # dest_host) so the dest_host survives a reread inside the update path.
+            # At cutover ``migrating_to`` can already equal the binding host, and then
+            # the dest-side WEP is the same slot as the source-side one above.
             dest_host = port.get("binding:profile", {}).get("migrating_to")
-            if dest_host:
-                # Compute the dest-side WEP name using a transient copy with the dest
-                # host overlaid.  We don't keep the copy - the neutron_map value is
-                # (port, dest_host) so the dest_host survives a reread inside the update
-                # path.
+            same_slot = dest_host == port.get("binding:host_id")
+            if not same_slot and self._wep_desired_present(port, dest_host, device_id):
                 dest_wep_name = endpoint_name({**port, "binding:host_id": dest_host})
                 neutron_map["dest-wep " + dest_wep_name] = (port, dest_host)
-                neutron_map["lm " + dest_wep_name] = (port, dest_host)
+            if self._lm_desired_present(port, dest_host, device_id):
+                neutron_map["lm " + live_migration_name(port, dest_host)] = (
+                    port,
+                    dest_host,
+                )
 
         return neutron_map
 
@@ -194,74 +204,106 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         qos_ids.discard(None)
         qos_ids = list(qos_ids)
 
-        # IPAllocation rows, grouped by port_id.
-        ip_allocs_by_port = {}
-        if port_ids:
-            q = context.session.query(models_v2.IPAllocation).filter(
-                models_v2.IPAllocation.port_id.in_(port_ids)
-            )
-            for ip in q:
-                ip_allocs_by_port.setdefault(ip.port_id, []).append(
-                    {
-                        "subnet_id": ip.subnet_id,
-                        "ip_address": ip.ip_address,
-                    }
+        # The ``context.session.query(...)`` calls below need
+        # ``session.in_transaction()`` to be True, or SQLAlchemy emits "ORM session: SQL
+        # execution without transaction in progress" warnings and (depending on the
+        # Neutron release) drops their results.  We arrange that here via
+        # ``CONTEXT_READER.using(...)`` -- mirroring the wrap in
+        # ``get_extra_port_information`` for the per-port (non-bulk) path.  The wrap is
+        # scoped to this function alone so it does not subsume the resync's other
+        # ``self.db.get_*`` calls (in the subnet / policy syncers, and in the resync
+        # compare loop), which are ``@retry_if_session_inactive``-decorated and manage
+        # their own transactions -- per the Neutron devref, an outer transaction would
+        # render that retry "useless".
+        with db_api.CONTEXT_READER.using(context):
+            # IPAllocation rows, grouped by port_id.
+            ip_allocs_by_port = {}
+            if port_ids:
+                q = context.session.query(models_v2.IPAllocation).filter(
+                    models_v2.IPAllocation.port_id.in_(port_ids)
                 )
+                for ip in q:
+                    ip_allocs_by_port.setdefault(ip.port_id, []).append(
+                        {
+                            "subnet_id": ip.subnet_id,
+                            "ip_address": ip.ip_address,
+                        }
+                    )
 
-        # FloatingIP rows, grouped by fixed_port_id.
-        float_ips_by_port = {}
-        if port_ids:
-            q = context.session.query(FloatingIP).filter(
-                FloatingIP.fixed_port_id.in_(port_ids)
-            )
-            for fip in q:
-                float_ips_by_port.setdefault(fip.fixed_port_id, []).append(
-                    {
-                        "int_ip": fip.fixed_ip_address,
-                        "ext_ip": fip.floating_ip_address,
-                    }
+            # FloatingIP rows, grouped by fixed_port_id.
+            float_ips_by_port = {}
+            if port_ids:
+                q = context.session.query(FloatingIP).filter(
+                    FloatingIP.fixed_port_id.in_(port_ids)
                 )
+                for fip in q:
+                    float_ips_by_port.setdefault(fip.fixed_port_id, []).append(
+                        {
+                            "int_ip": fip.fixed_ip_address,
+                            "ext_ip": fip.floating_ip_address,
+                        }
+                    )
 
-        # Network rows, indexed by id.
-        networks_by_id = {}
-        if network_ids:
-            q = context.session.query(models_v2.Network).filter(
-                models_v2.Network.id.in_(network_ids)
-            )
-            for net in q:
-                networks_by_id[net.id] = net
-
-        # SG bindings, grouped by port_id (a port can have multiple SGs).
-        # Use the plugin API (with a list filter) rather than
-        # session.query(SecurityGroupPortBinding) so this path is
-        # consistent with the per-port code that uses the same API.
-        sg_ids_by_port = {}
-        if port_ids:
-            bindings = self.db._get_port_security_group_bindings(
-                context, filters={"port_id": port_ids}
-            )
-            for b in bindings:
-                sg_ids_by_port.setdefault(b["port_id"], []).append(
-                    b["security_group_id"]
+            # Network rows, indexed by id.  We materialise just the columns we need
+            # ({"name": ...}) inside the reader, rather than caching the ORM instance:
+            # that way the downstream attribute access happens while the row is
+            # guaranteed attached to an active session, and we do not rely on oslo.db's
+            # expire_on_commit / detached-attribute behaviour after the reader exits.
+            networks_by_id = {}
+            if network_ids:
+                q = context.session.query(models_v2.Network).filter(
+                    models_v2.Network.id.in_(network_ids)
                 )
+                for net in q:
+                    networks_by_id[net.id] = {"name": net.name}
 
-        # QoS bandwidth + packet-rate rules, grouped by qos_policy_id.
-        qos_bw_by_policy = {}
-        qos_pr_by_policy = {}
-        if qos_ids:
-            q = context.session.query(qos_models.QosBandwidthLimitRule).filter(
-                qos_models.QosBandwidthLimitRule.qos_policy_id.in_(qos_ids)
-            )
-            for r in q:
-                qos_bw_by_policy.setdefault(r.qos_policy_id, []).append(r)
-            q = context.session.query(qos_models.QosPacketRateLimitRule).filter(
-                qos_models.QosPacketRateLimitRule.qos_policy_id.in_(qos_ids)
-            )
-            for r in q:
-                qos_pr_by_policy.setdefault(r.qos_policy_id, []).append(r)
+            # SG bindings, grouped by port_id (a port can have multiple SGs).  Use the
+            # plugin API (with a list filter) rather than
+            # session.query(SecurityGroupPortBinding) so this path is consistent with
+            # the per-port code that uses the same API.
+            sg_ids_by_port = {}
+            if port_ids:
+                bindings = self.db._get_port_security_group_bindings(
+                    context, filters={"port_id": port_ids}
+                )
+                for b in bindings:
+                    sg_ids_by_port.setdefault(b["port_id"], []).append(
+                        b["security_group_id"]
+                    )
 
-        # Subnet rows for every subnet referenced by any fixed IP (for
-        # gateway_ip).
+            # QoS bandwidth + packet-rate rules, grouped by qos_policy_id.  Materialise
+            # each rule into a plain dict containing only the columns build_qos_controls
+            # reads, so that subsequent access (in
+            # _get_extra_port_information_from_bulk, after the reader exits) does not
+            # depend on the ORM instances still being attached to a live session.  This
+            # mirrors the per-port path's choice to call build_qos_controls inside its
+            # CONTEXT_READER block.
+            qos_bw_by_policy = {}
+            qos_pr_by_policy = {}
+            if qos_ids:
+                q = context.session.query(qos_models.QosBandwidthLimitRule).filter(
+                    qos_models.QosBandwidthLimitRule.qos_policy_id.in_(qos_ids)
+                )
+                for r in q:
+                    qos_bw_by_policy.setdefault(r.qos_policy_id, []).append(
+                        {
+                            "direction": r.direction,
+                            "max_kbps": r.max_kbps,
+                            "max_burst_kbps": r.max_burst_kbps,
+                        }
+                    )
+                q = context.session.query(qos_models.QosPacketRateLimitRule).filter(
+                    qos_models.QosPacketRateLimitRule.qos_policy_id.in_(qos_ids)
+                )
+                for r in q:
+                    qos_pr_by_policy.setdefault(r.qos_policy_id, []).append(
+                        {
+                            "direction": r.direction,
+                            "max_kpps": r.max_kpps,
+                        }
+                    )
+
+        # Subnet rows for every subnet referenced by any fixed IP (for gateway_ip).
         subnet_ids = list(
             {ip["subnet_id"] for ips in ip_allocs_by_port.values() for ip in ips}
         )
@@ -352,6 +394,36 @@ class WorkloadEndpointSyncer(ResourceSyncer):
     def delete_legacy_etcd_data(self):
         if self.namespace != datamodel_v3.NO_REGION_NAMESPACE:
             datamodel_v3.delete_legacy("WorkloadEndpoint", "")
+
+    def compare_order_key_fn(self, neutron_map):
+        # A stale slot is deleted before the creates when nothing replaces it on the
+        # same host, because a WEP for the same port on another node has the same IPs
+        # (break first, as for a cold migration).  When a new name replaces it on the
+        # same host, it is deleted straight after that name is written, because that is
+        # the same interface, which must not be left without a WEP (make first, as for a
+        # ``device_id`` change) -- nor have two WEPs for longer than necessary.
+        replacements = {}
+        for name in neutron_map:
+            slot = _slot_kind_host_port(name)
+            if slot is not None:
+                replacements[slot] = name
+
+        def lm_first(name):
+            # LiveMigrations go first so that, when a mid-migration port is being
+            # created from scratch in etcd, Felix sees the LiveMigration before the
+            # destination WEP -- matching the dynamic postcommit path's ordering on
+            # migration start.
+            return 0 if name.startswith("lm ") else 1
+
+        def order_key(name):
+            if name in neutron_map:
+                return (1, lm_first(name), name, 0)
+            replacement = replacements.get(_slot_kind_host_port(name))
+            if replacement is not None:
+                return (1, lm_first(replacement), replacement, 1)
+            return (0, lm_first(name), name, 0)
+
+        return order_key
 
     # The following methods differ from those for other resources for two reasons.
     #
@@ -455,23 +527,29 @@ class WorkloadEndpointSyncer(ResourceSyncer):
     def neutron_to_port_etcd_write_data(self, port, context, reread, dest_host=None):
         """Build the etcd write-data tuple for a WEP from a Neutron port.
 
-        If ``dest_host`` is given, this is the destination-side WEP of a live migration;
-        on reread we additionally verify the migration is still in progress to that
-        host, and overlay ``dest_host`` onto the (possibly rereaded) port so
+        If ``dest_host`` is given, this is the destination-side WEP of a live migration,
+        and we overlay ``dest_host`` onto the (possibly re-read) port so
         endpoint_spec/labels/annotations see the dest binding.  A reread that finds the
-        port has stopped migrating to ``dest_host`` raises ResourceGone, letting the
+        port no longer wants a WEP at ``dest_host`` raises ResourceGone, letting the
         resync skip the entry -- the next pass sees no matching dest-wep in neutron_map
         and the in-etcd-only branch deletes the orphan dest WEP.
+
+        Without ``dest_host`` this is the source-side WEP.  Either way, the reread
+        applies the same ``_wep_desired_present`` test that ``sync_wep`` does, to the
+        host and ``device_id`` the entry is keyed on: a port that has been unbound,
+        moved or attached to a different VM in the meantime raises ResourceGone and is
+        skipped the same way.
         """
         if reread:
+            # Captured before the re-read, because they are what the entry is keyed on.
+            intended_host = dest_host or port.get("binding:host_id")
+            intended_device_id = port.get("device_id")
             try:
                 port = self.db.get_port(context, port["id"])
             except n_exc.PortNotFound:
                 raise ResourceGone()
-            if dest_host is not None:
-                current_dest = port.get("binding:profile", {}).get("migrating_to")
-                if current_dest != dest_host:
-                    raise ResourceGone()
+            if not self._wep_desired_present(port, intended_host, intended_device_id):
+                raise ResourceGone()
         if dest_host is not None:
             port = {**port, "binding:host_id": dest_host}
         port_extra = self.get_extra_port_information(context, port)
@@ -492,122 +570,291 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         migration is detected and skipped via ResourceGone.
         """
         if reread:
+            intended_device_id = port.get("device_id")
             try:
                 port = self.db.get_port(context, port["id"])
             except n_exc.PortNotFound:
                 raise ResourceGone()
-            current_dest = port.get("binding:profile", {}).get("migrating_to")
-            if current_dest != dest_host:
+            if not self._lm_desired_present(port, dest_host, intended_device_id):
                 raise ResourceGone()
         dest_port = {**port, "binding:host_id": dest_host}
         return live_migration_spec(self.namespace, port, dest_port)
 
-    def write_endpoint(self, port, context, must_update=False, reread=True):
-        if reread:
-            # Reread the current port. This protects against concurrent writes
-            # breaking our state.
-            port = self.db.get_port(context, port["id"])
+    def sync_wep(self, port, host, context):
+        """Sync the WorkloadEndpoint for this port at ``host`` to etcd.
 
-        # Fill out other information we need on the port.
-        port_extra = self.get_extra_port_information(context, port)
+        The etcd key is ``endpoint_name(port_at_host)`` --
+        ``<host>-openstack-<device_id>-<port_id>`` -- so the slot is identified by
+        ``(port_id, host, device_id)``, with ``device_id`` taken from ``port``.  When
+        an update changes ``device_id`` (a detach, or a reattach to another VM), the
+        caller syncs both the original and the updated port, and the re-read decides
+        which of those slots should exist.
 
-        # Write the security policies for this port.
-        self.policy_syncer.write_sgs_to_etcd(port_extra.security_groups, context)
+        A given port can own up to two WEP slots in etcd: one at its current
+        ``binding:host_id`` (the "source" WEP, in the bound steady state) and one at its
+        ``binding:profile.migrating_to`` (the "dest" WEP, during live migration).  Both
+        share the same key shape and the same WorkloadEndpoint resource type; they only
+        differ in which host's binding the spec describes.  ``sync_wep`` is therefore
+        agnostic as to "source" vs "dest" -- the caller passes the host they want
+        synced, and the function decides whether that slot should hold a WEP based on a
+        re-read of the port from the Neutron DB.  An empty ``host`` or ``device_id``
+        names no slot, so there is nothing to do.
 
-        # Implementation note: we could arguably avoid holding the transaction
-        # for this length and instead release it here, then use atomic CAS. The
-        # problem there is that we potentially have to repeatedly respin and
-        # regain the transaction. Let's not do that for now, and performance
-        # test to see if it's a problem later.
-        mod_revision = etcdv3.MUST_UPDATE if must_update else None
-        datamodel_v3.put(
-            "WorkloadEndpoint",
-            self.namespace,
-            endpoint_name(port),
-            endpoint_spec(port, port_extra),
-            labels=endpoint_labels(port, self.namespace, port_extra),
-            annotations=endpoint_annotations(port),
-            mod_revision=mod_revision,
-        )
+        Each CAS attempt:
+          1. Read the slot's mod_revision (KeyNotFound -> 0).
+          2. Re-read the port from the Neutron DB.  PortNotFound -> the
+             slot's desired state is "absent".
+          3. Desired present iff ``_wep_desired_present``: the DB port's
+             ``device_id`` is the slot's, and its ``binding:host_id`` is
+             ``host`` (source role) or its ``migrating_to`` is ``host`` (dest
+             role).  ``binding:vif_type`` is deliberately not consulted.
+          4a. Absent: CAS-delete at the observed mod_revision (a no-op if
+             mod_revision == 0; mandatory CAS otherwise, else a re-created
+             WEP could be clobbered).
+          4b. Present: compose spec/labels/annotations from the port
+             overlaid with ``binding:host_id=host``, re-sync the port's
+             SGs (CAS-protected itself, idempotent on retry), then CAS-put.
 
-    def delete_endpoint(self, port):
-        return datamodel_v3.delete(
-            "WorkloadEndpoint", self.namespace, endpoint_name(port)
-        )
-
-    def write_live_migration(self, source_port, dest_port):
-        """Write a LiveMigration resource for a migrating port.
-
-        The LiveMigration name is derived from the destination WEP name.
-        Returns the UID assigned by etcd (or the existing UID if already
-        present).
+        On CAS conflict, retry from step 1.  After ``MAX_CAS_ATTEMPTS`` log a warning
+        and return None; persistent drift is repaired by the next resync.
         """
-        namespace = self.namespace
-        return datamodel_v3.put(
-            "LiveMigration",
-            namespace,
-            endpoint_name(dest_port),
-            live_migration_spec(namespace, source_port, dest_port),
-        )
+        device_id = port.get("device_id")
+        if not host or not device_id:
+            return True
 
-    def delete_live_migration(self, name, mod_revision=None):
-        """Delete a LiveMigration resource by name."""
-        return datamodel_v3.delete(
-            "LiveMigration", self.namespace, name, mod_revision=mod_revision
+        port_id = port["id"]
+
+        # Overlay binding:host_id=host before computing the etcd name so the caller can
+        # pass either ``port`` or ``original`` -- the caller-provided dict's
+        # ``binding:host_id`` does not matter.
+        name = endpoint_name({**port, "binding:host_id": host})
+        for attempt in range(MAX_CAS_ATTEMPTS):
+            try:
+                _, mod_revision = datamodel_v3.get_namespaced(
+                    "WorkloadEndpoint", self.namespace, name
+                )
+            except etcdv3.KeyNotFound:
+                mod_revision = 0
+
+            try:
+                db_port = self.db.get_port(context, port_id)
+            except n_exc.PortNotFound:
+                db_port = None
+
+            if not self._wep_desired_present(db_port, host, device_id):
+                if mod_revision == 0:
+                    return True
+                if datamodel_v3.delete(
+                    "WorkloadEndpoint",
+                    self.namespace,
+                    name,
+                    mod_revision=mod_revision,
+                ):
+                    return True
+                LOG.debug(
+                    "WorkloadEndpoint delete CAS retry %d/%d for %s",
+                    attempt + 1,
+                    MAX_CAS_ATTEMPTS,
+                    name,
+                )
+                continue
+
+            # Present-branch: compose with binding:host_id overlaid.  For the
+            # source-role case the overlay is a no-op (db_port["binding:host_id"] ==
+            # host already); for the dest-role case it switches the host so
+            # endpoint_spec / labels / annotations see the dest binding.
+            write_port = {**db_port, "binding:host_id": host}
+            port_extra = self.get_extra_port_information(context, write_port)
+
+            # Sync the port's SGs first, so Felix sees the policy before the WEP that
+            # references it.  sync_sgs_to_etcd is CAS-protected per SG and idempotent
+            # across retries.
+            self.policy_syncer.sync_sgs_to_etcd(port_extra.security_groups, context)
+            if datamodel_v3.put(
+                "WorkloadEndpoint",
+                self.namespace,
+                name,
+                endpoint_spec(write_port, port_extra),
+                labels=endpoint_labels(write_port, self.namespace, port_extra),
+                annotations=endpoint_annotations(write_port),
+                mod_revision=mod_revision,
+            ):
+                return True
+            LOG.debug(
+                "WorkloadEndpoint CAS retry %d/%d for %s",
+                attempt + 1,
+                MAX_CAS_ATTEMPTS,
+                name,
+            )
+
+        LOG.warning(
+            "WorkloadEndpoint CAS exhausted %d retries for %s; relying on"
+            " resync to repair any drift",
+            MAX_CAS_ATTEMPTS,
+            name,
         )
+        return None
+
+    def sync_lm(self, port, dest_host, context):
+        """Sync the LiveMigration resource for this port at ``dest_host`` to etcd.
+
+        Like ``sync_wep``, the etcd key is
+        ``<dest_host>-openstack-<device_id>-<port_id>`` so the slot is identified by
+        ``(port_id, dest_host, device_id)``, with ``device_id`` taken from ``port``.
+        The slot shares its key shape (and resource name) with the dest-side WEP at the
+        same host, though the two are stored as different resource types.
+
+        Each CAS attempt:
+          1. Read the slot's mod_revision (KeyNotFound -> 0).
+          2. Re-read the port from the Neutron DB.  PortNotFound -> absent.
+          3. Desired present iff ``_lm_desired_present``: the DB port's
+             ``device_id`` is the slot's and its ``migrating_to`` is
+             ``dest_host``.
+          4a. Absent: CAS-delete (no-op at mod_revision == 0).
+          4b. Present: compose live_migration_spec from the re-read port
+             plus dest_host overlay, then CAS-put.
+
+        On CAS conflict, retry.  After ``MAX_CAS_ATTEMPTS`` log a warning and return
+        None.
+
+        Callers that need the LiveMigration UID for logging should call
+        ``live_migration_uid`` separately -- either before invoking ``sync_lm`` (for
+        end-of-migration logs, where the UID will be lost once the LM is deleted) or
+        after (for start-of-migration logs).
+        """
+        device_id = port.get("device_id")
+        if not dest_host or not device_id:
+            return True
+
+        port_id = port["id"]
+        name = live_migration_name(port, dest_host)
+        for attempt in range(MAX_CAS_ATTEMPTS):
+            try:
+                _, mod_revision = datamodel_v3.get_namespaced(
+                    "LiveMigration", self.namespace, name
+                )
+            except etcdv3.KeyNotFound:
+                mod_revision = 0
+
+            try:
+                db_port = self.db.get_port(context, port_id)
+            except n_exc.PortNotFound:
+                db_port = None
+
+            if not self._lm_desired_present(db_port, dest_host, device_id):
+                if mod_revision == 0:
+                    return True
+                if datamodel_v3.delete(
+                    "LiveMigration",
+                    self.namespace,
+                    name,
+                    mod_revision=mod_revision,
+                ):
+                    return True
+                LOG.debug(
+                    "LiveMigration delete CAS retry %d/%d for %s",
+                    attempt + 1,
+                    MAX_CAS_ATTEMPTS,
+                    name,
+                )
+                continue
+
+            dest_port = {**db_port, "binding:host_id": dest_host}
+            if datamodel_v3.put(
+                "LiveMigration",
+                self.namespace,
+                name,
+                live_migration_spec(self.namespace, db_port, dest_port),
+                mod_revision=mod_revision,
+            ):
+                return True
+            LOG.debug(
+                "LiveMigration CAS retry %d/%d for %s",
+                attempt + 1,
+                MAX_CAS_ATTEMPTS,
+                name,
+            )
+
+        LOG.warning(
+            "LiveMigration CAS exhausted %d retries for %s; relying on"
+            " resync to repair any drift",
+            MAX_CAS_ATTEMPTS,
+            name,
+        )
+        return None
+
+    def live_migration_uid(self, port, dest_host):
+        """Return the UID of the LiveMigration for ``port`` at ``dest_host``.
+
+        Returns "unknown", instead of raising, for a port with no LiveMigration slot or
+        an etcd error, because the UID is only for logging and its lookup must not abort
+        the sync that the log accompanies.
+        """
+        if not dest_host or not port.get("device_id"):
+            return "unknown"
+        try:
+            return datamodel_v3.get_uid(
+                "LiveMigration", self.namespace, live_migration_name(port, dest_host)
+            )
+        except etcdv3.Etcd3Exception:
+            LOG.warning(
+                "Failed to read LiveMigration UID for port %s at %s",
+                port.get("id"),
+                dest_host,
+                exc_info=True,
+            )
+            return "unknown"
+
+    @staticmethod
+    def _wep_desired_present(db_port, host, device_id):
+        """Decide whether the WEP slot at ``host`` for ``device_id`` should exist.
+
+        Every path that decides whether a WEP exists -- the dynamic hooks via
+        ``sync_wep``, and the resync's map and re-read -- goes through here, so that
+        they cannot disagree.  The one shortcut is ``create_port_postcommit``, which
+        leaves an unbound port to the bind's ``update_port_postcommit`` that follows in
+        the same API call, and to the resync if that is lost.
+        """
+        if not _etcd_slots_can_exist_for(db_port, host, device_id):
+            return False
+
+        # ``binding:host_id`` specifies the host that a port should exist on in steady
+        # state, or - during a live migration - the host that the port is initially on
+        # (and migrating away from).  In both of those cases a WEP should exist on
+        # ``binding:host_id``.
+        #
+        # We intentionally do not also check ``binding:vif_type``, because Neutron
+        # rebinds the port whenever a binding attribute changes - notably both when a
+        # live migration operation begins, and when it completes - and during that
+        # rebind it commits ``vif_type = "unbound"`` in one transaction and the new
+        # binding in a second one (see ``_process_port_binding`` in ML2's plugin.py).
+        # We definitely do not want ``update_port_postcommit`` for the first commit to
+        # briefly delete the WEP, even if a second quickly following
+        # ``update_port_postcommit`` call will recreate it again.
+        #
+        # A genuine persistent unbind would also clear ``binding:host_id``, and then we
+        # would correctly delete the WEP from its old host.
+        if db_port.get("binding:host_id") == host:
+            return True
+
+        # During a live migration, ``port["binding:profile"]["migrating_to"]`` specifies
+        # the host that the port is migrating to.  In this case a WEP should also exist
+        # on that destination host.
+        if db_port.get("binding:profile", {}).get("migrating_to") == host:
+            return True
+
+        return False
+
+    @staticmethod
+    def _lm_desired_present(db_port, dest_host, device_id):
+        """Decide whether the LiveMigration slot at ``dest_host`` should exist."""
+        if not _etcd_slots_can_exist_for(db_port, dest_host, device_id):
+            return False
+
+        return db_port.get("binding:profile", {}).get("migrating_to") == dest_host
 
     def add_port_interface_name(self, port, port_extra):
         port_extra.interface_name = "tap" + port["id"][:11]
-
-    def get_security_groups_for_port(self, context, port):
-        """Checks which security groups apply for a given port.
-
-        Frustratingly, the port dict provided to us when we call get_port may
-        actually be out of date, and I don't know why. This change ensures that
-        we get the most recent information.
-        """
-        filters = {"port_id": [port["id"]]}
-        bindings = self.db._get_port_security_group_bindings(context, filters=filters)
-        return [binding["security_group_id"] for binding in bindings]
-
-    def get_fixed_ips_for_port(self, context, port):
-        """Obtains a complete list of fixed IPs for a port.
-
-        Much like with security groups, for some insane reason we're given an
-        out of date port dictionary when we call get_port. This forces an
-        explicit query of the IPAllocation table to get the right data out of
-        Neutron.
-        """
-        return [
-            {"subnet_id": ip["subnet_id"], "ip_address": ip["ip_address"]}
-            for ip in context.session.query(models_v2.IPAllocation).filter_by(
-                port_id=port["id"]
-            )
-        ]
-
-    def get_floating_ips_for_port(self, context, port):
-        """Obtains a list of floating IPs for a port."""
-        return [
-            {"int_ip": ip["fixed_ip_address"], "ext_ip": ip["floating_ip_address"]}
-            for ip in context.session.query(FloatingIP).filter_by(
-                fixed_port_id=port["id"]
-            )
-        ]
-
-    def get_network_properties_for_port(self, context, port, port_extra):
-        network = (
-            context.session.query(models_v2.Network)
-            .filter_by(id=port["network_id"])
-            .first()
-        )
-
-        try:
-            port_extra.network_name = datamodel_v3.sanitize_label_name_value(
-                network["name"],
-                NETWORK_NAME_MAX_LENGTH,
-            )
-        except Exception:
-            LOG.warning(f"Failed to find network name for port {port['id']}")
 
     def get_extra_port_information(self, context, port):
         """get_extra_port_information
@@ -619,16 +866,84 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         if self._bulk is not None:
             return self._get_extra_port_information_from_bulk(context, port)
         port_extra = PortExtra()
-        port_extra.fixed_ips = self.get_fixed_ips_for_port(context, port)
-        port_extra.floating_ips = self.get_floating_ips_for_port(context, port)
-        port_extra.security_groups = self.get_security_groups_for_port(context, port)
-        self.get_network_properties_for_port(context, port, port_extra)
 
+        # Collect information that uses raw queries into the Neutron DB.  These queries
+        # need ``session.in_transaction()`` to be True, or else SQLAlchemy drops huge
+        # WARNING tracebacks saying "ORM session: SQL execution without transaction in
+        # progress".  We arrange for that by using the ``CONTEXT_READER`` wrapper.
+        with db_api.CONTEXT_READER.using(context):
+            # We may have an out of date or incomplete port dict at this point.
+            # Explicitly query the IPAllocation table to get latest fixed IP data.
+            port_extra.fixed_ips = [
+                {"subnet_id": ip["subnet_id"], "ip_address": ip["ip_address"]}
+                for ip in context.session.query(models_v2.IPAllocation).filter_by(
+                    port_id=port["id"]
+                )
+            ]
+
+            # Similarly for floating IPs.
+            port_extra.floating_ips = [
+                {"int_ip": ip["fixed_ip_address"], "ext_ip": ip["floating_ip_address"]}
+                for ip in context.session.query(FloatingIP).filter_by(
+                    fixed_port_id=port["id"]
+                )
+            ]
+
+            # And security groups.
+            port_extra.security_groups = [
+                binding["security_group_id"]
+                for binding in self.db._get_port_security_group_bindings(
+                    context, filters={"port_id": [port["id"]]}
+                )
+            ]
+
+            # Read the Network so we can get its name.
+            network = (
+                context.session.query(models_v2.Network)
+                .filter_by(id=port["network_id"])
+                .first()
+            )
+            try:
+                port_extra.network_name = datamodel_v3.sanitize_label_name_value(
+                    network["name"],
+                    NETWORK_NAME_MAX_LENGTH,
+                )
+            except Exception:
+                LOG.warning("Failed to find network name for port %s", port["id"])
+
+            # Read QoS rules.  We build port_extra.qos here, inside the reader, so that
+            # the per-rule attribute accesses inside build_qos_controls happen while the
+            # rule ORM objects are still attached to the session.  Calling
+            # build_qos_controls after the reader exited would work today (the columns
+            # we access are simple eager-loaded ones, and oslo.db's reader mode
+            # typically leaves detached attributes readable), but would tie our
+            # correctness to oslo.db's expire_on_commit / rollback_reader_sessions
+            # configuration.  Calling build_qos_controls inside the reader is cheap and
+            # decouples us from those internals.
+            qos_policy_id = port.get("qos_policy_id") or port.get(
+                "qos_network_policy_id"
+            )
+            LOG.debug("QoS Policy ID = %r", qos_policy_id)
+            if qos_policy_id:
+                bw_rules = context.session.query(
+                    qos_models.QosBandwidthLimitRule
+                ).filter_by(qos_policy_id=qos_policy_id)
+                pr_rules = context.session.query(
+                    qos_models.QosPacketRateLimitRule
+                ).filter_by(qos_policy_id=qos_policy_id)
+            else:
+                bw_rules = []
+                pr_rules = []
+            port_extra.qos = self.build_qos_controls(bw_rules, pr_rules)
+
+        # Now processing that either MUST be outside of any transaction - because it
+        # will call @retry_if_session_inactive-decorated calls that only work correctly
+        # when not in an outer transaction - or that doesn't involve the DB at all and
+        # so doesn't care about transaction state.
         self.add_port_gateways(context, port_extra)
         self.add_port_interface_name(port, port_extra)
         self.add_port_project_data(port, context, port_extra)
         self.add_port_sg_names(context, port_extra)
-        self.add_port_qos(port, context, port_extra)
 
         return port_extra
 
@@ -678,7 +993,7 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         if network is not None:
             try:
                 port_extra.network_name = datamodel_v3.sanitize_label_name_value(
-                    network.name,
+                    network["name"],
                     NETWORK_NAME_MAX_LENGTH,
                 )
             except Exception:
@@ -692,18 +1007,29 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         self.add_port_project_data(port, context, port_extra)
 
         # QoS — use bulk-prefetched rules.
-        self.add_port_qos(port, context, port_extra)
+        qos_policy_id = port.get("qos_policy_id") or port.get("qos_network_policy_id")
+        LOG.debug("QoS Policy ID = %r", qos_policy_id)
+        if qos_policy_id:
+            bw_rules = bulk["qos_bw_by_policy"].get(qos_policy_id, [])
+            pr_rules = bulk["qos_pr_by_policy"].get(qos_policy_id, [])
+        else:
+            bw_rules = []
+            pr_rules = []
+
+        port_extra.qos = self.build_qos_controls(bw_rules, pr_rules)
 
         return port_extra
 
     def add_port_gateways(self, context, port_extra):
         """add_port_gateways
 
-        Determine the gateway IP addresses for a given port's IP addresses, and
-        adds them to the port dict.
+        Determine the gateway IP addresses for a given port's IP addresses, and adds
+        them to the port dict.
 
-        This method assumes it's being called from within a database
-        transaction and does not take out another one.
+        The ``self.db.get_subnet`` call is ``@retry_if_session_inactive`` +
+        ``@CONTEXT_READER``-decorated, so this method MUST run without any outer
+        transaction we own (otherwise the retry decorator would be disabled).  Each call
+        opens and closes its own reader transaction internally.
         """
         for ip in port_extra.fixed_ips:
             subnet = self.db.get_subnet(context, ip["subnet_id"])
@@ -714,14 +1040,16 @@ class WorkloadEndpointSyncer(ResourceSyncer):
 
         Determine and store the name of each security group that a port uses.
 
-        This method assumes it's being called from within a database
-        transaction and does not take out another one.
+        The ``self.db.get_security_groups`` call is ``@retry_if_session_inactive`` +
+        ``@CONTEXT_READER``-decorated, so this method MUST run without any outer
+        transaction we own.  The retry decorator does the recovery for the
+        ``_ensure_default_security_group`` race that ``default_sg=True`` (below) is
+        meant to side-step.
         """
-        # Oddly, get_security_groups normally tries to create the default SG
-        # for the current tenant, and that can hit a
-        # NeutronDbObjectDuplicateEntry exception - presumably if there's a
-        # race with multiple servers or threads trying to do this at the same
-        # time.  Adding "default_sg=True" here suppresses that creation
+        # Oddly, get_security_groups normally tries to create the default SG for the
+        # current tenant, and that can hit a NeutronDbObjectDuplicateEntry exception -
+        # presumably if there's a race with multiple servers or threads trying to do
+        # this at the same time.  Adding "default_sg=True" here suppresses that creation
         # attempt.
         filters = {"id": port_extra.security_groups}
         for sg in self.db.get_security_groups(
@@ -732,14 +1060,9 @@ class WorkloadEndpointSyncer(ResourceSyncer):
             )
             port_extra.security_group_names[sg["id"]] = sg_name
 
-    def add_port_qos(self, port, context, port_extra):
-        """add_port_qos
-
-        Determine and store QoS parameters for a port.
-
-        This method assumes it's being called from within a database
-        transaction and does not take out another one.
-        """
+    @staticmethod
+    def build_qos_controls(bw_rules, pr_rules):
+        """Build QoSControls dict, from the given rules and config."""
         qos = {}
 
         # Minima, maxima and defaults as specified in the WorkloadEndpoint API,
@@ -763,41 +1086,25 @@ class WorkloadEndpointSyncer(ResourceSyncer):
                 setting = max
             return setting
 
-        qos_policy_id = port.get("qos_policy_id") or port.get("qos_network_policy_id")
-        LOG.debug("QoS Policy ID = %r", qos_policy_id)
-        if qos_policy_id:
-            # Prefer bulk-prefetched rules when running inside resync;
-            # otherwise do per-port queries (e.g. on postcommit hooks).
-            if self._bulk is not None:
-                bw_rules = self._bulk["qos_bw_by_policy"].get(qos_policy_id, [])
-                pr_rules = self._bulk["qos_pr_by_policy"].get(qos_policy_id, [])
-            else:
-                bw_rules = context.session.query(
-                    qos_models.QosBandwidthLimitRule
-                ).filter_by(qos_policy_id=qos_policy_id)
-                pr_rules = context.session.query(
-                    qos_models.QosPacketRateLimitRule
-                ).filter_by(qos_policy_id=qos_policy_id)
+        for r in bw_rules:
+            LOG.debug("BW rule = %r", r)
+            direction = r.get("direction", "egress")
+            if r["max_kbps"] != 0:
+                qos[direction + "Bandwidth"] = cap(
+                    r["max_kbps"] * 1000, MINMAX_BANDWIDTH
+                )
+            if r["max_burst_kbps"] != 0:
+                qos[direction + "Peakrate"] = cap(
+                    r["max_burst_kbps"] * 1000, MINMAX_BW_PEAKRATE
+                )
 
-            for r in bw_rules:
-                LOG.debug("BW rule = %r", r)
-                direction = r.get("direction", "egress")
-                if r["max_kbps"] != 0:
-                    qos[direction + "Bandwidth"] = cap(
-                        r["max_kbps"] * 1000, MINMAX_BANDWIDTH
-                    )
-                if r["max_burst_kbps"] != 0:
-                    qos[direction + "Peakrate"] = cap(
-                        r["max_burst_kbps"] * 1000, MINMAX_BW_PEAKRATE
-                    )
-
-            for r in pr_rules:
-                LOG.debug("PR rule = %r", r)
-                direction = r.get("direction", "egress")
-                if r["max_kpps"] != 0:
-                    qos[direction + "PacketRate"] = cap(
-                        r["max_kpps"] * 1000, MINMAX_PACKET_RATE
-                    )
+        for r in pr_rules:
+            LOG.debug("PR rule = %r", r)
+            direction = r.get("direction", "egress")
+            if r["max_kpps"] != 0:
+                qos[direction + "PacketRate"] = cap(
+                    r["max_kpps"] * 1000, MINMAX_PACKET_RATE
+                )
 
         if cfg.CONF.calico.max_ingress_connections_per_port != 0:
             qos["ingressMaxConnections"] = cap(
@@ -848,7 +1155,7 @@ class WorkloadEndpointSyncer(ResourceSyncer):
             else:
                 qos["egressPacketBurst"] = calico_config.DEFAULT_PR_BURST
 
-        port_extra.qos = qos
+        return qos
 
     def add_port_project_data(self, port, context, port_extra):
         """add_port_project_data
@@ -904,7 +1211,15 @@ def remove_prefix(s, prefix):
     return s[len(prefix) :] if s.startswith(prefix) else s
 
 
+def live_migration_name(port, dest_host):
+    # A LiveMigration shares its name with the dest-side WEP at the same host.
+    return endpoint_name({**port, "binding:host_id": dest_host})
+
+
 def endpoint_name(port):
+    assert port["binding:host_id"], "No WEP name without a host: %s" % port["id"]
+    assert port["device_id"], "No WEP name without a device_id: %s" % port["id"]
+
     def escape_dashes(s):
         return s.replace("-", "--")
 
@@ -913,6 +1228,37 @@ def endpoint_name(port):
         escape_dashes(port["device_id"]),
         escape_dashes(port["id"]),
     )
+
+
+def _etcd_slots_can_exist_for(db_port, host, device_id):
+    """Whether slots can exist in etcd for ( db_port["id"], host, device_id ).
+
+    A "slot" can be for a WEP or a LiveMigration, named by port ID, host and device_id.
+    """
+    if db_port is None or not host or not device_id:
+        return False
+
+    # The resync only considers endpoint ports, but the dynamic hooks can see a port
+    # that has just stopped being one.
+    if not _port_is_endpoint_port(db_port):
+        return False
+
+    # ``device_id`` is part of the slot's name, so a slot named for one VM must not
+    # hold the port once it is attached to another one.
+    return db_port.get("device_id") == device_id
+
+
+def _slot_kind_host_port(name):
+    """Map a "wep ", "dest-wep " or "lm " map key to (kind, host, port_id).
+
+    Returns None if the WEP name after the prefix isn't in our format, such as a
+    legacy or hand-edited one.
+    """
+    kind, wep_name = name.split(" ", 1)
+    parts = datamodel_v3.split_endpoint_name(wep_name)
+    if len(parts) != 4 or parts[1] != "openstack":
+        return None
+    return ("lm" if kind == "lm" else "wep", parts[0], parts[3])
 
 
 def endpoint_name_without_host(name):

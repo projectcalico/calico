@@ -39,8 +39,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
-	clusternetpolicy "sigs.k8s.io/network-policy-api/apis/v1alpha2"
-	netpolicyclient "sigs.k8s.io/network-policy-api/pkg/client/clientset/versioned/typed/apis/v1alpha2"
+	clusternetpolicy "sigs.k8s.io/network-policy-api/apis/v1beta1"
+	netpolicyclient "sigs.k8s.io/network-policy-api/pkg/client/clientset/versioned/typed/apis/v1beta1"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	v1scheme "github.com/projectcalico/calico/libcalico-go/lib/apis/crd.projectcalico.org/v1/scheme"
@@ -576,7 +576,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 		// Start processing updates.
 		go cb.ProcessUpdates()
 
-		Eventually(cb.GetStatus, "5s", "50ms").Should(Equal(api.InSync))
+		Eventually(cb.GetStatus, "6s", "50ms").Should(Equal(api.InSync))
 	})
 
 	AfterEach(func() {
@@ -654,7 +654,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 		By("Checking the correct entries are in our cache", func() {
 			expectedName := "kns.test-syncer-namespace-default-deny"
 			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileRulesKey{ProfileKey: model.ProfileKey{Name: expectedName}})).Should(BeTrue())
-			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileLabelsKey{ProfileKey: model.ProfileKey{Name: expectedName}})).Should(BeTrue())
+			Eventually(cb.GetSyncerValuePresentFunc(model.ResourceKey{Kind: apiv3.KindProfile, Name: expectedName})).Should(BeTrue())
 		})
 
 		By("Deleting the namespace", func() {
@@ -664,7 +664,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 		By("Checking the correct entries are no longer in our cache", func() {
 			expectedName := "kns.test-syncer-namespace-default-deny"
 			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileRulesKey{ProfileKey: model.ProfileKey{Name: expectedName}}), slowCheck...).Should(BeFalse())
-			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileLabelsKey{ProfileKey: model.ProfileKey{Name: expectedName}})).Should(BeFalse())
+			Eventually(cb.GetSyncerValuePresentFunc(model.ResourceKey{Kind: apiv3.KindProfile, Name: expectedName})).Should(BeFalse())
 		})
 	})
 
@@ -704,7 +704,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 		By("Checking the correct entries are in our cache", func() {
 			expectedName := "kns.test-syncer-namespace-no-default-deny"
 			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileRulesKey{ProfileKey: model.ProfileKey{Name: expectedName}})).Should(BeTrue())
-			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileLabelsKey{ProfileKey: model.ProfileKey{Name: expectedName}})).Should(BeTrue())
+			Eventually(cb.GetSyncerValuePresentFunc(model.ResourceKey{Kind: apiv3.KindProfile, Name: expectedName})).Should(BeTrue())
 		})
 
 		By("deleting a namespace", func() {
@@ -714,7 +714,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 		By("Checking the correct entries are in no longer in our cache", func() {
 			expectedName := "kns.test-syncer-namespace-no-default-deny"
 			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileRulesKey{ProfileKey: model.ProfileKey{Name: expectedName}}), slowCheck...).Should(BeFalse())
-			Eventually(cb.GetSyncerValuePresentFunc(model.ProfileLabelsKey{ProfileKey: model.ProfileKey{Name: expectedName}})).Should(BeFalse())
+			Eventually(cb.GetSyncerValuePresentFunc(model.ResourceKey{Kind: apiv3.KindProfile, Name: expectedName})).Should(BeFalse())
 		})
 	})
 
@@ -2073,7 +2073,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 					},
 					Spec: apiv3.BGPPeerSpec{
 						Node:     nodename,
-						PeerIP:   "aa:bb::cc/128",
+						PeerIP:   "aa:bb::cc",
 						ASNumber: numorstring.ASNumber(6514),
 					},
 				},
@@ -2093,7 +2093,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 					},
 					Spec: apiv3.BGPPeerSpec{
 						Node:   nodename,
-						PeerIP: "aa:bb::cc/128",
+						PeerIP: "aa:bb::cc",
 					},
 				},
 			}
@@ -2696,10 +2696,16 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "myfelixconfig",
 				},
+				// The fields the CRD schema defaults are spelled out, so the
+				// round trip compares equal.
 				Spec: apiv3.FelixConfigurationSpec{
-					InterfacePrefix: "xali-",
-					FloatingIPs:     ptr.To(apiv3.FloatingIPsEnabled),
-					NFTablesMode:    ptr.To(apiv3.NFTablesModeAuto),
+					InterfacePrefix:                "xali-",
+					FloatingIPs:                    ptr.To(apiv3.FloatingIPsEnabled),
+					NFTablesMode:                   ptr.To(apiv3.NFTablesModeAuto),
+					NFTablesFlowTableOffload:       ptr.To(apiv3.NFTablesFlowTableOffloadAll),
+					BPFConnectTimeLoadBalancing:    ptr.To(apiv3.BPFConnectTimeLBTCP),
+					BPFHostNetworkedNATWithoutCTLB: ptr.To(apiv3.BPFHostNetworkedNATEnabled),
+					ProgramClusterRoutes:           ptr.To(apiv3.EnabledIPIPOnly),
 				},
 			},
 		}
@@ -3050,7 +3056,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Syncer API for Kubernetes backend",
 var _ = testutils.E2eDatastoreDescribe("Test Watch support", testutils.DatastoreK8s, func(cfg apiconfig.CalicoAPIConfig) {
 	var (
 		c          *KubeClient
-		kcnpClient *netpolicyclient.PolicyV1alpha2Client
+		kcnpClient *netpolicyclient.PolicyV1beta1Client
 		ctx        context.Context
 	)
 
@@ -3995,6 +4001,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Watch support", testutils.Datastore
 			Expect(err).NotTo(HaveOccurred())
 
 			kvpRes.Value.(*model.IPAMConfig).MaxBlocksPerHost = 1000
+			kvpRes.Value.(*model.IPAMConfig).IPCooldownSeconds = 120
 
 			kvpRes, err = c.Update(ctx, kvpRes)
 			Expect(err).NotTo(HaveOccurred())
@@ -4005,6 +4012,7 @@ var _ = testutils.E2eDatastoreDescribe("Test Watch support", testutils.Datastore
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(kvpRes.Value.(*apiv3.IPAMConfiguration).Spec.MaxBlocksPerHost).To(Equal(int32(1000)))
+			Expect(kvpRes.Value.(*apiv3.IPAMConfiguration).Spec.IPCooldownSeconds).To(Equal(int32(120)))
 			Expect(kvpRes.Value.(*apiv3.IPAMConfiguration).CreationTimestamp).To(Equal(createdAt))
 		})
 

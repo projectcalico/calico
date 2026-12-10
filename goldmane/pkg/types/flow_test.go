@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -70,6 +70,8 @@ func TestTranslation(t *testing.T) {
 				EndTime:                 1234567891,
 				SourceLabels:            []string{"source-label-1", "source-label-2"},
 				DestLabels:              []string{"dest-label-1", "dest-label-2"},
+				SourceIps:               []string{"10.0.0.1", "10.0.0.2"},
+				DestIps:                 []string{"192.168.0.1", "192.168.0.2"},
 				PacketsIn:               123,
 				PacketsOut:              456,
 				BytesIn:                 789,
@@ -221,4 +223,47 @@ func TestIdentical(t *testing.T) {
 		}
 		require.True(t, found, "field %s not found in types.Flow", pField.Name)
 	}
+}
+
+// policyTraceNamed returns a one-hit policy trace for the named policy.
+func policyTraceNamed(name string) *proto.PolicyTrace {
+	return &proto.PolicyTrace{EnforcedPolicies: []*proto.PolicyHit{{
+		Kind:   proto.PolicyKind_CalicoNetworkPolicy,
+		Name:   name,
+		Tier:   "default",
+		Action: proto.Action_Allow,
+	}}}
+}
+
+// TestProtoToFlowLogPolicyKeepsEachTrace checks that a trace interned from the shared marshal
+// buffer keeps its own value after the buffer is reused for a different trace, and that the same
+// trace always gives the same handle. The second trace is the shorter, so it is written over the
+// first in place rather than into a grown buffer.
+func TestProtoToFlowLogPolicyKeepsEachTrace(t *testing.T) {
+	first := policyTraceNamed("buffer-reuse-first-with-a-longer-name")
+	wantFirst, err := googleproto.Marshal(first)
+	require.NoError(t, err)
+
+	h := types.ProtoToFlowLogPolicy(first)
+	other := types.ProtoToFlowLogPolicy(policyTraceNamed("buffer-reuse-second"))
+
+	require.Equal(t, string(wantFirst), h.Value(), "reusing the buffer changed an interned trace")
+	require.NotEqual(t, h, other)
+	require.Equal(t, h, types.ProtoToFlowLogPolicy(policyTraceNamed("buffer-reuse-first-with-a-longer-name")))
+}
+
+// TestProtoToFlowLogPolicyInternedTraceDoesNotAllocate checks that converting a trace that is
+// already interned allocates nothing, while a new trace still has to be copied in.
+func TestProtoToFlowLogPolicyInternedTraceDoesNotAllocate(t *testing.T) {
+	trace := policyTraceNamed("interned")
+	types.ProtoToFlowLogPolicy(trace)
+	require.Zero(t, testing.AllocsPerRun(100, func() { types.ProtoToFlowLogPolicy(trace) }))
+
+	n := 0
+	fresh := testing.AllocsPerRun(100, func() {
+		n++
+		trace.EnforcedPolicies[0].RuleIndex = int64(n)
+		types.ProtoToFlowLogPolicy(trace)
+	})
+	require.NotZero(t, fresh, "a new trace did not allocate, so the zero above proves nothing")
 }

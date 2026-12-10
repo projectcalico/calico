@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -23,8 +23,8 @@ import (
 	"sigs.k8s.io/knftables"
 
 	"github.com/projectcalico/calico/felix/ipsets"
-	"github.com/projectcalico/calico/felix/logutils"
 	. "github.com/projectcalico/calico/felix/nftables"
+	"github.com/projectcalico/calico/lib/logrusr"
 )
 
 var _ = Describe("IPSets with empty data plane", func() {
@@ -33,7 +33,7 @@ var _ = Describe("IPSets with empty data plane", func() {
 	BeforeEach(func() {
 		f = NewFake(knftables.IPv4Family, "calico")
 		ipv := ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil)
-		s = NewIPSets(ipv, f, logutils.NewSummarizer("test loop"))
+		s = NewIPSets(ipv, f, logrusr.NewSummarizer("test loop"))
 	})
 
 	It("should Apply() on an empty state)", func() {
@@ -143,6 +143,34 @@ var _ = Describe("IPSets with empty data plane", func() {
 		))
 	})
 
+	It("should not panic on a member it cannot parse and should reconcile it away", func() {
+		// Program a hash:net (interval) set. On readback, interval sets can return members in
+		// range form rather than CIDR form (CORE-13011), which Felix's canonicalisation can't
+		// parse. Felix must treat such a member as unknown rather than crash-looping on resync.
+		meta := ipsets.IPSetMetadata{SetID: "test", Type: ipsets.IPSetTypeHashNet}
+		s.AddOrReplaceIPSet(meta, []string{"10.0.0.0/24"})
+		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
+
+		// Inject a range-form element directly, simulating what the kernel may return on readback.
+		tx := f.NewTransaction()
+		tx.Add(&knftables.Element{
+			Set: "cali40test",
+			Key: []string{"10.0.0.0-10.0.0.255"},
+		})
+		Expect(f.Run(context.Background(), tx)).NotTo(HaveOccurred())
+
+		// Resync must tolerate the unparseable member and reconcile it away.
+		s.QueueResync()
+		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
+		Expect(s.ApplyDeletions()).To(BeFalse())
+
+		elements, err := f.ListElements(context.Background(), "set", "cali40test")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(elements).To(ConsistOf(
+			&knftables.Element{Set: "cali40test", Key: []string{"10.0.0.0/24"}},
+		))
+	})
+
 	It("should resync with a large number of sets", func() {
 		// Create a large number of sets - larger than the number of gorooutines we limit
 		// ourselves to in the resync code.
@@ -159,6 +187,42 @@ var _ = Describe("IPSets with empty data plane", func() {
 		// Trigger a resync.
 		s.QueueResync()
 		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
+	})
+
+	It("should reprogram members after the whole table disappears", func() {
+		// Program an IP set with members.
+		meta := ipsets.IPSetMetadata{SetID: "test", Type: ipsets.IPSetTypeHashIP}
+		s.AddOrReplaceIPSet(meta, []string{"10.0.0.1", "10.0.0.2"})
+		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
+
+		elements, err := f.ListElements(context.Background(), "set", "cali40test")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(elements).To(ConsistOf(
+			&knftables.Element{Set: "cali40test", Key: []string{"10.0.0.1"}},
+			&knftables.Element{Set: "cali40test", Key: []string{"10.0.0.2"}},
+		))
+
+		// Delete the whole table out-of-band, so List returns IsNotFound on the next resync.
+		tx := f.NewTransaction()
+		tx.Delete(&knftables.Table{})
+		Expect(f.Run(context.Background(), tx)).NotTo(HaveOccurred())
+		_, err = f.List(context.Background(), "set")
+		Expect(knftables.IsNotFound(err)).To(BeTrue())
+
+		// Resync and apply. The set and its members should be reprogrammed from scratch.
+		s.QueueResync()
+		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
+
+		sets, err := f.List(context.Background(), "set")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sets).To(ConsistOf("cali40test"))
+
+		elements, err = f.ListElements(context.Background(), "set", "cali40test")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(elements).To(ConsistOf(
+			&knftables.Element{Set: "cali40test", Key: []string{"10.0.0.1"}},
+			&knftables.Element{Set: "cali40test", Key: []string{"10.0.0.2"}},
+		))
 	})
 
 	It("should handle unexpected sets with types that are not supported", func() {
@@ -224,7 +288,7 @@ var _ = DescribeTable("IPSets programming v4",
 	func(meta ipsets.IPSetMetadata, members []string, expected []*knftables.Element) {
 		f := NewFake(knftables.IPv4Family, "calico")
 		ipv := ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil)
-		s := NewIPSets(ipv, f, logutils.NewSummarizer("test loop"))
+		s := NewIPSets(ipv, f, logrusr.NewSummarizer("test loop"))
 		s.AddOrReplaceIPSet(meta, members)
 		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
 
@@ -278,7 +342,7 @@ var _ = DescribeTable("IPSets programming v6",
 	func(meta ipsets.IPSetMetadata, members []string, expected []*knftables.Element) {
 		f := NewFake(knftables.IPv4Family, "calico")
 		ipv := ipsets.NewIPVersionConfig(ipsets.IPFamilyV6, "cali", nil, nil)
-		s := NewIPSets(ipv, f, logutils.NewSummarizer("test loop"))
+		s := NewIPSets(ipv, f, logrusr.NewSummarizer("test loop"))
 		s.AddOrReplaceIPSet(meta, members)
 		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
 
@@ -348,11 +412,24 @@ var _ = DescribeTable("CanonicalizeMember",
 	Entry(string(ipsets.IPSetTypeBitmapPort), ipsets.IPSetTypeBitmapPort, "80", "80", []string{"80"}),
 )
 
+var _ = Describe("IP set member filtering", func() {
+	It("ignores malformed members instead of panicking", func() {
+		f := NewFake(knftables.IPv4Family, "calico")
+		ipv := ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil)
+		s := NewIPSets(ipv, f, logrusr.NewSummarizer("test loop"))
+
+		Expect(func() {
+			s.AddOrReplaceIPSet(ipsets.IPSetMetadata{SetID: "malformed", Type: ipsets.IPSetTypeHashNet}, []string{""})
+			s.ApplyUpdates(nil)
+		}).NotTo(Panic())
+	})
+})
+
 var _ = DescribeTable("NFTablesSet",
 	func(meta ipsets.IPSetMetadata, exp *knftables.Set) {
 		f := NewFake(knftables.IPv4Family, "calico")
 		ipv := ipsets.NewIPVersionConfig(ipsets.IPFamilyV4, "cali", nil, nil)
-		s := NewIPSets(ipv, f, logutils.NewSummarizer("test loop"))
+		s := NewIPSets(ipv, f, logrusr.NewSummarizer("test loop"))
 		s.AddOrReplaceIPSet(meta, []string{})
 		Expect(func() { s.ApplyUpdates(nil) }).NotTo(Panic())
 		Expect(s.NFTablesSet(fmt.Sprintf("cali40%s", meta.SetID))).To(Equal(exp))
@@ -384,3 +461,127 @@ var _ = DescribeTable("NFTablesSet",
 		&knftables.Set{Name: "cali40test", Type: "inet_service"},
 	),
 )
+
+// These tests exercise the interval-set semantics the fake models: real nftables interval
+// sets (hash:net, created with knftables.IntervalFlag) reject overlapping/nested elements
+// with EEXIST, so the fake must too.
+var _ = Describe("fake nftables interval-set semantics", func() {
+	const (
+		setName   = "cali40net"
+		chainName = "cali-test"
+	)
+
+	var f *fakeNFT
+
+	addElements := func(keys ...string) error {
+		tx := f.NewTransaction()
+		for _, key := range keys {
+			tx.Add(&knftables.Element{Set: setName, Key: []string{key}})
+		}
+		return f.Run(context.Background(), tx)
+	}
+
+	addRule := func() int {
+		tx := f.NewTransaction()
+		tx.Add(&knftables.Chain{Name: chainName})
+		tx.Add(&knftables.Rule{Chain: chainName, Rule: "accept"})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+
+		rules, err := f.ListRules(context.Background(), chainName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rules).To(HaveLen(1))
+		return *rules[0].Handle
+	}
+
+	BeforeEach(func() {
+		f = NewFake(knftables.IPv4Family, "calico")
+		tx := f.NewTransaction()
+		tx.Add(&knftables.Table{})
+		tx.Add(&knftables.Set{
+			Name:  setName,
+			Type:  "ipv4_addr",
+			Flags: []knftables.SetFlag{knftables.IntervalFlag},
+		})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+	})
+
+	It("rejects nested CIDRs added in a single transaction", func() {
+		Expect(addElements("10.0.0.0/16", "10.0.0.0/24")).To(MatchError(ContainSubstring("File exists")))
+	})
+
+	It("rejects a CIDR that overlaps an already-programmed element", func() {
+		Expect(addElements("10.0.0.0/16")).To(Succeed())
+		Expect(addElements("10.0.0.0/24")).To(MatchError(ContainSubstring("File exists")))
+
+		elements, err := f.ListElements(context.Background(), "set", setName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(elements).To(HaveLen(1))
+		Expect(elements[0].Key).To(Equal([]string{"10.0.0.0/16"}))
+	})
+
+	It("rejects an overlapping CIDR in a transaction that also deletes a rule by handle", func() {
+		Expect(addElements("10.0.0.0/16")).To(Succeed())
+		handle := addRule()
+
+		tx := f.NewTransaction()
+		tx.Delete(&knftables.Rule{Chain: chainName, Handle: &handle})
+		tx.Add(&knftables.Element{Set: setName, Key: []string{"10.0.0.0/24"}})
+		Expect(f.Run(context.Background(), tx)).To(MatchError(ContainSubstring("File exists")))
+
+		rules, err := f.ListRules(context.Background(), chainName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rules).To(HaveLen(1))
+	})
+
+	It("deletes a rule by handle in a transaction that adds a disjoint CIDR", func() {
+		Expect(addElements("10.0.0.0/16")).To(Succeed())
+		handle := addRule()
+
+		tx := f.NewTransaction()
+		tx.Delete(&knftables.Rule{Chain: chainName, Handle: &handle})
+		tx.Add(&knftables.Element{Set: setName, Key: []string{"10.1.0.0/24"}})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+
+		rules, err := f.ListRules(context.Background(), chainName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rules).To(BeEmpty())
+	})
+
+	It("accepts disjoint CIDRs", func() {
+		Expect(addElements("10.0.0.0/24", "10.1.0.0/24", "192.168.0.0/16")).To(Succeed())
+	})
+
+	It("allows swapping in an overlapping CIDR when the old one is deleted in the same transaction", func() {
+		Expect(addElements("10.0.0.0/24")).To(Succeed())
+
+		tx := f.NewTransaction()
+		tx.Delete(&knftables.Element{Set: setName, Key: []string{"10.0.0.0/24"}})
+		tx.Add(&knftables.Element{Set: setName, Key: []string{"10.0.0.0/16"}})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+	})
+
+	It("allows deleting an element", func() {
+		Expect(addElements("10.0.0.0/24")).To(Succeed())
+
+		tx := f.NewTransaction()
+		tx.Delete(&knftables.Element{Set: setName, Key: []string{"10.0.0.0/24"}})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+	})
+})
+
+var _ = Describe("fake nftables non-interval set", func() {
+	It("does not apply interval semantics to sets without the interval flag", func() {
+		f := NewFake(knftables.IPv4Family, "calico")
+		tx := f.NewTransaction()
+		tx.Add(&knftables.Table{})
+		tx.Add(&knftables.Set{Name: "cali40plain", Type: "ipv4_addr"})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+
+		// No interval flag: the fake keeps exact-match semantics and tolerates keys that an
+		// interval set would reject as overlapping.
+		tx = f.NewTransaction()
+		tx.Add(&knftables.Element{Set: "cali40plain", Key: []string{"10.0.0.0/16"}})
+		tx.Add(&knftables.Element{Set: "cali40plain", Key: []string{"10.0.0.0/24"}})
+		Expect(f.Run(context.Background(), tx)).To(Succeed())
+	})
+})

@@ -1,0 +1,129 @@
+# Condensed ArgoCI e2e workflow; cc-argoci-handler expands it into a CronWorkflow at runtime.
+# Migrated from the Semaphore e2e pipeline of the same name — maintained here by hand.
+version: condensed
+generateName: e2e-windows-
+schedule: 10 21 * * 5
+globalPrologue: |
+  cd "${CI_HOME}/${CI_GIT_DIR}"
+  export ARGO_WORKFLOW_NAME="{{workflow.name}}"
+  export ARGO_WORKFLOW_UID="{{workflow.uid}}"
+  export CREATE_WINDOWS_NODES="${CREATE_WINDOWS_NODES:-true}"
+  export E2E_PROCS="${E2E_PROCS:-1}"
+  export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-windows.yml}"
+  export INSTALLER="${INSTALLER:-operator}"
+  export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
+  export RUN_LOCAL_TESTS="${RUN_LOCAL_TESTS:-true}"
+  export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY:-true}"
+  source .argoci/scripts/global_prologue.sh
+globalEpilogue: |
+  source "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/global_epilogue.sh"
+defaults:
+  secretBundles:
+    - banzai-secrets
+steps:
+  - name: calico-windows-azr-aso-2022-stable-nftables-vxlan
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: DATAPLANE
+        value: CalicoNftables
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/windows.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: ENCAPSULATION_TYPE
+        value: VXLAN
+      - name: K8S_VERSION
+        value: stable
+      - name: PROVISIONER
+        value: azr-aso
+      - name: USE_API_SERVER
+        value: "false"
+      - name: WINDOWS_OS
+        value: "2022"
+    commands: |
+      .argoci/scripts/body_standard.sh
+  - name: calico-windows-azr-aso-2025-stable-nftables-vxlan
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      # banzai-core picks the ASO Windows host image from these and defaults to
+      # 2022; WINDOWS_OS only selects the e2e test client image.
+      - name: AZ_WINDOWS_IMAGE_SKU
+        value: 2025-datacenter-core-g2
+      - name: AZ_WINDOWS_SERVER_VERSION
+        value: windows-2025
+      - name: DATAPLANE
+        value: CalicoNftables
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/windows.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: ENCAPSULATION_TYPE
+        value: VXLAN
+      - name: K8S_VERSION
+        value: stable
+      - name: PROVISIONER
+        value: azr-aso
+      - name: USE_API_SERVER
+        value: "false"
+      - name: WINDOWS_OS
+        value: "2025"
+    commands: |
+      .argoci/scripts/body_standard.sh
+  - name: calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: DATAPLANE
+        value: CalicoIptables
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/windows.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+      - name: ENCAPSULATION_TYPE
+        value: None
+      - name: K8S_VERSION
+        value: stable-1
+      - name: PROVISIONER
+        value: azr-aks
+      - name: USE_VENDORED_CNI
+        value: "true"
+      - name: WINDOWS_OS
+        value: "2022"
+    commands: |
+      .argoci/scripts/body_standard.sh

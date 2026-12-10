@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"time"
 
 	//nolint:staticcheck // Ignore ST1001: should not use dot imports
@@ -29,8 +30,9 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
-	e2enode "k8s.io/kubernetes/test/e2e/framework/node"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -79,6 +81,10 @@ type ingressScenario struct {
 	hostNetworked bool
 	// dest describes how the client connects: "clusterIP", "svcNodePort", "node1NodePort", or "node0NodePort".
 	dest string
+
+	// requires names what the cluster must have beyond the suite's own requirements.
+	requires []capability.Capability
+
 	// Per-dataplane expectations. xtablesExpect covers both iptables and
 	// nftables dataplanes, which have identical SNAT behavior.
 	bpfExpect     ingressExpectation
@@ -127,6 +133,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node1",
 		hostNetworked: true,
 		dest:          "clusterIP",
+		requires:      []capability.Capability{capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
 		xtablesExpect: noSNAT,
 		ipvsExpect:    snatWorkingPolicy, // IPVS SNATs to tunnel IP, CIDR policy matches it
@@ -160,6 +167,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node1",
 		hostNetworked: false,
 		dest:          "svcNodePort",
+		requires:      []capability.Capability{capability.NodePortAcrossNodes},
 		bpfExpect:     noSNAT,
 		xtablesExpect: snatNoWorkingPolicy,
 		ipvsExpect:    snatNoWorkingPolicy,
@@ -193,6 +201,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node1",
 		hostNetworked: true,
 		dest:          "node1NodePort",
+		requires:      []capability.Capability{capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
 		xtablesExpect: noSNAT,
 		ipvsExpect:    snatWorkingPolicy, // IPVS SNATs to tunnel IP, CIDR policy matches it
@@ -215,6 +224,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node0",
 		hostNetworked: true,
 		dest:          "node1NodePort",
+		requires:      []capability.Capability{capability.NodePortAcrossNodes, capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
 		xtablesExpect: snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
 		ipvsExpect:    snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
@@ -248,8 +258,8 @@ var ingressScenarioTable = []ingressScenario{
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Datapath"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.Datapath),
+	describe.RunsAnywhere(),
 	"Workload Ingress Datapath",
 	func() {
 		// Topology used by this suite:
@@ -272,8 +282,9 @@ var _ = describe.CalicoDescribe(
 
 		var (
 			nodeNames []string
-			nodeIPs   []string
-			tunnelIPs []string
+			nodeIPs   map[utils.IPFamily][]string
+			tunnelIPs map[utils.IPFamily][]string
+			families  []utils.IPFamily
 			dp        utils.ClusterDataplane
 		)
 
@@ -281,23 +292,9 @@ var _ = describe.CalicoDescribe(
 			cli, err := client.New(f.ClientConfig())
 			Expect(err).NotTo(HaveOccurred())
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-
-			// Request more nodes than we need so we can filter out the control
-			// plane and still have 3 workers.
-			nodes, err := e2enode.GetBoundedReadySchedulableNodes(ctx, f.ClientSet, 6)
-			Expect(err).NotTo(HaveOccurred())
-			nodesInfo := utils.GetNodesInfo(f, nodes, false)
-			allNames := nodesInfo.GetNames()
-			allIPs := nodesInfo.GetIPv4s()
-			allTunnelIPs := nodesInfo.GetTunnelIPs()
-			Expect(len(allNames)).To(BeNumerically(">=", 3),
-				"workload ingress tests require at least 3 schedulable worker nodes, found %d", len(allNames))
-			nodeNames = allNames[:3]
-			nodeIPs = allIPs[:3]
-			tunnelIPs = allTunnelIPs[:3]
-			logrus.Infof("Nodes: %v IPs: %v tunnelIPs: %v", nodeNames, nodeIPs, tunnelIPs)
+			nodes := utils.AwaitFamilyNodes(f, cli, 3)
+			families, nodeNames, nodeIPs, tunnelIPs = nodes.Families, nodes.Names, nodes.IPs, nodes.TunnelIPs
+			logrus.Infof("Nodes: %v families: %v IPs: %v tunnelIPs: %v", nodeNames, families, nodeIPs, tunnelIPs)
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
 			logrus.Infof("Cluster dataplane: calico=%s BPF=%v IPVS=%v VPP=%v",
@@ -334,51 +331,46 @@ var _ = describe.CalicoDescribe(
 			}
 		}
 
-		// srcNodeIP returns the IPv4 of the scenario's source node.
-		srcNodeIP := func(srcNode string) string {
+		// srcNodeIndex maps a scenario's source node onto nodeNames/nodeIPs/tunnelIPs.
+		srcNodeIndex := func(srcNode string) int {
 			switch srcNode {
 			case "node0":
-				return nodeIPs[0]
+				return 0
 			case "node1":
-				return nodeIPs[1]
+				return 1
 			case "svcNode":
-				return nodeIPs[2]
+				return 2
 			default:
 				framework.Failf("unknown srcNode %q", srcNode)
-				return ""
+				return -1
 			}
 		}
 
-		// srcNodeTunnelIP returns the tunnel IP for the scenario's source node.
-		srcNodeTunnelIP := func(srcNode string) string {
-			switch srcNode {
-			case "node0":
-				return tunnelIPs[0]
-			case "node1":
-				return tunnelIPs[1]
-			case "svcNode":
-				return tunnelIPs[2]
-			default:
-				framework.Failf("unknown srcNode %q", srcNode)
-				return ""
+		// srcNodeCIDRs covers the source node's own and tunnel addresses in every
+		// family, so one policy serves each family's checks.
+		srcNodeCIDRs := func(srcNode string) []string {
+			i := srcNodeIndex(srcNode)
+			var ips []string
+			for _, fam := range families {
+				ips = append(ips, nodeIPs[fam][i], tunnelIPs[fam][i])
 			}
+			return utils.HostCIDRs(ips)
 		}
 
 		// buildTarget returns the connection target for the given scenario, using the
 		// already-deployed server. All targets use HTTP GET /clientip so that
 		// checkConnection can verify SNAT behavior from the response body.
-		buildTarget := func(s ingressScenario, server conncheck.Server) conncheck.Target {
+		buildTarget := func(s ingressScenario, server conncheck.Server, fam utils.IPFamily) conncheck.Target {
 			clientIPOpt := conncheck.WithHTTP("GET", "/clientip", nil)
 			switch s.dest {
 			case "clusterIP":
-				// TODO: Also test IPv6 ClusterIP on dual-stack clusters.
-				return server.ClusterIPv4(clientIPOpt).Port(80)
+				return server.ClusterIPFor(fam, clientIPOpt).Port(80)
 			case "svcNodePort":
-				return server.NodePort(nodeIPs[2], clientIPOpt)
+				return server.NodePort(nodeIPs[fam][2], clientIPOpt)
 			case "node1NodePort":
-				return server.NodePort(nodeIPs[1], clientIPOpt)
+				return server.NodePort(nodeIPs[fam][1], clientIPOpt)
 			case "node0NodePort":
-				return server.NodePort(nodeIPs[0], clientIPOpt)
+				return server.NodePort(nodeIPs[fam][0], clientIPOpt)
 			default:
 				framework.Failf("unknown dest %q", s.dest)
 				return nil
@@ -430,15 +422,18 @@ var _ = describe.CalicoDescribe(
 			ct.Deploy()
 			DeferCleanup(ct.Stop)
 
-			target := buildTarget(s, server)
+			targets := map[utils.IPFamily]conncheck.Target{}
+			for _, fam := range families {
+				targets[fam] = buildTarget(s, server, fam)
+			}
 
 			By("Verifying baseline: both clients can reach the server before any policy")
 			baselineResult := reachableNoSNAT
 			if expect != noSNAT {
 				baselineResult = reachableSNAT
 			}
-			checkConnection(ct, clientA, target, baselineResult)
-			checkConnection(ct, clientB, target, baselineResult)
+			checkFamilies(ct, clientA, targets, baselineResult)
+			checkFamilies(ct, clientB, targets, baselineResult)
 
 			// alwaysAllowed: host-networked clients on the same node share an IP, so a
 			// pod-selector policy cannot distinguish them. Install a deny-all to confirm
@@ -448,8 +443,8 @@ var _ = describe.CalicoDescribe(
 				denyAll := ingressCreateDenyAllPolicy(f)
 				DeferCleanup(ingressDeletePolicy, f, denyAll.Namespace, denyAll.Name)
 				By("Verifying both clients are still reachable (shared host IP, policy has no effect)")
-				checkConnection(ct, clientA, target, reachableNoSNAT)
-				checkConnection(ct, clientB, target, reachableNoSNAT)
+				checkFamilies(ct, clientA, targets, reachableNoSNAT)
+				checkFamilies(ct, clientB, targets, reachableNoSNAT)
 				return
 			}
 
@@ -458,15 +453,14 @@ var _ = describe.CalicoDescribe(
 			DeferCleanup(ingressDeletePolicy, f, denyAll.Namespace, denyAll.Name)
 
 			By("Verifying both clients are blocked after deny-all")
-			checkConnection(ct, clientA, target, unreachable)
-			checkConnection(ct, clientB, target, unreachable)
+			checkFamilies(ct, clientA, targets, unreachable)
+			checkFamilies(ct, clientB, targets, unreachable)
 
 			if s.hostNetworked {
 				// Host-networked pods share the node IP, so we allow by source CIDR
 				// rather than pod label. Both client-a and client-b will be affected
 				// the same way since they're indistinguishable by source IP.
-				nodeIP := srcNodeIP(s.srcNode)
-				cidrs := ingressNodeCIDRs(nodeIP, []string{srcNodeTunnelIP(s.srcNode)})
+				cidrs := srcNodeCIDRs(s.srcNode)
 				By(fmt.Sprintf("Installing allow-by-CIDR policy for node CIDRs %v (host-networked scenario)", cidrs))
 				allowCIDR := ingressCreateAllowByCIDRPolicy(f, cidrs)
 				DeferCleanup(ingressDeletePolicy, f, allowCIDR.Namespace, allowCIDR.Name)
@@ -474,16 +468,16 @@ var _ = describe.CalicoDescribe(
 				switch expect {
 				case noSNAT:
 					By("Verifying both clients are allowed (CIDR policy, source IP preserved)")
-					checkConnection(ct, clientA, target, reachableNoSNAT)
-					checkConnection(ct, clientB, target, reachableNoSNAT)
+					checkFamilies(ct, clientA, targets, reachableNoSNAT)
+					checkFamilies(ct, clientB, targets, reachableNoSNAT)
 				case snatWorkingPolicy:
 					By("Verifying both clients are allowed (CIDR policy works despite SNAT)")
-					checkConnection(ct, clientA, target, reachableSNAT)
-					checkConnection(ct, clientB, target, reachableSNAT)
+					checkFamilies(ct, clientA, targets, reachableSNAT)
+					checkFamilies(ct, clientB, targets, reachableSNAT)
 				case snatNoWorkingPolicy:
 					By("Verifying both clients are still blocked (SNAT changes source IP, CIDR policy has no effect)")
-					checkConnection(ct, clientA, target, unreachable)
-					checkConnection(ct, clientB, target, unreachable)
+					checkFamilies(ct, clientA, targets, unreachable)
+					checkFamilies(ct, clientB, targets, unreachable)
 				}
 				return
 			}
@@ -498,23 +492,23 @@ var _ = describe.CalicoDescribe(
 				// Source IP is preserved; the pod-selector policy correctly distinguishes
 				// client-a from client-b.
 				By("Verifying client-a is blocked (not selected by policy)")
-				checkConnection(ct, clientA, target, unreachable)
+				checkFamilies(ct, clientA, targets, unreachable)
 				By("Verifying client-b is allowed (selected by policy)")
-				checkConnection(ct, clientB, target, reachableNoSNAT)
+				checkFamilies(ct, clientB, targets, reachableNoSNAT)
 
 			case snatWorkingPolicy:
 				// SNAT occurs but policy still works via host IP or equivalent mechanism.
 				By("Verifying client-a is blocked")
-				checkConnection(ct, clientA, target, unreachable)
+				checkFamilies(ct, clientA, targets, unreachable)
 				By("Verifying client-b is allowed (policy works despite SNAT)")
-				checkConnection(ct, clientB, target, reachableSNAT)
+				checkFamilies(ct, clientB, targets, reachableSNAT)
 
 			case snatNoWorkingPolicy:
 				// SNAT makes both clients appear as the same source IP. The policy
 				// cannot distinguish them, so both are blocked.
 				By("Verifying both clients are blocked (SNAT prevents policy from distinguishing source IPs)")
-				checkConnection(ct, clientA, target, unreachable)
-				checkConnection(ct, clientB, target, unreachable)
+				checkFamilies(ct, clientA, targets, unreachable)
+				checkFamilies(ct, clientB, targets, unreachable)
 			}
 		}
 
@@ -525,12 +519,9 @@ var _ = describe.CalicoDescribe(
 			logrus.Infof("Scenario %d (external): dest=%s dataplane=%s expect=%s",
 				s.num, s.dest, dp.Calico, expect)
 
-			extNode := externalnode.NewClient()
-			Expect(extNode).NotTo(BeNil(),
-				"external node scenarios require EXT_IP, EXT_KEY, and EXT_USER to be configured")
+			extNode := externalnode.MustNewClient()
 
-			extIPs := extNode.IPs()
-			Expect(extIPs).NotTo(BeEmpty(), "could not determine external node IP addresses")
+			extIPs := extNode.RequireAddresses(families...)
 			logrus.Infof("External node IPs: %v", extIPs)
 
 			// Deploy the server on svcNode.
@@ -545,29 +536,40 @@ var _ = describe.CalicoDescribe(
 			ct.Deploy()
 			DeferCleanup(ct.Stop)
 
-			var targetAddr string
+			var targetNode int
 			switch s.dest {
 			case "svcNodePort":
-				targetAddr = fmt.Sprintf("%s:%d", nodeIPs[2], server.NodePortPort())
+				targetNode = 2
 			case "node0NodePort":
-				targetAddr = fmt.Sprintf("%s:%d", nodeIPs[0], server.NodePortPort())
+				targetNode = 0
 			default:
 				framework.Failf("unsupported dest %q for external scenario", s.dest)
 			}
+			nodePort := strconv.Itoa(server.NodePortPort())
 
+			connectFamily := func(fam utils.IPFamily) (string, error) {
+				addr := net.JoinHostPort(nodeIPs[fam][targetNode], nodePort)
+				_, err := extNode.Exec("sh", "-c", fmt.Sprintf("wget -qO- -T 5 http://%s/clientip", addr))
+				return addr, err
+			}
+
+			// Every family must succeed (or be blocked) for the check to pass.
 			tryConnect := func() error {
-				cmd := fmt.Sprintf("wget -qO- -T 5 http://%s/clientip", targetAddr)
-				_, err := extNode.Exec("sh", "-c", cmd)
-				return err
+				for _, fam := range families {
+					if _, err := connectFamily(fam); err != nil {
+						return fmt.Errorf("%s: %w", fam, err)
+					}
+				}
+				return nil
 			}
 
 			tryConnectBlocked := func() error {
-				cmd := fmt.Sprintf("wget -qO- -T 5 http://%s/clientip", targetAddr)
-				_, err := extNode.Exec("sh", "-c", cmd)
-				if err != nil {
-					return nil // blocked as expected
+				for _, fam := range families {
+					if addr, err := connectFamily(fam); err == nil {
+						return fmt.Errorf("%s: expected connection to %s to be blocked but it succeeded", fam, addr)
+					}
 				}
-				return fmt.Errorf("expected connection to be blocked but it succeeded")
+				return nil
 			}
 
 			By("Verifying baseline: external node can reach the server before any policy")
@@ -581,15 +583,7 @@ var _ = describe.CalicoDescribe(
 			Eventually(tryConnectBlocked, 30*time.Second, 2*time.Second).Should(Succeed())
 			Consistently(tryConnectBlocked, 5*time.Second, 1*time.Second).Should(Succeed())
 
-			// Build /32 (IPv4) or /128 (IPv6) CIDRs for the external node's source IPs.
-			cidrs := make([]string, 0, len(extIPs))
-			for _, ip := range extIPs {
-				if net.ParseIP(ip).To4() != nil {
-					cidrs = append(cidrs, ip+"/32")
-				} else {
-					cidrs = append(cidrs, ip+"/128")
-				}
-			}
+			cidrs := utils.HostCIDRs(extIPs)
 			By(fmt.Sprintf("Installing allow-by-CIDR policy for external node IPs: %v", cidrs))
 			allowExt := ingressCreateAllowByCIDRPolicy(f, cidrs)
 			DeferCleanup(ingressDeletePolicy, f, allowExt.Namespace, allowExt.Name)
@@ -621,14 +615,14 @@ var _ = describe.CalicoDescribe(
 					runStandardIngressTest(s)
 				})
 			} else {
-				It(name, func() {
+				It(name, append(requirements(s.requires), func() {
 					runStandardIngressTest(s)
-				})
+				})...)
 			}
 		}
 
 		// External node scenarios run from a machine outside the cluster via SSH.
-		framework.Context("external node", describe.WithExternalNode(), func() {
+		framework.Context("external node", describe.Requires(capability.ExternalNode), func() {
 			for _, scenario := range ingressScenarioTable {
 				s := scenario // capture loop variable
 				if s.srcNode != "external" {
@@ -643,6 +637,15 @@ var _ = describe.CalicoDescribe(
 		})
 	},
 )
+
+// requirements turns a scenario's capabilities into the arguments It takes.
+func requirements(caps []capability.Capability) []any {
+	args := make([]any, 0, len(caps)+1)
+	for _, c := range caps {
+		args = append(args, describe.Requires(c))
+	}
+	return args
+}
 
 // ingressCreateDenyAllPolicy creates a NetworkPolicy that denies all ingress to
 // every pod in the test namespace.
@@ -728,26 +731,4 @@ func ingressDeletePolicy(f *framework.Framework, namespace, name string) {
 	if err != nil {
 		logrus.WithError(err).WithField("policy", name).Info("Failed to delete NetworkPolicy during cleanup")
 	}
-}
-
-// ingressNodeCIDRs returns /32 CIDRs for a node's primary IP and its tunnel IP
-// (if any), deduplicating and skipping empty values.
-func ingressNodeCIDRs(nodeIP string, tunnelIPs []string) []string {
-	seen := map[string]bool{}
-	var cidrs []string
-	add := func(ip string) {
-		if ip == "" || seen[ip] {
-			return
-		}
-		if net.ParseIP(ip) == nil {
-			return
-		}
-		seen[ip] = true
-		cidrs = append(cidrs, ip+"/32")
-	}
-	add(nodeIP)
-	for _, t := range tunnelIPs {
-		add(t)
-	}
-	return cidrs
 }

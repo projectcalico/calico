@@ -11,11 +11,12 @@ include ../../lib.Makefile
 SRC_FILES := $(call local-deps-go-files,cmd)
 
 # Paths within the build container for BPF source (needed for CGO builds).
-LIBBPF_CONTAINER_PATH = /go/src/github.com/projectcalico/calico/felix/bpf-gpl/libbpf/src/
-BPFGPL_CONTAINER_PATH = /go/src/github.com/projectcalico/calico/felix/bpf-gpl/
+# Spelled as felix's: cgo's flags are part of a package's build cache key,
+# character for character.
+LIBBPF_CONTAINER_PATH = $(BUILD_REPO_ROOT)/felix/bpf-gpl/libbpf/src
+BPFGPL_CONTAINER_PATH = $(BUILD_REPO_ROOT)/felix/bpf-gpl
 LIBBPF_A = $(REPO_ROOT)/felix/bpf-gpl/libbpf/src/$(ARCH)/libbpf.a
 
-ifeq ($(ARCH), $(filter $(ARCH),amd64 arm64))
 # When cross-compiling, force lld as the linker — GNU ld is single-target,
 # while lld natively links the cross-arch ELF objects produced by clang.
 # (The cross sysroot itself is already supplied via CC's --sysroot flag.)
@@ -23,9 +24,17 @@ CROSS_CGO_LDFLAGS=
 ifneq ($(CROSS_SYSROOT),)
 	CROSS_CGO_LDFLAGS=$(CROSS_LDFLAGS)
 endif
-CGO_LDFLAGS = "-L$(LIBBPF_CONTAINER_PATH)/$(ARCH) $(CROSS_CGO_LDFLAGS) -lbpf -lelf -lz"
-CGO_CFLAGS = "-I$(LIBBPF_CONTAINER_PATH) -I$(BPFGPL_CONTAINER_PATH)"
+# Normalize userspace types to ensure consistency across architectures.
+# On ppc64le the kernel UAPI defines __u64 as `unsigned long` unless
+# __SANE_USERSPACE_TYPES__ is set, which makes cgo reject `C.ulonglong`
+# arguments to __u64 parameters (felix/bpf/maps/syscall.go). Matches the
+# same flag in felix/Makefile and node/Makefile.
+ARCH_CGO_CFLAGS=
+ifeq ($(ARCH),ppc64le)
+	ARCH_CGO_CFLAGS=-D__SANE_USERSPACE_TYPES__
 endif
+CGO_LDFLAGS = "-L$(LIBBPF_CONTAINER_PATH)/$(ARCH) $(CROSS_CGO_LDFLAGS) -lbpf -lelf -lz"
+CGO_CFLAGS = "-I$(LIBBPF_CONTAINER_PATH) -I$(BPFGPL_CONTAINER_PATH) $(ARCH_CGO_CFLAGS)"
 
 BINDIR = bin
 CONTAINER_MARKER = .image.created-$(ARCH)
@@ -33,7 +42,7 @@ IMAGE_TAG = latest
 
 .PHONY: clean
 clean:
-	rm -rf bin .image.created-*
+	rm -rf bin .image.created-* .release-*
 	-docker image rm -f $$(docker images $(CALICO_IMAGE) -a -q) 2>/dev/null
 
 .PHONY: ut
@@ -49,24 +58,25 @@ $(BINDIR)/calico-$(ARCH): $(SRC_FILES)
 	$(call build_binary, ./, $@)
 
 $(BINDIR)/calico-cgo-$(ARCH): $(LIBBPF_A) $(SRC_FILES)
-ifeq ($(ARCH),$(filter $(ARCH),amd64 arm64))
 	$(call build_cgo_binary, ./, $@)
-else
-	$(call build_binary, ./, $@)
-endif
 
 # Race-enabled combined binary for Felix FV runs. The race detector requires
 # CGO so we always build with CGO_ENABLED=1 and pull in libbpf the same way
 # the cgo variant does.
+ifeq ($(NATIVE_GO_BUILD),true)
+RACE_BUILD_RUN = env CGO_ENABLED=1 $(if $(CROSS_CC),CC="$(CROSS_CC)") CGO_CFLAGS=$(CGO_CFLAGS) CGO_LDFLAGS=$(CGO_LDFLAGS)
+else
+RACE_BUILD_RUN = $(DOCKER_RUN) \
+	-e CGO_ENABLED=1 \
+	$(if $(CROSS_CC),-e CC="$(CROSS_CC)") \
+	-e CGO_CFLAGS=$(CGO_CFLAGS) \
+	-e CGO_LDFLAGS=$(CGO_LDFLAGS) \
+	$(CALICO_BUILD)
+endif
+
 $(BINDIR)/calico-race-$(ARCH): $(LIBBPF_A) $(SRC_FILES)
 	mkdir -p $(BINDIR)
-	$(DOCKER_RUN) \
-		-e CGO_ENABLED=1 \
-		$(if $(CROSS_CC),-e CC="$(CROSS_CC)") \
-		-e CGO_CFLAGS=$(CGO_CFLAGS) \
-		-e CGO_LDFLAGS=$(CGO_LDFLAGS) \
-		$(CALICO_BUILD) \
-		sh -c '$(GIT_CONFIG_SSH) go build -race -o $@ -v -buildvcs=false -ldflags "$(LDFLAGS)" ./'
+	$(RACE_BUILD_RUN) sh -c '$(GIT_CONFIG_SSH) go build -race -o $@ -v -buildvcs=false -ldflags "$(LDFLAGS)" ./'
 
 $(BINDIR)/LICENSE: $(REPO_ROOT)/LICENSE.md
 	mkdir -p $(BINDIR)
@@ -98,18 +108,20 @@ cd: image-all cd-common
 ###############################################################################
 # Release
 ###############################################################################
-## Produces a clean build of the combined calico image at the specified version.
-.PHONY: release-build
+## Produces the combined calico image at the specified version. Clean first for a fresh build.
+.PHONY: release-build release-publish
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	touch $@
 
 ## Pushes the combined calico image to the registries.
 .PHONY: release-publish
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	touch $@
+release-publish: release-prereqs bin/crane
+	@if $(REPO_ROOT)/hack/image-published $(CRANE_CMD) "$(DEV_REGISTRIES)" "$(BUILD_IMAGES)" "$(VERSION)" "$(VALIDARCHES)"; then \
+		echo "$(BUILD_IMAGES):$(VERSION) is already published, skipping"; \
+	else \
+		$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM); \
+	fi

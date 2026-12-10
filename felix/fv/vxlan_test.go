@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,6 +17,8 @@ package fv_test
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +27,8 @@ import (
 	api "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
 
+	"github.com/projectcalico/calico/felix/bpf/nat"
+	"github.com/projectcalico/calico/felix/environment"
 	"github.com/projectcalico/calico/felix/fv/connectivity"
 	"github.com/projectcalico/calico/felix/fv/infrastructure"
 	"github.com/projectcalico/calico/felix/fv/utils"
@@ -172,6 +176,91 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 
 				cc.CheckConnectivity()
 			})
+
+			_ = BPFMode() && It("should share the VXLAN port with another VNI-filtering device", func() {
+				if !kernelSupportsVNIFilter() {
+					Skip("kernel does not support VXLAN vnifilter")
+				}
+				for _, felix := range felixes {
+					Eventually(felix.ExecOutputFn("ip", "-d", "link", "show", "vxlan.calico"), "60s", "500ms").
+						Should(ContainSubstring("vnifilter"))
+					Eventually(felix.ExecOutputFn("bridge", "vni", "show", "dev", "vxlan.calico"), "10s", "100ms").
+						Should(And(ContainSubstring("4096"), ContainSubstring(fmt.Sprint(nat.NodePortVXLANTunnelVNI))))
+
+					felix.Exec("ip", "link", "add", "vxlan-other", "type", "vxlan", "external", "vnifilter", "dstport", "4789")
+					felix.Exec("bridge", "vni", "add", "dev", "vxlan-other", "vni", "1010")
+					felix.Exec("ip", "link", "set", "vxlan-other", "up")
+				}
+
+				cc.ExpectSome(w[0], w[1])
+				cc.ExpectSome(w[1], w[0])
+				if enableIPv6 {
+					cc.ExpectSome(w6[0], w6[1])
+					cc.ExpectSome(w6[1], w6[0])
+				}
+				cc.CheckConnectivity()
+			})
+
+			// recreateUnderFlow deletes vxlan.calico on the client's node under a long-lived flow and checks the flow survives.
+			recreateUnderFlow := func(deleteDevice func(), pongTimeout string) {
+				cc.ExpectSome(w[0], w[1])
+				cc.CheckConnectivity()
+
+				// Without keepalives the server sends nothing on its own that could repair the client's leg.
+				const serverIP = "10.65.1.3"
+				infrastructure.AssignIP("w-nka", serverIP, felixes[1].Hostname, client)
+				server := workload.Run(felixes[1], "w-nka", "default", serverIP, "8055", "tcp", workload.WithoutTCPKeepAlive())
+				server.ConfigureInInfra(infra)
+				cc.ExpectSome(w[0], server)
+				cc.CheckConnectivity()
+
+				pc := w[0].StartPersistentConnection(server.IP, 8055, workload.PersistentConnectionOpts{
+					MonitorConnectivity: true,
+				})
+				defer pc.Stop()
+				expectPongs := func(timeout string) {
+					EventuallyWithOffset(2, pc.SinceLastPong, timeout, "100ms").Should(
+						BeNumerically("<", time.Second), "no pongs on the long-lived connection")
+				}
+				expectPongs("10s")
+
+				ifindex := func() string {
+					out, err := felixes[0].ExecOutput("cat", "/sys/class/net/vxlan.calico/ifindex")
+					if err != nil {
+						return ""
+					}
+					return strings.TrimSpace(out)
+				}
+				oldIfindex := ifindex()
+				Expect(oldIfindex).NotTo(BeEmpty())
+				repointed := felixes[0].WatchStdoutFor(regexp.MustCompile(
+					`Repointed conntrack entries to the replaced tunnel device.*ipVersion=4.*legs=[1-9]`))
+
+				deleteDevice()
+				Eventually(ifindex, "30s", "200ms").ShouldNot(Or(BeEmpty(), Equal(oldIfindex)))
+				expectPongs(pongTimeout)
+				Expect(pc.IsConnectionReset()).To(BeFalse())
+				Eventually(repointed, "5s", "100ms").Should(BeClosed())
+			}
+
+			_ = BPFMode() && vxlanMode == api.VXLANModeAlways && routeSource == "CalicoIPAM" && !enableIPv6 &&
+				It("_BPF_ should keep an established flow when the VXLAN device is recreated", func() {
+					recreateUnderFlow(func() {
+						By("deleting vxlan.calico on the client's node; Felix recreates it with a new ifindex")
+						felixes[0].Exec("ip", "link", "del", "vxlan.calico")
+					}, "15s")
+				})
+
+			_ = BPFMode() && vxlanMode == api.VXLANModeAlways && routeSource == "CalicoIPAM" && !enableIPv6 &&
+				It("_BPF_ should keep an established flow when the VXLAN device is deleted while Felix is down", func() {
+					recreateUnderFlow(func() {
+						By("deleting vxlan.calico on the client's node while Felix is down")
+						startFelix := felixes[0].RestartWithDelayedStartup()
+						Eventually(func() []int { return felixes[0].GetPIDs("calico-felix") }, "10s", "100ms").Should(BeEmpty())
+						felixes[0].Exec("ip", "link", "del", "vxlan.calico")
+						startFelix()
+					}, "60s")
+				})
 
 			It("should have some blackhole routes installed", func() {
 				if routeSource == "WorkloadIPs" {
@@ -546,10 +635,13 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 				BeforeEach(func() {
 					for _, f := range felixes {
 						if BPFMode() {
+							// Each remote node contributes 2 "host" routes (remote host + remote host tunneled).
+							// The local node contributes 1 "host" route (its node IP; no tunnel device IP in BPF mode).
+							expectedRoutes := 1 + (len(felixes)-1)*2
 							Eventually(func() int {
 								return strings.Count(f.BPFRoutes(), "host")
-							}).Should(Equal(len(felixes)*2),
-								"Expected one host and one host tunneled route per node")
+							}).Should(Equal(expectedRoutes),
+								"Expected one local host route + two host routes per remote node")
 						} else if NFTMode() {
 							Eventually(f.NFTSetSizeFn(utils.IPSetName(rules.IPSetIDAllVXLANSourceNets, 4)), "10s", "200ms").Should(Equal(len(felixes) - 1))
 						} else {
@@ -575,10 +667,12 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 
 				It("should have no connectivity from third felix and expected number of IPs in allow list", func() {
 					if BPFMode() {
+						// After removing the third node: 1 local host route + 2 routes per remaining remote node.
+						expectedRoutes := 1 + (len(felixes)-2)*2
 						Eventually(func() int {
 							return strings.Count(felixes[0].BPFRoutes(), "host")
-						}).Should(Equal((len(felixes)-1)*2),
-							"Expected one host and one host tunneled route per node, not: "+felixes[0].BPFRoutes())
+						}).Should(Equal(expectedRoutes),
+							"Expected one local host route + two host routes per remaining remote node, not: "+felixes[0].BPFRoutes())
 					} else if NFTMode() {
 						Eventually(felixes[0].NFTSetSizeFn(utils.IPSetName(rules.IPSetIDAllVXLANSourceNets, 4)), "5s", "200ms").Should(Equal(len(felixes) - 2))
 					} else {
@@ -1031,6 +1125,115 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 	}
 })
 
+// The masquerade that Felix applies to host traffic leaving the tunnel must not pick the VXLAN
+// port as its source port.  If it does, the reply arrives with the VXLAN port as its destination
+// and gets caught by the "drop VXLAN packets from non-allowed hosts" rule.
+// See https://github.com/projectcalico/calico/issues/12244.
+var _ = infrastructure.DatastoreDescribe("VXLAN topology with masqueraded host traffic", []apiconfig.DatastoreType{apiconfig.Kubernetes}, func(getInfra infrastructure.InfraFactory) {
+	// Sit the VXLAN port near the middle of the masquerade range.  Felix takes the wider side
+	// of the port, so the range it programs is 33001-65535, roughly half of the 1024-65535 that
+	// an unconstrained masquerade would use.  That gives the sampling below decent odds of
+	// spotting a masquerade with no range on it.
+	const (
+		vxlanPort     = 33000
+		masqPortRange = "33001-65535"
+		minMasqPort   = 33001
+		workloadPort  = "8055"
+	)
+
+	var (
+		infra infrastructure.DatastoreInfra
+		tc    infrastructure.TopologyContainers
+		w     *workload.Workload
+	)
+
+	BeforeEach(func() {
+		infra = getInfra()
+
+		if BPFMode() {
+			Skip("BPF mode doesn't use the masquerade rules under test.")
+		}
+
+		topologyOptions := createVXLANBaseTopologyOptions(api.VXLANModeAlways, false, "CalicoIPAM", false)
+		topologyOptions.ExtraEnvVars["FELIX_VXLANPort"] = fmt.Sprint(vxlanPort)
+
+		var cli client.Interface
+		tc, cli = infrastructure.StartNNodeTopology(2, topologyOptions, infra)
+		assignTunnelAddresses(infra, tc, cli)
+
+		infra.AddDefaultAllow()
+		waitForVXLANDevice(tc, false)
+
+		// The first node sends to this workload over the tunnel.
+		wIP := "10.65.1.2"
+		infrastructure.AssignIP("w1", wIP, tc.Felixes[1].Hostname, cli)
+		w = workload.Run(tc.Felixes[1], "w1", "default", wIP, workloadPort, "udp")
+		w.ConfigureInInfra(infra)
+
+		ensureRoutesProgrammed(tc.Felixes)
+	})
+
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			for _, felix := range tc.Felixes {
+				if NFTMode() {
+					logNFTDiags(felix)
+				} else {
+					felix.Exec("iptables-save", "-c", "-t", "nat")
+				}
+				felix.Exec("ip", "r")
+				felix.Exec("ip", "a")
+			}
+		}
+	})
+
+	It("should masquerade to a source port that can't be the VXLAN port", func() {
+		expectedRule := "--to-ports " + masqPortRange
+		if NFTMode() {
+			expectedRule = "masquerade to :" + masqPortRange
+		}
+		for _, felix := range tc.Felixes {
+			Eventually(func() string {
+				if NFTMode() {
+					out, _ := felix.ExecOutput("nft", "list", "table", "calico")
+					return out
+				}
+				out, _ := felix.ExecOutput("iptables-save", "-t", "nat")
+				return out
+			}, "10s", "100ms").Should(ContainSubstring(expectedRule))
+		}
+
+		// The masquerade only kicks in for host traffic that isn't already sourced from the
+		// tunnel address, so send from the node's own address.  The workload reports the
+		// source it sees, which is the masqueraded one.
+		masqueradedPort := func() (int, error) {
+			res := tc.Felixes[0].CanConnectTo(w.IP, workloadPort, "udp", connectivity.WithSourceIP(tc.Felixes[0].IP))
+			if !res.HasConnectivity() {
+				return 0, fmt.Errorf("no connectivity from %s to %s", tc.Felixes[0].IP, w.IP)
+			}
+			addr := res.LastResponse.SourceAddr
+			i := strings.LastIndex(addr, ":")
+			if i < 0 {
+				return 0, fmt.Errorf("no port in source address %q", addr)
+			}
+			return strconv.Atoi(addr[i+1:])
+		}
+
+		Eventually(func() error {
+			_, err := masqueradedPort()
+			return err
+		}, "30s", "1s").ShouldNot(HaveOccurred())
+
+		// Port selection is fully random, so one sample proves little.  Twenty of them put the
+		// odds of an unconstrained masquerade staying inside the range at about one in a million.
+		for range 20 {
+			port, err := masqueradedPort()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(port).To(BeNumerically(">=", minMasqPort), "masqueraded source port should be within %s", masqPortRange)
+		}
+	})
+})
+
 func createVXLANBaseTopologyOptions(vxlanMode api.VXLANMode, enableIPv6 bool, routeSource string, brokenXSum bool) infrastructure.TopologyOptions {
 	topologyOptions := infrastructure.DefaultTopologyOptions()
 	topologyOptions.VXLANMode = vxlanMode
@@ -1044,6 +1247,9 @@ func createVXLANBaseTopologyOptions(vxlanMode api.VXLANMode, enableIPv6 bool, ro
 	topologyOptions.ExtraEnvVars["FELIX_FeatureDetectOverride"] = fmt.Sprintf("ChecksumOffloadBroken=%t", brokenXSum)
 	topologyOptions.FelixDebugFilenameRegex = "vxlan|route_table|l3_route_resolver|int_dataplane"
 	topologyOptions.ExtraEnvVars["FELIX_BPFLogLevel"] = "off"
+	// Exercise the no-tunnel-IP path in BPF mode; the route-count assertions in this
+	// file are written for that mode.  Has no effect outside BPF mode.
+	topologyOptions.ExtraEnvVars["FELIX_BPFOverlayHostSourceIP"] = "HostAddress"
 	return topologyOptions
 }
 
@@ -1179,4 +1385,13 @@ func waitForVXLANDevice(tc infrastructure.TopologyContainers, enableIPv6 bool) {
 
 func vxlanTunnelSupported(vxlanMode api.VXLANMode, routeSource string) bool {
 	return vxlanMode != api.VXLANModeAlways || routeSource != "WorkloadIPs"
+}
+
+// kernelSupportsVNIFilter checks the kernel version, independently of Felix's own device probe.
+func kernelSupportsVNIFilter() bool {
+	versionReader, err := environment.GetKernelVersionReader()
+	Expect(err).NotTo(HaveOccurred())
+	kernelVersion, err := environment.GetKernelVersion(versionReader)
+	Expect(err).NotTo(HaveOccurred())
+	return kernelVersion.Compare(environment.MustParseVersion("5.18.0")) >= 0
 }
