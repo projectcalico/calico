@@ -494,6 +494,7 @@ var _ = describe.CalicoDescribe(
 		// Requires the aggregated API server because this test verifies GET-path
 		// tier RBAC, which the admission webhook cannot enforce.
 		framework.Context("resource-name exact match", describe.Requires(capability.AggregatedAPI), func() {
+			BeforeEach(func() { requireCalicoAPIServer(ctx, adminCli) })
 			It("should allow access to the named policy but deny access to others", func() {
 				cli := newImpersonatedClient(rbacExactNameUser)
 
@@ -556,6 +557,7 @@ var _ = describe.CalicoDescribe(
 		// Requires the aggregated API server because this test verifies LIST-path
 		// tier RBAC, which the admission webhook cannot enforce.
 		framework.Context("list via tier RBAC", describe.Requires(capability.AggregatedAPI), func() {
+			BeforeEach(func() { requireCalicoAPIServer(ctx, adminCli) })
 			It("should allow listing policies in the permitted tier", func() {
 				By("Creating a policy in the test tier")
 				np := v3.NewNetworkPolicy()
@@ -633,6 +635,7 @@ var _ = describe.CalicoDescribe(
 		// Requires the aggregated API server because this test verifies GET-path
 		// tier RBAC, which the admission webhook cannot enforce.
 		framework.Context("old-style vs new-style name disambiguation", describe.Requires(capability.AggregatedAPI), func() {
+			BeforeEach(func() { requireCalicoAPIServer(ctx, adminCli) })
 			const bareName = "rbac-test-disambig"
 
 			It("should independently authorize bare and tier-prefixed policy names", func() {
@@ -1474,6 +1477,18 @@ var _ = describe.CalicoDescribe(
 		})
 	},
 )
+
+// requireCalicoAPIServer fails the spec unless the aggregated Calico API server serves the v3 API.
+// In v3 CRD mode, GET, LIST and WATCH skip tier RBAC because the admission webhook only sees writes,
+// so read-path specs would otherwise fail with a misleading RBAC result.
+func requireCalicoAPIServer(ctx context.Context, cli ctrlclient.Client) {
+	if !hasCalicoAPIServer(ctx, cli) {
+		Fail("This test requires the aggregated Calico API server (calico-apiserver), " +
+			"but projectcalico.org/v3 is served from CRDs. In v3 CRD mode, GET/LIST/WATCH " +
+			"requests bypass tier RBAC because the admission webhook only covers " +
+			"CREATE/UPDATE/DELETE.")
+	}
+}
 
 // hasCalicoAPIServer reports whether the aggregated Calico API server is serving the v3 API,
 // as opposed to the API being served through CRDs. kube-apiserver registers the same APIService
