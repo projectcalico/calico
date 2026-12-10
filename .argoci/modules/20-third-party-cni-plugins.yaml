@@ -5,12 +5,17 @@ defaults:
   timeout: 30m
 
 steps:
+  # `make ci` without its image, which is built with the prerequisites.
   - name: third-party-cni-plugins-ci
-    services: [docker]
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     requests: {cpu: 2000m, memory: 1.25Gi}
+    goCache: read
     commands: |
       cd third_party/cni-plugins
-      make ci
+      make ut
 
   # go-cache's builds are amd64, so these take only its modules.
   - name: third-party-cni-plugins-build

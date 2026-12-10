@@ -314,8 +314,11 @@ foss-checks:
 ## Run what CI runs
 # Not `test`, which lib.Makefile defines as `ut fv st`. The FV block runs the
 # kind suite on its own. amd64 only here; the "Operator: multi-arch build"
-# block covers the other arches.
-ci: clean format-check static-checks image fmt vet ut hack/gen-bundle/ut gen-files fix-changed dirty-check test-crds
+# block covers the other arches. CI_IMAGE= and CI_GEN_FILES= leave out the
+# targets that need a docker daemon, for a CI that covers them some other way.
+CI_IMAGE ?= image
+CI_GEN_FILES ?= gen-files
+ci: clean format-check static-checks $(CI_IMAGE) fmt vet ut hack/gen-bundle/ut $(CI_GEN_FILES) fix-changed dirty-check test-crds
 
 ## Deploys images to registry
 cd: image-all cd-common

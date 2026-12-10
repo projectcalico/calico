@@ -1,18 +1,11 @@
-# envoy-ratelimit CI and cross-architecture builds.
+# envoy-ratelimit cross-architecture builds. The amd64 image, all its CI does, is
+# built with the prerequisites.
 version: condensed-module
 
 defaults:
   timeout: 30m
 
 steps:
-  - name: envoy-ratelimit-ci
-    requests: {cpu: 2000m, memory: 1.25Gi}
-    services:
-      - docker
-    commands: |
-      cd third_party/envoy-ratelimit
-      make ci
-
   # Cross-compiles only, so it needs no daemon.
   - name: envoy-ratelimit-build
     requests: {cpu: 2500m, memory: 1Gi}
