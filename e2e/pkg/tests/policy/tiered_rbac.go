@@ -1476,8 +1476,9 @@ var _ = describe.CalicoDescribe(
 )
 
 // hasCalicoAPIServer reports whether the aggregated Calico API server is serving the v3 API,
-// as opposed to the API being served through CRDs. It reads the APIService's backing Service,
-// the same signal the AggregatedAPI capability probe reads, so the two can't disagree.
+// as opposed to the API being served through CRDs. kube-apiserver registers the same APIService
+// for the v3 CRDs, but only calico-apiserver's APIService has a backing Service. The AggregatedAPI
+// capability probe reads the same signal, so the two can't disagree.
 func hasCalicoAPIServer(ctx context.Context, cli ctrlclient.Client) bool {
 	apiService := &apiregistrationv1.APIService{}
 	err := cli.Get(ctx, ctrlclient.ObjectKey{Name: "v3.projectcalico.org"}, apiService)
