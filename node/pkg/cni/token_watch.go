@@ -45,7 +45,11 @@ type TokenRefresher struct {
 	tokenValiditySeconds   int64
 	minTokenRetryDuration  time.Duration
 	defaultRefreshFraction time.Duration
-	nowWallTime            func() time.Time
+
+	// nowWallTime returns the current time without a monotonic reading, so
+	// that comparisons use the wall clock.  Tests replace it to fake a
+	// suspend.
+	nowWallTime func() time.Time
 
 	clientset kubernetes.Interface
 
@@ -345,6 +349,11 @@ type noopFileNotifier struct{}
 func (noopFileNotifier) Events() <-chan struct{} { return nil }
 func (noopFileNotifier) Close()                  {}
 
+// getRefreshTime returns the wall clock time at which a token created at
+// creationTime and expiring at expiryTime should be refreshed.  It uses the
+// CNI_TOKEN_REFRESH_INTERVAL override or a fraction of the token's validity
+// period, plus jitter, clamped to the minimum retry interval and 90% of the
+// validity period.
 func (t *TokenRefresher) getRefreshTime(creationTime, expiryTime time.Time) time.Time {
 	// Make sure we base the calculation on wall time.
 	creationTime = creationTime.Round(0)
@@ -374,6 +383,8 @@ func (t *TokenRefresher) getRefreshTime(creationTime, expiryTime time.Time) time
 	return creationTime.Add(freshPeriod)
 }
 
+// freshPeriodOverride returns the refresh interval set by
+// CNI_TOKEN_REFRESH_INTERVAL, or -1 if it is unset or invalid.
 func freshPeriodOverride() time.Duration {
 	const cniTokenRefreshIntervalName = "CNI_TOKEN_REFRESH_INTERVAL"
 	cniTokenRefreshInterval := os.Getenv(cniTokenRefreshIntervalName)
