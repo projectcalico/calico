@@ -17,6 +17,8 @@ package bgp
 import (
 	"context"
 	"fmt"
+	"net"
+	"slices"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/sirupsen/logrus"
@@ -27,63 +29,43 @@ import (
 	"github.com/projectcalico/api/pkg/lib/numorstring"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/kubernetes/test/e2e/framework"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s/resources"
 )
 
-// requireBGPIsSoleRoutingMechanism checks that confd and BIRD, rather than Felix, own the
-// cluster routes for every IP pool in the cluster. Tests that disable the BGP mesh and then
-// expect connectivity to break only work if BGP is the only thing putting cross-node routes
-// in the kernel: Felix derives its routes from the datastore, so they survive the mesh going
-// away and the connectivity assertion fails.
-//
-// Felix always owns VXLAN routes, so any VXLAN pool disqualifies the cluster outright. For
-// IPIP and unencapsulated pools ownership is configurable, so consult
-// FelixConfiguration.programClusterRoutes -- which since v3.33 hands Felix the IPIP routes by
-// default. See design/cluster-route-programming/DESIGN.md.
-func requireBGPIsSoleRoutingMechanism(cli ctrlclient.Client) {
-	pools := &v3.IPPoolList{}
-	err := cli.List(context.Background(), pools)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Error listing IP pools")
-
-	fc := &v3.FelixConfiguration{}
-	err = cli.Get(context.Background(), ctrlclient.ObjectKey{Name: "default"}, fc)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Error querying default FelixConfiguration")
-
-	// An unset field means Calico's own default, which is EnabledIPIPOnly.
-	programClusterRoutes := v3.EnabledIPIPOnly
-	if fc.Spec.ProgramClusterRoutes != nil {
-		programClusterRoutes = *fc.Spec.ProgramClusterRoutes
+// podIPs returns every address the pod was given, in both IP families.
+func podIPs(pod *corev1.Pod) []string {
+	ips := make([]string, 0, len(pod.Status.PodIPs))
+	for _, ip := range pod.Status.PodIPs {
+		ips = append(ips, ip.IP)
 	}
-	felixOwnsIPIP := programClusterRoutes == v3.Enabled || programClusterRoutes == v3.EnabledIPIPOnly
-	felixOwnsNoEncap := programClusterRoutes == v3.Enabled || programClusterRoutes == v3.EnabledNoEncapOnly
+	return ips
+}
 
-	fail := func(pool v3.IPPool, why string) {
-		framework.Failf(
-			"This test requires BGP full mesh as the sole routing mechanism, but Felix owns the cluster "+
-				"routes for pool %s (%s).",
-			pool.Name, why,
-		)
-	}
+// ipsWithin keeps the addresses that fall inside cidr, such as the ones a pod took from
+// one IP pool.
+func ipsWithin(ips []string, cidr string) []string {
+	_, network, err := net.ParseCIDR(cidr)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "parsing CIDR %s", cidr)
+	return slices.DeleteFunc(slices.Clone(ips), func(ip string) bool {
+		return !network.Contains(net.ParseIP(ip))
+	})
+}
 
-	for _, pool := range pools.Items {
-		switch {
-		case pool.Spec.VXLANMode == v3.VXLANModeAlways || pool.Spec.VXLANMode == v3.VXLANModeCrossSubnet:
-			fail(pool, fmt.Sprintf("VXLANMode %s, which Felix always programs", pool.Spec.VXLANMode))
-		case pool.Spec.IPIPMode == v3.IPIPModeAlways || pool.Spec.IPIPMode == v3.IPIPModeCrossSubnet:
-			if felixOwnsIPIP {
-				fail(pool, fmt.Sprintf("IPIPMode %s with programClusterRoutes %s",
-					pool.Spec.IPIPMode, programClusterRoutes))
-			}
-		default:
-			if felixOwnsNoEncap {
-				fail(pool, fmt.Sprintf("no encapsulation with programClusterRoutes %s", programClusterRoutes))
-			}
-		}
+// peerSources are the route sources that mean BIRD learned a route from another BGP
+// speaker, rather than reading it from the kernel or originating it itself.
+var peerSources = []v3.CalicoNodeRouteSourceType{v3.RouteSourceTypeNodeMesh, v3.RouteSourceTypeBGPPeer}
+
+// routeCovers reports whether route reaches ip and came from one of sources.
+func routeCovers(route v3.CalicoNodeRoute, ip string, sources []v3.CalicoNodeRouteSourceType) bool {
+	// A route from any other source, such as the kernel, says nothing about what peers sent.
+	if !slices.Contains(sources, route.LearnedFrom.SourceType) {
+		return false
 	}
+	_, network, err := net.ParseCIDR(route.Destination)
+	return err == nil && network.Contains(net.ParseIP(ip))
 }
 
 // ensureInitialBGPConfig updates the default BGPConfiguration to ensures that full mesh BGP is enabled.
@@ -381,4 +363,66 @@ func (m *BGPStatusMonitor) WaitForNoMeshPeers() {
 		}
 		return nil
 	}, "2m", "1s").Should(Succeed(), "NodeMesh BGP sessions still present after disabling mesh")
+}
+
+// WaitForLearnedRoutes waits until BIRD on the named node has a route to every one of ips
+// that it learned from a peer of the given source type. The specs read BIRD's routing table
+// rather than send traffic, because Felix programs the kernel routes for VXLAN pools, and by
+// default IPIP pools, so traffic keeps flowing whatever BGP does.
+func (m *BGPStatusMonitor) WaitForLearnedRoutes(node string, ips []string, source v3.CalicoNodeRouteSourceType) {
+	ginkgo.By(fmt.Sprintf("Waiting for node %s to learn routes to %v from %s peers", node, ips, source))
+	ExpectWithOffset(1, ips).NotTo(BeEmpty(), "no addresses to look for routes to")
+	EventuallyWithOffset(1, func() error {
+		routes, err := m.routes(node)
+		if err != nil {
+			return err
+		}
+		for _, ip := range ips {
+			covered := slices.ContainsFunc(routes, func(r v3.CalicoNodeRoute) bool {
+				return routeCovers(r, ip, []v3.CalicoNodeRouteSourceType{source})
+			})
+
+			// No route from the wanted source reaches this address yet. Log BIRD's state and
+			// fail this poll so Eventually retries.
+			if !covered {
+				m.Log()
+				return fmt.Errorf("node %s has no route to %s learned from a %s peer", node, ip, source)
+			}
+		}
+		return nil
+	}, "2m", "1s").Should(Succeed(), "node %s did not learn routes to %v from %s peers", node, ips, source)
+}
+
+// WaitForNoLearnedRoutes waits until BIRD on the named node has no route to any of ips that
+// it learned from a peer, mesh or explicit. Routes BIRD read from the kernel don't count,
+// since Felix may still be programming them.
+func (m *BGPStatusMonitor) WaitForNoLearnedRoutes(node string, ips []string) {
+	ginkgo.By(fmt.Sprintf("Waiting for node %s to withdraw learned routes to %v", node, ips))
+	ExpectWithOffset(1, ips).NotTo(BeEmpty(), "no addresses to look for routes to")
+	EventuallyWithOffset(1, func() error {
+		routes, err := m.routes(node)
+		if err != nil {
+			return err
+		}
+		for _, ip := range ips {
+			for _, r := range routes {
+				// A peer-learned route still reaches this address, so the withdrawal hasn't happened.
+				if routeCovers(r, ip, peerSources) {
+					m.Log()
+					return fmt.Errorf("node %s still has route %s to %s learned from %s %s", node, r.Destination, ip, r.LearnedFrom.SourceType, r.LearnedFrom.PeerIP)
+				}
+			}
+		}
+		return nil
+	}, "2m", "1s").Should(Succeed(), "node %s kept learned routes to %v", node, ips)
+}
+
+// routes returns BIRD's IPv4 and IPv6 routes on the named node, as its CalicoNodeStatus
+// last reported them.
+func (m *BGPStatusMonitor) routes(node string) ([]v3.CalicoNodeRoute, error) {
+	status := &v3.CalicoNodeStatus{}
+	if err := m.cli.Get(context.Background(), ctrlclient.ObjectKey{Name: node}, status); err != nil {
+		return nil, fmt.Errorf("failed to get CalicoNodeStatus for %s: %w", node, err)
+	}
+	return slices.Concat(status.Status.Routes.RoutesV4, status.Status.Routes.RoutesV6), nil
 }

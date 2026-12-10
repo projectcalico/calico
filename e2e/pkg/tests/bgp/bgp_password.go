@@ -42,7 +42,6 @@ import (
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
 	describe.Covers(area.BGPPeer),
-	describe.Requires(capability.BGPRouting),
 	describe.Requires(capability.BGP),
 	describe.Requires(capability.Operator),
 	describe.Requires(capability.V3CRDs),
@@ -131,9 +130,13 @@ var _ = describe.CalicoDescribe(
 			})
 
 			// Disable full mesh so only the password-protected peers are active.
+			bgpStatus := NewBGPStatusMonitor(cli)
 			disableFullMesh(cli)
+			bgpStatus.WaitForNoMeshPeers()
 
-			// Verify traffic flows through password-authenticated peers.
+			// The client's node learns the server's route from the password-protected peer, and
+			// traffic still flows.
+			bgpStatus.WaitForLearnedRoutes(client1.Pod().Spec.NodeName, podIPs(server1.Pod()), v3.RouteSourceTypeBGPPeer)
 			checker.ResetExpectations()
 			checker.ExpectSuccess(client1, server1.ClusterIPs()...)
 			checker.Execute()

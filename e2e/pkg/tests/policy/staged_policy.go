@@ -79,12 +79,6 @@ var _ = describe.CalicoDescribe(
 			Expect(err).NotTo(HaveOccurred())
 			checker = conncheck.NewConnectionTester(f)
 
-			installed, err := utils.WhiskerInstalled(cli)
-			Expect(err).NotTo(HaveOccurred())
-			if !installed {
-				framework.Failf("Whisker is not installed in this cluster, so the lane must not provide Goldmane")
-			}
-
 			whiskerHTTPSClient, err = buildWhiskerHTTPSClient(context.TODO(), cli)
 			Expect(err).NotTo(HaveOccurred())
 		})
