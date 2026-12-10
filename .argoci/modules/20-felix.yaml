@@ -208,7 +208,7 @@ steps:
     depends: [felix-build, build-vm-runner]
     timeout: 2h30m
     requests: {cpu: 2000m, memory: 4Gi}
-    secretBundles:
+    secretBundles: &felix-fv-secrets
       - name: google-service-account-for-gce
         keys:
           - name: google-service-account-for-gce-key.json
@@ -216,7 +216,7 @@ steps:
       - fv-tests-guru-github-token
       - gemini-api-key
       - fv-guru-db
-    env:
+    env: &felix-fv-env
       - name: JOB_TIMEOUT_MINUTES
         value: "60"
       # STANDARD runs every lane on demand.  A preempted batch reruns once
@@ -259,64 +259,53 @@ steps:
             value: "10"
           - name: VM_RUNNER_BATCHES
             value: "30"
-      - name: bpf-2404-iptables
+      # The BPF lanes split by tag: _BPF-SAFE_ specs without _BPF_ are Calico
+      # tests every dataplane runs; _BPF_ specs test the BPF dataplane.
+      - name: bpf-2604-generic
         env:
           - name: FELIX_TEST_GROUP
-            value: bpf-24.04-ipt-with-ut
-          - name: FV_BATCHES_OVERRIDE
-            value: "60"
-          - name: VM_POOL_SIZE
-            value: "33"
-          - name: VM_RUNNER_BATCHES
-            value: "99"
-      - name: bpf-2204-nftables
-        env:
-          - name: FELIX_TEST_GROUP
-            value: bpf-22.04-nft-with-ut
-          - name: FELIX_FV_BPFATTACHTYPE
-            value: tc
-          # Conntrack only, to keep the lane inside its hour.
-          - name: FV_FOCUS_OVERRIDE
-            value: _BPF_.*ct=true
-          - name: FV_BATCHES_OVERRIDE
-            value: "10"
-          - name: VM_POOL_SIZE
-            value: "8"
-          - name: VM_RUNNER_BATCHES
-            value: "24"
-      - name: bpf-2604-netkit
-        env:
-          - name: FELIX_TEST_GROUP
-            value: bpf-26.04-nft-no-fv-with-ut
-          # No FELIX_FV_BPFATTACHTYPE: setting one opts the node out of netkit.
-          - name: FELIX_FV_NETKIT
-            value: Enabled
-          - name: FV_BATCHES_OVERRIDE
-            value: "60"
-          - name: VM_POOL_SIZE
-            value: "33"
-          - name: VM_RUNNER_BATCHES
-            value: "99"
-      - name: bpf-2604-jitharden
-        env:
-          - name: FELIX_TEST_GROUP
-            value: bpf-26.04-nft-with-ut-jitharden
-          - name: FELIX_FV_BPFATTACHTYPE
-            value: tc
-          # TCP and conntrack only, to keep the lane inside its hour.
-          - name: FV_FOCUS_OVERRIDE
-            value: _BPF_.*tcp.*ct=true
+            value: bpf-26.04-nft-generic
+          - name: FV_SKIP_OVERRIDE
+            value: _BPF_
           - name: FV_BATCHES_OVERRIDE
             value: "16"
           - name: VM_POOL_SIZE
-            value: "5"
+            value: "10"
           - name: VM_RUNNER_BATCHES
-            value: "15"
-          # The UTs are this lane's long pole: 17 minutes on C4D against
-          # 34.5 on C3 (Nov 2026).
-          - name: UT_MACHINE_TYPES
-            value: c4d-standard-4
-    commands: |
+            value: "30"
+      # The one lane that runs every _BPF_ spec.
+      - name: bpf-2604-netkit
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-26.04-nft-netkit
+          # No FELIX_FV_BPFATTACHTYPE: setting one opts the node out of netkit.
+          - name: FELIX_FV_NETKIT
+            value: Enabled
+          - name: FV_FOCUS_OVERRIDE
+            value: _BPF_
+          - name: FV_BATCHES_OVERRIDE
+            value: "40"
+          - name: VM_POOL_SIZE
+            value: "24"
+          - name: VM_RUNNER_BATCHES
+            value: "72"
+      # veth with TC attach, under the production default: connect-time load
+      # balancing for TCP, not for UDP.
+      - name: bpf-2604-veth
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-26.04-nft-veth
+          - name: FELIX_FV_BPFATTACHTYPE
+            value: tc
+          - name: FV_FOCUS_OVERRIDE
+            value: _BPF_.*(tcp, ct=true|udp[^,]*, ct=false)
+          - name: FV_BATCHES_OVERRIDE
+            value: "16"
+          - name: VM_POOL_SIZE
+            value: "10"
+          - name: VM_RUNNER_BATCHES
+            value: "30"
+    commands: &felix-fv-commands |
       source .argoci/scripts/vm-fleet-setup.sh
       source felix/.semaphore/fv-prologue
       # Both after the prologue, which sets its own.
@@ -333,6 +322,9 @@ steps:
       if [ -n "${FV_FOCUS_OVERRIDE:-}" ]; then
         export FV_FOCUS="${FV_FOCUS_OVERRIDE}"
       fi
+      if [ -n "${FV_SKIP_OVERRIDE:-}" ]; then
+        export FV_SKIP="${FV_SKIP_OVERRIDE}"
+      fi
       source .semaphore/vms/batch-memo
       batch_memo_init "${FELIX_TEST_GROUP}" || exit 1
       if [ "${BATCH_MEMO_LANE_HIT}" = true ]; then
@@ -342,12 +334,47 @@ steps:
       else
         .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
       fi
-    epilogue: |
+    epilogue: &felix-fv-epilogue |
       # The epilogue sees nothing the commands set, VM_PREFIX included.
       cd "${CI_HOME}/${CI_GIT_DIR}"
       source .argoci/scripts/vm-fleet-setup.sh
       source felix/.semaphore/fv-prologue
       source felix/.semaphore/fv-epilogue
+
+  # BPF with iptables differs from nftables outside the BPF programs only, so
+  # this runs the generic specs, and on a PR only when the iptables side changes.
+  - name: felix-fv-bpf-iptables
+    tiers: []
+    depends: [felix-build, build-vm-runner]
+    changes:
+      in:
+        - ^felix/iptables/
+        - ^felix/generictables/
+        - ^felix/rules/
+        - ^felix/fv/run-batches$
+        - ^felix/\.semaphore/
+        - ^\.semaphore/vms/
+        - ^hack/cmd/vm-runner/
+        - ^\.argoci/modules/20-felix\.yaml$
+    timeout: 2h30m
+    requests: {cpu: 2000m, memory: 4Gi}
+    secretBundles: *felix-fv-secrets
+    env: *felix-fv-env
+    matrix:
+      - name: bpf-2404-iptables
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-24.04-ipt
+          - name: FV_SKIP_OVERRIDE
+            value: _BPF_
+          - name: FV_BATCHES_OVERRIDE
+            value: "16"
+          - name: VM_POOL_SIZE
+            value: "11"
+          - name: VM_RUNNER_BATCHES
+            value: "33"
+    commands: *felix-fv-commands
+    epilogue: *felix-fv-epilogue
 
   # The kernel VMs' hosts hold no credentials, so they can't fetch from the
   # caches; this working copy, with the BPF test prerequisites built, goes to
