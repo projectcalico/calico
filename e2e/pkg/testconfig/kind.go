@@ -54,13 +54,21 @@ var kindRules = map[Kind]kindRule{
 	KindPolicy:     {section: "", where: "outside suite/, cluster/ and quarantine/", keys: []string{"exclude"}},
 }
 
-// validateKind enforces the naming law on a file that declares a kind: the
-// file must sit in its kind's directory and carry only that kind's keys. The
-// keys are read from the YAML itself, because decoding into Config silently
-// drops a misspelled one.
+// removedKeys are keys older configs used, each with what replaced it, so a
+// config written before their removal fails with directions, not a bare
+// "not allowed".
+var removedKeys = map[string]string{
+	"extends": "a config no longer pulls in others; name every file in the lane's E2E_TEST_CONFIG list",
+	"enable":  "nothing is inherited to cancel; drop the exclusion or declare the capability under provides",
+}
+
+// validateKind enforces the naming law: every file declares a kind, sits in
+// that kind's directory and carries only that kind's keys. The keys are read
+// from the YAML itself, because decoding into Config silently drops a
+// misspelled one.
 func validateKind(cfg *Config, data []byte, path string) error {
 	if cfg.Kind == "" {
-		return nil
+		return fmt.Errorf("%s: kind is missing; every config declares one of suite, cluster, quarantine or policy", path)
 	}
 	rule, ok := kindRules[cfg.Kind]
 	if !ok {
@@ -85,6 +93,9 @@ func validateKind(cfg *Config, data []byte, path string) error {
 		key := root.Content[i]
 		if slices.Contains(allowed, key.Value) {
 			continue
+		}
+		if replacement, ok := removedKeys[key.Value]; ok {
+			return fmt.Errorf("%s: %s (line %d) was removed: %s", path, key.Value, key.Line, replacement)
 		}
 		if key.Value == "upstream" && cfg.Kind == KindCluster {
 			return fmt.Errorf("%s: upstream (line %d) is allowed only in a cluster/platform/ file", path, key.Line)
