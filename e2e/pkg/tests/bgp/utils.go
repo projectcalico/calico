@@ -60,12 +60,15 @@ var peerSources = []v3.CalicoNodeRouteSourceType{v3.RouteSourceTypeNodeMesh, v3.
 
 // routeCovers reports whether route reaches ip and came from one of sources.
 func routeCovers(route v3.CalicoNodeRoute, ip string, sources []v3.CalicoNodeRouteSourceType) bool {
+	// A route from any other source, such as the kernel, says nothing about what peers sent.
 	if !slices.Contains(sources, route.LearnedFrom.SourceType) {
 		return false
 	}
 	_, network, err := net.ParseCIDR(route.Destination)
 	return err == nil && network.Contains(net.ParseIP(ip))
-} // ensureInitialBGPConfig updates the default BGPConfiguration to ensures that full mesh BGP is enabled.
+}
+
+// ensureInitialBGPConfig updates the default BGPConfiguration to ensures that full mesh BGP is enabled.
 // It returns a cleanup function to restore the original state after the test.
 func ensureInitialBGPConfig(cli ctrlclient.Client) func() {
 	// Ensure full mesh BGP is functioning before each test.
@@ -378,6 +381,9 @@ func (m *BGPStatusMonitor) WaitForLearnedRoutes(node string, ips []string, sourc
 			covered := slices.ContainsFunc(routes, func(r v3.CalicoNodeRoute) bool {
 				return routeCovers(r, ip, []v3.CalicoNodeRouteSourceType{source})
 			})
+
+			// No route from the wanted source reaches this address yet. Log BIRD's state and
+			// fail this poll so Eventually retries.
 			if !covered {
 				m.Log()
 				return fmt.Errorf("node %s has no route to %s learned from a %s peer", node, ip, source)
@@ -400,6 +406,7 @@ func (m *BGPStatusMonitor) WaitForNoLearnedRoutes(node string, ips []string) {
 		}
 		for _, ip := range ips {
 			for _, r := range routes {
+				// A peer-learned route still reaches this address, so the withdrawal hasn't happened.
 				if routeCovers(r, ip, peerSources) {
 					m.Log()
 					return fmt.Errorf("node %s still has route %s to %s learned from %s %s", node, r.Destination, ip, r.LearnedFrom.SourceType, r.LearnedFrom.PeerIP)

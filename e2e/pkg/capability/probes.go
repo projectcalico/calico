@@ -453,11 +453,14 @@ func probeIPFamily(v6 bool) probe {
 		if err != nil {
 			return finding{}, fmt.Errorf("list ServiceCIDRs: %w", err)
 		}
+
+		// An empty list is the same as an unpopulated one, so the node check stands alone.
 		if len(cidrs.Items) == 0 {
 			return nodesFinding, nil
 		}
 		for _, sc := range cidrs.Items {
 			for _, cidr := range sc.Spec.CIDRs {
+				// A range in the wanted family means Services can get cluster IPs in it.
 				if ip, _, err := net.ParseCIDR(cidr); err == nil && (ip.To4() == nil) == v6 {
 					return present("every node has an %s address, and ServiceCIDR %s has %s", family, sc.Name, cidr), nil
 				}
