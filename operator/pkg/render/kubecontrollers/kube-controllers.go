@@ -300,6 +300,18 @@ func KubeControllersRoleCommonRules(cfg *KubeControllersConfiguration) []rbacv1.
 			Verbs:     []string{"watch", "list", "get"},
 		},
 		{
+			// The node controller marks a node's network unavailable while its calico-node isn't ready.
+			APIGroups: []string{""},
+			Resources: []string{"nodes/status"},
+			Verbs:     []string{"patch"},
+		},
+		{
+			// The node controller adds and removes the network-ready taint.
+			APIGroups: []string{""},
+			Resources: []string{"nodes"},
+			Verbs:     []string{"update"},
+		},
+		{
 			// Pods are watched to check for existence as part of IPAM GC.
 			APIGroups: []string{""},
 			Resources: []string{"pods"},
