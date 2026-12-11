@@ -126,11 +126,15 @@ func useV3CRDs(disco discovery.DiscoveryInterface, dyn dynamic.Interface) (bool,
 	// server, so look at what is actually running to tell it from a native v3 cluster that was
 	// handed the v1 CRDs.
 	if v1present {
+		// Gather what the cluster shows about its running mode and log it, so the choice is traceable.
 		evidence := runningModeEvidence(dyn, migration, migrationErr)
 		log.Info("Detected API groups from API server, both served", "evidence", evidence.String())
 		if !evidence.isNativeV3() {
+			// The evidence is missing or points at v1, so stay on v1 rather than risk a wrong switch.
 			return false, nil
 		}
+
+		// This is a native v3 cluster that was also handed the v1 CRDs, so use v3 if it can serve it.
 		return requireMAPForV3(true, disco)
 	}
 
@@ -184,6 +188,8 @@ func checkDatastoreMigration(disco discovery.DiscoveryInterface, dyn dynamic.Int
 	if err != nil {
 		return migrationStatus{}, err
 	}
+
+	// Record whether any CR exists, then look for one in a post-migration phase.
 	result := migrationStatus{exists: len(list.Items) > 0}
 	for _, item := range list.Items {
 		status, ok := item.Object["status"].(map[string]any)
@@ -203,13 +209,9 @@ func checkDatastoreMigration(disco discovery.DiscoveryInterface, dyn dynamic.Int
 // modeEvidence is what the cluster shows about which mode is running when both API groups are
 // served. Each field is only true when it was positively observed.
 type modeEvidence struct {
-	// apiServiceLocal is true when v3.projectcalico.org has no service behind it, which is how
-	// the API server serves it from the v3 CRDs.
+	// apiServiceLocal is true when v3.projectcalico.org has no service behind it, so the API server
+	// serves it from the v3 CRDs. It is false for an aggregated, missing or unreadable APIService.
 	apiServiceLocal bool
-
-	// apiServiceAggregated is true when v3.projectcalico.org points at a service, which is how
-	// v1 mode serves it through calico-apiserver.
-	apiServiceAggregated bool
 
 	// v3CRDsInstalled is true when the v3 CRDs exist.
 	v3CRDsInstalled bool
@@ -223,19 +225,21 @@ type modeEvidence struct {
 
 // isNativeV3 reports whether the evidence is unambiguously a native v3 cluster.
 func (e modeEvidence) isNativeV3() bool {
-	return e.apiServiceLocal && !e.apiServiceAggregated && e.v3CRDsInstalled && e.migrationCleared
+	return e.apiServiceLocal && e.v3CRDsInstalled && e.migrationCleared
 }
 
+// String formats the evidence for the log line that records why a mode was chosen.
 func (e modeEvidence) String() string {
-	return fmt.Sprintf("apiServiceLocal=%t apiServiceAggregated=%t v3CRDsInstalled=%t migrationCleared=%t lookupErr=%v",
-		e.apiServiceLocal, e.apiServiceAggregated, e.v3CRDsInstalled, e.migrationCleared, e.lookupErr)
+	return fmt.Sprintf("apiServiceLocal=%t v3CRDsInstalled=%t migrationCleared=%t lookupErr=%v", e.apiServiceLocal, e.v3CRDsInstalled, e.migrationCleared, e.lookupErr)
 }
 
-// runningModeEvidence gathers the evidence used to pick a mode when both groups are served. A
+// runningModeEvidence gathers the evidence that decides the mode when both groups are served. A
 // failed lookup leaves its field false so the result reads as ambiguous.
 func runningModeEvidence(dyn dynamic.Interface, migration migrationStatus, migrationErr error) modeEvidence {
-	e := modeEvidence{lookupErr: migrationErr}
-	e.migrationCleared = migrationErr == nil && !migration.exists
+	// The migration evidence comes from the earlier DatastoreMigration lookup. It only counts as
+	// cleared when that lookup worked and found no CR at all.
+	result := modeEvidence{lookupErr: migrationErr}
+	result.migrationCleared = migrationErr == nil && !migration.exists
 
 	ctx := context.Background()
 	apiService, err := dyn.Resource(apiServiceGVR).Get(ctx, "v3.projectcalico.org", metav1.GetOptions{})
@@ -243,23 +247,30 @@ func runningModeEvidence(dyn dynamic.Interface, migration migrationStatus, migra
 	case apierrors.IsNotFound(err):
 		// No APIService at all, so nothing says which mode is running.
 	case err != nil:
-		e.lookupErr = errors.Join(e.lookupErr, err)
+		// The read failed, so record the error and leave the APIService evidence unset.
+		result.lookupErr = errors.Join(result.lookupErr, err)
 	default:
 		// A service in the spec means the calico-apiserver Deployment serves the group (v1 mode).
 		// No service means the API server serves it locally from CRDs (v3 mode).
-		_, hasService, _ := unstructured.NestedMap(apiService.Object, "spec", "service")
-		e.apiServiceAggregated = hasService
-		e.apiServiceLocal = !hasService
+		_, hasService, nestedErr := unstructured.NestedMap(apiService.Object, "spec", "service")
+		if nestedErr != nil {
+			// The service field isn't a map, so we can't tell which mode this is. Leave it unset.
+			result.lookupErr = errors.Join(result.lookupErr, nestedErr)
+		} else {
+			result.apiServiceLocal = !hasService
+		}
 	}
 
 	_, err = dyn.Resource(crdGVR).Get(ctx, v3CRDName, metav1.GetOptions{})
 	switch {
 	case err == nil:
-		e.v3CRDsInstalled = true
+		// The v3 CRD exists.
+		result.v3CRDsInstalled = true
 	case !apierrors.IsNotFound(err):
-		e.lookupErr = errors.Join(e.lookupErr, err)
+		// The read failed for a reason other than the CRD being absent, so record the error.
+		result.lookupErr = errors.Join(result.lookupErr, err)
 	}
-	return e
+	return result
 }
 
 // isMutatingAdmissionPolicyServed reports whether the cluster serves the MutatingAdmissionPolicy

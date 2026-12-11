@@ -193,19 +193,30 @@ func TestIsMutatingAdmissionPolicyServed(t *testing.T) {
 	}
 }
 
+// apiServiceObject builds the v3.projectcalico.org APIService, with a service behind it when
+// aggregated is true (v1 mode) and without one when it is Local (v3 mode).
 func apiServiceObject(aggregated bool) *unstructured.Unstructured {
-	spec := map[string]interface{}{"group": "projectcalico.org", "version": "v3"}
+	spec := map[string]interface{}{
+		"group":   "projectcalico.org",
+		"version": "v3",
+	}
 	if aggregated {
-		spec["service"] = map[string]interface{}{"namespace": "calico-system", "name": "calico-api"}
+		spec["service"] = map[string]interface{}{
+			"namespace": "calico-system",
+			"name":      "calico-api",
+		}
 	}
 	return &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "apiregistration.k8s.io/v1",
 		"kind":       "APIService",
-		"metadata":   map[string]interface{}{"name": "v3.projectcalico.org"},
-		"spec":       spec,
+		"metadata": map[string]interface{}{
+			"name": "v3.projectcalico.org",
+		},
+		"spec": spec,
 	}}
 }
 
+// v3CRDObject builds the CRD whose presence shows the projectcalico.org/v3 CRDs are installed.
 func v3CRDObject() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "apiextensions.k8s.io/v1",
@@ -214,6 +225,7 @@ func v3CRDObject() *unstructured.Unstructured {
 	}}
 }
 
+// migrationObject builds a DatastoreMigration CR in the given phase, optionally already being deleted.
 func migrationObject(phase string, terminating bool) *unstructured.Unstructured {
 	meta := map[string]interface{}{"name": "v1-to-v3"}
 	if terminating {
@@ -230,6 +242,15 @@ func migrationObject(phase string, terminating bool) *unstructured.Unstructured 
 	return &unstructured.Unstructured{Object: obj}
 }
 
+// bothGroupsCase is one cluster shape for TestUseV3CRDsWithBothGroupsServed and the mode it should get.
+type bothGroupsCase struct {
+	name      string
+	resources []*metav1.APIResourceList
+	objs      []runtime.Object
+	want      bool
+	wantErr   bool
+}
+
 // When both API groups are served, the mode is chosen from the running cluster: a Local
 // APIService with v3 CRDs and no DatastoreMigration CR is native v3, and everything else stays v1.
 func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
@@ -244,26 +265,67 @@ func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
 	}
 	noMAP := groups[:2]
 
-	cases := []struct {
-		name      string
-		resources []*metav1.APIResourceList
-		objs      []runtime.Object
-		want      bool
-		wantErr   bool
-	}{
-		{"native v3 handed the v1 CRDs goes v3", groups, []runtime.Object{apiServiceObject(false), v3CRDObject()}, true, false},
-		{"native v3 handed the v1 CRDs without MAP errors", noMAP, []runtime.Object{apiServiceObject(false), v3CRDObject()}, false, true},
-		{"v1 with an aggregated APIService stays v1", groups, []runtime.Object{apiServiceObject(true), v3CRDObject()}, false, false},
-		{"v1 mid-migration with v3 CRDs applied stays v1", groups, []runtime.Object{apiServiceObject(true), v3CRDObject(), migrationObject(datastoremigration.PhaseMigrating, false)}, false, false},
-		{"aborted migration left the APIService Local, CR terminating, stays v1", groups, []runtime.Object{apiServiceObject(false), v3CRDObject(), migrationObject(datastoremigration.PhaseMigrating, true)}, false, false},
-		{"aborted migration left the APIService Local, CR migrating, stays v1", groups, []runtime.Object{apiServiceObject(false), v3CRDObject(), migrationObject(datastoremigration.PhaseMigrating, false)}, false, false},
-		{"Local APIService with a pending CR stays v1", groups, []runtime.Object{apiServiceObject(false), v3CRDObject(), migrationObject(datastoremigration.PhasePending, false)}, false, false},
-		{"converged CR goes v3 even with an aggregated APIService", groups, []runtime.Object{apiServiceObject(true), v3CRDObject(), migrationObject(datastoremigration.PhaseConverged, false)}, true, false},
-		{"missing APIService stays v1", groups, []runtime.Object{v3CRDObject()}, false, false},
-		{"Local APIService without the v3 CRD stays v1", groups, []runtime.Object{apiServiceObject(false)}, false, false},
+	local := apiServiceObject(false)
+	aggregated := apiServiceObject(true)
+	crd := v3CRDObject()
+	cases := []bothGroupsCase{
+		{
+			name:      "native v3 handed the v1 CRDs goes v3",
+			resources: groups,
+			objs:      []runtime.Object{local, crd},
+			want:      true,
+		},
+		{
+			name:      "native v3 handed the v1 CRDs without MAP errors",
+			resources: noMAP,
+			objs:      []runtime.Object{local, crd},
+			wantErr:   true,
+		},
+		{
+			name:      "v1 with an aggregated APIService stays v1",
+			resources: groups,
+			objs:      []runtime.Object{aggregated, crd},
+		},
+		{
+			name:      "v1 mid-migration with v3 CRDs applied stays v1",
+			resources: groups,
+			objs:      []runtime.Object{aggregated, crd, migrationObject(datastoremigration.PhaseMigrating, false)},
+		},
+		{
+			name:      "aborted migration left the APIService Local, CR terminating, stays v1",
+			resources: groups,
+			objs:      []runtime.Object{local, crd, migrationObject(datastoremigration.PhaseMigrating, true)},
+		},
+		{
+			name:      "aborted migration left the APIService Local, CR migrating, stays v1",
+			resources: groups,
+			objs:      []runtime.Object{local, crd, migrationObject(datastoremigration.PhaseMigrating, false)},
+		},
+		{
+			name:      "Local APIService with a pending CR stays v1",
+			resources: groups,
+			objs:      []runtime.Object{local, crd, migrationObject(datastoremigration.PhasePending, false)},
+		},
+		{
+			name:      "converged CR goes v3 even with an aggregated APIService",
+			resources: groups,
+			objs:      []runtime.Object{aggregated, crd, migrationObject(datastoremigration.PhaseConverged, false)},
+			want:      true,
+		},
+		{
+			name:      "missing APIService stays v1",
+			resources: groups,
+			objs:      []runtime.Object{crd},
+		},
+		{
+			name:      "Local APIService without the v3 CRD stays v1",
+			resources: groups,
+			objs:      []runtime.Object{local},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Build a fake cluster from the case's served groups and objects, then ask for the mode.
 			t.Setenv("CALICO_API_GROUP", "")
 			c := fake.NewClientset()
 			c.Resources = tc.resources
