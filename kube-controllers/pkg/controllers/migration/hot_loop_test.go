@@ -163,7 +163,7 @@ func TestNeedsReconcile(t *testing.T) {
 // rejects fails the migration, names the object, and then hands the datastore
 // back. Retrying instead would loop forever with the datastore locked.
 func TestValidationRejectionFailsMigration(t *testing.T) {
-	gomega := NewWithT(t)
+	g := NewWithT(t)
 	ctx := context.Background()
 
 	backendClient := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
@@ -180,36 +180,36 @@ func TestValidationRejectionFailsMigration(t *testing.T) {
 
 	// The migration pass hits the rejection and must not queue a retry.
 	controller.queue.Add(defaultMigrationName)
-	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
-	gomega.Expect(bad.createCalled).To(BeTrue())
-	gomega.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0), "a validation rejection must not be retried")
+	g.Expect(controller.processNextWorkItem()).To(BeTrue())
+	g.Expect(bad.createCalled).To(BeTrue())
+	g.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0), "a validation rejection must not be retried")
 
 	migration := &migrationv1.DatastoreMigration{}
-	gomega.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
-	gomega.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
-	gomega.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
-	gomega.Expect(migration.Status.Message).To(ContainSubstring("tier name must be a DNS label"))
+	g.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
+	g.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
+	g.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+	g.Expect(migration.Status.Message).To(ContainSubstring("tier name must be a DNS label"))
 
 	// The phase change wakes the loop again. That pass releases the lock.
-	gomega.Expect(v1DatastoreReady(gomega, backendClient)).To(Equal(ptr.To(false)), "v1 is still locked until the Failed pass runs")
+	g.Expect(v1DatastoreReady(g, backendClient)).To(Equal(ptr.To(false)), "v1 is still locked until the Failed pass runs")
 	controller.queue.Add(defaultMigrationName)
-	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
+	g.Expect(controller.processNextWorkItem()).To(BeTrue())
 
-	gomega.Expect(v1DatastoreReady(gomega, backendClient)).To(Equal(ptr.To(true)), "Failed must release the v1 lock")
+	g.Expect(v1DatastoreReady(g, backendClient)).To(Equal(ptr.To(true)), "Failed must release the v1 lock")
 	apiSvc, err := fakeAPIReg.ApiregistrationV1().APIServices().Get(ctx, apiServiceName, metav1.GetOptions{})
-	gomega.Expect(err).NotTo(HaveOccurred(), "Failed must restore the aggregated APIService")
-	gomega.Expect(apiSvc.Spec.Service).NotTo(BeNil())
+	g.Expect(err).NotTo(HaveOccurred(), "Failed must restore the aggregated APIService")
+	g.Expect(apiSvc.Spec.Service).NotTo(BeNil())
 
 	// The CR keeps its finalizer and its Failed message for kubectl to show.
-	gomega.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
-	gomega.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
-	gomega.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
-	gomega.Expect(hasFinalizer(migration)).To(BeTrue())
+	g.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
+	g.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
+	g.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+	g.Expect(hasFinalizer(migration)).To(BeTrue())
 
 	// Once released, further passes leave the cluster alone.
 	controller.queue.Add(defaultMigrationName)
-	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
-	gomega.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0))
+	g.Expect(controller.processNextWorkItem()).To(BeTrue())
+	g.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0))
 }
 
 // TestTransientCreateErrorIsNotTerminal is the negative case for the test above:
