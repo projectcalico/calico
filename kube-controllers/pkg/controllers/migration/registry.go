@@ -228,6 +228,7 @@ func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator, migra
 			if err != nil || existing == nil {
 				continue
 			}
+
 			// Copies this migration made earlier may have been defaulted by v3.
 			if createdByMigration(existing, migrationID) {
 				continue
@@ -265,18 +266,10 @@ func migrateOneResource(ctx context.Context, m migrators.ResourceMigrator, item 
 	}
 
 	if existing != nil {
-		// An earlier attempt of this migration created it. The v3 API may have
-		// defaulted fields since, so a spec difference is not a real conflict.
-		if createdByMigration(existing, migrationID) {
-			item.logCtx.Debug("v3 resource was created by this migration, skipping")
-			r := migrationWorkResult{skipped: true, v1UID: item.v1UID, v3UID: existing.GetUID()}
-			if hasCalicoOwnerRefs(existing) {
-				r.v3Obj = existing
-			}
-			return r
-		}
-		if m.SpecsEqual(v3Obj, existing) {
-			item.logCtx.Debug("v3 resource already exists with matching spec, skipping")
+		// Skip the create if the copy matches or this migration made it. The v3 API
+		// may have defaulted our own copy since, so a spec difference isn't a conflict.
+		if createdByMigration(existing, migrationID) || m.SpecsEqual(v3Obj, existing) {
+			item.logCtx.Debug("v3 resource already exists with matching spec or was created by this migration, skipping")
 			r := migrationWorkResult{skipped: true, v1UID: item.v1UID, v3UID: existing.GetUID()}
 			if hasCalicoOwnerRefs(existing) {
 				r.v3Obj = existing

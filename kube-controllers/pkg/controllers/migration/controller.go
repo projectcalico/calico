@@ -315,6 +315,8 @@ func (m *migrationController) RunWithContext(ctx context.Context) {
 func needsReconcile(oldObj, newObj any) bool {
 	oldCR, oldOK := oldObj.(*unstructured.Unstructured)
 	newCR, newOK := newObj.(*unstructured.Unstructured)
+
+	// An object we can't inspect can't be proven irrelevant, so wake the loop.
 	if !oldOK || !newOK {
 		return true
 	}
@@ -334,8 +336,13 @@ func needsReconcile(oldObj, newObj any) bool {
 		return true
 	}
 
-	oldPhase, _, _ := unstructured.NestedString(oldCR.Object, "status", "phase")
-	newPhase, _, _ := unstructured.NestedString(newCR.Object, "status", "phase")
+	// Everything else is a status-only write, so only a phase change matters.
+	// If a phase can't be read, wake the loop rather than risk missing a handoff.
+	oldPhase, _, oldErr := unstructured.NestedString(oldCR.Object, "status", "phase")
+	newPhase, _, newErr := unstructured.NestedString(newCR.Object, "status", "phase")
+	if oldErr != nil || newErr != nil {
+		return true
+	}
 	return oldPhase != newPhase
 }
 
@@ -1102,6 +1109,8 @@ func (m *migrationController) handleAbort(logCtx *logrus.Entry, dm *migrationv1.
 // refuse every new pod until someone deleted the CR. The finalizer stays, so
 // deleting the CR later runs the same rollback, which is safe to repeat.
 func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
+	// A CR being deleted is handled by the abort path, and a rollback that is
+	// already complete has nothing left to do. Either way, leave the cluster alone.
 	if dm.DeletionTimestamp != nil || !m.rollBackPending(logCtx, dm) {
 		logCtx.Debug("Migration has failed, no further action")
 		return nil
@@ -1120,6 +1129,7 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 // rollBackPending reports whether a failed migration still holds the v1 lock or
 // still has the aggregated APIService unregistered.
 func (m *migrationController) rollBackPending(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) bool {
+	// If this migration never locked v1, there is nothing to unlock.
 	if !v1LockTaken(dm) {
 		return false
 	}
@@ -1129,6 +1139,7 @@ func (m *migrationController) rollBackPending(logCtx *logrus.Entry, dm *migratio
 	key := model.ResourceKey{Kind: apiv3.KindClusterInformation, Name: clusterInfoName}
 	kvp, err := m.backendClient.Get(m.ctx, key, "")
 	if err == nil {
+		// If v1 still reads as not ready, our lock is still in place.
 		if ci, ok := kvp.Value.(*apiv3.ClusterInformation); ok && (ci.Spec.DatastoreReady == nil || !*ci.Spec.DatastoreReady) {
 			return true
 		}
@@ -1139,8 +1150,12 @@ func (m *migrationController) rollBackPending(logCtx *logrus.Entry, dm *migratio
 	// The APIService is restored after the v1 unlock, so a failure in between
 	// leaves it missing while v1 already reads as unlocked.
 	if dm.Annotations[savedAPIServiceAnnotation] == "" {
+		// No saved APIService means we never removed it, so there is nothing to restore.
 		return false
 	}
+
+	// The APIService is still pending if it is missing, or if it is the
+	// auto-managed one rather than the aggregated one we saved.
 	apiSvc, err := m.apiregClient.APIServices().Get(m.ctx, apiServiceName, metav1.GetOptions{})
 	return kerrors.IsNotFound(err) || (err == nil && isAutomanagedAPIService(apiSvc))
 }

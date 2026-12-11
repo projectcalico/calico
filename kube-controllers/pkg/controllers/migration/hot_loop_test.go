@@ -84,12 +84,15 @@ func crWithPhase(resourceVersion, phase, message string) *unstructured.Unstructu
 			"generation":      int64(1),
 			"finalizers":      []any{finalizerName},
 		},
-		"status": map[string]any{"phase": phase, "message": message},
+		"status": map[string]any{
+			"phase":   phase,
+			"message": message,
+		},
 	}}
 }
 
 // TestNeedsReconcile verifies that only changes the reconcile loop acts on wake
-// it. The status-only case is the one that used to bypass the retry backoff.
+// it. The status-only case is the one that bypassed the retry backoff.
 func TestNeedsReconcile(t *testing.T) {
 	migrating := string(migrationv1.DatastoreMigrationPhaseMigrating)
 
@@ -156,55 +159,55 @@ func TestNeedsReconcile(t *testing.T) {
 
 // TestValidationRejectionFailsMigration verifies that a v1 object the v3 API
 // rejects fails the migration, names the object, and then hands the datastore
-// back. Before the fix this retried forever with the datastore locked.
+// back. Retrying instead would loop forever with the datastore locked.
 func TestValidationRejectionFailsMigration(t *testing.T) {
-	g := NewWithT(t)
+	gomega := NewWithT(t)
 	ctx := context.Background()
 
-	bc := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
+	backendClient := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
 	cr := migratingCR(t)
 	cr.UID = "migration-uid"
 	cr.Status.DatastoreLockedAt = ptr.To(metav1.Now())
-	m, fakeAPIReg, _ := newErrorTestController(t, bc, cr)
+	controller, fakeAPIReg, _ := newErrorTestController(t, backendClient, cr)
 
 	bad := &scriptedTierMigrator{
 		v1Tiers:   []rtclient.Object{&apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: dottedTier}}},
 		createErr: invalidTierError(),
 	}
-	m.migrators = []migrators.ResourceMigrator{bad}
+	controller.migrators = []migrators.ResourceMigrator{bad}
 
 	// The migration pass hits the rejection and must not queue a retry.
-	m.queue.Add(defaultMigrationName)
-	g.Expect(m.processNextWorkItem()).To(BeTrue())
-	g.Expect(bad.createCalled).To(BeTrue())
-	g.Expect(m.queue.NumRequeues(defaultMigrationName)).To(Equal(0), "a validation rejection must not be retried")
+	controller.queue.Add(defaultMigrationName)
+	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
+	gomega.Expect(bad.createCalled).To(BeTrue())
+	gomega.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0), "a validation rejection must not be retried")
 
-	dm := &migrationv1.DatastoreMigration{}
-	g.Expect(m.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, dm)).To(Succeed())
-	g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
-	g.Expect(dm.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
-	g.Expect(dm.Status.Message).To(ContainSubstring("tier name must be a DNS label"))
+	migration := &migrationv1.DatastoreMigration{}
+	gomega.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
+	gomega.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
+	gomega.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+	gomega.Expect(migration.Status.Message).To(ContainSubstring("tier name must be a DNS label"))
 
 	// The phase change wakes the loop again. That pass releases the lock.
-	g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(false)), "v1 is still locked until the Failed pass runs")
-	m.queue.Add(defaultMigrationName)
-	g.Expect(m.processNextWorkItem()).To(BeTrue())
+	gomega.Expect(v1DatastoreReady(gomega, backendClient)).To(Equal(ptr.To(false)), "v1 is still locked until the Failed pass runs")
+	controller.queue.Add(defaultMigrationName)
+	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
 
-	g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(true)), "Failed must release the v1 lock")
+	gomega.Expect(v1DatastoreReady(gomega, backendClient)).To(Equal(ptr.To(true)), "Failed must release the v1 lock")
 	apiSvc, err := fakeAPIReg.ApiregistrationV1().APIServices().Get(ctx, apiServiceName, metav1.GetOptions{})
-	g.Expect(err).NotTo(HaveOccurred(), "Failed must restore the aggregated APIService")
-	g.Expect(apiSvc.Spec.Service).NotTo(BeNil())
+	gomega.Expect(err).NotTo(HaveOccurred(), "Failed must restore the aggregated APIService")
+	gomega.Expect(apiSvc.Spec.Service).NotTo(BeNil())
 
 	// The CR keeps its finalizer and its Failed message for kubectl to show.
-	g.Expect(m.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, dm)).To(Succeed())
-	g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
-	g.Expect(dm.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
-	g.Expect(hasFinalizer(dm)).To(BeTrue())
+	gomega.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
+	gomega.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
+	gomega.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+	gomega.Expect(hasFinalizer(migration)).To(BeTrue())
 
 	// Once released, further passes leave the cluster alone.
-	m.queue.Add(defaultMigrationName)
-	g.Expect(m.processNextWorkItem()).To(BeTrue())
-	g.Expect(m.queue.NumRequeues(defaultMigrationName)).To(Equal(0))
+	controller.queue.Add(defaultMigrationName)
+	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
+	gomega.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0))
 }
 
 // TestTransientCreateErrorIsNotTerminal is the negative case for the test above:
