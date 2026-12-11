@@ -111,6 +111,7 @@ func admit(ar v1.AdmissionReview) *v1.AdmissionResponse {
 // decode unmarshals an admission request body into the Go type for its kind. It returns an error for a kind not in
 // newObjectForKind, as well as for a body that doesn't match the type.
 func decode(kind string, raw []byte) (client.Object, error) {
+	// Look up the constructor for this kind. A kind without one isn't covered by this webhook.
 	newObject, ok := newObjectForKind[kind]
 	if !ok {
 		return nil, fmt.Errorf("kind %q is not validated by this webhook", kind)
@@ -126,16 +127,17 @@ func decode(kind string, raw []byte) (client.Object, error) {
 // field validation error comes back as a single field named for the kind, so it still reaches the user.
 func validationErrors(obj client.Object) []cerrors.ErroredField {
 	err := validator.Validate(obj)
-	if err == nil {
-		return nil
+	if err != nil {
+		// The validator reports field errors as an ErrorValidation. Anything else is wrapped so it isn't dropped.
+		var verr cerrors.ErrorValidation
+		if errors.As(err, &verr) {
+			return verr.ErroredFields
+		}
+		return []cerrors.ErroredField{{Name: obj.GetObjectKind().GroupVersionKind().Kind, Reason: err.Error()}}
 	}
 
-	// The validator reports field errors as an ErrorValidation. Anything else is wrapped so it isn't dropped.
-	var verr cerrors.ErrorValidation
-	if errors.As(err, &verr) {
-		return verr.ErroredFields
-	}
-	return []cerrors.ErroredField{{Name: obj.GetObjectKind().GroupVersionKind().Kind, Reason: err.Error()}}
+	// The object passed validation.
+	return nil
 }
 
 // withoutErrorsIn returns the errors in problems that aren't also in stored. Two errors match when they name the same
@@ -147,6 +149,8 @@ func withoutErrorsIn(problems, stored []cerrors.ErroredField) []cerrors.ErroredF
 	}
 
 	var added []cerrors.ErroredField
+
+	// Keep each problem the stored object didn't already have.
 	for _, f := range problems {
 		if !storedErrors[f.String()] {
 			added = append(added, f)
