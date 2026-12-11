@@ -1,0 +1,5 @@
+[sig-calico] [Team:CORE] [Covers:AutoHEPs] [Requires:AutoHEPs] auto host endpoint tests should create host endpoints for each node [Conformance] [Serial]	Requires:AutoHEPs not provided
+[sig-calico] [Team:CORE] [Covers:Flow-Logs] [Requires:Goldmane] staged network policy Test presence in flow logs StagedGlobalNetworkPolicy Validate name, tier, action [Conformance]	Requires:Goldmane not provided
+[sig-calico] [Team:CORE] [Covers:Flow-Logs] [Requires:Goldmane] staged network policy Test presence in flow logs StagedKubernetesNetworkPolicy Validate name, tier, action [Conformance]	Requires:Goldmane not provided
+[sig-calico] [Team:CORE] [Covers:Flow-Logs] [Requires:Goldmane] staged network policy Test presence in flow logs StagedNetworkPolicy Validate name, tier, action [Conformance]	Requires:Goldmane not provided
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC operator-rendered passthrough [Requires:Operator] should grant the tiered policy write verbs and no read verbs in v3 CRD mode	Requires:Operator not provided

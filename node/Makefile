@@ -11,9 +11,10 @@ WINDOWS_IMAGE         ?=$(NODE_IMAGE)-windows
 # using targets within this makefile.
 BUILD_IMAGES ?=$(NODE_IMAGE)
 
-# Paths within the build container for BPF source.
-LIBBPF_CONTAINER_PATH=/go/src/github.com/projectcalico/calico/felix/bpf-gpl/libbpf/src/
-BPFGPL_CONTAINER_PATH=/go/src/github.com/projectcalico/calico/felix/bpf-gpl/
+# Paths within the build container for BPF source. Spelled as felix's: cgo's
+# flags are part of a package's build cache key, character for character.
+LIBBPF_CONTAINER_PATH=$(BUILD_REPO_ROOT)/felix/bpf-gpl/libbpf/src
+BPFGPL_CONTAINER_PATH=$(BUILD_REPO_ROOT)/felix/bpf-gpl
 LIBBPF_FILE_CREATED=../felix/bpf-gpl/.libbpf-$(LIBBPF_VERSION)
 
 LOCAL_CHECKS = LIBBPF_FILE_CREATED
@@ -68,8 +69,6 @@ TEST_CONTAINER_FILES=$(shell find tests/ -type f ! -name '*.created')
 NODE_CONTAINER_CREATED=.calico_node.created-$(ARCH)
 WINDOWS_BINARY = $(NODE_CONTAINER_BIN_DIR)/calico.exe
 TOOLS_MOUNTNS_BINARY = $(NODE_CONTAINER_BIN_DIR)/mountns-$(ARCH)
-
-WINDOWS_INSTALL_SCRIPT := dist/install-calico-windows.ps1
 
 # Variables for the Windows packaging.
 # Name of the Windows release ZIP archive.
@@ -157,7 +156,8 @@ clean: clean-windows
 	rm -rf certs *.tar $(NODE_CONTAINER_BIN_DIR)
 	rm -rf $(BUILD_DEPS)
 	rm -rf filesystem/included-source
-	rm -rf $(REPO_ROOT)/hack/test/kind/infra/operator
+	# Left behind by the old kind flow, which cloned the operator instead of building it in tree.
+	rm -rf ../hack/test/kind/infra/operator
 	rm -rf dist
 	rm -rf bin
 	# We build these as part of the node build, so clean them as part of the clean.
@@ -174,7 +174,6 @@ clean-windows: clean-windows-builder
 	rm -f $(WINDOWS_ARCHIVE_ROOT)/cni/*.exe
 	rm -f $(WINDOWS_ARCHIVE_ROOT)/../nssm.zip
 	rm -f $(WINDOWS_ARCHIVE_ROOT)/../nssm.exe
-	rm -f $(WINDOWS_INSTALL_SCRIPT)
 	rm -rf "$(WINDOWS_DIST)"
 	-docker image rm -f $$(docker images $(WINDOWS_IMAGE) -a -q)
 
@@ -278,7 +277,7 @@ $(BIRD_SOURCE): .bird-source.created
 .bird-source.created:
 	rm -rf filesystem/included-source/bird*
 	mkdir -p filesystem/included-source/
-	curl -sSf -L --retry 5 --retry-all-errors --http1.1 -o $(BIRD_SOURCE) https://github.com/projectcalico/bird/tarball/$(BIRD_VERSION)
+	$(call fetch_file,https://github.com/projectcalico/bird/tarball/$(BIRD_VERSION),$(BIRD_SOURCE))
 	touch $@
 
 # include GPL felix code in the image.
@@ -300,14 +299,6 @@ $(FELIX_GPL_SOURCE): .felix-gpl-source.created
 ###############################################################################
 # FV Tests
 ###############################################################################
-ifeq ($(SEMAPHORE_GIT_REF_TYPE), pull-request)
-# Determine the tests to run using the test spider tool, which emits a list of impacted packages.
-WHAT=$(shell $(DOCKER_GO_BUILD) sh -c 'go run ../hack/test/spider -commit-range=${SEMAPHORE_GIT_COMMIT_RANGE} -filter-dir node/')
-else
-# By default, run all tests.
-WHAT=$(shell find . -name "*_test.go" | xargs dirname | sort -u)
-endif
-
 # Packages to exclude from the UT run. tests/k8st holds the Go k8st system
 # tests, which need a live kind cluster (run via kind-k8st-run-test).
 UT_PACKAGES_TO_SKIP?=tests/k8st
@@ -315,12 +306,9 @@ UT_PACKAGES_TO_SKIP?=tests/k8st
 ## Run the ginkgo tests.
 ut fv: $(LIBBPF_A) run-k8s-apiserver
 	mkdir -p report
-	$(DOCKER_RUN) \
-	-v $(CERTS_PATH):/home/user/certs \
-	-e KUBECONFIG=/go/src/github.com/projectcalico/calico/hack/test/certs/kubeconfig \
-	-e ETCD_ENDPOINTS=http://$(LOCAL_IP_ENV):2379 \
-	-e CALICO_API_GROUP=$(CALICO_API_GROUP) \
-	$(CALICO_BUILD) sh -c 'cd /go/src/$(PACKAGE_NAME) && ginkgo -r --skip-package $(UT_PACKAGES_TO_SKIP) --junit-report=node_ut.xml --output-dir=report/ $(GINKGO_ARGS) .'
+	$(DOCKER_GO_BUILD_WITH_CERTS) sh -c 'cd $(BUILD_REPO_ROOT)/node && \
+		KUBECONFIG=$(TEST_KUBECONFIG) ETCD_ENDPOINTS=http://$(LOCAL_IP_ENV):2379 CALICO_API_GROUP=$(CALICO_API_GROUP) \
+		ginkgo -r --skip-package $(UT_PACKAGES_TO_SKIP) --junit-report=node_ut.xml --output-dir=report/ $(GINKGO_ARGS) .'
 
 ###############################################################################
 # System tests
@@ -424,16 +412,15 @@ cd: image-all cd-common
 ###############################################################################
 # Release
 ###############################################################################
-## Produces a clean build of release artifacts at the specified version.
+## Produces release artifacts at the specified version. Clean first for a fresh build.
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)
 	# Generate the `latest` node images.
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	# Generate the Windows zip archives.
 	$(MAKE) release-windows-archive
-	$(MAKE) $(WINDOWS_INSTALL_SCRIPT)
 	touch $@
 
 ## Produces the Windows installation ZIP archive for the release.
@@ -441,15 +428,22 @@ release-windows-archive: release-prereqs
 	$(MAKE) build-windows-archive WINDOWS_ARCHIVE_TAG=$(VERSION)
 
 ## Pushes a github release and release artifacts produced by `make release-build`.
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	# Push node images.
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
+.PHONY: release-publish release-publish-linux release-publish-windows
+release-publish: release-publish-linux release-publish-windows
 
-	# Push Windows images.
-	$(MAKE) release-windows IMAGETAG=$(VERSION) CONFIRM=$(CONFIRM)
+release-publish-linux: release-prereqs bin/crane
+	@if $(REPO_ROOT)/hack/image-published $(CRANE_CMD) "$(DEV_REGISTRIES)" "$(BUILD_IMAGES)" "$(VERSION)" "$(VALIDARCHES)"; then \
+		echo "$(BUILD_IMAGES):$(VERSION) is already published, skipping"; \
+	else \
+		$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM); \
+	fi
 
-	touch $@
+release-publish-windows: release-prereqs bin/crane
+	@if $(REPO_ROOT)/hack/image-published $(CRANE_CMD) "$(DEV_REGISTRIES)" "$(WINDOWS_IMAGE)" "$(VERSION)"; then \
+		echo "$(WINDOWS_IMAGE):$(VERSION) is already published, skipping"; \
+	else \
+		$(MAKE) release-windows IMAGETAG=$(VERSION) CONFIRM=$(CONFIRM); \
+	fi
 
 # WARNING: Only run this target if this release is the latest stable release. Do NOT
 # run this target for alpha / beta / release candidate builds, or patches to earlier Calico versions.
@@ -466,28 +460,22 @@ release-publish-latest:
 $(WINDOWS_MOD_CACHED_FILES):
 
 $(WINDOWS_ARCHIVE_ROOT)/confd/config-bgp%: windows-packaging/config-bgp%
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -ec ' \
-        $(GIT_CONFIG_SSH) \
-        cp -r ../confd/$< $@'; \
-        chmod +w $@
+	cp -r ../confd/$< $@
+	chmod +w $@
 
 $(WINDOWS_ARCHIVE_ROOT)/confd/conf.d/%: windows-packaging/conf.d/%
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -ec ' \
-        $(GIT_CONFIG_SSH) \
-        cp -r ../confd/$< $@'; \
-        chmod +w $@
+	cp -r ../confd/$< $@
+	chmod +w $@
 
 $(WINDOWS_ARCHIVE_ROOT)/confd/templates/%: windows-packaging/templates/%
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -ec ' \
-        $(GIT_CONFIG_SSH) \
-        cp -r ../confd/$< $@'; \
-        chmod +w $@
+	cp -r ../confd/$< $@
+	chmod +w $@
 
 $(WINDOWS_ARCHIVE_ROOT)/libs/hns/hns.psm1:
-	curl -sSf -L --retry 5 --retry-all-errors --http1.1 -o $@ $(MICROSOFT_SDN_GITHUB_RAW_URL)/Kubernetes/windows/hns.psm1
+	$(call fetch_file,$(MICROSOFT_SDN_GITHUB_RAW_URL)/Kubernetes/windows/hns.psm1,$@)
 
 $(WINDOWS_ARCHIVE_ROOT)/libs/hns/License.txt:
-	curl -sSf -L --retry 5 --retry-all-errors --http1.1 -o $@  $(MICROSOFT_SDN_GITHUB_RAW_URL)/License.txt
+	$(call fetch_file,$(MICROSOFT_SDN_GITHUB_RAW_URL)/License.txt,$@)
 
 ## Download NSSM.
 windows-packaging/nssm.zip:
@@ -521,12 +509,6 @@ build-windows-archive: $(WINDOWS_ARCHIVE_FILES) windows-packaging/nssm.zip
 
 $(WINDOWS_ARCHIVE_BINARY): $(WINDOWS_BINARY)
 	cp $< $@
-
-# Build the docs site and copy over the install-calico-windows.ps1 script.
-$(WINDOWS_INSTALL_SCRIPT):
-	-mkdir -p dist
-	cp $(CURDIR)/windows-packaging/install-calico-windows.ps1 $@
-	sed -i s/VERSION/$(GIT_VERSION)/g $@
 
 # NOTE: WINDOWS_IMAGE_REQS must be defined with the requirements to build the windows
 # image. These must be added as reqs to 'image-windows' (originally defined in

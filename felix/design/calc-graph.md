@@ -132,10 +132,15 @@ mismatch leaks entries.
 
 ## The upstream (syncer) contract
 
-The syncer delivers an eventually-consistent sequence of KV events.
-Reason about each event on its own, against your prior knowledge of
-*that one resource* — not about the sequence as a whole.
+The graph's input is a Syncer API stream, delivered directly or
+via Typha. Read the full contract, including the legal event
+sequences, in
+[`design/syncer/DESIGN.md`](../../design/syncer/DESIGN.md) before
+writing a node. For a calc-graph node:
 
+- Reason about each event on its own, against your prior
+  knowledge of *that one resource* — not about the sequence as a
+  whole.
 - **`nil` value** = treat as "doesn't exist" (deleted, or failed
   validation and treated as absent). Validation is upstream in
   `calc/validation_filter.go` (`ValidationFilter` nils out invalid
@@ -143,36 +148,18 @@ Reason about each event on its own, against your prior knowledge of
   passed schema/semantic validation.
 - **Non-nil value** = the resource's current state; compare against
   what you held and reconcile.
-
-The **only** real guarantee is eventual convergence to the latest
-value (supported datastores make writes durable, so connectivity
-permitting you will eventually see it). Everything else is fair
-game. For a resource that truly went `Created → A → B → C`, a node
-might observe any of:
-
-- `A → B → C`
-- `A → C` — `B` coalesced away
-- `C` — `A` and `B` coalesced away
-- `A → C → B → C` — reached `C`, then a resync hit a stale replica
-  (back to `B`), then caught up
-- `C → Deleted → A → B → C` — resync hit a replica so stale the
-  resource didn't exist there yet, giving a **spurious `Deleted`**
-
-So a node must not assume ordering, monotonic versions, that it sees
-every transition, or that a `Deleted` is final — the same resource can
-be deleted and later re-created (the spurious-`Deleted` sequence
-above). Comparing each event against current state and reconciling
-handles all of these; assuming values only move forward does not.
+- A node must not assume ordering, monotonic versions, that it
+  sees every transition, or that a `Deleted` is final — the same
+  resource can be deleted and later re-created. Comparing each
+  event against current state and reconciling handles all of the
+  legal sequences; assuming values only move forward does not.
 
 ### The update-type side channel
 
-Each event also carries `Update.UpdateType` (`api.UpdateType`:
-`UpdateTypeKVNew`/`KVUpdated`/`KVDeleted`/`KVUnknown` in
-`libcalico-go/lib/backend/api`). Its original purpose was stats
-without retaining objects (see `calc/stats_collector.go`). **Don't
-drive correctness from it** — decide existence from nil/non-nil, not
-the update type; `UpdateTypeKVNew/Updated` can even carry `nil` (failed
-validation), so the type may disagree with the value.
+Each event also carries `Update.UpdateType` (semantics in the
+shared doc). In Felix its only legitimate use is stats without
+retaining objects (`calc/stats_collector.go`). **Never use it to
+decide whether a resource exists** — use nil/non-nil for that.
 
 ### Review notes
 
@@ -429,19 +416,10 @@ case matters (it usually does for indexes/refcounts).
 5. **Skipping the FV suite** — so the orderings and teardown paths
    the expanders would catch go untested.
 
-## Keep this document in sync with the code
+## Siblings that move with this doc
 
-The repo-wide doc-update rule
-([`.claude/CLAUDE.md` → Documentation map](../../.claude/CLAUDE.md),
-mirrored in
-[`.github/copilot-instructions.md`](../../.github/copilot-instructions.md))
-applies. For the calc graph, "changes how it works" means: a new node
-or rewiring; a new emitted message type or a change to the
-`EventSequencer` flush order; a change to a label index or other
-refcounting structure; or a change to how the graph treats
-inconsistency, in-sync, or the upstream contract. Update the relevant
-section here, update the node graph in
-[`felix/docs/calc-graph-diagram.md`](../docs/calc-graph-diagram.md) when
-nodes change, and update
-[`dataplane.md` → The dataplane API](./dataplane.md#the-dataplane-api-calc-graph--dataplane-contract)
-if the output contract changes.
+- The hand-maintained node diagram in
+  [`felix/docs/calc-graph-diagram.md`](../docs/calc-graph-diagram.md) —
+  whenever a node is added or rewired.
+- [`dataplane.md` → The dataplane API](./dataplane.md#the-dataplane-api-calc-graph--dataplane-contract)
+  — whenever the output contract changes.

@@ -1,0 +1,20 @@
+# In-repo tooling (hack/) `make ci`.
+version: condensed-module
+
+defaults:
+  timeout: 1h
+  # In the build image, with NATIVE_GO_BUILD running each recipe in place rather
+  # than in a nested container.
+  useGoBuild: true
+
+steps:
+  - name: tools-ci
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 3750m, memory: 3Gi}
+    goCache: read
+    commands: |
+      cd hack
+      make ci

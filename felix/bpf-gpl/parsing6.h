@@ -5,8 +5,17 @@
 #ifndef __CALI_PARSING6_H__
 #define __CALI_PARSING6_H__
 
-#include "bpf.h"
+#include <linux/if_ether.h>
+#include <linux/in.h>
+
+#include "cali_bpf.h"
 #include "counters.h"
+#include "ip_addr.h"
+#include "log.h"
+#include "parsing_types.h"
+#include "reasons.h"
+#include "skb.h"
+#include "types.h"
 
 static CALI_BPF_INLINE int parse_packet_ip_v6(struct cali_tc_ctx *ctx) {
 	__u16 protocol = 0;
@@ -95,6 +104,7 @@ static CALI_BPF_INLINE void tc_state_fill_from_iphdr_v6_offset(struct cali_tc_ct
 {
 	// Fill in source ip
 	ipv6hdr_ip_to_ipv6_addr_t(&ctx->state->ip_src, &ip_hdr(ctx)->saddr);
+	ctx->state->pre_nat_ip_src = ctx->state->ip_src;
 	// Fill in dst ip
 	ipv6hdr_ip_to_ipv6_addr_t(&ctx->state->ip_dst, &ip_hdr(ctx)->daddr);
 	// Fill in pre nat ip

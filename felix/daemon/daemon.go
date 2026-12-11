@@ -44,6 +44,7 @@ import (
 	"github.com/projectcalico/calico/felix/statusrep"
 	"github.com/projectcalico/calico/felix/usagerep"
 	"github.com/projectcalico/calico/lib/logrusr"
+	stdlog "github.com/projectcalico/calico/lib/std/log"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend"
@@ -81,6 +82,11 @@ const (
 	// by SIGHUP, which means that the wrapper script also restarts Felix on a SIGHUP.
 	configChangedRC = 129
 
+	// Delay before exiting for a failure or a config change, so that Felix
+	// does not go into a tight restart loop, which would make the init daemon
+	// in calico/node give up trying to restart it.
+	restartLoopDelay = 2 * time.Second
+
 	// Grace period we allow for graceful shutdown before panicking.
 	gracefulShutdownTimeout = 30 * time.Second
 )
@@ -115,6 +121,13 @@ func Run(configFile string, gitVersion string, buildDate string, gitRevision str
 	// Special-case handling for environment variable-configured logging:
 	// Initialise early so we can trace out config parsing.
 	logrusr.ConfigureEarlyLoggingFromEnv("felix")
+
+	// Point the lib/std/log facade at the same logrus logger, so code written against the
+	// facade lands in Felix's log output rather than being dropped.  The facade discards
+	// everything until a backend is registered, and Felix reaches such code through the
+	// collector, which evaluates policy using app-policy/checker.  The adapter holds the
+	// standard logger itself, so the levels ConfigureLogging sets below apply to it too.
+	stdlog.SetDefaultLogger(logrusr.New(log.StandardLogger()))
 
 	ctx := context.Background()
 
@@ -274,7 +287,7 @@ configRetry:
 		configParams.Encapsulation.IPIPEnabled = encapCalculator.IPIPEnabled()
 		configParams.Encapsulation.VXLANEnabled = encapCalculator.VXLANEnabled()
 		configParams.Encapsulation.VXLANEnabledV6 = encapCalculator.VXLANEnabledV6()
-		configParams.Encapsulation.NoEncapEnabled = encapCalculator.NoEncapEnabled()
+		configParams.Encapsulation.NoEncapNeeded = encapCalculator.NoEncapNeeded()
 
 		// We now have some config flags that affect how we configure the syncer.
 		// After loading the config from the datastore, reconnect, possibly with new
@@ -371,6 +384,9 @@ configRetry:
 	doGoRuntimeSetup(configParams)
 
 	applyBPFOverrides(configParams, dp.SupportsBPF)
+
+	// Resolve NFTablesMode=Auto now, before anything reads the dataplane-specific config.
+	configParams.NFTablesEnabled = dp.NFTablesEnabled(configParams)
 
 	// Set any watchdog timeout overrides before we initialise components.
 	health.SetGlobalTimeoutOverrides(configParams.HealthTimeoutOverrides)
@@ -646,7 +662,7 @@ configRetry:
 		}()
 
 		usageRep := usagerep.New(
-			usagerep.StaticItems{KubernetesVersion: kubernetesVersion},
+			usagerep.StaticItems{KubernetesVersion: kubernetesVersion, NFTablesEnabled: configParams.NFTablesEnabled},
 			configParams.UsageReportingInitialDelaySecs,
 			configParams.UsageReportingIntervalSecs,
 			statsChanOut,
@@ -743,9 +759,8 @@ configRetry:
 					configParams.PrometheusMetricsClientAuth,
 					configParams.PrometheusMetricsCAFile,
 				)
-				if err != nil {
-					log.Info("Error starting metrics https server.", err)
-				}
+				// The server retries internally, so it only returns on failure.
+				log.WithError(err).Error("Error starting metrics https server.")
 			}()
 		} else {
 			log.Info("Starting metrics http server.")
@@ -807,6 +822,18 @@ func monitorAndManageShutdown(failureReportChan <-chan string, driverCmd *exec.C
 	signal.Notify(signalChan, syscall.SIGINT)
 	signal.Notify(signalChan, syscall.SIGHUP)
 
+	manageShutdown(signalChan, failureReportChan, driverCmd, stopSignalChans, restartLoopDelay)
+}
+
+// manageShutdown blocks until Felix has a reason to stop, shuts it down and
+// exits the process.
+func manageShutdown(
+	signalChan <-chan os.Signal,
+	failureReportChan <-chan string,
+	driverCmd *exec.Cmd,
+	stopSignalChans []chan<- *sync.WaitGroup,
+	restartDelay time.Duration,
+) {
 	// Start a background thread to tell us when the dataplane driver stops.
 	// If the driver stops unexpectedly, we'll terminate this process.
 	// If this process needs to stop, we'll kill the driver and then wait
@@ -892,38 +919,40 @@ func monitorAndManageShutdown(failureReportChan <-chan string, driverCmd *exec.C
 	}
 
 	if !receivedFatalSignal {
-		// We're exiting due to a failure or a config change, wait
-		// a couple of seconds to ensure that we don't go into a tight
-		// restart loop (which would make the init daemon in calico/node give
-		// up trying to restart us).
 		logCxt.Info("Sleeping to avoid tight restart loop.")
-		go func() {
-			time.Sleep(2 * time.Second)
-
-			switch reason {
-			case reasonConfigChanged:
-				exitWithCustomRC(configChangedRC, "Exiting for config change")
-				return
-			case reasonEncapChanged:
-				exitWithCustomRC(configChangedRC, "Exiting for encapsulation change")
-				return
-			}
-
-			logCxt.Fatal("Exiting.")
-		}()
-
+		restartTimer := time.After(restartDelay)
 		for {
-			sig := <-signalChan
-			if sig == syscall.SIGHUP {
-				logCxt.Warning("Ignoring SIGHUP because we're already shutting down")
-				continue
+			select {
+			case <-restartTimer:
+				switch reason {
+				case reasonConfigChanged:
+					exitWithCustomRC(configChangedRC, "Exiting for config change")
+				case reasonEncapChanged:
+					exitWithCustomRC(configChangedRC, "Exiting for encapsulation change")
+				default:
+					logCxt.Fatal("Exiting.")
+				}
+				return
+			case sig := <-signalChan:
+				if sig == syscall.SIGHUP {
+					logCxt.Warning("Ignoring SIGHUP because we're already shutting down")
+					continue
+				}
+				if reason == reasonConfigChanged || reason == reasonEncapChanged {
+					// Felix was healthy, so the stop request wins over the restart.
+					exitWithCustomRC(0, "Signal received while shutting down, exiting immediately")
+					return
+				}
+				logCxt.WithField("signal", sig).Fatal(
+					"Signal received while shutting down, exiting immediately")
+				return
 			}
-			logCxt.WithField("signal", sig).Fatal(
-				"Signal received while shutting down, exiting immediately")
 		}
 	}
 
-	logCxt.Fatal("Exiting immediately")
+	// A requested stop is not a failure.  An init system that reads the exit
+	// code, such as systemd, would record anything else as a crash.
+	exitWithCustomRC(0, "Exiting after shutdown signal")
 }
 
 func exitWithCustomRC(rc int, message string) {
@@ -933,7 +962,7 @@ func exitWithCustomRC(rc int, message string) {
 		"rc":                    rc,
 		logrusr.FieldForceFlush: true,
 	}).Info(message)
-	os.Exit(rc)
+	log.StandardLogger().Exit(rc)
 }
 
 var ErrNotReady = errors.New("datastore is not ready or has not been initialised")
@@ -1460,8 +1489,11 @@ func (fc *DataplaneConnector) sendMessagesToDataplaneDriver() {
 				defer fc.configLock.Unlock()
 				return fc.config.Encapsulation
 			}()
+			// Note, "NoEncapEnabled" should have been named "NoEncapNeeded", but we
+			// can't change this now in the proto API, as 3rd parties might be relying
+			// on it.
 			if msg.IpipEnabled != encap.IPIPEnabled || msg.VxlanEnabled != encap.VXLANEnabled ||
-				msg.VxlanEnabledV6 != encap.VXLANEnabledV6 || msg.NoEncapEnabled != encap.NoEncapEnabled {
+				msg.VxlanEnabledV6 != encap.VXLANEnabledV6 || msg.NoEncapEnabled != encap.NoEncapNeeded {
 				log.Warn("IPIP, VXLAN and/or noencap encapsulation changed, need to restart.")
 				fc.shutDownProcess(reasonEncapChanged)
 			}

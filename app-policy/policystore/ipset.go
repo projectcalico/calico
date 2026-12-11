@@ -1,4 +1,4 @@
-// Copyright (c) 2018-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2018-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,10 +18,20 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
 	syncapi "github.com/projectcalico/calico/felix/proto"
+	"github.com/projectcalico/calico/lib/logrusr"
+)
+
+// rlogBadAddr rate limits the unparseable-address warning: membership is tested once per set
+// per rule, so a single non-IP request would otherwise log once for every set reference in the
+// endpoint's whole policy set.
+var rlogBadAddr = logrusr.NewRateLimitedLogger(
+	logrusr.OptInterval(30*time.Second),
+	logrusr.OptBurst(10),
 )
 
 // IPSet is a data structure that contains IP addresses, or IP address/port pairs. It allows fast
@@ -75,7 +85,9 @@ func (m ipMapSet) RemoveString(ip string) {
 }
 
 func (m ipMapSet) Contains(addr string) bool {
-	log.WithField("address", addr).Debug("Finding address in ipMapSet")
+	if log.IsLevelEnabled(log.DebugLevel) {
+		log.WithField("address", addr).Debug("Finding address in ipMapSet")
+	}
 	return m[addr]
 }
 
@@ -95,8 +107,12 @@ func (m ipPortMapSet) RemoveString(ip string) {
 	delete(m, ip)
 }
 
+// Contains is called once per rule walked for each named port or destination service the rule
+// matches on, so it must not build a log entry unless debug logging is on.
 func (m ipPortMapSet) Contains(protocol string) bool {
-	log.WithField("protocol", protocol).Debug("Finding address in ipPortMapSet")
+	if log.IsLevelEnabled(log.DebugLevel) {
+		log.WithField("protocol", protocol).Debug("Finding address in ipPortMapSet")
+	}
 	return m[protocol]
 }
 
@@ -162,9 +178,10 @@ func (m ipNetSet) RemoveString(network string) {
 func (m ipNetSet) Contains(addr string) bool {
 	ip := net.ParseIP(addr)
 	if ip == nil {
-		// Envoy should not send us malformed IP addresses, but its possible we could get requests from non-IP
-		// connections, like Pipes.
-		log.WithField("addr", ip).Warn("could not parse IP")
+		// Envoy should not send us malformed IP addresses, but it's possible we could get requests from non-IP
+		// connections, like Pipes. Such a request is tested against every NET set every rule references, so
+		// the log is rate limited.
+		rlogBadAddr.Warnf("could not parse IP: %s", addr)
 		return false
 	}
 	ip4 := ip.To4()
@@ -244,9 +261,10 @@ func (n *trieNode) containsIP(ip net.IP, depth uint64) bool {
 	if n.member {
 		return true
 	}
-	if n.bitmap != nil {
-		last := ip[len(ip)-1]
-		return n.bitmap.contains(last)
+	// The bitmap holds only host addresses. A member with a longer prefix than this node's, such as
+	// a /28 under a /24, is a child, so a miss in the bitmap carries on down the trie.
+	if n.bitmap != nil && n.bitmap.contains(ip[len(ip)-1]) {
+		return true
 	}
 	b := getBitAt(ip, depth)
 	next := n.children[b]

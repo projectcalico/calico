@@ -14,11 +14,9 @@ globalPrologue: |
   export ENABLE_EXTERNAL_NODE="${ENABLE_EXTERNAL_NODE:-true}"
   export ENCAPSULATION_TYPE="${ENCAPSULATION_TYPE:-IPIP}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-vpp.yml}"
-  export GS_BUCKET="${GS_BUCKET:-vpp-results}"
   export INSTALLER="${INSTALLER:-operator}"
   export IPV4_POD_CIDR="${IPV4_POD_CIDR:-192.168.0.0/16}"
   export K8S_E2E_DOCKER_EXTRA_FLAGS="${K8S_E2E_DOCKER_EXTRA_FLAGS:--e CLIENT_TYPE=k8s}"
-  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS:---ginkgo.focus=(\[sig-calico\]|Dataplane:BPF) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|wireguard|Wireguard|WireGuard|calient|doNotTrack|performanceHints|Tiered-Policy|Feature:Maglev)}"
   export K8S_VERSION="${K8S_VERSION:-stable-1}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
   export RELEASE_STREAM="${RELEASE_STREAM:-master}"
@@ -26,6 +24,14 @@ globalPrologue: |
   export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY:-true}"
   export VPP_VERSION="${VPP_VERSION:-master}"
   source .argoci/scripts/global_prologue.sh
+  # After the prologue, so PROVISIONER has its default; the builder runs under
+  # `set -u` and a step relying on that default would otherwise die unbound.
+  # Only the epilogue reads this, so the ordering costs nothing. Assign-then-
+  # export: with `export X="$(...)"` the status is export's, so a broken builder
+  # would go unnoticed and simply publish nothing.
+  VPP_RESULTS_PREFIX="$(.argoci/scripts/vpp_metadata.sh)" ||
+    { echo "[WARN] vpp_metadata.sh failed; not publishing a vpp copy"; VPP_RESULTS_PREFIX=""; }
+  export VPP_RESULTS_PREFIX
 globalEpilogue: |
   source "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/global_epilogue.sh"
 defaults:
@@ -39,8 +45,31 @@ steps:
     matrix:
       - name: gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "true"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
           - name: RELEASE_STREAM
@@ -56,14 +85,61 @@ steps:
     matrix:
       - name: gcp-kubeadm-calico-vpp-nohuge-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
       - name: aws-kubeadm-calico-vpp-nohuge-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: aws-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-nohuge.yaml
     commands: |
@@ -78,14 +154,61 @@ steps:
     matrix:
       - name: gcp-kubeadm-calico-vpp-dpdk-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
       - name: aws-kubeadm-calico-vpp-dpdk-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: aws-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -104,8 +227,30 @@ steps:
     matrix:
       - name: gcp-kubeadm-calico-vpp-dpdk-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -122,8 +267,32 @@ steps:
     matrix:
       - name: gcp-kubeadm-calico-vpp-dpdk-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/wireguard.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -133,14 +302,36 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/vpp.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: FAILSAFE_443
         value: "true"
       - name: IPV4_POD_CIDR
         value: 172.16.0.0/16
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Dataplane-BPF) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|wireguard|Wireguard|WireGuard|calient|doNotTrack|performanceHints|Tiered-Policy|Feature:Maglev|both.pod.and.service.Proxy\b|proxy.through.a.service.and.a.pod|replica.with.a.public.image|DNS.for.ExternalName.services|DNS.for.pods.for.Hostname|DNS.for.pods.for.Subdomain|DNS.for.services|DNS.for.the.cluster|DNS.qualified.names.for.services)
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: calico-calico-vpp-eks-yaml
         env:
@@ -155,16 +346,38 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/vpp.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: ENABLE_HUGEPAGES
         value: "true"
       - name: FAILSAFE_443
         value: "true"
       - name: IPV4_POD_CIDR
         value: 172.16.0.0/16
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Dataplane-BPF) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|wireguard|Wireguard|WireGuard|calient|doNotTrack|performanceHints|Tiered-Policy|Feature:Maglev|both.pod.and.service.Proxy\b|proxy.through.a.service.and.a.pod|replica.with.a.public.image|DNS.for.ExternalName.services|DNS.for.pods.for.Hostname|DNS.for.pods.for.Subdomain|DNS.for.services|DNS.for.the.cluster|DNS.qualified.names.for.services)
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: calico-calico-vpp-eks-dpdk-yaml
         env:
@@ -186,8 +399,32 @@ steps:
     matrix:
       - name: aws-kubeadm-calico-vpp-dpdk-yaml
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/vpp.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: aws-kubeadm
+          - name: USE_API_SERVER
+            value: "false"
           - name: VPP_MANIFEST_FILE
             value: calico-vpp-dpdk.yaml
     commands: |
@@ -199,6 +436,27 @@ steps:
     env:
       - name: AWS_INSTANCE_TYPE
         value: m5.xlarge
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/dataplane/vpp.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/openshift.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
     matrix:
       - name: aws-openshift
         env:
@@ -215,6 +473,29 @@ steps:
         value: m5.xlarge
       - name: DATAPLANE
         value: CalicoIptables
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/openshift.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/istio.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+          cluster/capability/ambient-policy.yaml
     matrix:
       - name: aws-openshift
         env:

@@ -19,6 +19,7 @@ import (
 	"maps"
 	"reflect"
 
+	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/sirupsen/logrus"
 	googleproto "google.golang.org/protobuf/proto"
 
@@ -53,6 +54,7 @@ type State struct {
 	ExpectedHostMetadata                 map[string]*proto.HostMetadataUpdate
 	ExpectedEndpointComputedData         map[string]map[calc.EndpointComputedDataKind]calc.EndpointComputedData
 	ExpectedLiveMigrationRoles           map[string]proto.LiveMigrationRole
+	ExpectedLiveMigrationUIDs            map[string]string
 	ExpectedNumberOfALPPolicies          int
 	ExpectedNumberOfTiers                int
 	ExpectedNumberOfPolicies             int
@@ -84,6 +86,7 @@ func NewState() State {
 		ExpectedHostMetadata:                 make(map[string]*proto.HostMetadataUpdate),
 		ExpectedEndpointComputedData:         make(map[string]map[calc.EndpointComputedDataKind]calc.EndpointComputedData),
 		ExpectedLiveMigrationRoles:           make(map[string]proto.LiveMigrationRole),
+		ExpectedLiveMigrationUIDs:            make(map[string]string),
 		ExpectedNumberOfPolicies:             -1,
 		ExpectedNumberOfTiers:                -1,
 		ExpectedEncapsulation:                &proto.Encapsulation{},
@@ -103,6 +106,7 @@ func (s State) Copy() State {
 	maps.Copy(cpy.ExpectedHostMetadata, s.ExpectedHostMetadata)
 	maps.Copy(cpy.ExpectedEndpointComputedData, s.ExpectedEndpointComputedData)
 	maps.Copy(cpy.ExpectedLiveMigrationRoles, s.ExpectedLiveMigrationRoles)
+	maps.Copy(cpy.ExpectedLiveMigrationUIDs, s.ExpectedLiveMigrationUIDs)
 
 	cpy.ExpectedPolicyIDs = s.ExpectedPolicyIDs.Copy()
 	cpy.ExpectedUntrackedPolicyIDs = s.ExpectedUntrackedPolicyIDs.Copy()
@@ -295,6 +299,16 @@ func (s State) withLiveMigrationRole(endpointID string, role proto.LiveMigration
 	return newState
 }
 
+func (s State) withLiveMigrationUID(endpointID string, uid string) (newState State) {
+	newState = s.Copy()
+	if uid == "" {
+		delete(newState.ExpectedLiveMigrationUIDs, endpointID)
+	} else {
+		newState.ExpectedLiveMigrationUIDs[endpointID] = uid
+	}
+	return newState
+}
+
 func (s State) Keys() set.Set[string] {
 	set := set.New[string]()
 	for _, kv := range s.DatastoreState {
@@ -369,8 +383,14 @@ func (s State) NumPolicies() int {
 	}
 }
 
-func (s State) NumProfileRules() int {
-	return s.ActiveKeys(model.ProfileRulesKey{}).Len()
+func (s State) NumProfiles() int {
+	n := 0
+	for k := range s.ActiveKeys(model.ResourceKey{}).All() {
+		if k.(model.ResourceKey).Kind == v3.KindProfile {
+			n++
+		}
+	}
+	return n
 }
 
 func (s State) NumALPPolicies() int {

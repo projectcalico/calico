@@ -3,7 +3,7 @@ PACKAGE_NAME = github.com/projectcalico/calico
 include metadata.mk
 include lib.Makefile
 
-DOCKER_RUN := mkdir -p ./.go-pkg-cache bin $(GOMOD_CACHE) && \
+DOCKER_RUN := mkdir -p $(LOCAL_GO_PKG_CACHE) bin $(GOMOD_CACHE) && \
 	docker run --rm \
 		--net=host \
 		--init \
@@ -17,7 +17,7 @@ DOCKER_RUN := mkdir -p ./.go-pkg-cache bin $(GOMOD_CACHE) && \
 		-e GOOS=$(BUILDOS) \
 		-e "GOFLAGS=$(GOFLAGS)" \
 		-v $(CURDIR):/go/src/github.com/projectcalico/calico:rw \
-		-v $(CURDIR)/.go-pkg-cache:/go-cache:rw \
+		-v $(LOCAL_GO_PKG_CACHE):/go-cache:rw \
 		-w /go/src/$(PACKAGE_NAME)
 
 .PHONY: update-file-copyrights
@@ -42,6 +42,7 @@ clean:
 	$(MAKE) -C confd clean
 	$(MAKE) -C felix clean
 	$(MAKE) -C cmd/calico clean
+	$(MAKE) -C istio clean
 	$(MAKE) -C kube-controllers clean
 	$(MAKE) -C libcalico-go clean
 	$(MAKE) -C node clean
@@ -53,15 +54,47 @@ clean:
 	$(MAKE) -C third_party/envoy-gateway clean
 	$(MAKE) -C third_party/envoy-proxy clean
 	$(MAKE) -C third_party/envoy-ratelimit clean
+	$(MAKE) -C whisker clean
 	rm -rf ./bin .stamp.*
 
 check-go-mod:
 	$(DOCKER_GO_BUILD) ./hack/check-go-mod.sh
 
-go-vet:
+go-vet: operator-charts
 	# Go vet will check that libbpf headers can be found; make sure they're available.
 	$(MAKE) -C felix clone-libbpf
 	$(DOCKER_GO_BUILD) go vet --tags fvtests ./...
+
+# Compiles what go-vet does without running its checks, to fill a build cache:
+# every package and its tests, and what only tests import. `go list -export`
+# compiles for export data and never links, which go build would for every main
+# package, against a libbpf this only has the headers of.
+#
+# Once per way the components build: cgo and the race detector each change the
+# standard library's cache keys, and so every package's above it. The static
+# binaries' pass skips tests, which build with cgo, and keeps going past a
+# package only cgo can build (-e). The cgo passes take the
+# libbpf flags felix, e2e, node and cmd/calico build with, which are part of
+# every cgo package's key.
+GO_COMPILE_CGO_FLAGS = CGO_CFLAGS='-I$(BUILD_REPO_ROOT)/felix/bpf-gpl/libbpf/src -I$(BUILD_REPO_ROOT)/felix/bpf-gpl' \
+	CGO_LDFLAGS='-L$(BUILD_REPO_ROOT)/felix/bpf-gpl/libbpf/src/$(ARCH) -lbpf -lelf -lz'
+go-compile-all: operator-charts
+	$(MAKE) -C felix clone-libbpf
+	$(DOCKER_GO_BUILD) sh -c "$(GO_COMPILE_CGO_FLAGS) go list --tags fvtests -export -test -deps ./..." >/dev/null
+	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 go list -e -export -deps ./...' >/dev/null
+	$(DOCKER_GO_BUILD) sh -c "$(GO_COMPILE_CGO_FLAGS) go list -race -export -test -deps ./..." >/dev/null
+	# Test builds whose flags differ from the passes above, so share none of their
+	# keys: kube-controllers builds without cgo, and these FVs without libbpf's flags.
+	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 go list -e -export -test -deps ./kube-controllers/...' >/dev/null
+	$(DOCKER_GO_BUILD) sh -c 'go list -e -export -test -deps ./libcalico-go/... ./calicoctl/...' >/dev/null
+	# Its own module, built into the calico image.
+	$(MAKE) -C pod2daemon compile-registrar
+
+# Tools the tests `go install` by version, for the go-cache step to fetch. kind
+# can't be a go.mod tool: the library go.mod uses is newer than KIND_VERSION.
+.PHONY: print-go-tools
+print-go-tools:
+	@echo sigs.k8s.io/kind@$(KIND_VERSION)
 
 update-x-libraries:
 	$(DOCKER_GO_BUILD) sh -c "go get golang.org/x/... && go mod tidy"
@@ -70,7 +103,7 @@ check-dockerfiles:
 	./hack/check-dockerfiles.sh
 
 check-images-availability: bin/crane bin/yq
-	cd ./hack && ./check-images-availability.sh
+	cd ./hack && RELEASE_BRANCH_PREFIX=$(RELEASE_BRANCH_PREFIX) ./check-images-availability.sh
 
 check-language:
 	./hack/check-language.sh
@@ -81,12 +114,51 @@ check-mockery-config:
 check-ginkgo-v2:
 	./hack/check-ginkgo-v2.sh
 
+# Exported so the script sees make's fully expanded value.
+check-argoci-image: export GO_BUILD_VER := $(GO_BUILD_VER)
+check-argoci-image:
+	./hack/check-argoci-image.sh
+
 check-ocp-no-crds:
 	@echo "Checking for files in manifests/ocp with CustomResourceDefinitions"
 	@CRD_FILES_IN_OCP_DIR=$$(grep "^kind: CustomResourceDefinition" manifests/ocp/* -l || true); if [ ! -z "$$CRD_FILES_IN_OCP_DIR" ]; then echo "ERROR: manifests/ocp should not have any CustomResourceDefinitions, these files should be removed:"; echo "$$CRD_FILES_IN_OCP_DIR"; exit 1; fi
 
+.PHONY: test-charts
+## Render the helm charts and assert on the resulting Kubernetes objects.
+test-charts: bin/helm
+	$(DOCKER_GO_BUILD) sh -c 'PATH=$$PWD/bin::$$PATH go test -count=1 ./charts/test/...'
+	
+# yamllint is single-threaded, so the files are split across cores. Parsable
+# output keeps each problem on one line, so parallel runs can't garble it.
+YAML_LINT_CMD = find . -name .git -prune -o -type f \( -name "*.yaml" -o -name "*.yml" -o -name .yamllint \) -print0 | \
+	xargs -0 -r -P $(or $(GOMAXPROCS),$$(nproc)) -n 50 $(1) -f parsable
+
+# NATIVE_PYTHON=true runs the linter on this machine rather than in its image.
+ifeq ($(NATIVE_PYTHON),true)
+yaml-lint: bin/uv
+	@bin/uv tool install -q yamllint==$(YAMLLINT_VERSION)
+	@$(call YAML_LINT_CMD,"$$(bin/uv tool dir --bin)/yamllint")
+else
 yaml-lint:
-	@docker run --rm $$(tty -s && echo "-it" || echo) -v $(PWD):/data cytopia/yamllint:latest .
+	@docker run --rm -v $(PWD):/data -w /data --entrypoint sh cytopia/yamllint:latest -c \
+	  '$(call YAML_LINT_CMD,yamllint)'
+endif
+
+# Written under a temporary name: a half-extracted binary looks complete to make.
+# uv names its builds by the kernel's machine name.
+UV_PLATFORM := $(shell uname -m)-unknown-linux-gnu
+# Fetched under its version, so bumping UV_VERSION replaces a uv already here.
+bin/uv: bin/uv-$(UV_VERSION)
+	cp $< $@.tmp
+	mv $@.tmp $@
+
+bin/uv-$(UV_VERSION):
+	rm -f bin/uv-*
+	$(call fetch_file,https://github.com/astral-sh/uv/releases/download/$(UV_VERSION)/uv-$(UV_PLATFORM).tar.gz,bin/.uv.tar.gz)
+	tar -xzf bin/.uv.tar.gz -O uv-$(UV_PLATFORM)/uv > $@.tmp
+	chmod +x $@.tmp
+	mv $@.tmp $@
+	rm -f bin/.uv.tar.gz
 
 protobuf:
 	$(MAKE) -C app-policy protobuf
@@ -105,39 +177,49 @@ generate:
 	$(MAKE) -C felix gen-files
 	$(MAKE) -C goldmane gen-files
 	$(MAKE) -C kube-controllers gen-files
-	$(MAKE) get-operator-crds
+	# Before the manifests, which take the operator's CRDs from its own tree.
+	$(MAKE) -C operator gen-files
 	$(MAKE) gen-manifests
+	$(MAKE) -C e2e gen-test-set
 	$(MAKE) fix-changed
 
 gen-manifests: bin/helm bin/yq
 	cd ./manifests && ./generate.sh
 
-# Get operator CRDs from the operator repo, OPERATOR_BRANCH must be set
-get-operator-crds: var-require-all-OPERATOR_ORGANIZATION-OPERATOR_GIT_REPO-OPERATOR_BRANCH
-	@echo ==============================================================================================================
-	@echo === Pulling new operator CRDs from $(OPERATOR_ORGANIZATION)/$(OPERATOR_GIT_REPO) branch $(OPERATOR_BRANCH) ===
-	@echo ==============================================================================================================
-	cd ./charts/crd.projectcalico.org.v1/templates/ && \
-	for file in operator.tigera.io_*.yaml; do \
-		echo "downloading $$file from operator repo"; \
-		curl -fsSL --retry 5 https://raw.githubusercontent.com/$(OPERATOR_ORGANIZATION)/$(OPERATOR_GIT_REPO)/$(OPERATOR_BRANCH)/pkg/imports/crds/operator/$${file} -o $${file}; \
-		cp $${file} ../../projectcalico.org.v3/templates/$${file}; \
-	done
-	$(MAKE) fix-changed
+# The operator's go:embed directives need these on disk before any target can
+# load its packages.
+.PHONY: operator-charts
+operator-charts:
+	$(MAKE) -C operator embedded_charts
 
-gen-semaphore-yaml:
+gen-semaphore-yaml: operator-charts
+ifdef CI_WORKFLOW_NAME
+	@echo "Skipping Semaphore config generation under ArgoCI"
+else
 	$(DOCKER_GO_BUILD) sh -c "DEFAULT_BRANCH_OVERRIDE=$(DEFAULT_BRANCH_OVERRIDE) \
 	                          SEMAPHORE_GIT_BRANCH=$(SEMAPHORE_GIT_BRANCH) \
 	                          RELEASE_BRANCH_PREFIX=$(RELEASE_BRANCH_PREFIX) \
 	                          go run ./hack/cmd/deps $(DEPS_ARGS) generate-semaphore-yamls"
+endif
 
 GO_DIRS=$(shell ./hack/list-go-sources.sh dirs)
 DEP_FILES=$(patsubst %, %/deps.txt, $(GO_DIRS))
+DEPS_SOURCES:=go.mod go.sum $(shell ./hack/list-go-sources.sh files) Makefile ./hack/list-go-sources.sh hack/cmd/deps/*
 
-gen-deps-files:
-	$(MAKE) -j$$(nproc) $(DEP_FILES)
+# Regenerated with the deps.txt files, from the same import graph.
+ARGOCI_DEPS_FILE=.argoci/depstree.yaml
 
-$(DEP_FILES): go.mod go.sum $(shell ./hack/list-go-sources.sh files) Makefile ./hack/list-go-sources.sh hack/cmd/deps/*
+# Subpackages a CI lane gates on by themselves, narrower than their component.
+# They get a depstree entry but no deps.txt.
+ARGOCI_DEPS_SUBPACKAGES=felix/nftables test-tools/mocknode
+
+# Each job starts its own go-build container, so it is sized from the CPU a CI
+# step was given where there is one; nproc counts the node's cores instead.
+gen-deps-files: operator-charts
+	$(MAKE) -j$(or $(GOMAXPROCS),$$(nproc)) $(DEP_FILES)
+	$(MAKE) $(ARGOCI_DEPS_FILE)
+
+$(DEP_FILES): $(DEPS_SOURCES)
 	@{ \
 	  echo "!!! GENERATED FILE, DO NOT EDIT !!!" && \
 	  echo "Run 'make gen-deps-files' to regenerate." && \
@@ -145,6 +227,29 @@ $(DEP_FILES): go.mod go.sum $(shell ./hack/list-go-sources.sh files) Makefile ./
 	  grep '^go' go.mod && \
 	  $(DOCKER_GO_BUILD) sh -c "go run ./hack/cmd/deps combined $(patsubst %/,%,$(dir $@))"; \
 	} > $@
+
+# One invocation for every component, since each is a whole-repo `go list` pass.
+# Via a temporary, because a truncated file would silently gate nothing.
+$(ARGOCI_DEPS_FILE): $(DEPS_SOURCES)
+	@$(DOCKER_GO_BUILD) sh -c "go run ./hack/cmd/deps gen-argoci-deps $(GO_DIRS) $(ARGOCI_DEPS_SUBPACKAGES)" > $@.tmp \
+	  && mv $@.tmp $@ || { rm -f $@.tmp; exit 1; }
+
+# The pin file is what onboards a component: one without it is left out,
+# because the generator treats an absent pin file as "no pins" and would delete
+# the patch.
+THIRDPARTY_DEP_PIN_FILES=$(wildcard third_party/*/dep-pins.txt istio/dep-pins.txt)
+
+.PHONY: regen-thirdparty-dep-patches
+regen-thirdparty-dep-patches:
+	@for pins in $(THIRDPARTY_DEP_PIN_FILES); do \
+		$(MAKE) -C $$(dirname $$pins) regen-dep-patches || exit 1; \
+	done
+
+.PHONY: check-thirdparty-dep-patches
+check-thirdparty-dep-patches:
+	@for pins in $(THIRDPARTY_DEP_PIN_FILES); do \
+		$(MAKE) -C $$(dirname $$pins) check-dep-patches || exit 1; \
+	done
 
 # bin/send-perf-results is the tool that pushes hack/perf JSON docs to the Lens
 # Elasticsearch cluster (see hack/perf/README.md). Built statically so CI jobs
@@ -186,8 +291,7 @@ $(CHART_DESTINATION)/projectcalico.org.v3-$(GIT_VERSION).tgz: bin/helm $(shell f
 # optionally push to a remote registry.
 #
 # Images are only re-tagged / re-pushed when their docker image ID changes,
-# and the operator is only rebuilt when its inputs change. This makes repeated
-# runs fast when only one component has been modified.
+# which makes repeated runs fast when only one component has been modified.
 #
 # Usage:
 #   make image                                              # build + tag as calico/<name>:<version>
@@ -211,15 +315,11 @@ image:
 	  ARCH="$(ARCH)" \
 	  STAMP_DIR="$(DEV_STAMP_DIR)" \
 	  $(REPO_ROOT)/hack/dev-build.sh --tag
-	@STAMP_DIR="$(DEV_STAMP_DIR)" \
-	  KIND_INFRA_DIR="$(KIND_INFRA_DIR)" \
-	  OPERATOR_REPO="$(OPERATOR_ORGANIZATION)/$(OPERATOR_GIT_REPO)" \
-	  OPERATOR_BRANCH="$(OPERATOR_BRANCH)" \
-	  DEV_IMAGE_TAG="$(DEV_IMAGE_TAG)" \
-	  DEV_IMAGE_REGISTRY="$(DEV_IMAGE_REGISTRY)" \
-	  DEV_IMAGE_PATH="$(DEV_IMAGE_PATH)" \
-	  $(REPO_ROOT)/hack/dev-build.sh --operator
 	@echo "image complete"
+
+.PHONY: operator-image
+## Build the operator image with the dev registry's component references baked in.
+operator-image: $(REPO_ROOT)/operator/.image.created-$(ARCH)
 
 .PHONY: push
 ## Push all tagged images to the remote registry.
@@ -243,24 +343,93 @@ push-chart: bin/helm
 ###############################################################################
 E2E_PROCS ?= 4
 E2E_TIMEOUT ?= 90m
-E2E_TEST_CONFIG ?= e2e/config/kind.yaml
+# Each kind lane's E2E_TEST_CONFIG. cilanes keeps a copy of every list.
+KIND_CONFORMANCE_E2E_CONFIG = \
+	ci-base.yaml \
+	suite/calico-conformance.yaml \
+	suite/network-conformance.yaml \
+	suite/bgp-peering.yaml \
+	cluster/install/operator.yaml \
+	cluster/capability/goldmane.yaml \
+	cluster/api/v3-crds.yaml \
+	cluster/dataplane/iptables.yaml \
+	cluster/cni/calico.yaml \
+	cluster/routing/bgp.yaml \
+	cluster/routing/bgp-mesh.yaml \
+	cluster/platform/kind.yaml \
+	cluster/ip-family/dual-stack.yaml \
+	cluster/capability/host-ports.yaml \
+	cluster/capability/calico-mtu.yaml \
+	cluster/capability/node-port-across-nodes.yaml \
+	cluster/capability/rapidclient-image.yaml \
+	cluster/capability/host-network-services.yaml \
+	cluster/capability/host-endpoint-cross-node.yaml \
+	cluster/capability/connection-limits.yaml
+KIND_BPF_E2E_CONFIG = \
+	ci-base.yaml \
+	suite/calico.yaml \
+	cluster/install/operator.yaml \
+	cluster/capability/goldmane.yaml \
+	cluster/api/v3-crds.yaml \
+	cluster/dataplane/bpf.yaml \
+	cluster/cni/calico.yaml \
+	cluster/routing/bgp.yaml \
+	cluster/platform/kind.yaml \
+	cluster/ip-family/dual-stack.yaml \
+	cluster/capability/host-ports.yaml \
+	cluster/capability/calico-mtu.yaml \
+	cluster/capability/external-node.yaml \
+	cluster/capability/node-port-across-nodes.yaml \
+	cluster/capability/rapidclient-image.yaml \
+	cluster/capability/host-network-services.yaml \
+	cluster/capability/host-endpoint-cross-node.yaml \
+	cluster/capability/connection-limits.yaml
+KIND_MANIFEST_E2E_CONFIG = \
+	ci-base.yaml \
+	suite/manifest-install.yaml \
+	cluster/install/manifest.yaml \
+	cluster/api/v3-crds.yaml \
+	cluster/dataplane/iptables.yaml \
+	cluster/cni/calico.yaml \
+	cluster/routing/bgp.yaml \
+	cluster/routing/bgp-mesh.yaml \
+	cluster/platform/kind.yaml \
+	cluster/ip-family/ipv4.yaml \
+	cluster/capability/host-ports.yaml \
+	cluster/capability/node-port-across-nodes.yaml \
+	cluster/capability/rapidclient-image.yaml \
+	cluster/capability/host-network-services.yaml \
+	cluster/capability/host-endpoint-cross-node.yaml \
+	cluster/capability/connection-limits.yaml
+# The conformance kind lane relies on this default. The provisioned lanes never
+# reach it: run_tests.sh always passes E2E_TEST_CONFIG on make's command line,
+# and a command-line assignment overrides ?= even when its value is empty.
+E2E_TEST_CONFIG ?= $(KIND_CONFORMANCE_E2E_CONFIG)
+# E2E_TEST_CONFIG is a list, one --calico.test-config per entry. An entry is
+# relative to e2e/config, unless it is absolute or already starts with e2e/config/.
+e2e_config_path = $(abspath $(if $(filter /% e2e/config/%,$(1)),$(1),e2e/config/$(1)))
+E2E_TEST_CONFIG_FLAGS = $(foreach c,$(E2E_TEST_CONFIG),--calico.test-config=$(call e2e_config_path,$(c)))
+# sandcat's inline diagnosis reads the selection from the test's environment, as repo-relative paths.
+E2E_TEST_CONFIG_REL = $(foreach c,$(E2E_TEST_CONFIG),$(patsubst $(REPO_ROOT)/%,%,$(call e2e_config_path,$(c))))
 E2E_OUTPUT_DIR ?= report
 E2E_JUNIT_REPORT ?= e2e_conformance.xml
-K8S_NETPOL_SUPPORTED_FEATURES ?= "ClusterNetworkPolicy,ClusterNetworkPolicyNamedPorts"
+# Prefix for the ginkgo run; it needs the cluster up, so it wraps the run rather than the target.
+E2E_RUN_WRAPPER ?=
+# ClusterNetworkPolicyNamedPorts needs the experimental-channel CRD; we install the standard one.
+K8S_NETPOL_SUPPORTED_FEATURES ?= "ClusterNetworkPolicy"
 K8S_NETPOL_UNSUPPORTED_FEATURES ?= ""
-CLUSTER_ROUTING ?= BIRD
 
-# rapidclient (packet-size / maglev helper image) for the kind e2e lanes. Fork PRs
-# can't push to quay, so the packet-size lane (e2e-test-bpf) builds the image from PR
-# source and loads it straight into the kind nodes + external node; pods then pin this
-# exact tag with ImagePullPolicy=Never (see images.RapidClientImage / packet_size.go).
-# This mirrors the gcp-kubeadm side-load in .semaphore/.../load_images.sh (pr-<N>).
-# ?= so the gcp path's own RAPIDCLIENT_TAG wins if it ever runs through here; exported
-# so the ginkgo e2e process (which reads os.Getenv) inherits it across the sub-make.
-RAPIDCLIENT_TAG ?= kind-e2e
-export RAPIDCLIENT_TAG
+# rapidclient helper image for the packet-size and maglev specs. e2e-test-bpf loads
+# a PR-built copy into the kind nodes under the tag the tests use, so
+# PullIfNotPresent finds it. Keep in sync with images.go.
+RAPIDCLIENT_TAG := latest
 RAPIDCLIENT_IMAGE := quay.io/tigeradev/rapidclient
 EXTERNAL_NODE_NAME ?= kind-external-node
+
+# Set where the e2e binaries arrive already built: rebuilding them downloads
+# most of Kubernetes, which a host without a module proxy pays for every time.
+E2E_PREBUILT ?=
+E2E_BUILD = $(if $(E2E_PREBUILT),@echo "Using the prebuilt e2e binaries",$(MAKE) -C e2e build)
 
 ## Build all test images, create a kind cluster, and deploy Calico on it.
 .PHONY: kind-up
@@ -276,11 +445,38 @@ kind-migration-test:
 	KIND_CALICO_API_GROUP=crd.projectcalico.org/v1 $(MAKE) kind-up
 	$(REPO_ROOT)/hack/test/kind/migration/run_test.sh
 
+## Create a kind cluster, install Calico from the generated manifests, run the
+## datapath and policy conformance specs against it, then upgrade the cluster to
+## the operator and run them again. Every other kind lane installs via the
+## operator from the start.
+.PHONY: kind-manifest-install-test
+kind-manifest-install-test:
+	$(E2E_BUILD)
+	$(MAKE) -j$(NUM_BUILD_JOBS) kind-build-images
+	$(MAKE) kind-cluster-create KIND_CONFIG=$(KIND_DIR)/kind-manifests.config CALICO_API_GROUP=projectcalico.org/v3
+	REPO_ROOT=$(REPO_ROOT) KIND=$(KIND) KIND_NAME=kind-manifests \
+		KUBECONFIG=$(KIND_DIR)/kind-manifests-kubeconfig.yaml \
+		$(REPO_ROOT)/hack/test/kind/deploy_manifests.sh
+	$(MAKE) e2e-run \
+		KIND_NAME=kind-manifests \
+		KUBECONFIG=$(KIND_DIR)/kind-manifests-kubeconfig.yaml \
+		E2E_TEST_CONFIG="$(KIND_MANIFEST_E2E_CONFIG)" \
+		E2E_JUNIT_REPORT=e2e_manifest_install.xml
+	$(MAKE) -C $(REPO_ROOT) chart CALICO_API_GROUP=projectcalico.org/v3
+	REPO_ROOT=$(REPO_ROOT) GIT_VERSION=$(GIT_VERSION) \
+		KUBECONFIG=$(KIND_DIR)/kind-manifests-kubeconfig.yaml \
+		$(REPO_ROOT)/hack/test/kind/upgrade_to_operator.sh
+	$(MAKE) e2e-run \
+		KIND_NAME=kind-manifests \
+		KUBECONFIG=$(KIND_DIR)/kind-manifests-kubeconfig.yaml \
+		E2E_TEST_CONFIG="$(KIND_MANIFEST_E2E_CONFIG)" \
+		E2E_JUNIT_REPORT=e2e_operator_upgrade.xml
+
 ## Create a kind cluster and run the conformance e2e tests.
 e2e-test:
-	$(MAKE) -C e2e build
-	CLUSTER_ROUTING=$(CLUSTER_ROUTING) $(MAKE) kind-up
-	$(MAKE) e2e-run KUBECONFIG=$(KIND_KUBECONFIG)
+	$(E2E_BUILD)
+	$(MAKE) kind-up
+	KUBECONFIG=$(KIND_KUBECONFIG) $(E2E_RUN_WRAPPER) $(MAKE) e2e-run KUBECONFIG=$(KIND_KUBECONFIG)
 
 ## Create a kind cluster with the BPF dataplane plus an external node, and run
 ## the sig-calico BPF e2e tests (including the ExternalNode specs).
@@ -288,29 +484,31 @@ e2e-test:
 ## ipvs kube-proxy) while keeping the cluster named "kind" so values.yaml's
 ## control-plane nodeSelector still matches.
 e2e-test-bpf:
-	$(MAKE) -C e2e build
+	$(E2E_BUILD)
 	$(MAKE) kind-up KIND_NAME=kind KIND_CONFIG=$(KIND_DIR)/kind-bpf.config EXTRA_VALUES_FILES=$(KIND_INFRA_DIR)/values-bpf.yaml
 	$(MAKE) kind-load-rapidclient KIND_NAME=kind
-	$(KIND_DIR)/external-node.sh up
+	EXTERNAL_NODE_IMAGE=$(EXTERNAL_NODE_IMAGE) $(KIND_DIR)/external-node.sh up
+	$(KIND_DIR)/external-node.sh seed
 	$(MAKE) external-node-load-rapidclient
 	# EXT_* / SSH_AUTH_SOCK are passed as environment (the e2e binary reads them
-	# via os.Getenv); KIND_NAME/KUBECONFIG/E2E_TEST_CONFIG are make variables.
+	# via os.Getenv); KIND_NAME/E2E_TEST_CONFIG are make variables. KUBECONFIG is
+	# deliberately both: the wrapper reads it from the environment.
 	# SSH_AUTH_SOCK is cleared so the framework's ssh uses only EXT_KEY and does
 	# not trip over unrelated agent keys.
 	EXT_USER=ubuntu \
 	EXT_IP="$$(cat $(KIND_DIR)/external-node-ip)" \
 	EXT_KEY=$(KIND_DIR)/external-node-key \
 	SSH_AUTH_SOCK= \
+	KUBECONFIG=$(KIND_KUBECONFIG) \
+	$(E2E_RUN_WRAPPER) \
 	$(MAKE) e2e-run \
 		KIND_NAME=kind \
 		KUBECONFIG=$(KIND_KUBECONFIG) \
-		E2E_TEST_CONFIG=$(REPO_ROOT)/e2e/config/kind-bpf.yaml
+		E2E_TEST_CONFIG="$(KIND_BPF_E2E_CONFIG)"
 
 ## Build the rapidclient helper image from PR source and load it into the kind
-## nodes so the packet-size server pods (ImagePullPolicy=Never) find it. Note:
-## unlike the rest of the kind image flow (local registry + PullAlways), rapidclient
-## is loaded directly with `kind load` to match the containerd-import + PullNever
-## model that images.RapidClientImage()/packet_size.go already use for gcp.
+## nodes, so the packet-size server pods use the PR build rather than pulling
+## the published image.
 .PHONY: kind-load-rapidclient
 kind-load-rapidclient:
 	$(MAKE) -C e2e/images/rapidclient image TAG_NAME=$(RAPIDCLIENT_TAG)
@@ -327,23 +525,47 @@ external-node-load-rapidclient:
 
 ## Create a kind cluster and run the ClusterNetworkPolicy specific e2e tests.
 e2e-test-clusternetworkpolicy:
-	$(MAKE) -C e2e build
-	CLUSTER_ROUTING=$(CLUSTER_ROUTING) $(MAKE) kind-up
+	$(E2E_BUILD)
+	$(MAKE) kind-up
 	$(MAKE) e2e-run-cnp KUBECONFIG=$(KIND_KUBECONFIG)
 
 ## Run the general e2e tests against the cluster at $KUBECONFIG.
 ## Callers must set KUBECONFIG explicitly (e.g. $(KIND_KUBECONFIG) for kind).
-e2e-run:
+## Selection comes from E2E_TEST_CONFIG. E2E_GINKGO_ARGS passes extra ginkgo flags for
+## an ad-hoc local run; it expands in the shell so its regex metacharacters survive.
+## --fail-on-empty fails a run that selects no specs instead of passing it.
+## OpenShift keeps the legacy master taint on control-plane nodes, which otherwise blocks startup.
+## The capability check runs once before Ginkgo, since each Ginkgo process would repeat it.
+#
+# In CI, keep a failed suite's namespaces for the diagnostics collected after;
+# locally they would just be left behind.
+ifdef CI
+E2E_KEEP_FAILED := --delete-namespace-on-failure=false
+CNP_KEEP_FAILED := -cleanup-base-resources=false
+endif
+
+e2e-run: bin/ginkgo
 	@if [ -z "$(KUBECONFIG)" ]; then echo "e2e-run: KUBECONFIG must be set"; exit 1; fi
 	mkdir -p $(E2E_OUTPUT_DIR)
-	KUBECONFIG=$(KUBECONFIG) go run github.com/onsi/ginkgo/v2/ginkgo -procs=$(E2E_PROCS) --timeout=$(E2E_TIMEOUT) --junit-report=$(E2E_JUNIT_REPORT) --output-dir=$(E2E_OUTPUT_DIR)/ ./e2e/bin/k8s/e2e.test -- --calico.test-config=$(abspath $(E2E_TEST_CONFIG))
+	KUBECONFIG=$(KUBECONFIG) ./e2e/bin/k8s/e2e.test -test.run=TestE2E --calico.capability-check=$(abspath $(E2E_OUTPUT_DIR))/junit-capability.xml $(E2E_TEST_CONFIG_FLAGS)
+	KUBECONFIG=$(KUBECONFIG) E2E_TEST_CONFIG="$(E2E_TEST_CONFIG_REL)" ./bin/ginkgo -procs=$(E2E_PROCS) --timeout=$(E2E_TIMEOUT) --fail-on-empty --junit-report=$(E2E_JUNIT_REPORT) --json-report=report.json --output-dir=$(E2E_OUTPUT_DIR)/ ./e2e/bin/k8s/e2e.test -- --non-blocking-taints=node-role.kubernetes.io/control-plane,node-role.kubernetes.io/master $${E2E_GINKGO_ARGS} $(E2E_KEEP_FAILED) $(E2E_TEST_CONFIG_FLAGS)
+
+# Version from go.mod. Built with whichever of Go and docker the host has: the
+# kind lanes have only docker, the remote-cluster lanes only Go.
+bin/ginkgo: go.mod
+	mkdir -p bin
+	@if command -v go >/dev/null 2>&1; then \
+	    set -x; CGO_ENABLED=0 go build -o $@ github.com/onsi/ginkgo/v2/ginkgo; \
+	else \
+	    set -x; $(DOCKER_GO_BUILD) sh -c "CGO_ENABLED=0 go build -o $@ github.com/onsi/ginkgo/v2/ginkgo"; \
+	fi
 
 ## Run the ClusterNetworkPolicy specific e2e tests against the cluster at $KUBECONFIG.
 e2e-run-cnp:
 	@if [ -z "$(KUBECONFIG)" ]; then echo "e2e-run-cnp: KUBECONFIG must be set"; exit 1; fi
 	KUBECONFIG=$(KUBECONFIG) ./e2e/bin/clusternetworkpolicy/e2e.test \
 	  -exempt-features=$(K8S_NETPOL_UNSUPPORTED_FEATURES) \
-	  -supported-features=$(K8S_NETPOL_SUPPORTED_FEATURES)
+	  -supported-features=$(K8S_NETPOL_SUPPORTED_FEATURES) $(CNP_KEEP_FAILED)
 
 ###############################################################################
 # Gateway API conformance
@@ -363,7 +585,7 @@ e2e-run-cnp:
 # The default GATEWAY_CLASS_NAME ("tigera-gateway-class") matches what the
 # tigera-operator provisions when the GatewayAPI CR omits gatewayClasses.
 ###############################################################################
-GATEWAY_CONFORMANCE_VERSION ?= $(shell git -C $(REPO_ROOT) describe --tags --always --dirty 2>/dev/null)
+GATEWAY_CONFORMANCE_VERSION ?= $(shell git -C $(REPO_ROOT) describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --always --dirty 2>/dev/null)
 GATEWAY_CLASS_NAME ?= tigera-gateway-class
 GATEWAY_CONFORMANCE_PROFILES ?= GATEWAY-HTTP
 GATEWAY_CONFORMANCE_MODE ?= default
@@ -430,7 +652,7 @@ e2e-run-gateway-conformance: e2e-gateway-setup
 .PHONY: e2e-test-gateway-conformance
 e2e-test-gateway-conformance:
 	$(MAKE) -C e2e bin/gateway/e2e.test
-	CLUSTER_ROUTING=$(CLUSTER_ROUTING) $(MAKE) kind-up
+	$(MAKE) kind-up
 	$(MAKE) e2e-run-gateway-conformance KUBECONFIG=$(KIND_KUBECONFIG)
 
 ###############################################################################
@@ -452,7 +674,7 @@ bin/ghr:
 # Install GitHub CLI
 bin/gh:
 	@mkdir -p bin
-	@curl -sSL --retry 5 -o bin/gh.tgz https://github.com/cli/cli/releases/download/v$(GITHUB_CLI_VERSION)/gh_$(GITHUB_CLI_VERSION)_linux_amd64.tar.gz
+	@$(call fetch_file,https://github.com/cli/cli/releases/download/v$(GITHUB_CLI_VERSION)/gh_$(GITHUB_CLI_VERSION)_linux_amd64.tar.gz,bin/gh.tgz)
 	@tar -zxvf bin/gh.tgz -C bin/ gh_$(GITHUB_CLI_VERSION)_linux_amd64/bin/gh --strip-components=2
 	@chmod +x $@
 	@rm bin/gh.tgz
@@ -462,11 +684,8 @@ release: release/bin/release
 	@release/bin/release release build
 
 # Publish an already built release.
-release-publish: release/bin/release bin/ghr bin/helm
+release-publish: release/bin/release bin/gh bin/ghr bin/helm
 	@release/bin/release release publish
-
-release-public: bin/gh release/bin/release
-	@release/bin/release release public
 
 # Create a release branch.
 create-release-branch: release/bin/release
@@ -523,13 +742,11 @@ endif
 		python:3 \
 		bash -c '/usr/local/bin/python release/get-contributors.py >> /code/AUTHORS.md'
 
-update-pins: update-go-build-pin update-calico-base-pin
-
 ###############################################################################
 # Post-release validation
 ###############################################################################
 bin/gotestsum:
-	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum
 
 postrelease-checks release-validate: release/bin/release bin/gotestsum
 	@release/bin/release release validate

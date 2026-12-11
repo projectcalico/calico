@@ -1,0 +1,70 @@
+# Builds and publishes an official release from the promoted run's commit, then
+# packages OpenStack for the version that release produced.
+#
+# Manual only: the tag comes from the tree, so a person has to decide this
+# commit is the release.
+version: condensed
+generateName: release-
+timeout: 8h
+
+defaults:
+  # A promotion inherits nothing from the CI workflow's defaults.
+  image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
+  services:
+    - docker
+  env:
+    - name: GOOGLE_APPLICATION_CREDENTIALS
+      value: /root/secrets/gcp-sa.json
+
+includes:
+  - path: .argoci/modules/promotions/release.yaml
+    secretBundles:
+      - name: oss-registry-publisher
+        keys:
+          - name: QUAY_USER
+          - name: QUAY_TOKEN
+          - name: DOCKER_USER
+          - name: DOCKER_TOKEN
+      - name: oss-release-publisher
+        keys:
+          - name: MARVIN_GITHUB_TOKEN
+            as: GITHUB_TOKEN
+          - name: AWS_PROFILE
+          - name: S3_BUCKET
+          - name: aws-config
+            localFile: /root/.aws/config
+            env: false
+          - name: aws-credentials
+            localFile: /root/.aws/credentials
+            env: false
+          - name: argoci-oss-release-sa.json
+            localFile: /root/secrets/gcp-sa.json
+            env: false
+
+steps:
+  - name: openstack-packages
+    depends: [publish-release]
+    timeout: 1h
+    requests: {cpu: 2000m, memory: 4Gi}
+    secretBundles:
+      - name: oss-openstack-publisher
+        keys:
+          - name: argoci-oss-openstack-sa.json
+            localFile: /root/secrets/gcp-sa.json
+            env: false
+          - name: launchpad-key.gpg
+            localFile: /root/secrets/launchpad-key.gpg
+            env: false
+    env:
+      - name: SECRET_KEY
+        value: /root/secrets/launchpad-key.gpg
+    commands: |
+      # Versioned from the chart rather than the ref, so these are the
+      # release's packages.
+      MAKE_TARGET=publish-openstack .argoci/scripts/with-openstack-packaging.sh
+    epilogue: |
+      cd "${CI_HOME}/${CI_GIT_DIR}"
+      if [ -d release/packaging/output ]; then
+        mv release/packaging/output release/packaging/openstack
+        artifact push workflow release/packaging/openstack || true
+      fi

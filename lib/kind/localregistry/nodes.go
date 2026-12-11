@@ -44,8 +44,15 @@ func (f *Registry) ConfigureNodes(ctx context.Context, kindNodes []nodes.Node, u
 	if err != nil {
 		return err
 	}
+	// Safety net for the streaming-blob case on slow upstreams: a
+	// single large layer can outrun containerd's default response
+	// header timeout. On the fast path (KB manifest, warm cache)
+	// these never fire. containerd 2.x only.
 	hostsTOML := fmt.Sprintf(`[host.%q]
   capabilities = ["pull", "resolve"]
+  dial_timeout = "30s"
+  response_header_timeout = "15m"
+  request_timeout = "30m"
 `, endpoint)
 
 	for _, n := range kindNodes {
@@ -72,7 +79,7 @@ func (f *Registry) ConfigureNodes(ctx context.Context, kindNodes []nodes.Node, u
 // listens) on the facade port. Plaintext http — the http:// scheme in the
 // hosts.toml host key is what tells containerd not to require TLS.
 func (f *Registry) nodeReachableURL(ctx context.Context) (string, error) {
-	gw, err := f.dockerGatewayIP(ctx, f.cfg.KindNetwork)
+	gw, err := GatewayIP(ctx, f.cfg.KindNetwork)
 	if err != nil {
 		return "", err
 	}
@@ -85,8 +92,9 @@ func (f *Registry) nodeReachableURL(ctx context.Context) (string, error) {
 	return fmt.Sprintf("http://%s:%s", gw, port), nil
 }
 
-// dockerGatewayIP returns the IPv4 gateway of a docker network.
-func (f *Registry) dockerGatewayIP(ctx context.Context, network string) (string, error) {
+// GatewayIP returns the IPv4 gateway of a docker network: the host address
+// kind nodes on that network dial to reach the facade.
+func GatewayIP(ctx context.Context, network string) (string, error) {
 	out, err := exec.CommandContext(ctx, "docker", "network", "inspect", network,
 		"-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}").CombinedOutput()
 	if err != nil {

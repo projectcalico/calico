@@ -39,6 +39,7 @@ var title = cases.Title(language.English)
 const (
 	datastoreBackoff                 = time.Second
 	defaultKubeControllersConfigName = "default"
+	defaultDebugProfileHost          = "localhost"
 )
 
 // RunConfig represents the configuration for all controllers and includes
@@ -51,6 +52,7 @@ type RunConfig struct {
 	HealthEnabled          bool
 	PrometheusPort         int
 	DebugProfilePort       int32
+	DebugProfileHost       string
 }
 
 type ControllersConfig struct {
@@ -373,6 +375,11 @@ func mergeConfig(envVars map[string]string, envCfg Config, apiCfg v3.KubeControl
 		rCfg.DebugProfilePort = *apiCfg.DebugProfilePort
 	}
 
+	rCfg.DebugProfileHost = defaultDebugProfileHost
+	if apiCfg.DebugProfileHost != nil && *apiCfg.DebugProfileHost != "" {
+		rCfg.DebugProfileHost = *apiCfg.DebugProfileHost
+	}
+
 	// Don't bother looking at this unless the node controller is enabled.
 	if rc.Node != nil {
 		mergeSyncNodeLabels(envVars, &status, &rCfg, apiCfg, envCfg)
@@ -405,6 +412,11 @@ func mergeConfig(envVars map[string]string, envCfg Config, apiCfg v3.KubeControl
 	}
 	if rc.Namespace != nil {
 		rc.Namespace.NumberOfWorkers = envCfg.ProfileWorkers
+	}
+
+	// JSON omits empty maps, so normalize this before comparing with stored status.
+	if len(status.EnvironmentVars) == 0 {
+		status.EnvironmentVars = nil
 	}
 
 	return rCfg, status

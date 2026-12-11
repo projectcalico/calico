@@ -91,6 +91,10 @@ goldmane:
 whisker:
   enabled: true
 
+# Deprecated: prefer applying FelixConfiguration (and other Calico resources)
+# yourself after installing the CRDs and before installing this chart. See the
+# chart README "Installing" section. This field remains for a deprecation window
+# so existing values files keep working; it may be removed in a future release.
 defaultFelixConfiguration:
   enabled: false
 
@@ -109,6 +113,15 @@ certs:
 # needed to run itself and Calico. If disabled, you must manage these resources out-of-band.
 manageCRDs: true
 
+# Whether to render the pre-delete hook Job, which deletes the Installation and waits for the operator
+# to remove Calico before the operator itself is removed. Argo CD 3.3 and later runs this hook whenever
+# the Application is deleted, even when the delete keeps the Application's resources, so set this to
+# false when Argo CD manages the chart. Before an uninstall that is meant to remove Calico, set it back
+# to true and let Argo CD refresh the Application (or run helm upgrade) first: without the Job, the
+# operator can be removed before the Installation, which is then left terminating.
+preDeleteHook:
+  enabled: true
+
 # Whether to run the tigera/operator in zap development logging mode. When true, the operator
 # logs at debug level using a human-readable console encoder and emits stacktraces on warnings.
 # Intended for development and debugging; leave disabled in production.
@@ -117,15 +130,44 @@ zapDevel: false
 # Resource requests and limits for the tigera/operator pod.
 resources: {}
 
+# Security context applied to all containers in the tigera-operator deployment.
+# By default no security context is set; override to harden the operator pod.
+# Example hardened config:
+#   containerSecurityContext:
+#     allowPrivilegeEscalation: false
+#     runAsNonRoot: true
+#     runAsUser: 10000
+#     runAsGroup: 10000
+#     readOnlyRootFilesystem: true
+containerSecurityContext: {}
+
 # Common labels for all resources created by this chart
 additionalLabels: {}
 
-# Tolerations for the tigera/operator pod.
+# Tolerations for the tigera/operator pod. The defaults allow scheduling before the CNI is up,
+# but not onto cordoned nodes.
 tolerations:
-  - effect: NoExecute
+  - key: CriticalAddonsOnly
     operator: Exists
-  - effect: NoSchedule
+  - key: node-role.kubernetes.io/master
     operator: Exists
+    effect: NoSchedule
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+  - key: node.kubernetes.io/not-ready
+    operator: Exists
+    effect: NoSchedule
+  - key: node.kubernetes.io/network-unavailable
+    operator: Exists
+    effect: NoSchedule
+  - key: node.cloudprovider.kubernetes.io/uninitialized
+    operator: Exists
+    effect: NoSchedule
+  # GKE taints arm64 node pools automatically, so arm64-only clusters have no untainted node.
+  - key: kubernetes.io/arch
+    operator: Exists
+    effect: NoSchedule
 
 # NodeSelector for the tigera/operator pod.
 nodeSelector:
@@ -133,6 +175,10 @@ nodeSelector:
 
 # Affinity for the tigera/operator pod.
 affinity: {}
+
+# Deployment strategy for the tigera/operator Deployment. When unset, the Kubernetes default
+# (RollingUpdate with 25% maxSurge and 25% maxUnavailable) is used.
+strategy: {}
 
 # PriorityClassName for the tigera/operator pod.
 priorityClassName: ""
@@ -143,12 +189,17 @@ podAnnotations: {}
 # Custom labels for the tigera/operator pod.
 podLabels: {}
 
-# Custom DNS configuration for the tigera/operator pod.
+# DNS policy for the tigera/operator pod. Set "None" with a dnsConfig listing cluster and node
+# resolvers where cluster DNS is not reachable at install time, such as EKS with kube-proxy disabled.
+dnsPolicy: ""
+
+# Custom DNS configuration for the tigera/operator pod. calico-node inherits this and dnsPolicy
+# when set.
 dnsConfig: {}
 
 # Image and registry configuration for the tigera/operator pod.
 tigeraOperator:
-  image: tigera/operator
+  image: calico/operator
   version: master
   registry: quay.io
 calicoctl:

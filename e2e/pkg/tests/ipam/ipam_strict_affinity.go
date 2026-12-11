@@ -33,6 +33,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -48,9 +50,10 @@ const (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("IPAM"),
+	describe.Covers(area.IPAM),
+	describe.Requires(capability.CalicoIPAM),
+	describe.Requires(capability.RoutableIPPools),
 	describe.WithSerial(), // Modifies global IPAMConfiguration state.
-	describe.WithCategory(describe.Networking),
 	"IPAM StrictAffinity",
 	func() {
 		var cli ctrlclient.Client

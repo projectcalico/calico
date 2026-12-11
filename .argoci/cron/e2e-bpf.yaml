@@ -7,10 +7,11 @@ globalPrologue: |
   cd "${CI_HOME}/${CI_GIT_DIR}"
   export ARGO_WORKFLOW_NAME="{{workflow.name}}"
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
+  # Sandcat cannot diagnose API-authorization failures; a lane may override this.
+  export SANDCAT_SPEC_EXCLUDE="${SANDCAT_SPEC_EXCLUDE-\[Covers:Tiered-RBAC\]}"
   export DATAPLANE="${DATAPLANE:-CalicoBPF}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-bpf.yml}"
   export INSTALLER="${INSTALLER:-operator}"
-  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS:---ginkgo.focus=(\[sig-calico\]|\[Conformance\]|Host-Protection) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|Feature:SCTP|Feature:Maglev)}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
   export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY:-true}"
   source .argoci/scripts/global_prologue.sh
@@ -19,16 +20,47 @@ globalEpilogue: |
 defaults:
   secretBundles:
     - banzai-secrets
+    - {name: sandcat-nightly, keys: [{name: SANDCAT_GEMINI_KEY}]}
+    - {name: sandcat-db, keys: [{name: SANDCAT_DB_URL}, {name: SANDCAT_DB_TOKEN}]}
+    - {name: sandcat-download, keys: [{name: SANDCAT_BIN_DOWNLOAD_TOKEN}]}
 steps:
   - name: arm64-smoke-tests-kubeadm-arm64
     services:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/wireguard.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: ENABLE_WIREGUARD
         value: "true"
       - name: GOOGLE_MACHINE_TYPE
         value: t2a-standard-2
+      # T2A only exists in some zones; unpinned lanes can land where it doesn't.
+      - name: GOOGLE_REGION
+        value: us-central1
+      - name: GOOGLE_ZONE
+        value: us-central1-a
       - name: INSTALLER
         value: operator
       - name: K8S_VERSION
@@ -37,6 +69,8 @@ steps:
         value: gcp-kubeadm
       - name: STERN_CHECK
         value: DISABLED
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: ubuntu-2204-lts-arm64
         env:
@@ -70,6 +104,26 @@ steps:
             value: azure
           - name: CLUSTER_MODE
             value: ""
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/provider.yaml
+              cluster/platform/aks.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: stable-1-none-
         env:
           - name: K8S_VERSION
@@ -78,6 +132,27 @@ steps:
             value: none
           - name: CLUSTER_MODE
             value: ""
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/platform/aks.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-encap
@@ -93,8 +168,6 @@ steps:
         value: 10.0.0.0/29
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP|Feature:Maglev)
       - name: K8S_VERSION
         value: stable-3
       - name: PROVISIONER
@@ -106,10 +179,57 @@ steps:
         env:
           - name: USE_VXLAN
             value: "true"
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
       - name: "false"
         env:
           - name: USE_VXLAN
             value: "false"
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-single-subnet-dual-ip-family
@@ -125,6 +245,10 @@ steps:
         value: "3"
       - name: CLUSTER_ROUTING_MODE
         value: Felix
+      # Maglev needs DSR, and this is the one run whose cluster otherwise suits
+      # it: BPF, an external node, one subnet, no encapsulation.
+      - name: ENABLE_BPF_DSR
+        value: "true"
       - name: ENABLE_EXTERNAL_NODE
         value: "true"
       - name: ENCAPSULATION_TYPE
@@ -135,8 +259,6 @@ steps:
         value: dual
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP)
       - name: KUBE_PROXY_MANAGEMENT
         value: Enabled
       - name: PROVISIONER
@@ -146,12 +268,67 @@ steps:
     matrix:
       - name: "true"
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/routing/no-encap.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/wireguard.yaml
+              cluster/capability/bpf-dsr.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: ENABLE_WIREGUARD
+            value: "true"
+          - name: USE_API_SERVER
             value: "true"
       - name: "false"
         env:
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/routing/no-encap.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/bpf-dsr.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
           - name: ENABLE_WIREGUARD
             value: "false"
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-talos-no-encap-dsr
@@ -159,6 +336,31 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/bpf-dsr.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: BGP_STATUS
         value: Enabled
       - name: CLUSTER_NODES
@@ -173,10 +375,10 @@ steps:
         value: 10.0.0.0/29
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP|Feature:Maglev)
       - name: PROVISIONER
         value: aws-talos
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     commands: |
@@ -186,6 +388,30 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/bpf-dsr.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: BPF_NETWORK_BOOTSTRAP
         value: Enabled
       - name: CLUSTER_NODES
@@ -198,8 +424,9 @@ steps:
         value: "true"
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP|Feature:Maglev)
+      # The BPF suite's canary on new Kubernetes; the rest of these runs sit on stable-3.
+      - name: K8S_VERSION
+        value: beta-or-stable
       - name: KUBE_PROXY_MANAGEMENT
         value: Enabled
       - name: PROVISIONER
@@ -214,7 +441,7 @@ steps:
       - http-cache-proxy
     env:
       - name: CLUSTER_IMAGE
-        value: ubuntu-2204-lts
+        value: ubuntu-2404-lts-amd64
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -223,19 +450,68 @@ steps:
         value: "true"
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP|Feature:Maglev)
       - name: PROVISIONER
         value: gcp-kubeadm
     matrix:
       - name: "true"
         env:
+          - name: USE_API_SERVER
+            value: "true"
           - name: USE_VXLAN
             value: "true"
-      - name: "false"
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+      - name: false-netkit
         env:
+          - name: USE_API_SERVER
+            value: "true"
           - name: USE_VXLAN
             value: "false"
+          - name: LINUX_POD_INTERFACE_TYPE
+            value: Netkit
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/routing/bgp-mesh.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aks-w-aks-cni
@@ -243,6 +519,24 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -251,8 +545,10 @@ steps:
         value: operator
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|outside.the.cluster|external.to.nodeport|StrictAffinity|Feature:SCTP|Feature:Maglev)
+      - name: K8S_VERSION
+        value: stable
+      - name: USE_API_SERVER
+        value: "false"
     matrix:
       - name: azr-aks
         env:
@@ -265,6 +561,25 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AZ_CREATE_MODE
         value: AKS
       - name: AZ_NETWORK_PLUGIN
@@ -279,10 +594,12 @@ steps:
         value: operator
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|outside.the.cluster|external.to.nodeport|StrictAffinity|Feature:SCTP|Feature:Maglev)
+      - name: K8S_VERSION
+        value: stable
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-bpf-aks-w-aks-cni-overlay
@@ -290,6 +607,24 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AZ_CREATE_MODE
         value: AKS
       - name: AZ_NETWORK_PLUGIN
@@ -304,12 +639,14 @@ steps:
         value: 10.244.0.0/16
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|outside.the.cluster|MTU|ExternalNode|external.to.nodeport|StrictAffinity|Feature:SCTP|Feature:Maglev)
+      - name: K8S_VERSION
+        value: stable
       - name: NETWORK_PLUGIN_MODE
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-kops-rhel8-2
@@ -318,19 +655,42 @@ steps:
       - http-cache-proxy
     env:
       - name: CLUSTER_IMAGE
-        value: ami-02f147dfb8be58a10
+        value: 309956199498/RHEL-8.10.0_HVM-20261013-x86_64-2315-Hourly2-GP3
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
         value: "true"
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|EndpointSlice|Services\sshould|Ingress.API|IngressClass.API|Feature:SCTP|Feature:Maglev)
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/kops.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: K8S_VERSION
         value: stable-3
       - name: PROVISIONER
         value: aws-kops
+      - name: USE_API_SERVER
+        value: "true"
       - name: USE_VENDORED_CNI
         value: "false"
     commands: |
@@ -354,10 +714,33 @@ steps:
         value: 172.16.0.0/16
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[calico\]|\[Conformance\]|Host-Protection) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|Feature:SCTP|Feature:Maglev|both.pod.and.service.Proxy\b|proxy.through.a.service.and.a.pod|replica.with.a.public.image|DNS.for.ExternalName.services|DNS.for.pods.for.Hostname|DNS.for.pods.for.Subdomain|DNS.for.services|DNS.for.the.cluster|DNS.qualified.names.for.services)
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ipip
         env:
@@ -390,10 +773,35 @@ steps:
         value: 172.16.0.0/16
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[calico\]|\[Conformance\]|Host-Protection) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|Feature:SCTP|Feature:Maglev|both.pod.and.service.Proxy\b|proxy.through.a.service.and.a.pod|replica.with.a.public.image|DNS.for.ExternalName.services|DNS.for.pods.for.Hostname|DNS.for.pods.for.Subdomain|DNS.for.services|DNS.for.the.cluster|DNS.qualified.names.for.services)
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/istio.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+          cluster/capability/ambient-policy.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: ipip
         env:
@@ -410,6 +818,26 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AWS_K8S_CNI_VERSION
         value: NA
       - name: CLUSTER_NODES
@@ -420,12 +848,12 @@ steps:
         value: operator
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP|Feature:Maglev)
       - name: NUM_ADDON_PODS
         value: "45"
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: aws
         env:
@@ -438,6 +866,28 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -452,10 +902,10 @@ steps:
         value: 172.16.0.0/16
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]|\[Dataplane:BPF\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|v1.should.proxy.through.a.service|DNS.should.resolve|DNS.should.provide|IPAM.StrictAffinity|Feature:SCTP|Feature:Maglev|both.pod.and.service.Proxy\b|proxy.through.a.service.and.a.pod|replica.with.a.public.image|DNS.for.ExternalName.services|DNS.for.pods.for.Hostname|DNS.for.pods.for.Subdomain|DNS.for.services|DNS.for.the.cluster|DNS.qualified.names.for.services)
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: calico
         env:
@@ -463,32 +913,37 @@ steps:
             value: calico
     commands: |
       .argoci/scripts/body_standard.sh
-  - name: bpf-run-matrix-bpf-eks-aws-cni-lb
-    services:
-      - docker
-      - http-cache-proxy
-    env:
-      - name: CLUSTER_NODES
-        value: "3"
-      - name: ENABLE_EXTERNAL_NODE
-        value: "true"
-      - name: INSTALLER
-        value: operator
-      - name: K8S_E2E_DOCKER_EXTRA_FLAGS
-        value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(Dataplane:LB) --ginkgo.skip=(Feature:Maglev)
-      - name: NUM_ADDON_PODS
-        value: "45"
-      - name: PROVISIONER
-        value: aws-eks
-    matrix:
-      - name: aws
-        env:
-          - name: EKS_CNI
-            value: aws
-    commands: |
-      .argoci/scripts/body_standard.sh
+  # PAUSED (2026-08-06): this cell focused Dataplane:LB, which has no specs in the in-repo
+  # e2e suite (describe.WithDataplane(LB) is unused). Pointed at the new suite it
+  # selects nothing and still passes, so it is paused rather than converted.
+  # Uncomment when load-balancer specs land in e2e/pkg/tests, or delete this block.
+  # Discussion: projectcalico/calico#13452.
+  # - name: bpf-run-matrix-bpf-eks-aws-cni-lb
+  #   services:
+  #     - docker
+  #     - http-cache-proxy
+  #   env:
+  #     - name: CLUSTER_NODES
+  #       value: "3"
+  #     - name: ENABLE_EXTERNAL_NODE
+  #       value: "true"
+  #     - name: INSTALLER
+  #       value: operator
+  #     - name: K8S_E2E_DOCKER_EXTRA_FLAGS
+  #       value: --env EKS_CNI
+  #     - name: K8S_E2E_FLAGS
+  #       value: --ginkgo.focus=(Dataplane:LB) --ginkgo.skip=(Feature:Maglev)
+  #     - name: NUM_ADDON_PODS
+  #       value: "45"
+  #     - name: PROVISIONER
+  #       value: aws-eks
+  #   matrix:
+  #     - name: aws
+  #       env:
+  #         - name: EKS_CNI
+  #           value: aws
+  #   commands: |
+  #     .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-aws-kubeadm-dual-stack
     services:
       - docker
@@ -510,8 +965,6 @@ steps:
         value: fd00:10:244::/64
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env IP_FAMILY
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[Conformance\]|\[Dataplane:BPF\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|v1.should.proxy.through.a.service|DNS.should.resolve|DNS.should.provide|IPAM.StrictAffinity|Feature:SCTP|Feature:Maglev|DataPath|HostPorts|WireGuard|HostPort|EndpointSlices.pointing.to.API.Server|sig-calico-enterprise)
       - name: NAT_OUTGOING
         value: Enabled
       - name: NAT_OUTGOING_V6
@@ -525,12 +978,64 @@ steps:
             value: dual
           - name: DATAPLANE
             value: CalicoBPF
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "true"
       - name: dual-calicoiptables
         env:
           - name: IP_FAMILY
             value: dual
           - name: DATAPLANE
             value: CalicoIptables
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/dual-stack.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/istio.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+              cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-kops-w-calico-cni-ipv6
@@ -556,8 +1061,6 @@ steps:
         value: fd00:10:244::/64
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]|\[Dataplane:BPF\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|v1.should.proxy.through.a.service|DNS.should.resolve|DNS.should.provide|IPAM.StrictAffinity|Feature:SCTP|DataPath|HostPorts|WireGuard|HostPort|EndpointSlices.pointing.to.API.Server|Feature:Maglev)
       - name: K8S_VERSION
         value: stable-1
       - name: NAT_OUTGOING_V6
@@ -573,12 +1076,60 @@ steps:
             value: CalicoBPF
           - name: IP_FAMILY
             value: ipv6
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv6.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: calicoiptables-ipv6
         env:
           - name: DATAPLANE
             value: CalicoIptables
           - name: IP_FAMILY
             value: ipv6
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/v3-crds.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv6.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/istio.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+              cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-run-matrix-kops-w-calico-cni-ipv4
@@ -600,8 +1151,6 @@ steps:
         value: operator
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env EKS_CNI
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]|\[Dataplane:BPF\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|v1.should.proxy.through.a.service|DNS.should.resolve|DNS.should.provide|IPAM.StrictAffinity|Feature:SCTP|Feature:Maglev|DataPath|HostPorts|WireGuard|HostPort|EndpointSlices.pointing.to.API.Server)
       - name: NAT_OUTGOING
         value: Enabled
       - name: PROVISIONER
@@ -615,12 +1164,60 @@ steps:
             value: CalicoBPF
           - name: IP_FAMILY
             value: ipv4
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/bpf.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "true"
       - name: calicoiptables-ipv4
         env:
           - name: DATAPLANE
             value: CalicoIptables
           - name: IP_FAMILY
             value: ipv4
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/operator.yaml
+              cluster/capability/goldmane.yaml
+              cluster/api/aggregated.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/cloud/aws.yaml
+              cluster/platform/kops.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/calico-mtu.yaml
+              cluster/capability/external-node.yaml
+              cluster/capability/istio.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+              cluster/capability/ambient-policy.yaml
+          - name: USE_API_SERVER
+            value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: bpf-mini-scale-runs
@@ -645,6 +1242,31 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: ENABLE_EXTERNAL_NODE
@@ -653,12 +1275,12 @@ steps:
         value: 10.0.0.0/29
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env NETWORK_MTU
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|Conformance|Dataplane:BPF|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|Feature:SCTP|Feature:Maglev)
       - name: NETWORK_MTU
         value: "9001"
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
@@ -673,6 +1295,33 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/external-node.yaml
+          cluster/capability/istio.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+          cluster/capability/ambient-policy.yaml
       - name: CLUSTER_NODES
         value: "3"
       - name: DATAPLANE
@@ -683,12 +1332,12 @@ steps:
         value: 10.0.0.0/29
       - name: K8S_E2E_DOCKER_EXTRA_FLAGS
         value: --env NETWORK_MTU
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|WireGuard|Feature:SCTP|Feature:Maglev)
       - name: NETWORK_MTU
         value: "9001"
       - name: PROVISIONER
         value: aws-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
@@ -698,28 +1347,51 @@ steps:
             value: None
     commands: |
       .argoci/scripts/body_standard.sh
-  - name: bpf-mode-switch
-    services:
-      - docker
-      - http-cache-proxy
-    env:
-      - name: DATAPLANE
-        value: CalicoIptables
-      - name: ENABLE_EXTERNAL_NODE
-        value: "true"
-      - name: INSTALLER
-        value: operator
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(Dataplane:BPF.*ModeSwitch.*external-node-to-nodePort) --ginkgo.skip=(Feature:Maglev)
-      - name: PROVISIONER
-        value: gcp-kubeadm
-    commands: |
-      .argoci/scripts/body_standard.sh
+  # PAUSED (2026-08-06): this cell focused a BPF ModeSwitch spec, which has no match in the
+  # in-repo e2e suite. Pointed at the new suite it selects nothing and still
+  # passes, so it is paused rather than converted. Uncomment when a mode-switch
+  # spec lands in e2e/pkg/tests, or delete this block.
+  # Discussion: projectcalico/calico#13452.
+  # - name: bpf-mode-switch
+  #   services:
+  #     - docker
+  #     - http-cache-proxy
+  #   env:
+  #     - name: DATAPLANE
+  #       value: CalicoIptables
+  #     - name: ENABLE_EXTERNAL_NODE
+  #       value: "true"
+  #     - name: INSTALLER
+  #       value: operator
+  #     - name: K8S_E2E_FLAGS
+  #       value: --ginkgo.focus=(Dataplane:BPF.*ModeSwitch.*external-node-to-nodePort) --ginkgo.skip=(Feature:Maglev)
+  #     - name: PROVISIONER
+  #       value: gcp-kubeadm
+  #   commands: |
+  #     .argoci/scripts/body_standard.sh
   - name: wireguard
     services:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/calico.yaml
+          suite/network-conformance.yaml
+          suite/network-policy.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/provider.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: AZ_CREATE_MODE
         value: AKS
       - name: AZ_NETWORK_PLUGIN
@@ -730,12 +1402,14 @@ steps:
         value: operator
       - name: IPV4_POD_CIDR
         value: 10.244.0.0/16
-      - name: K8S_E2E_FLAGS
-        value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]|Feature:NetworkPolicy) --ginkgo.skip=(Slow|Disruptive|calient|allow.ingress.access.from.updated.pod|Dataplane:LB|outside.the.cluster|MTU|ExternalNode|external.to.nodeport|StrictAffinity|Feature:SCTP|Feature:Maglev)
+      - name: K8S_VERSION
+        value: stable
       - name: NETWORK_PLUGIN_MODE
         value: overlay
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "false"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: usage-reporting-with-bpf
@@ -770,12 +1444,34 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/gcp-kubevirt.yaml
+        value: >-
+          ci-base.yaml
+          suite/kubevirt.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/routing/no-encap.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/kubevirt.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: K8S_VERSION
         value: stable-1.35
       - name: NUM_KUBEVIRT_VMS
         value: "2"
       - name: PROVISIONER
         value: gcp-kubeadm
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh

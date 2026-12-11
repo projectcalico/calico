@@ -391,6 +391,8 @@ subcomponents, see Felix's logs.
 
 Sets the rate of hitting a Log action. The value must be in the format "N/unit",
 where N is a number and unit is one of: second, minute, hour, or day. For example: "10/second" or "100/hour".
+When LogConnectionTransitions is enabled, this also bounds the follow-up logs: a connection whose
+initial log was suppressed by this rate limit gets no follow-up log either.
 
 | Detail |   |
 | --- | --- |
@@ -413,6 +415,48 @@ Sets the rate limit burst of hitting a Log action when LogActionRateLimit is ena
 | `FelixConfiguration` field | `logActionRateLimitBurst` (YAML) `LogActionRateLimitBurst` (Go API) |
 | `FelixConfiguration` schema | Integer: [0,2<sup>63</sup>-1], [9999,2<sup>63</sup>-1] |
 | Default value (YAML) | `5` |
+
+### `LogConnectionTransitions` (config file) / `logConnectionTransitions` (YAML)
+
+Controls whether Felix emits an additional kernel log recording the
+first observed response for each connection that matched a policy rule with a Log action.
+When set to FirstResponseAfterLog, each connection whose initial log was emitted gets one
+follow-up log, prefixed with LogConnectionTransitionsPrefix plus a suffix identifying the
+transition: "-est" when the first reply packet is seen, "-rst" when the response is a TCP
+RST (connection refused), or "-icmp-err" when the response is a related ICMP error (e.g.
+port unreachable). The log body is the standard kernel packet log of the response packet.
+For "-est" and "-rst" its 5-tuple is the original policy Log line's with source and
+destination swapped; for "-icmp-err" the bracketed inner header carries the original
+5-tuple unswapped. A logged connection with no follow-up log never received a response.
+Connections whose initial log was suppressed by LogActionRateLimit get no follow-up log
+either, so every follow-up log pairs with an initial one. Enabling this consumes one bit
+from the Iptables/NftablesMarkMask space. Not supported in eBPF mode.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_LogConnectionTransitions` |
+| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>FirstResponseAfterLog</code> |
+| Default value (above encoding) | `Disabled` |
+| `FelixConfiguration` field | `logConnectionTransitions` (YAML) `LogConnectionTransitions` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"FirstResponseAfterLog"</code>. |
+| Default value (YAML) | `Disabled` |
+
+### `LogConnectionTransitionsPrefix` (config file) / `logConnectionTransitionsPrefix` (YAML)
+
+The log prefix used for the logs emitted when
+LogConnectionTransitions is enabled; the transition suffix ("-est", "-rst" or "-icmp-err")
+is appended to it. Unlike LogPrefix, it does not support %-specifiers (such as %p): the
+rules that emit these logs are shared by all policies, so per-policy values cannot be
+substituted and any %-specifiers are rendered literally.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_LogConnectionTransitionsPrefix` |
+| Encoding (env var/config file) | String matching regex <code>^[a-zA-Z0-9%: /_-]*$</code> |
+| Default value (above encoding) | `calico-response` |
+| `FelixConfiguration` field | `logConnectionTransitionsPrefix` (YAML) `LogConnectionTransitionsPrefix` (Go API) |
+| `FelixConfiguration` schema | String matching the regular expression <code>^([a-zA-Z0-9%: /_-])*$</code>. |
+| Default value (YAML) | `calico-response` |
 
 ### `LogDebugFilenameRegex` (config file) / `logDebugFilenameRegex` (YAML)
 
@@ -557,7 +601,7 @@ This determines how the server validates client certificates. Default is "NoClie
 | Encoding (env var/config file) | One of: <code>NoClientCert</code>, <code>RequireAndVerifyClientCert</code>, <code>RequireAnyClientCert</code>, <code>VerifyClientCertIfGiven</code> |
 | Default value (above encoding) | `NoClientCert` |
 | `FelixConfiguration` field | `prometheusMetricsClientAuth` (YAML) `PrometheusMetricsClientAuth` (Go API) |
-| `FelixConfiguration` schema | `string` |
+| `FelixConfiguration` schema | One of: <code>"NoClientCert"</code>, <code>"RequireAndVerifyClientCert"</code>, <code>"RequireAnyClientCert"</code>, <code>"VerifyClientCertIfGiven"</code>. |
 | Default value (YAML) | `NoClientCert` |
 
 ### `PrometheusMetricsEnabled` (config file) / `prometheusMetricsEnabled` (YAML)
@@ -826,6 +870,7 @@ Chosen directory should match the directory used by the CNI plugin for PodStartu
 
 A list of CIDR's of external, non-Calico nodes from which VXLAN/IPIP overlay traffic
 will be allowed. By default, external tunneled traffic is blocked to reduce attack surface.
+Entries must be IPv4 CIDRs or IPv4 addresses.
 
 | Detail |   |
 | --- | --- |
@@ -1238,19 +1283,35 @@ like Application layer policy.
 
 ### `ProgramClusterRoutes` (config file) / `programClusterRoutes` (YAML)
 
-Controls how a cluster node gets a route to a workload on another node,
-when that workload's IP comes from an IP Pool with vxlanMode: Never. When ProgramClusterRoutes is Disabled,
-it is expected that confd and BIRD will program that route. When ProgramClusterRoutes is Enabled, Felix program that route.
-Felix always programs such routes for IP Pools with vxlanMode: Always or vxlanMode: CrossSubnet.
+Controls which "cluster routes" Felix programs, i.e. the routes that
+a node needs in order to reach workloads on other nodes. It only applies to IP Pools
+with vxlanMode: Never; Felix always programs the cluster routes for IP Pools with
+vxlanMode: Always or vxlanMode: CrossSubnet. The routes that Felix does not program here
+are expected to be programmed by Calico's BGP stack instead. Below, an IPIP IP Pool is
+one with ipipMode: Always or CrossSubnet, and an unencapsulated one has ipipMode and
+vxlanMode both Never.
+
+- Disabled: Felix programs no cluster routes.
+- EnabledIPIPOnly: Felix programs them for IPIP IP Pools.
+- EnabledNoEncapOnly: Felix programs them for unencapsulated IP Pools.
+- Enabled: Felix programs them for both.
+
+This field must be kept consistent with BGPConfiguration.ProgramClusterRoutes, which
+makes the same choice from BIRD's side. If both Felix and BIRD are enabled for the same
+kind of IP Pool they will fight over the routes; if neither is, there will be no cluster
+routes at all.
+
+Note: leaving the IPIP cluster routes to BGP, which the Disabled and EnabledNoEncapOnly
+values do, is deprecated as of v3.33 and will be removed in v3.35.
 
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_ProgramClusterRoutes` |
-| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>Enabled</code> |
-| Default value (above encoding) | `Disabled` |
+| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>EnabledIPIPOnly</code>, <code>EnabledNoEncapOnly</code>, <code>Enabled</code> |
+| Default value (above encoding) | `EnabledIPIPOnly` |
 | `FelixConfiguration` field | `programClusterRoutes` (YAML) `ProgramClusterRoutes` (Go API) |
-| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>. |
-| Default value (YAML) | `Disabled` |
+| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>, <code>"EnabledIPIPOnly"</code>, <code>"EnabledNoEncapOnly"</code>. |
+| Default value (YAML) | `EnabledIPIPOnly` |
 
 ### `RemoveExternalRoutes` (config file) / `removeExternalRoutes` (YAML)
 
@@ -1345,7 +1406,8 @@ RouteTableRange specifies the indices of the route tables that Calico should use
 
 Calico programs additional Linux route tables for various purposes.
 RouteTableRanges specifies a set of table index ranges that Calico should use.
-Deprecates`RouteTableRange`, overrides `RouteTableRange`.
+Deprecates`RouteTableRange`, overrides `RouteTableRange`. The ranges may cover at most 65535
+tables in total.
 
 | Detail |   |
 | --- | --- |
@@ -1465,6 +1527,7 @@ iptables filter table (which is used for "normal" policy). The default will imme
 
 Controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
 with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
 
 | Detail |   |
 | --- | --- |
@@ -1624,6 +1687,7 @@ in the filter table. The default is to `ACCEPT` the traffic, which is a terminal
 
 Controls what happens to traffic that is denied by network policy. By default, Calico
 blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
 
 | Detail |   |
 | --- | --- |
@@ -1684,17 +1748,22 @@ Controls the interval at which Felix periodically refreshes the nftables rules.
 ### `BPFAttachType` (config file) / `bpfAttachType` (YAML)
 
 Controls how are the BPF programs at the network interfaces attached.
-By default `TCX` is used where available to enable easier coexistence with 3rd party programs.
-`TC` can force the legacy method of attaching via a qdisc. `TCX` falls back to `TC` if `TCX` is not available.
+By default `Netkit` is used, which attaches via the netkit API on workload interfaces that are
+netkit devices and via `TCX` on every other interface. `TCX` is used where available to enable
+easier coexistence with 3rd party programs. `TC` can force the legacy method of attaching via a
+qdisc. `TCX` falls back to `TC` if `TCX` is not available.
+Setting this to `TCX` or `TC` also makes Felix drive existing netkit devices with that mechanism
+instead of the netkit API, which is required before downgrading to a release without netkit
+support.
 
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFAttachType` |
-| Encoding (env var/config file) | One of: <code>TCX</code>, <code>TC</code> |
-| Default value (above encoding) | `TCX` |
+| Encoding (env var/config file) | One of: <code>Netkit</code>, <code>TCX</code>, <code>TC</code> |
+| Default value (above encoding) | `Netkit` |
 | `FelixConfiguration` field | `bpfAttachType` (YAML) `BPFAttachType` (Go API) |
-| `FelixConfiguration` schema | One of: <code>"TC"</code>, <code>"TCX"</code>. |
-| Default value (YAML) | `TCX` |
+| `FelixConfiguration` schema | One of: <code>"Netkit"</code>, <code>"TC"</code>, <code>"TCX"</code>. |
+| Default value (YAML) | `Netkit` |
 | Notes | Required. | 
 
 ### `BPFCTLBLogFilter` (config file) / `bpfCTLBLogFilter` (YAML)
@@ -2047,7 +2116,7 @@ Felix will not modify the JIT hardening setting.
 | Encoding (env var/config file) | One of: <code>Auto</code>, <code>Strict</code> |
 | Default value (above encoding) | `Auto` |
 | `FelixConfiguration` field | `bpfJITHardening` (YAML) `BPFJITHardening` (Go API) |
-| `FelixConfiguration` schema | `string` |
+| `FelixConfiguration` schema | One of: <code>"Auto"</code>, <code>"Strict"</code>. |
 | Default value (YAML) | `Auto` |
 | Notes | Required. | 
 
@@ -2209,8 +2278,8 @@ for cleanup. This should be big enough to hold all the NAT entries that expire w
 ### `BPFMapSizeConntrackScaling` (config file) / `bpfMapSizeConntrackScaling` (YAML)
 
 Controls whether and how we scale the conntrack map size depending
-on its usage. 'Disabled' make the size stay at the default or whatever is set by
-BPFMapSizeConntrack*. 'DoubleIfFull' doubles the size when the map is pretty much full even
+on its usage. 'Disabled' stops the map from growing; a map that already grew keeps its size.
+'DoubleIfFull' doubles the size of an IP family's map when it is more than 80% full
 after cleanups.
 
 | Detail |   |
@@ -2500,7 +2569,8 @@ In most cases this should not need to be changed .
 The name of the region that a particular Felix belongs to. In a multi-region
 Calico/OpenStack deployment, this must be configured somehow for each Felix (here in the datamodel,
 or in felix.cfg or the environment on each compute node), and must match the [calico]
-openstack_region value configured in neutron.conf on each node.
+openstack_region value configured in neutron.conf on each node. The region is used in a
+namespace name, so it must be a DNS label of at most 46 characters.
 
 | Detail |   |
 | --- | --- |
@@ -2508,7 +2578,7 @@ openstack_region value configured in neutron.conf on each node.
 | Encoding (env var/config file) | OpenStack region name (must be a valid DNS label) |
 | Default value (above encoding) | none |
 | `FelixConfiguration` field | `openstackRegion` (YAML) `OpenstackRegion` (Go API) |
-| `FelixConfiguration` schema | String. |
+| `FelixConfiguration` schema | String matching the regular expression <code>^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$</code>. |
 | Default value (YAML) | none |
 | Notes | Felix will exit if the value is invalid. | 
 
@@ -2640,6 +2710,37 @@ The UDP port number to use for VXLAN traffic.
 | `FelixConfiguration` field | `vxlanPort` (YAML) `VXLANPort` (Go API) |
 | `FelixConfiguration` schema | Integer |
 | Default value (YAML) | `4789` |
+
+### `VXLANSrcPortMax` (config file) / `vxlanSrcPortMax` (YAML)
+
+The upper bound (inclusive) of the UDP source port range used by Felix for outgoing
+VXLAN-encapsulated traffic. See VXLANSrcPortMin.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_VXLANSrcPortMax` |
+| Encoding (env var/config file) | Integer: [0,65535] |
+| Default value (above encoding) | `0` |
+| `FelixConfiguration` field | `vxlanSrcPortMax` (YAML) `VXLANSrcPortMax` (Go API) |
+| `FelixConfiguration` schema | Integer: [0,65535] |
+| Default value (YAML) | `0` |
+
+### `VXLANSrcPortMin` (config file) / `vxlanSrcPortMin` (YAML)
+
+The lower bound (inclusive) of the UDP source port range used by Felix for outgoing
+VXLAN-encapsulated traffic. If both VXLANSrcPortMin and VXLANSrcPortMax are set, the kernel VXLAN tunnel
+device and the eBPF dataplane's VXLAN encap will pick source ports within [VXLANSrcPortMin, VXLANSrcPortMax].
+VXLANSrcPortMin must be strictly less than VXLANSrcPortMax.
+If unset (or zero), the kernel/dataplane default is used.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_VXLANSrcPortMin` |
+| Encoding (env var/config file) | Integer: [0,65535] |
+| Default value (above encoding) | `0` |
+| `FelixConfiguration` field | `vxlanSrcPortMin` (YAML) `VXLANSrcPortMin` (Go API) |
+| `FelixConfiguration` schema | Integer: [0,65535] |
+| Default value (YAML) | `0` |
 
 ### `VXLANVNI` (config file) / `vxlanVNI` (YAML)
 
@@ -2878,6 +2979,20 @@ Configures the interval at which Felix exports flow logs.
 | `FelixConfiguration` field | `flowLogsFlushInterval` (YAML) `FlowLogsFlushInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
 | Default value (YAML) | `5m0s` |
+
+### `FlowLogsGoldmaneIncludeIPs` (config file) / `flowLogsGoldmaneIncludeIPs` (YAML)
+
+Controls whether flow data sent to Goldmane (and the local flow
+reporter) includes the source and destination IP addresses of the aggregated connections.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_FlowLogsGoldmaneIncludeIPs` |
+| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>Enabled</code> |
+| Default value (above encoding) | `Enabled` |
+| `FelixConfiguration` field | `flowLogsGoldmaneIncludeIPs` (YAML) `FlowLogsGoldmaneIncludeIPs` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>. |
+| Default value (YAML) | `Enabled` |
 
 ### `FlowLogsGoldmaneServer` (config file) / `flowLogsGoldmaneServer` (YAML)
 

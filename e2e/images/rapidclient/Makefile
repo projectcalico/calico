@@ -5,7 +5,10 @@ PACKAGE_NAME=github.com/projectcalico/calico/e2e/images/rapidclient
 include ../../../lib.Makefile
 
 QUAY_REGISTRY ?= quay.io/tigeradev
-TAG_NAME ?= $(shell git branch --show-current)
+
+# BRANCH_NAME is what CI exports; the git fallback is for local builds, where a
+# detached HEAD yields an empty string and publish stops rather than pushing ":".
+TAG_NAME ?= $(or $(BRANCH_NAME),$(shell git branch --show-current))
 
 # Architectures the published manifest list must cover. arm64 is required: the
 # packet-size server runs on arm64 clusters (e.g. azr-aks ARM), and an amd64-only
@@ -26,14 +29,13 @@ build: bin/rapidclient-$(ARCH)
 # doesn't force a binary rebuild.
 bin/rapidclient-%: $(filter-out %_test.go,$(wildcard *.go))
 	mkdir -p bin
-	$(DOCKER_RUN) -e CGO_ENABLED=0 -e GOARCH=$* $(CALICO_BUILD) \
-		go build -o $@ -ldflags "-s -w" .
+	$(DOCKER_GO_BUILD) sh -c 'CGO_ENABLED=0 GOARCH=$* go build -o $@ -ldflags "-s -w" .'
 
 # ut is the repo-wide unit-test convention; lib.Makefile's `test: ut fv st`
 # aggregates it. This image has no fv/st layer, so those are no-ops (defining them
 # is what makes `make test` work rather than erroring on a missing `ut`/`fv`/`st`).
 ut:
-	$(DOCKER_RUN) $(CALICO_BUILD) go test ./...
+	$(DOCKER_GO_BUILD) go test ./...
 
 fv st:
 	@:
@@ -47,10 +49,19 @@ image: bin/rapidclient-$(ARCH)
 	docker buildx build --load --platform=linux/$(ARCH) --pull \
 		-f Dockerfile -t $(IMAGE):$(TAG_NAME) .
 
-# publish builds all architectures into a single manifest list and pushes it.
-publish: $(addprefix bin/rapidclient-,$(ARCHES))
-	docker buildx build --platform=$(shell echo $(ARCHES) | sed 's/ /,/g; s,[^,]*,linux/&,g') \
-		--push --pull -f Dockerfile -t $(IMAGE):$(TAG_NAME) .
+# Build and push one arch, tagged $(TAG_NAME)-<arch>. Single-platform builds so the
+# default docker driver can run them; multi-platform needs the docker-container
+# driver, which the CI agent lacks.
+push-image-%: bin/rapidclient-%
+	docker buildx build --load --platform=linux/$* --pull \
+		-f Dockerfile -t $(IMAGE):$(TAG_NAME)-$* .
+	docker push $(IMAGE):$(TAG_NAME)-$*
+
+# publish assembles the per-arch tags into one manifest list, the same shape as
+# lib.Makefile's push-manifests.
+publish: var-require-all-TAG_NAME $(addprefix push-image-,$(ARCHES))
+	docker buildx imagetools create -t $(IMAGE):$(TAG_NAME) \
+		$(addprefix $(IMAGE):$(TAG_NAME)-,$(ARCHES))
 	# Guard against silently regressing to a single-arch image (the original bug):
 	# the published tag must be a manifest list covering every arch in ARCHES.
 	@for a in $(ARCHES); do \

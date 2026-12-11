@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/go-github/v53/github"
 
+	"github.com/projectcalico/calico/release/internal/charts"
+	"github.com/projectcalico/calico/release/internal/defaults"
+	igithub "github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/outputs"
-	"github.com/projectcalico/calico/release/internal/utils"
 	"github.com/projectcalico/calico/release/internal/version"
 )
 
@@ -33,20 +36,14 @@ func calicoctlBinaryList() []string {
 	return binaries
 }
 
-func githubClient() *github.Client {
-	cli := github.NewClient(http.DefaultClient)
-	if githubToken != "" {
-		cli = github.NewTokenClient(context.Background(), githubToken)
-	}
-	return cli
-}
+var githubClient = sync.OnceValue(func() *github.Client { return igithub.Client(commandRunner) })
 
 func TestGitHubRelease(t *testing.T) {
 	t.Parallel()
 
 	checkVersion(t, releaseVersion)
 
-	release, resp, err := githubClient().Repositories.GetReleaseByTag(context.Background(), githubOrg, githubRepo, releaseVersion)
+	release, resp, err := githubClient().Repositories.GetReleaseByTag(context.Background(), githubRepo.Owner, githubRepo.Name, releaseVersion)
 	if err != nil {
 		t.Fatalf("failed to get release %s: %v", releaseVersion, err)
 	}
@@ -57,14 +54,15 @@ func TestGitHubRelease(t *testing.T) {
 	t.Run("check release assets", func(t *testing.T) {
 		expectedAssets := append(calicoctlBinaryList(),
 			metadataFileName,
-			"install-calico-windows.ps1",
 			fmt.Sprintf("calico-windows-%s.zip", releaseVersion),
 			fmt.Sprintf("release-%s.tgz", releaseVersion),
-			fmt.Sprintf("tigera-operator-%s.tgz", releaseVersion),
 			"SHA256SUMS",
 			"ocp.tgz",
 			"LICENSE",
 		)
+		for _, name := range charts.All() {
+			expectedAssets = append(expectedAssets, charts.FileName(name, releaseVersion))
+		}
 		actualAssets := getAssets(release)
 		if diff := cmp.Diff(expectedAssets, actualAssets, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
 			t.Errorf("release assets mismatch (-expected +actual):\n%s", diff)
@@ -85,7 +83,7 @@ func TestGitHubReleaseNotes(t *testing.T) {
 
 	checkVersion(t, releaseVersion)
 
-	_, _, resp, err := githubClient().Repositories.GetContents(context.Background(), githubOrg, githubRepo, fmt.Sprintf("%s/%s-release-notes.md", outputs.ReleaseNotesDir, releaseVersion), &github.RepositoryContentGetOptions{
+	_, _, resp, err := githubClient().Repositories.GetContents(context.Background(), githubRepo.Owner, githubRepo.Name, fmt.Sprintf("%s/%s-release-notes.md", outputs.ReleaseNotesDir, releaseVersion), &github.RepositoryContentGetOptions{
 		Ref: releaseVersion,
 	})
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -98,7 +96,10 @@ func TestGitHubMilestone(t *testing.T) {
 
 	checkVersion(t, releaseVersion)
 
-	ver := version.New(releaseVersion)
+	ver, err := version.New(releaseVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
 	nextVer, err := ver.NextReleaseVersion()
 	if err != nil {
 		t.Fatalf("failed to get next release version: %v", err)
@@ -107,11 +108,11 @@ func TestGitHubMilestone(t *testing.T) {
 		milestone      string
 		expectedStated string
 	}{
-		{milestone: fmt.Sprintf("%s %s", utils.ProductName, ver.FormattedString()), expectedStated: "closed"},
-		{milestone: fmt.Sprintf("%s %s", utils.ProductName, nextVer.FormattedString()), expectedStated: "open"},
+		{milestone: fmt.Sprintf("%s %s", defaults.ProductName, ver.String()), expectedStated: "closed"},
+		{milestone: fmt.Sprintf("%s %s", defaults.ProductName, nextVer.String()), expectedStated: "open"},
 	} {
 		t.Run(tt.milestone, func(t *testing.T) {
-			milestones, resp, err := githubClient().Issues.ListMilestones(context.Background(), githubOrg, githubRepo, &github.MilestoneListOptions{
+			milestones, resp, err := githubClient().Issues.ListMilestones(context.Background(), githubRepo.Owner, githubRepo.Name, &github.MilestoneListOptions{
 				State:     tt.expectedStated,
 				Direction: "desc",
 				ListOptions: github.ListOptions{

@@ -17,6 +17,7 @@ package rules
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -25,7 +26,7 @@ import (
 	"github.com/projectcalico/calico/felix/generictables"
 	"github.com/projectcalico/calico/felix/ipsets"
 	"github.com/projectcalico/calico/felix/iptables"
-	"github.com/projectcalico/calico/felix/nftables"
+	"github.com/projectcalico/calico/felix/nftables/nftrender"
 	"github.com/projectcalico/calico/felix/proto"
 	"github.com/projectcalico/calico/felix/types"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
@@ -107,6 +108,39 @@ func (r *DefaultRuleRenderer) ProfileToIptablesChains(profileID *types.ProfileID
 		),
 	}
 	return
+}
+
+// NonFilterTableChains adapts policy and profile chains rendered for the filter table to the raw
+// and mangle tables, which always deny with DROP. iptables only allows REJECT in the filter table,
+// and nftables drops there too for consistency. A chain with no deny rule is returned as is, so
+// every table can share it. A chain with a deny rule is shallow-copied with DROP swapped in.
+func (r *DefaultRuleRenderer) NonFilterTableChains(chains []*generictables.Chain) []*generictables.Chain {
+	filterDeny := r.iptablesFilterDenyAction
+	nonFilterDeny := r.nonFilterTableRenderer.iptablesFilterDenyAction
+
+	// With a DROP deny action the filter chains are already valid in every table.
+	if filterDeny == nonFilterDeny {
+		return chains
+	}
+	isDeny := func(rule generictables.Rule) bool { return rule.Action == filterDeny }
+	out := make([]*generictables.Chain, len(chains))
+	for i, c := range chains {
+		if !slices.ContainsFunc(c.Rules, isDeny) {
+			out[i] = c
+			continue
+		}
+
+		// Clone the rule slice before swapping, because the filter table keeps the original chain.
+		cp := *c
+		cp.Rules = slices.Clone(c.Rules)
+		for j := range cp.Rules {
+			if isDeny(cp.Rules[j]) {
+				cp.Rules[j].Action = nonFilterDeny
+			}
+		}
+		out[i] = &cp
+	}
+	return out
 }
 
 func (r *DefaultRuleRenderer) ProtoRulesToIptablesRules(
@@ -296,15 +330,15 @@ func (r *DefaultRuleRenderer) ProtoRuleToIptablesRules(
 	// Port matches.  We only need to render blocks of ports if, in total, there's more than one
 	// source or more than one destination match that needs to be or-ed together.
 	//
-	// Split the port list into blocks of 15, as per iptables limit and add in the number of
-	// named ports.
+	// Split the port list into blocks that fit the backend's port match and add in the number
+	// of named ports.
 	var ipSetConfig *ipsets.IPVersionConfig
 	if ipVersion == 4 {
 		ipSetConfig = r.IPSetConfigV4
 	} else {
 		ipSetConfig = r.IPSetConfigV6
 	}
-	srcPortSplits := SplitPortList(ruleCopy.SrcPorts)
+	srcPortSplits := SplitPortList(ruleCopy.SrcPorts, r.matchCapabilities.PortsPerRule)
 	if len(srcPortSplits)+len(ruleCopy.SrcNamedPortIpSetIds) > 1 {
 		// Render a block for the source ports.
 		matchBlockBuilder.AppendPortMatchBlock(ipSetConfig, ruleCopy.Protocol, srcPortSplits, ruleCopy.SrcNamedPortIpSetIds, src)
@@ -312,7 +346,7 @@ func (r *DefaultRuleRenderer) ProtoRuleToIptablesRules(
 		ruleCopy.SrcPorts = nil
 		ruleCopy.SrcNamedPortIpSetIds = nil
 	}
-	dstPortSplits := SplitPortList(ruleCopy.DstPorts)
+	dstPortSplits := SplitPortList(ruleCopy.DstPorts, r.matchCapabilities.PortsPerRule)
 	if len(dstPortSplits)+len(ruleCopy.DstNamedPortIpSetIds) > 1 {
 		// Render a block for the destination ports.
 		matchBlockBuilder.AppendPortMatchBlock(ipSetConfig, ruleCopy.Protocol, dstPortSplits, ruleCopy.DstNamedPortIpSetIds, dst)
@@ -321,14 +355,16 @@ func (r *DefaultRuleRenderer) ProtoRuleToIptablesRules(
 		ruleCopy.DstNamedPortIpSetIds = nil
 	}
 
-	// If there's more than one positive source/destination CIDR match, we have to render a block.
-	// Otherwise, if there's exactly one, we'll include it in the main rule below.
-	if len(ruleCopy.SrcNet) > 1 {
+	cidrLimit := r.matchCapabilities.CIDRsPerRule
+
+	// If there are more positive source/destination CIDR matches than one rule can hold, we have
+	// to render a block. Otherwise, we'll include them in the main rule below.
+	if len(ruleCopy.SrcNet) > cidrLimit {
 		matchBlockBuilder.AppendCIDRMatchBlock(ruleCopy.SrcNet, src)
 		// Since we're using a block for this, nil out the match.
 		ruleCopy.SrcNet = nil
 	}
-	if len(ruleCopy.DstNet) > 1 {
+	if len(ruleCopy.DstNet) > cidrLimit {
 		matchBlockBuilder.AppendCIDRMatchBlock(ruleCopy.DstNet, dst)
 		// Since we're using a block for this, nil out the match.
 		ruleCopy.DstNet = nil
@@ -344,7 +380,7 @@ func (r *DefaultRuleRenderer) ProtoRuleToIptablesRules(
 	// any negative matches will tip the count over 1.  Otherwise, we'll need 2 or more negative
 	// matches to make the count more than 1.
 	totalSrcMatches := len(ruleCopy.SrcNet) + len(ruleCopy.NotSrcNet)
-	if totalSrcMatches > 1 {
+	if totalSrcMatches > cidrLimit {
 		// We have some negated source CIDR matches and the total number of source
 		// CIDR matches won't fit in the rule.  Render a block of rules to do the
 		// negated match.
@@ -353,7 +389,7 @@ func (r *DefaultRuleRenderer) ProtoRuleToIptablesRules(
 		ruleCopy.NotSrcNet = nil
 	}
 	totalDstMatches := len(ruleCopy.DstNet) + len(ruleCopy.NotDstNet)
-	if totalDstMatches > 1 {
+	if totalDstMatches > cidrLimit {
 		// We have some negated dest CIDR matches and the total number of dest
 		// CIDR matches won't fit in the rule.  Render a block of rules to do the
 		// negated match.
@@ -570,13 +606,12 @@ func (sod srcOrDst) MatchIPPortIPSet(m generictables.MatchCriteria, setID string
 	return nil
 }
 
-// SplitPortList splits the input list of ports into groups containing up to 15 port numbers.
-// If the input list is empty, it returns an empty slice.
+// SplitPortList splits the input list of ports into groups that each fit in one port match
+// of maxPorts ports. If the input list is empty, it returns an empty slice.
 //
-// The requirement to split into groups of 15, comes from iptables' limit on the number of ports
-// "slots" in a multiport match.  A single port takes up one slot, a range of ports requires 2.
-func SplitPortList(ports []*proto.PortRange) (splits [][]*proto.PortRange) {
-	slotsAvailableInCurrentSplit := 15
+// A range of ports counts as two, as in an iptables multiport match, which holds 15 ports.
+func SplitPortList(ports []*proto.PortRange, maxPorts int) (splits [][]*proto.PortRange) {
+	slotsAvailableInCurrentSplit := maxPorts
 	var split []*proto.PortRange
 	for _, portRange := range ports {
 		// First figure out how many slots adding this PortRange would require.
@@ -587,10 +622,10 @@ func SplitPortList(ports []*proto.PortRange) (splits [][]*proto.PortRange) {
 			numSlotsRequired = 2
 		}
 		if slotsAvailableInCurrentSplit < numSlotsRequired {
-			// Adding this port to the current split would take it over the 15 slot
+			// Adding this port to the current split would take it over the port
 			// limit, start a new split.
 			splits = append(splits, split)
-			slotsAvailableInCurrentSplit = 15
+			slotsAvailableInCurrentSplit = maxPorts
 			split = nil
 		}
 		split = append(split, portRange)
@@ -620,14 +655,68 @@ func (r *DefaultRuleRenderer) CombineMatchAndActionsForProtoRule(
 
 	if pRule.Action == "log" {
 		// This rule should log (and possibly do something else too).
+		rateLimited := len(r.LogActionRateLimit) != 0
 		logMatch := r.NewMatch()
-		if len(r.LogActionRateLimit) != 0 {
+		if rateLimited {
 			logMatch = logMatch.Limit(r.LogActionRateLimit, uint16(r.LogActionRateLimitBurst))
 		}
+		// CONNMARK has no effect on untracked packets, so connection transition
+		// logging is skipped for untracked policies.
+		logConnTransitions := r.LogConnectionTransitions && !untracked
+
+		if logConnTransitions && rateLimited {
+			// Both the LOG and the "no response seen yet" connmark bit (which triggers
+			// the follow-up log when the first response arrives, see ChainConnStateLog)
+			// must be driven by a single rate-limit decision, so that a connection gets
+			// a response log if and only if its initial log was emitted.  Since a rule
+			// can only carry one action, we make that decision once, record it in the
+			// packet mark, and let both actions match on it:
+			//
+			//     -j MARK --set-mark 0/bit                 (clear any stale value)
+			//     <match> -m limit ... -j MARK --set-mark bit/bit
+			//     -m mark --mark bit/bit -j LOG
+			//     -m mark --mark bit/bit -j CONNMARK --set-mark bit/bit
+			//
+			// The first rule is load-bearing: an earlier Log rule in this chain (or a
+			// user's own restore-mark rule) may have left the bit set, which would
+			// otherwise produce a log that the rate limiter had rejected.  We reuse
+			// MarkConnStateLog as the scratch bit - it is a connmark bit everywhere
+			// else, so it is free here, and this is why it must be reserved from the
+			// packet mark space.  The scratch marks can't be used: the rule's own match
+			// may depend on them (see matchBlockBuilder).
+			logDecisionMatch := r.NewMatch().MarkSingleBitSet(r.MarkConnStateLog)
+			return []generictables.Rule{
+				{
+					Match:  r.NewMatch(),
+					Action: r.ClearMark(r.MarkConnStateLog),
+				},
+				{
+					Match:  r.CombineMatches(logMatch, match),
+					Action: r.SetMark(r.MarkConnStateLog),
+				},
+				{
+					Match:  logDecisionMatch,
+					Action: r.Log(r.generateLogPrefix(id, tier)),
+				},
+				{
+					Match:  logDecisionMatch,
+					Action: r.SetConnmark(r.MarkConnStateLog, r.MarkConnStateLog),
+				},
+			}
+		}
+
 		rules = append(rules, generictables.Rule{
 			Match:  logMatch,
 			Action: r.Log(r.generateLogPrefix(id, tier)),
 		})
+		if logConnTransitions {
+			// No rate limit configured, so there is no decision to share: the LOG and
+			// the connmark bit both fire whenever the rule matches.
+			rules = append(rules, generictables.Rule{
+				Match:  r.NewMatch(),
+				Action: r.SetConnmark(r.MarkConnStateLog, r.MarkConnStateLog),
+			})
+		}
 	}
 
 	nflogGroup := NFLOGOutboundGroup
@@ -689,7 +778,8 @@ func (r *DefaultRuleRenderer) CombineMatchAndActionsForProtoRule(
 			})
 		}
 
-		// We defer to DropActions() to allow for "sandbox" mode.
+		// We defer to DropActions() to allow for "sandbox" mode. Raw and mangle copies of this chain
+		// find denies by this exact action to swap in DROP, so a deny must stay one rule.
 		rules = append(rules, generictables.Rule{
 			Match:  r.NewMatch(),
 			Action: r.IptablesFilterDenyAction(),
@@ -804,12 +894,9 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 	// First, process positive (non-negated) match criteria.
 	match = appendProtocolMatch(match, pRule.Protocol, logCxt)
 
-	if len(pRule.SrcNet) == 1 {
-		logCxt.WithField("cidr", pRule.SrcNet[0]).Debug("Adding src CIDR match")
-		match = match.SourceNet(pRule.SrcNet[0])
-	} else if len(pRule.SrcNet) > 1 {
-		logrus.WithField("rule", pRule).Panic(
-			"CalculateRuleMatch() passed more than one CIDR in SrcNet.")
+	if len(pRule.SrcNet) > 0 {
+		logCxt.WithField("cidrs", pRule.SrcNet).Debug("Adding src CIDR match")
+		match = match.SourceNets(pRule.SrcNet)
 	}
 
 	nameForIPSet := func(ipsetID string) string {
@@ -849,12 +936,9 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 		match = match.SourceIPPortSet(ipsetName)
 	}
 
-	if len(pRule.DstNet) == 1 {
-		logCxt.WithField("cidr", pRule.DstNet[0]).Debug("Adding dest CIDR match")
-		match = match.DestNet(pRule.DstNet[0])
-	} else if len(pRule.DstNet) > 1 {
-		logrus.WithField("rule", pRule).Panic(
-			"CalculateRuleMatch() passed more than one CIDR in DstNet.")
+	if len(pRule.DstNet) > 0 {
+		logCxt.WithField("cidrs", pRule.DstNet).Debug("Adding dest CIDR match")
+		match = match.DestNets(pRule.DstNet)
 	}
 
 	for _, ipsetID := range pRule.DstIpSetIds {
@@ -930,11 +1014,9 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 		}
 	}
 
-	if len(pRule.NotSrcNet) == 1 {
-		logCxt.WithField("cidr", pRule.NotSrcNet[0]).Debug("Adding negated src CIDR match")
-		match = match.NotSourceNet(pRule.NotSrcNet[0])
-	} else if len(pRule.NotSrcNet) > 1 {
-		logrus.WithField("rule", pRule).Panic("CalculateRuleMatch() passed more than one CIDR in NotSrcNet.")
+	if len(pRule.NotSrcNet) > 0 {
+		logCxt.WithField("cidrs", pRule.NotSrcNet).Debug("Adding negated src CIDR match")
+		match = match.NotSourceNets(pRule.NotSrcNet)
 	}
 
 	for _, ipsetID := range pRule.NotSrcIpSetIds {
@@ -950,7 +1032,7 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 		logCxt.WithFields(logrus.Fields{
 			"ports": pRule.NotSrcPorts,
 		}).Debug("Adding negated src port match")
-		for _, portSplit := range SplitPortList(pRule.NotSrcPorts) {
+		for _, portSplit := range SplitPortList(pRule.NotSrcPorts, r.matchCapabilities.PortsPerRule) {
 			match = match.NotSourcePortRanges(portSplit)
 		}
 	}
@@ -964,11 +1046,9 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 		match = match.NotSourceIPPortSet(ipsetName)
 	}
 
-	if len(pRule.NotDstNet) == 1 {
-		logCxt.WithField("cidr", pRule.NotDstNet[0]).Debug("Adding !dst CIDR match")
-		match = match.NotDestNet(pRule.NotDstNet[0])
-	} else if len(pRule.NotDstNet) > 1 {
-		logrus.WithField("rule", pRule).Panic("CalculateRuleMatch() passed more than one CIDR in NotDstNet.")
+	if len(pRule.NotDstNet) > 0 {
+		logCxt.WithField("cidrs", pRule.NotDstNet).Debug("Adding !dst CIDR match")
+		match = match.NotDestNets(pRule.NotDstNet)
 	}
 
 	for _, ipsetID := range pRule.NotDstIpSetIds {
@@ -984,7 +1064,7 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 		logCxt.WithFields(logrus.Fields{
 			"ports": pRule.NotDstPorts,
 		}).Debug("Adding negated dst port match")
-		for _, portSplit := range SplitPortList(pRule.NotDstPorts) {
+		for _, portSplit := range SplitPortList(pRule.NotDstPorts, r.matchCapabilities.PortsPerRule) {
 			match = match.NotDestPortRanges(portSplit)
 		}
 	}
@@ -1025,7 +1105,7 @@ func (r *DefaultRuleRenderer) CalculateRuleMatch(pRule *proto.Rule, ipVersion ui
 func PolicyChainName(prefix PolicyChainNamePrefix, polID *types.PolicyID, nft bool) string {
 	maxLen := iptables.MaxChainNameLength
 	if nft {
-		maxLen = nftables.MaxChainNameLength
+		maxLen = nftrender.MaxChainNameLength
 	}
 	return hash.GetLengthLimitedID(
 		string(prefix),
@@ -1037,7 +1117,7 @@ func PolicyChainName(prefix PolicyChainNamePrefix, polID *types.PolicyID, nft bo
 func ProfileChainName(prefix ProfileChainNamePrefix, profID *types.ProfileID, nft bool) string {
 	maxLen := iptables.MaxChainNameLength
 	if nft {
-		maxLen = nftables.MaxChainNameLength
+		maxLen = nftrender.MaxChainNameLength
 	}
 	return hash.GetLengthLimitedID(
 		string(prefix),

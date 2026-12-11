@@ -1,0 +1,19 @@
+# Fails when the suites and the e2e config disagree on which test sets exist.
+version: condensed-module
+
+defaults:
+  timeout: 30m
+  # In the build image, with NATIVE_GO_BUILD running each recipe in place rather
+  # than in a nested container.
+  useGoBuild: true
+
+steps:
+  - name: e2e-test-set-drift
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 5500m, memory: 6Gi}
+    goCache: read
+    commands: |
+      make -C e2e check-test-set

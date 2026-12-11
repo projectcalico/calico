@@ -2118,6 +2118,29 @@ func TestNATAffinity(t *testing.T) {
 	})
 	expectMark(tcdefs.MarkSeen)
 	resetCTMap(ctMap)
+
+	// A concurrent refresh on another CPU can leave a timestamp later than
+	// the program's own now. Such an entry is fresh: it must be used as is,
+	// not taken as expired and overwritten with a new selection.
+	affEntry = nat.NewAffinityValue(uint64(bpf.KTimeNanos()+int64(time.Minute)),
+		nat.NewNATBackendValue(natIP2, natPort2))
+	err = natAffMap.Update(affKey.AsBytes(), affEntry.AsBytes())
+	Expect(err).NotTo(HaveOccurred())
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+
+		aff, err := nat.LoadAffinityMap(natAffMap)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aff).To(HaveLen(1))
+		Expect(aff).To(HaveKey(affKey))
+		Expect(aff[affKey]).To(Equal(affEntry))
+	})
+	expectMark(tcdefs.MarkSeen)
+	resetCTMap(ctMap)
 }
 
 // expectRecentKTime checks that a timestamp written by the BPF dataplane with
@@ -2190,6 +2213,30 @@ func TestNATAffinityV6(t *testing.T) {
 		// Go representation matches the C struct layout, including the
 		// padding that aligns the 64-bit timestamp.
 		expectRecentKTime(affEntry.Timestamp())
+	}, withIPv6())
+	expectMark(tcdefs.MarkSeen)
+
+	// An entry stamped later than the program's now, as a concurrent refresh
+	// on another CPU leaves it, is fresh and must not be overwritten.
+	affKey := nat.NewAffinityKeyV6(ipv6.SrcIP, natKey)
+	affEntry := nat.NewAffinityValueV6(uint64(bpf.KTimeNanos()+int64(time.Minute)),
+		nat.NewNATBackendValueV6(natIP, natPort))
+	err = affinityMapV6.Update(affKey.AsBytes(), affEntry.AsBytes())
+	Expect(err).NotTo(HaveOccurred())
+
+	resetCTMapV6(ctMapV6)
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+
+		aff, err := nat.LoadAffinityMapV6(affinityMapV6)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aff).To(HaveLen(1))
+		Expect(aff).To(HaveKey(affKey))
+		Expect(aff[affKey]).To(Equal(affEntry))
 	}, withIPv6())
 	expectMark(tcdefs.MarkSeen)
 }
@@ -2848,6 +2895,103 @@ func TestNATSourceCollision(t *testing.T) {
 
 		return nil
 	}, "120s").Should(Succeed())
+}
+
+// TestNATSourceCollisionRecyclesClosedRetryPort checks that a closed reverse entry on a PSNAT retry port is recycled, not counted as a collision.
+func TestNATSourceCollisionRecyclesClosedRetryPort(t *testing.T) {
+	RegisterTestingT(t)
+
+	bpfIfaceName = "SPRc"
+	defer func() { bpfIfaceName = "" }()
+	defer func() { skbMark = 0 }()
+	defer resetCTMap(ctMap)
+	defer resetCTMap(countersMap)
+	defer resetRTMap(rtMap)
+	defer resetMap(natMap)
+	defer resetMap(natBEMap)
+	resetCTMap(ctMap)
+	resetCTMap(countersMap)
+
+	hostIP = node2ip
+	skbMark = 0
+
+	podIP := net.IPv4(5, 0, 0, 1)
+	podPort := uint16(1234)
+	clientIP := net.IPv4(3, 2, 1, 0)
+	clientPort := uint16(50555)
+	tcpProto := uint8(6)
+	nodeportPort := uint16(1122)
+	psnatPort := uint16(22222)
+
+	podCIDR := net.IPNet{IP: podIP, Mask: net.IPv4Mask(255, 255, 255, 0)}
+	Expect(rtMap.Update(
+		routes.NewKey(ip.CIDRFromIPNet(&podCIDR).(ip.V4CIDR)).AsBytes(),
+		routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes(),
+	)).NotTo(HaveOccurred())
+	Expect(rtMap.Update(
+		routes.NewKey(ip.CIDRFromIPNet(&node2CIDR).(ip.V4CIDR)).AsBytes(),
+		routes.NewValue(routes.FlagsLocalHost).AsBytes(),
+	)).NotTo(HaveOccurred())
+
+	Expect(natMap.Update(
+		nat.NewNATKey(node2ip, nodeportPort, tcpProto).AsBytes(),
+		nat.NewNATValue(0, 1, 1, 0).AsBytes(),
+	)).NotTo(HaveOccurred())
+	Expect(natBEMap.Update(
+		nat.NewNATBackendKey(0, 0).AsBytes(),
+		nat.NewNATBackendValue(podIP, podPort).AsBytes(),
+	)).NotTo(HaveOccurred())
+
+	// A live connection on the post-NAT tuple forces PSNAT.
+	liveRevKey := conntrack.NewKey(tcpProto, clientIP, clientPort, podIP, podPort)
+	liveRev := conntrack.NewValueNATReverse(0, 0,
+		conntrack.Leg{Seqno: 12345, SynSeen: true, AckSeen: true, Opener: true, Approved: true},
+		conntrack.Leg{Seqno: 7890, SynSeen: true, AckSeen: true, Approved: true},
+		node1ip, node1ip, nodeportPort)
+	Expect(ctMap.Update(liveRevKey.AsBytes(), liveRev.AsBytes())).NotTo(HaveOccurred())
+
+	// The only PSNAT port holds a closed reverse entry.
+	retryRevKey := conntrack.NewKey(tcpProto, clientIP, psnatPort, podIP, podPort)
+	closedRetryRev := conntrack.NewValueNATReverse(0, 0,
+		conntrack.Leg{SynSeen: true, AckSeen: true, FinSeen: true, Opener: true, Approved: true},
+		conntrack.Leg{SynSeen: true, AckSeen: true, FinSeen: true, Approved: true},
+		node1ip, node1ip, nodeportPort)
+	Expect(ctMap.Update(retryRevKey.AsBytes(), closedRetryRev.AsBytes())).NotTo(HaveOccurred())
+
+	pktIPHdr := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Flags:    layers.IPv4DontFragment,
+		SrcIP:    clientIP,
+		DstIP:    node2ip,
+		Protocol: layers.IPProtocolTCP,
+	}
+	pktTCPHdr := &layers.TCP{
+		SrcPort:    layers.TCPPort(clientPort),
+		DstPort:    layers.TCPPort(nodeportPort),
+		SYN:        true,
+		DataOffset: 5,
+	}
+	_, _, _, _, pktBytes, err := testPacketV4(nil, pktIPHdr, pktTCPHdr, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	runBpfTest(t, "calico_from_host_ep", nil, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+
+		bpfCounters, err := counters.Read(countersMap, 1, 0)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(int(bpfCounters[counters.SourceCollisionResolutionFailed])).To(Equal(0),
+			"a closed PSNAT retry-port entry should be recycled, not counted as an unresolved collision")
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+	}, withPSNATPorts(psnatPort, psnatPort))
+
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(retryRevKey))
+	Expect(ct[retryRevKey].Data().FINsSeen()).To(BeFalse())
+	Expect(ct[retryRevKey].OrigSPort()).To(Equal(clientPort))
 }
 
 func TestNATHostRemoteNPLocalPod(t *testing.T) {

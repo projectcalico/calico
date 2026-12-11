@@ -1,0 +1,35 @@
+# Publishes debs to the branch's PPA and RPMs to binaries-projectcalico-org.
+# Release branches' PPA and RPM repo are made by hand.
+version: condensed
+generateName: openstack-packages-
+timeout: 1h
+
+notifications:
+  slack:
+    channel: ci-notifications-os
+    when: changed
+
+defaults:
+  timeout: 1h
+  secretBundles:
+    - name: oss-openstack-publisher
+      keys:
+        - name: argoci-oss-openstack-sa.json
+          localFile: /root/secrets/gcp-sa.json
+          env: false
+        - name: launchpad-key.gpg
+          localFile: /root/secrets/launchpad-key.gpg
+          env: false
+
+steps:
+  - name: openstack-packages
+    services: [docker]
+    requests: {cpu: 2000m, memory: 4Gi}
+    env:
+      - name: GOOGLE_APPLICATION_CREDENTIALS
+        value: /root/secrets/gcp-sa.json
+      - name: SECRET_KEY
+        value: /root/secrets/launchpad-key.gpg
+    commands: |
+      VERSION="${CI_GIT_BRANCH}" MAKE_DIR=release/packaging MAKE_TARGET=release-publish \
+        .argoci/scripts/with-openstack-packaging.sh

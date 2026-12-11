@@ -4,14 +4,18 @@ package postrelease
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/registry"
-	"github.com/projectcalico/calico/release/pkg/manager/operator"
 )
+
+func fqOperatorImage(t testing.TB) string {
+	t.Helper()
+	checkVersion(t, operatorVersion)
+	return fmt.Sprintf("%s/%s:%s", registry.DefaultOperatorRegistry, registry.OperatorImage, operatorVersion)
+}
 
 func TestOperatorPrintedImagesInExpectedList(t *testing.T) {
 	t.Parallel()
@@ -19,17 +23,16 @@ func TestOperatorPrintedImagesInExpectedList(t *testing.T) {
 	checkVersion(t, operatorVersion)
 	checkImages(t, images)
 
-	fqOperatorImage := fmt.Sprintf("%s/%s:%s", operator.DefaultRegistry, operator.DefaultImage, operatorVersion)
+	fqOperatorImage := fqOperatorImage(t)
 
 	// Pull the operator image.
 	t.Logf("Pulling operator image %s", fqOperatorImage)
-	pullCmd := exec.Command("docker", "pull", fqOperatorImage)
-	if out, err := pullCmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to pull operator image %s: %v\n%s", fqOperatorImage, err, string(out))
+	if _, err := command.Runner(commandRunner).Run("docker", []string{"pull", fqOperatorImage}); err != nil {
+		t.Fatalf("failed to pull operator image %s: %v", fqOperatorImage, err)
 	}
 
 	t.Logf("Running operator image %s with --print-images=listcalico", fqOperatorImage)
-	out, err := command.Run("docker", []string{"run", "--rm", fqOperatorImage, "--print-images=listcalico"})
+	out, err := command.Runner(commandRunner).Run("docker", []string{"run", "--rm", fqOperatorImage, "--print-images=listcalico"})
 	if err != nil {
 		t.Fatalf("failed to run operator image %s with --print-images=listcalico: %v\n%s", fqOperatorImage, err, string(out))
 	}
@@ -43,14 +46,14 @@ func TestOperatorPrintedImagesInExpectedList(t *testing.T) {
 	}
 
 	// Parse the output and check that every calico image is in our expected list.
-	calicoPrefix := registry.DefaultCalicoRegistry + "/"
+	calicoPrefix := registry.DefaultProductRegistry + "/"
 	var missing []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		if strings.Contains(line, operator.DefaultImage) {
+		if strings.Contains(line, registry.OperatorImage) {
 			continue
 		}
 		// Extract the image name from the fully qualified image reference.

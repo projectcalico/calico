@@ -714,15 +714,41 @@ type mockRouteTable struct {
 	index         int
 	kernelRoutes  map[string][]routetable.Target
 	currentRoutes map[string][]routetable.Target
+
+	// currentRoutesByClass indexes the same routes the way the real RouteTable
+	// does, on (route class, interface name).  Managers that share a route table
+	// _and_ an interface - such as the blackhole routes that all hang off
+	// InterfaceNone - are only distinguishable by their class.  Lazily created,
+	// so that the plain currentRoutes-only struct literals still work.
+	currentRoutesByClass map[routetable.RouteClass]map[string][]routetable.Target
 }
 
 func (t *mockRouteTable) SetRoutes(routeClass routetable.RouteClass, ifaceName string, targets []routetable.Target) {
 	log.WithFields(log.Fields{
-		"index":     t.index,
-		"ifaceName": ifaceName,
-		"targets":   targets,
+		"index":      t.index,
+		"routeClass": routeClass,
+		"ifaceName":  ifaceName,
+		"targets":    targets,
 	}).Debug("SetRoutes")
 	t.currentRoutes[ifaceName] = targets
+
+	if t.currentRoutesByClass == nil {
+		t.currentRoutesByClass = map[routetable.RouteClass]map[string][]routetable.Target{}
+	}
+	if t.currentRoutesByClass[routeClass] == nil {
+		t.currentRoutesByClass[routeClass] = map[string][]routetable.Target{}
+	}
+	t.currentRoutesByClass[routeClass][ifaceName] = targets
+}
+
+// cidrsForClass returns the CIDRs of the routes that the given class currently
+// has programmed on the given interface.
+func (t *mockRouteTable) cidrsForClass(routeClass routetable.RouteClass, ifaceName string) []string {
+	var cidrs []string
+	for _, target := range t.currentRoutesByClass[routeClass][ifaceName] {
+		cidrs = append(cidrs, target.CIDR.String())
+	}
+	return cidrs
 }
 
 func (t *mockRouteTable) RouteRemove(routeClass routetable.RouteClass, ifaceName string, routeKey routetable.RouteKey) {
@@ -896,10 +922,59 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 				nil, // arpTable
 				nil, // arpMaps
 			)
+			epMgr.cleanupOrphanedIfbs = func(func(string) bool) error { return nil }
 		})
 
 		It("should be constructable", func() {
 			Expect(epMgr).ToNot(BeNil())
+		})
+
+		Describe("orphaned IFB cleanup", func() {
+			var ifbCleanups int
+			var ifbCleanupErr error
+
+			JustBeforeEach(func() {
+				ifbCleanups = 0
+				ifbCleanupErr = nil
+				epMgr.cleanupOrphanedIfbs = func(isWorkloadIface func(string) bool) error {
+					Expect(isWorkloadIface("cali1234")).To(BeTrue())
+					Expect(isWorkloadIface("eth0")).To(BeFalse())
+					ifbCleanups++
+					return ifbCleanupErr
+				}
+			})
+
+			It("should sweep on the first apply only", func() {
+				applyUpdates(epMgr)
+				applyUpdates(epMgr)
+				Expect(ifbCleanups).To(Equal(1))
+			})
+
+			It("should retry a failed sweep", func() {
+				ifbCleanupErr = errors.New("netlink failure")
+				applyUpdates(epMgr)
+				ifbCleanupErr = nil
+				applyUpdates(epMgr)
+				applyUpdates(epMgr)
+				Expect(ifbCleanups).To(Equal(2))
+			})
+
+			It("should sweep again only when a workload interface disappears", func() {
+				applyUpdates(epMgr)
+				for _, update := range []*ifaceStateUpdate{
+					{Name: "cali1234", State: ifacemonitor.StateUp},
+					{Name: "cali1234", State: ifacemonitor.StateDown},
+					{Name: "eth0", State: ifacemonitor.StateNotPresent},
+				} {
+					epMgr.OnUpdate(update)
+					applyUpdates(epMgr)
+				}
+				Expect(ifbCleanups).To(Equal(1))
+
+				epMgr.OnUpdate(&ifaceStateUpdate{Name: "cali1234", State: ifacemonitor.StateNotPresent})
+				applyUpdates(epMgr)
+				Expect(ifbCleanups).To(Equal(2))
+			})
 		})
 
 		configureHostEp := func(spec *hostEpSpec) func() {
@@ -1940,9 +2015,13 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 
 					It("should write /proc/sys entries", func() {
 						if ipVersion == 6 {
+							// checkState asserts the state exactly, so the absence of
+							// proxy_ndp here is the guard against it being re-added by
+							// symmetry with proxy_arp: it does nothing for us and is
+							// not the IPv6 equivalent.  See
+							// felix/design/neighbour-discovery.md.
 							mockProcSys.checkState(map[string]string{
 								"/proc/sys/net/ipv6/conf/cali12345-ab/accept_ra":  "0",
-								"/proc/sys/net/ipv6/conf/cali12345-ab/proxy_ndp":  "1",
 								"/proc/sys/net/ipv6/conf/cali12345-ab/forwarding": "1",
 							})
 						} else {
@@ -2384,11 +2463,11 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 					routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(normalPriority))
 				})
 
-				Context("when live migration state becomes Target", func() {
+				Context("when routes are suppressed", func() {
 					JustBeforeEach(func() {
-						epMgr.OnLiveMigrationStateUpdate(
+						epMgr.OnLiveMigrationUpdate(
 							types.ProtoToWorkloadEndpointID(&wlEPID1),
-							liveMigrationStateTarget,
+							&wepLiveMigrationUpdate{routeMode: wepRouteModeSuppressed},
 						)
 						applyUpdates(epMgr)
 					})
@@ -2397,11 +2476,11 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 						routeTable.checkRoutes("cali12345-ab", nil)
 					})
 
-					Context("when live migration state becomes Live", func() {
+					Context("when routes are elevated", func() {
 						JustBeforeEach(func() {
-							epMgr.OnLiveMigrationStateUpdate(
+							epMgr.OnLiveMigrationUpdate(
 								types.ProtoToWorkloadEndpointID(&wlEPID1),
-								liveMigrationStateLive,
+								&wepLiveMigrationUpdate{routeMode: wepRouteModeElevated},
 							)
 							applyUpdates(epMgr)
 						})
@@ -2410,11 +2489,11 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 							routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(elevatedPriority))
 						})
 
-						Context("when live migration state becomes TimeWait", func() {
+						Context("when routes are elevated again", func() {
 							JustBeforeEach(func() {
-								epMgr.OnLiveMigrationStateUpdate(
+								epMgr.OnLiveMigrationUpdate(
 									types.ProtoToWorkloadEndpointID(&wlEPID1),
-									liveMigrationStateTimeWait,
+									&wepLiveMigrationUpdate{routeMode: wepRouteModeElevated},
 								)
 								applyUpdates(epMgr)
 							})
@@ -2423,11 +2502,11 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 								routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(elevatedPriority))
 							})
 
-							Context("when live migration state becomes Base", func() {
+							Context("when the route modifier is removed", func() {
 								JustBeforeEach(func() {
-									epMgr.OnLiveMigrationStateUpdate(
+									epMgr.OnLiveMigrationUpdate(
 										types.ProtoToWorkloadEndpointID(&wlEPID1),
-										liveMigrationStateBase,
+										nil,
 									)
 									applyUpdates(epMgr)
 								})
@@ -2440,30 +2519,107 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 					})
 				})
 
-				Context("when endpoint is removed while in live migration", func() {
+				Context("when endpoint is removed while its routes are elevated", func() {
 					JustBeforeEach(func() {
-						epMgr.OnLiveMigrationStateUpdate(
+						epMgr.OnLiveMigrationUpdate(
 							types.ProtoToWorkloadEndpointID(&wlEPID1),
-							liveMigrationStateLive,
+							&wepLiveMigrationUpdate{routeMode: wepRouteModeElevated},
 						)
 						applyUpdates(epMgr)
 						epMgr.OnUpdate(&proto.WorkloadEndpointRemove{Id: &wlEPID1})
 						applyUpdates(epMgr)
 					})
 
-					It("should remove routes and clean up live migration state", func() {
+					It("should remove routes and clean up the route modifier", func() {
 						routeTable.checkRoutes("cali12345-ab", nil)
-						Expect(epMgr.pendingLiveMigrationStates).To(BeEmpty())
+						Expect(epMgr.wepRouteModifiers).To(BeEmpty())
+					})
+				})
+
+				Context("when an endpoint with elevated routes is shadowed and then restored", func() {
+					// Same interface name, and an ID that sorts first, so it takes preference.
+					shadowingID := proto.WorkloadEndpointID{
+						OrchestratorId: "k8s",
+						WorkloadId:     "pod-10",
+						EndpointId:     "endpoint-id-10",
+					}
+
+					JustBeforeEach(func() {
+						epMgr.OnLiveMigrationUpdate(
+							types.ProtoToWorkloadEndpointID(&wlEPID1),
+							&wepLiveMigrationUpdate{routeMode: wepRouteModeElevated},
+						)
+						applyUpdates(epMgr)
+						routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(elevatedPriority))
+
+						epMgr.OnUpdate(&proto.WorkloadEndpointUpdate{
+							Id:       &shadowingID,
+							Endpoint: wlEPUpdate.Endpoint,
+						})
+						applyUpdates(epMgr)
+						routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(normalPriority))
+
+						epMgr.OnUpdate(&proto.WorkloadEndpointRemove{Id: &shadowingID})
+						applyUpdates(epMgr)
+					})
+
+					It("should restore its elevated routes", func() {
+						routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(elevatedPriority))
+					})
+				})
+
+				Context("when routes are elevated with a route-programmed callback", func() {
+					var programmedCIDRs []ip.CIDR
+
+					JustBeforeEach(func() {
+						programmedCIDRs = nil
+						epMgr.OnLiveMigrationUpdate(
+							types.ProtoToWorkloadEndpointID(&wlEPID1),
+							&wepLiveMigrationUpdate{
+								routeMode:         wepRouteModeElevated,
+								onRouteProgrammed: func(cidr ip.CIDR) { programmedCIDRs = append(programmedCIDRs, cidr) },
+							},
+						)
+						applyUpdates(epMgr)
+					})
+
+					It("should attach a callback to the elevated routes that reports their CIDR", func() {
+						targets := routeTable.currentRoutes["cali12345-ab"]
+						Expect(targets).To(HaveLen(1))
+						Expect(targets[0].OnProgrammed).NotTo(BeNil())
+
+						targets[0].OnProgrammed()
+						Expect(programmedCIDRs).To(Equal([]ip.CIDR{targets[0].CIDR}))
+
+						// Func values defeat DeepEqual, so compare the rest of the target without
+						// it.
+						targetWithoutCallback := targets[0]
+						targetWithoutCallback.OnProgrammed = nil
+						Expect([]routetable.Target{targetWithoutCallback}).To(Equal(expectedRouteTarget(elevatedPriority)))
+					})
+
+					Context("when the route modifier is removed", func() {
+						JustBeforeEach(func() {
+							epMgr.OnLiveMigrationUpdate(
+								types.ProtoToWorkloadEndpointID(&wlEPID1),
+								nil,
+							)
+							applyUpdates(epMgr)
+						})
+
+						It("should revert to normal priority routes without a callback", func() {
+							routeTable.checkRoutes("cali12345-ab", expectedRouteTarget(normalPriority))
+						})
 					})
 				})
 			})
 
-			Context("when live migration state arrives before endpoint", func() {
+			Context("when a route modifier arrives before the endpoint", func() {
 				JustBeforeEach(func() {
-					// Live migration state update arrives but WEP isn't active yet.
-					epMgr.OnLiveMigrationStateUpdate(
+					// The route modifier arrives but the WEP isn't active yet.
+					epMgr.OnLiveMigrationUpdate(
 						types.ProtoToWorkloadEndpointID(&wlEPID1),
-						liveMigrationStateTarget,
+						&wepLiveMigrationUpdate{routeMode: wepRouteModeSuppressed},
 					)
 					// Now the WEP arrives.
 					epMgr.OnUpdate(wlEPUpdate)
@@ -2471,7 +2627,7 @@ func endpointManagerTests(ipVersion uint8, flowlogs bool) func() {
 					applyUpdates(epMgr)
 				})
 
-				It("should suppress routes for the target", func() {
+				It("should suppress routes", func() {
 					routeTable.checkRoutes("cali12345-ab", nil)
 				})
 			})
@@ -4076,6 +4232,7 @@ func (f *fakeMapsDataplane) FinishMapUpdates(updates *nftables.MapUpdates)      
 func (f *fakeMapsDataplane) LoadDataplaneState(ctx context.Context, mapNames []string) error {
 	return nil
 }
+func (f *fakeMapsDataplane) InvalidateMapsCache() {}
 
 // fakeFlowtableHandler records the workload interface lists handed to the flowtable.
 type fakeFlowtableHandler struct {

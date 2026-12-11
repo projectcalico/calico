@@ -16,6 +16,8 @@ package networking
 
 import (
 	"fmt"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +29,11 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
+	"github.com/projectcalico/calico/e2e/pkg/utils/client"
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
 	"github.com/projectcalico/calico/e2e/pkg/utils/externalnode"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
@@ -61,47 +66,61 @@ const (
 //   - 30 = how far above the boundary to continue sampling (TCP)
 //   - 60 = narrower upper range for UDP (doesn't fragment the same way)
 //   - 5 = step size for dense sampling
-func generatePacketLengths(mtu int) (getLengths, postLengths, udpLengths []int) {
+func generatePacketLengths(mtu, ipHeader int) ([]int, []int, []int) {
+	// The overheads below assume a 20-byte IPv4 header; IPv6's is 40.
+	extra := ipHeader - 20
 	// GET: HTTP response headers (~190 bytes) reduce the payload that fits in a
-	// single MTU-sized frame. Sample densely around the fragmentation boundary.
-	getLengths = []int{10}
-	for i := mtu - 190 - 80; i <= mtu-190+30; i += 5 { // 80 below to 30 above boundary
+	// single MTU-sized frame. Sample densely from 80 below to 30 above the
+	// fragmentation boundary.
+	getLengths := []int{10}
+	for i := mtu - 190 - extra - 80; i <= mtu-190-extra+30; i += 5 {
 		getLengths = append(getLengths, i)
 	}
 	getLengths = append(getLengths, 10000)
 
 	// POST: request body plus IP/TCP headers (52 bytes) determines on-wire size.
-	postLengths = []int{10}
-	for i := mtu - 52 - 80; i <= mtu-52+30; i += 5 { // 80 below to 30 above boundary
+	// Sample from 80 below to 30 above the boundary.
+	postLengths := []int{10}
+	for i := mtu - 52 - extra - 80; i <= mtu-52-extra+30; i += 5 {
 		postLengths = append(postLengths, i)
 	}
 	postLengths = append(postLengths, 10000)
 
-	// UDP: only IP header (20 bytes) overhead. Narrower upper range (60 below
-	// boundary only) since UDP doesn't fragment the same way as TCP.
-	udpLengths = []int{10}
-	for i := mtu - 20 - 80; i <= mtu-20-60; i += 5 { // 80 below to 60 below boundary
+	// UDP: only IP header (20 bytes) overhead. Sample from 80 below to 60 below
+	// the boundary, since UDP doesn't fragment the same way as TCP.
+	udpLengths := []int{10}
+	for i := mtu - 20 - extra - 80; i <= mtu-20-extra-60; i += 5 {
 		udpLengths = append(udpLengths, i)
 	}
 
 	return getLengths, postLengths, udpLengths
 }
 
+// measurePodMTU returns the MTU of eth0 in a pod on the given node. Reading it from a pod rather
+// than from the operator's Installation status keeps the packet size tests runnable on
+// manifest-based installs, where the Installation CRD doesn't exist.
+func measurePodMTU(f *framework.Framework, nodeName string) int {
+	ct := conncheck.NewConnectionTester(f)
+	probe := conncheck.NewClient(utils.GenerateRandomName("mtu-probe"), f.Namespace, conncheck.WithClientCustomizer(conncheck.WithNodeName(nodeName)))
+	ct.AddClient(probe)
+	ct.Deploy()
+	defer ct.Stop()
+
+	out, err := conncheck.ExecInPod(probe.Pod(), "sh", "-c", "cat /sys/class/net/eth0/mtu")
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "reading eth0 MTU in the probe pod")
+	mtu, err := strconv.Atoi(strings.TrimSpace(out))
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "parsing eth0 MTU %q", out)
+	return mtu
+}
+
 // withPacketSizeServer is a conncheck server pod customizer that replaces the
 // default image with the multi-mode rapidclient image run as the packet-size
-// server. See images.RapidClientImage for the endpoints the server exposes and
-// the side-load/pull-policy contract.
+// server.
 func withPacketSizeServer(pod *v1.Pod) {
-	image, preloaded := images.RapidClientImage()
 	for i := range pod.Spec.Containers {
-		pod.Spec.Containers[i].Image = image
+		pod.Spec.Containers[i].Image = images.RapidClient
 		pod.Spec.Containers[i].Args = nil
-		// When the image was side-loaded into the nodes' containerd (PR CI on
-		// gcp-kubeadm), it is not in any registry — pin to the loaded copy and
-		// fail loudly if it is somehow absent rather than pulling a stale one.
-		if preloaded {
-			pod.Spec.Containers[i].ImagePullPolicy = v1.PullNever
-		}
+
 		// The rapidclient image is multi-mode; MODE=server selects the HTTP/UDP
 		// dataplane server.
 		pod.Spec.Containers[i].Env = append(pod.Spec.Containers[i].Env,
@@ -114,25 +133,21 @@ func withPacketSizeServer(pod *v1.Pod) {
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Datapath"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.Datapath),
+	describe.Requires(capability.RapidClientImage),
 	"Packet Size Verification",
 	func() {
 		f := utils.NewDefaultFramework("packet-size")
 
 		runPacketTest := func(clientType, targetType int, sameNode bool) {
-			nodesInfo := utils.AwaitReadySchedulableNodesInfo(f, 2, false)
-			nodeNames := nodesInfo.GetNames()
-			nodeIPs := nodesInfo.GetIPv4s()
-			Expect(nodeIPs).NotTo(BeEmpty(),
-				"packet size tests require a node with an IPv4 address")
+			cli, err := client.New(f.ClientConfig())
+			Expect(err).NotTo(HaveOccurred())
+			nodes := utils.AwaitFamilyNodes(f, cli, 2)
+			nodeNames, families := nodes.Names, nodes.Families
 
-			// Sample packet sizes densely around the cluster's effective pod MTU.
-			// The MTU is derived from the Installation status so the test tracks
-			// whatever encapsulation / WireGuard config is in use.
-			mtu := utils.ExpectedPodMTU(f)
-			Expect(mtu).NotTo(BeNil(), "could not detect pod MTU from Installation status")
-			getLengths, postLengths, udpLengths := generatePacketLengths(int(*mtu))
+			// Sample packet sizes densely around the cluster's effective pod MTU, measured from
+			// a pod so the test tracks whatever encapsulation and WireGuard config is in use.
+			podMTU := measurePodMTU(f, nodeNames[0])
 
 			var serverNode string
 			if sameNode {
@@ -161,15 +176,32 @@ var _ = describe.CalicoDescribe(
 			ct.AddServer(server)
 
 			if clientType == pktClientExt {
-				extClient := externalnode.NewClient()
-				Expect(extClient).NotTo(BeNil(),
-					"external node tests require EXT_IP, EXT_KEY, EXT_USER to be configured")
+				extFamilies := families
+				if utils.DetectDataplane(cli, f.ClientSet).IsBPF() {
+					// CORE-13982: eBPF drops IPv6 NodePort replies from a backend on another
+					// node when they are just under the pod MTU. Remove once that's fixed.
+					extFamilies = slices.DeleteFunc(slices.Clone(families), func(fam utils.IPFamily) bool { return fam == utils.IPv6 })
+					if len(extFamilies) == 0 {
+						Skip("IPv6 external-to-NodePort packet sizes fail on eBPF (CORE-13982)")
+					}
+					if len(extFamilies) < len(families) {
+						framework.Logf("Not testing IPv6 external-to-NodePort packet sizes on eBPF (CORE-13982)")
+					}
+				}
+
+				extClient := externalnode.MustNewClient()
+				extClient.RequireAddresses(extFamilies...)
 				ct.Deploy()
 				DeferCleanup(ct.Stop)
 
 				// External client uses SSH — build targets and test via ext client helpers.
-				target := packetBaseTarget(server, nodeIPs, targetType)
-				packetTestExternal(extClient, target, getLengths, postLengths, udpLengths)
+				for _, fam := range extFamilies {
+					By(fam.String(), func() {
+						getLengths, postLengths, udpLengths := generatePacketLengths(podMTU, fam.HeaderBytes())
+						target := packetBaseTarget(server, nodes.IPs[fam][0], fam, targetType)
+						packetTestExternal(extClient, target, getLengths, postLengths, udpLengths)
+					})
+				}
 			} else {
 				clientName := utils.GenerateRandomName("pkt-client")
 				clientOpts := []conncheck.ClientOption{
@@ -186,8 +218,13 @@ var _ = describe.CalicoDescribe(
 				ct.Deploy()
 				DeferCleanup(ct.Stop)
 
-				baseTarget := packetBaseTarget(server, nodeIPs, targetType)
-				packetTestViaConncheck(ct, client, baseTarget, getLengths, postLengths, udpLengths)
+				for _, fam := range families {
+					By(fam.String(), func() {
+						getLengths, postLengths, udpLengths := generatePacketLengths(podMTU, fam.HeaderBytes())
+						baseTarget := packetBaseTarget(server, nodes.IPs[fam][0], fam, targetType)
+						packetTestViaConncheck(ct, client, baseTarget, getLengths, postLengths, udpLengths)
+					})
+				}
 			}
 		}
 
@@ -208,7 +245,7 @@ var _ = describe.CalicoDescribe(
 			// External-client entry is gated by the ExternalNode label so pipelines
 			// without EXT_IP/EXT_KEY/EXT_USER configured filter it out rather than
 			// failing hard.
-			framework.Context("external client", describe.WithExternalNode(), func() {
+			framework.Context("external client", describe.Requires(capability.ExternalNode), func() {
 				DescribeTable("using UDP and TCP",
 					runPacketTest,
 					Entry("external to nodeport", pktClientExt, pktTargetNodePort, false),
@@ -218,27 +255,26 @@ var _ = describe.CalicoDescribe(
 	},
 )
 
-// packetBaseTarget returns a base target for the given target type. Callers add
-// protocol-specific options (WithHTTP for GET/POST, WithUDP for UDP) on top.
 type packetTarget struct {
-	server    conncheck.Server
-	nodeIPs   []string
-	typ       int
-	podIP     string
-	port      int
-	nodePort  int
-	clusterIP string
+	server   conncheck.Server
+	family   utils.IPFamily
+	nodeIP   string
+	typ      int
+	podIP    string
+	port     int
+	nodePort int
 }
 
-func packetBaseTarget(server conncheck.Server, nodeIPs []string, targetType int) packetTarget {
+// packetBaseTarget targets one family; nodeIP is node0's address in it.
+func packetBaseTarget(server conncheck.Server, nodeIP string, fam utils.IPFamily, targetType int) packetTarget {
 	return packetTarget{
-		server:    server,
-		nodeIPs:   nodeIPs,
-		typ:       targetType,
-		podIP:     server.Pod().Status.PodIP,
-		port:      packetServerPort,
-		nodePort:  server.NodePortPort(),
-		clusterIP: server.Service().Spec.ClusterIP,
+		server:   server,
+		family:   fam,
+		nodeIP:   nodeIP,
+		typ:      targetType,
+		podIP:    utils.PodIPFor(server.Pod(), fam),
+		port:     packetServerPort,
+		nodePort: server.NodePortPort(),
 	}
 }
 
@@ -267,9 +303,9 @@ func (t packetTarget) makeTargetMultiOpt(opts ...conncheck.TargetOption) connche
 	case pktTargetPod:
 		return conncheck.NewTarget(t.podIP, conncheck.TypePodIP, conncheck.TCP, opts...).Port(t.port)
 	case pktTargetService:
-		return t.server.ClusterIPv4(opts...).Port(t.port)
+		return t.server.ClusterIPFor(t.family, opts...).Port(t.port)
 	case pktTargetNodePort:
-		return t.server.NodePort(t.nodeIPs[0], opts...)
+		return t.server.NodePort(t.nodeIP, opts...)
 	default:
 		Fail(fmt.Sprintf("unrecognized target type: %d", t.typ))
 		return nil
@@ -338,7 +374,7 @@ func packetTestViaConncheck(ct conncheck.ConnectionTester, client conncheck.Clie
 // packetTestExternal runs packet tests via an external node SSH client.
 // Uses the external node's own curl/nc commands.
 func packetTestExternal(ext *externalnode.Client, base packetTarget, getLengths, postLengths, udpLengths []int) {
-	target := base.nodeIPs[0] + ":" + strconv.Itoa(base.nodePort)
+	target := net.JoinHostPort(base.nodeIP, strconv.Itoa(base.nodePort))
 
 	for _, length := range getLengths {
 		By(fmt.Sprintf("Testing GET with payload length %d (external)", length), func() {
