@@ -72,6 +72,9 @@ var _ = describe.CalicoDescribe(
 	// it to report Available, which is slow. Both specs run against the same install,
 	// and a final spec disables it and verifies baseline connectivity returns.
 	ginkgo.Ordered,
+	// Keep running the later specs when one fails, so a failed encryption spec doesn't
+	// hide the UDP result. Each spec gets its own namespace and cleans up its labels and policies.
+	ginkgo.ContinueOnFailure,
 	"Istio Ambient Mode",
 	func() {
 		f := utils.NewDefaultFramework("istio-ambient")
@@ -83,6 +86,9 @@ var _ = describe.CalicoDescribe(
 			// istioCreated records whether this container created the Istio CR, so
 			// teardown only removes an install we own and doesn't run twice.
 			istioCreated bool
+
+			// istioReady records whether the one-time enable reached Available.
+			istioReady bool
 		)
 
 		ginkgo.BeforeEach(func(ctx ginkgo.SpecContext) {
@@ -94,6 +100,11 @@ var _ = describe.CalicoDescribe(
 			// BeforeAll because the framework client isn't populated until the framework's
 			// own BeforeEach, which runs after BeforeAll in an Ordered container.
 			if istioSetupDone {
+				// ContinueOnFailure runs later specs even after the enable failed. Fail them
+				// up front rather than letting them test against an install that never came up.
+				if !istioReady {
+					ginkgo.Fail("Istio ambient install did not become Available in an earlier spec")
+				}
 				return
 			}
 			istioSetupDone = true
@@ -101,6 +112,7 @@ var _ = describe.CalicoDescribe(
 			// tear down a CR we created even if the readiness wait fails.
 			istioCreated = createIstioIfAbsent(ctx, cli)
 			waitForIstioAvailable(ctx, cli)
+			istioReady = true
 		})
 
 		ginkgo.AfterAll(func(ctx ginkgo.SpecContext) {
