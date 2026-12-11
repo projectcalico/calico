@@ -657,7 +657,7 @@ steps:
       make -C third_party/envoy-gateway build
       make -C third_party/envoy-ratelimit build
       make -C third_party/cni-plugins build
-      make bin/crane
+      . hack/ensure-go.sh
       .argoci/scripts/stage-third-party-images /cache/third-party-build
 
   - name: build-envoy-gateway-image

@@ -383,9 +383,9 @@ CONTAINER_REPO_ROOT := /go/src/github.com/projectcalico/calico
 # resolves the directives from the root module wherever the container's working
 # directory is (api/ is a separate module, and DOCKER_GO_BUILD can land in a
 # directory with no go.mod at all). Because it moves the tool's working
-# directory, only pass it absolute paths. Tools that run on the host (crane,
-# gotestsum, test2json) are built into bin/ - see HOST_TOOLS. yq runs on the
-# host as plain `go tool yq`.
+# directory, only pass it absolute paths. gotestsum and test2json run on the
+# host from bin/ - see HOST_TOOLS. crane and yq run on the host through plain
+# `go tool`, so CI steps that use them source hack/ensure-go.sh first.
 CONTAINER_GO_TOOL = go -C $(BUILD_REPO_ROOT) tool
 
 # The ginkgo CLI, run in the build container from the component directory so
@@ -782,7 +782,9 @@ git-commit:
 ifdef LOCAL_CRANE
 CRANE_CMD         = crane
 else
-CRANE_CMD         = $(REPO_ROOT)/bin/crane
+# GOOS/GOARCH cleared: crane runs here, whatever ARCH the build targets. Plain
+# `go tool` keeps relative arguments relative to the component directory.
+CRANE_CMD         = env GOOS= GOARCH= go tool crane
 endif
 
 ifdef LOCAL_PYTHON
@@ -1562,7 +1564,7 @@ release-retag-dev-images-in-registry-%:
 # release-retag-dev-image-in-registry-% retags the build image specified by $* in the dev registry specified by
 # DEV_REGISTRY with the release tag specified by RELEASE_TAG. If DEV_REGISTRY is in the list of registries specified by
 # RELEASE_REGISTRIES then the retag is not done
-release-retag-dev-image-in-registry-%: bin/crane
+release-retag-dev-image-in-registry-%:
 	$(if $(filter-out $(RELEASE_REGISTRIES),$(DEV_REGISTRY)),\
 		$(CRANE) cp $(DEV_REGISTRY)/$(call unescapefs,$*):$(DEV_TAG) $(DEV_REGISTRY)/$(call unescapefs,$*):$(RELEASE_TAG))
 
@@ -1574,7 +1576,7 @@ release-dev-images-to-registry-%:
 
 # release-dev-image-to-registry-% copies the build image and build arch images specified by $* and VALIDARCHES from
 # the dev repo specified by DEV_TAG and RELEASE.
-release-dev-image-to-registry-%: bin/crane
+release-dev-image-to-registry-%:
 	$(if $(SKIP_MANIFEST_RELEASE),,\
 		$(CRANE) cp $(DEV_REGISTRY)/$(call unescapefs,$*):$(DEV_TAG) $(RELEASE_REGISTRY)/$(call unescapefs,$*):$(RELEASE_TAG))
 	$(if $(SKIP_ARCH_RELEASE),,\
@@ -1582,7 +1584,7 @@ release-dev-image-to-registry-%: bin/crane
 
 # release-dev-image-to-registry-% copies the build arch image specified by BUILD_IMAGE and ARCH from the dev repo
 # specified by DEV_TAG and RELEASE.
-release-dev-image-arch-to-registry-%: bin/crane
+release-dev-image-arch-to-registry-%:
 	$(CRANE) cp $(DEV_REGISTRY)/$(BUILD_IMAGE):$(DEV_TAG)-$* $(RELEASE_REGISTRY)/$(BUILD_IMAGE):$(RELEASE_TAG)-$*
 
 # release-prereqs checks that the environment is configured properly to create a release.
@@ -1603,8 +1605,7 @@ check-dirty:
 # build cache makes that cheap when nothing they use changed. test2json ships
 # with the Go toolchain rather than in a module, so it has no `tool` directive
 # and its version follows the build image's Go.
-HOST_TOOLS              := crane gotestsum test2json
-HOST_TOOL_PKG_crane     := github.com/google/go-containerregistry/cmd/crane
+HOST_TOOLS              := gotestsum test2json
 HOST_TOOL_PKG_gotestsum := gotest.tools/gotestsum
 HOST_TOOL_PKG_test2json := cmd/test2json
 
@@ -2326,7 +2327,7 @@ image-windows: setup-windows-builder var-require-all-WINDOWS_VERSIONS
 		$(MAKE) windows-sub-image-$${version}; \
 	done;
 
-release-windows-with-tag: var-require-one-of-CONFIRM-DRYRUN var-require-all-IMAGETAG-DEV_REGISTRIES image-windows bin/crane
+release-windows-with-tag: var-require-one-of-CONFIRM-DRYRUN var-require-all-IMAGETAG-DEV_REGISTRIES image-windows
 	for registry in $(DEV_REGISTRIES); do \
 		echo Pushing Windows images to $${registry}; \
 		all_images=""; \
@@ -2352,12 +2353,12 @@ release-windows-with-tag: var-require-one-of-CONFIRM-DRYRUN var-require-all-IMAG
 # retag-windows-image-with-registries copies the Windows image from DEV_TAG to
 # IMAGETAG in each registry. Windows images are single-arch manifests built by
 # buildx, so they have no local per-arch images to retag.
-retag-windows-image-with-registries: var-require-one-of-CONFIRM-DRYRUN var-require-all-DEV_REGISTRIES-WINDOWS_IMAGE-DEV_TAG-IMAGETAG bin/crane
+retag-windows-image-with-registries: var-require-one-of-CONFIRM-DRYRUN var-require-all-DEV_REGISTRIES-WINDOWS_IMAGE-DEV_TAG-IMAGETAG
 	for registry in $(DEV_REGISTRIES); do \
 		$(CRANE) cp $${registry}/$(WINDOWS_IMAGE):$(DEV_TAG) $${registry}/$(WINDOWS_IMAGE):$(IMAGETAG); \
 	done;
 
-release-windows: var-require-one-of-CONFIRM-DRYRUN var-require-all-DEV_REGISTRIES-WINDOWS_IMAGE var-require-one-of-VERSION-BRANCH_NAME bin/crane
+release-windows: var-require-one-of-CONFIRM-DRYRUN var-require-all-DEV_REGISTRIES-WINDOWS_IMAGE var-require-one-of-VERSION-BRANCH_NAME
 	describe_tag=$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --long --always --abbrev=12); \
 	release_tag=$(if $(VERSION),$(VERSION),$(if $(IMAGETAG_PREFIX),$(IMAGETAG_PREFIX)-)$(BRANCH_NAME)); \
 	$(MAKE) release-windows-with-tag IMAGETAG=$${describe_tag}; \
