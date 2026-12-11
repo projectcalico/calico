@@ -16,11 +16,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
 )
@@ -325,30 +329,154 @@ func TestCIWithoutJobIdentityIsNotAnError(t *testing.T) {
 	assertRun(t, ciFlags, []string{"--ci"}, "")
 }
 
-// A job link that cannot be built is dropped rather than failing the command.
-func TestCIJobURLEmptyWithoutJobIdentity(t *testing.T) {
-	var got string
-	cmd := &cli.Command{
-		Name:  "test",
-		Flags: ciFlags,
-		Action: func(_ context.Context, c *cli.Command) error {
-			got = ciJobURL(c)
-			return nil
+func TestCIJobURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "dropped without a URL",
+			args: []string{"--ci", "--ci-job-id", "42"},
 		},
+		{
+			name: "dropped outside CI",
+			args: []string{"--ci-url", "https://ci.example", "--ci-job-id", "42"},
+		},
+		{
+			name: "job appended to the base URL",
+			args: []string{"--ci", "--ci-url", "https://ci.example", "--ci-job-id", "42"},
+			want: "https://ci.example/jobs/42",
+		},
+		{
+			name: "URL as is without a job",
+			args: []string{"--ci", "--ci-url", "https://ci.example/workflows/abc"},
+			want: "https://ci.example/workflows/abc",
+		},
+		{
+			name: "Semaphore",
+			env: map[string]string{
+				"CI":                         "true",
+				"SEMAPHORE_ORGANIZATION_URL": "https://org.semaphoreci.com",
+				"SEMAPHORE_JOB_ID":           "42",
+			},
+			want: "https://org.semaphoreci.com/jobs/42",
+		},
+		{
+			name: "ArgoCI",
+			env: map[string]string{
+				"CI":              "true",
+				"CI_WORKFLOW_URL": "https://argoci.example/workflows/abc",
+			},
+			want: "https://argoci.example/workflows/abc",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"CI", "SEMAPHORE_ORGANIZATION_URL", "SEMAPHORE_JOB_ID", "CI_WORKFLOW_URL"} {
+				// Setenv restores the variable after the test; an empty one would still be read.
+				t.Setenv(k, tc.env[k])
+				if _, ok := tc.env[k]; !ok {
+					if err := os.Unsetenv(k); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var got string
+			cmd := &cli.Command{
+				Name: "test",
+				// A flag keeps its value between runs, so each case needs its own.
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: ciFlag.Name, Sources: ciFlag.Sources},
+					&cli.StringFlag{Name: ciBaseURLFlag.Name, Sources: ciBaseURLFlag.Sources},
+					&cli.StringFlag{Name: ciJobIDFlag.Name, Sources: ciJobIDFlag.Sources},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					got = ciJobURL(c)
+					return nil
+				},
+			}
+			if err := cmd.Run(context.Background(), append([]string{"test"}, tc.args...)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("ciJobURL() = %q, want %q", got, tc.want)
+			}
+		})
 	}
-	if err := cmd.Run(context.Background(), []string{"test", "--ci"}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "" {
-		t.Errorf("ciJobURL() = %q, want empty when the job is unidentified", got)
-	}
+}
 
-	if err := cmd.Run(context.Background(), []string{"test", "--ci", "--ci-url", "https://ci.example", "--ci-job-id", "42"}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestGitFlags(t *testing.T) {
+	for _, tc := range []struct {
+		flag *cli.StringFlag
+		env  string
+		key  string
+	}{
+		{orgFlag, "ORGANIZATION", defaults.KeyOrganization},
+		{repoFlag, "GIT_REPO", defaults.KeyGitRepo},
+		{repoRemoteFlag, "GIT_REMOTE", defaults.KeyGitRemote},
+		{releaseBranchPrefixFlag, "RELEASE_BRANCH_PREFIX", defaults.KeyReleaseBranchPrefix},
+		{devTagSuffixFlag, "DEV_TAG_SUFFIX", defaults.KeyDevTagSuffix},
+	} {
+		t.Run(tc.flag.Name, func(t *testing.T) {
+			for _, c := range []struct {
+				name string
+				env  string
+				mk   string
+				want string
+			}{
+				{name: "the environment wins", env: "from-env", mk: "from-mk", want: "from-env"},
+				{name: "then metadata.mk", mk: "from-mk", want: "from-mk"},
+				{name: "then the fallback", want: defaults.Builtin(tc.key)},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					t.Setenv(tc.env, c.env)
+					if c.env == "" {
+						if err := os.Unsetenv(tc.env); err != nil {
+							t.Fatal(err)
+						}
+					}
+					useMetadata(t, tc.key, c.mk)
+
+					var got string
+					// A flag keeps its state after one run.
+					fresh := &cli.StringFlag{Name: tc.flag.Name, Sources: tc.flag.Sources, Value: tc.flag.Value}
+					cmd := &cli.Command{
+						Name:  "test",
+						Flags: []cli.Flag{fresh},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							got = cmd.String(tc.flag.Name)
+							return nil
+						},
+					}
+					if err := cmd.Run(context.Background(), []string{"test"}); err != nil {
+						t.Fatalf("run: %v", err)
+					}
+					if got != c.want {
+						t.Errorf("--%s = %q, want %q", tc.flag.Name, got, c.want)
+					}
+				})
+			}
+		})
 	}
-	if want := "https://ci.example/jobs/42"; got != want {
-		t.Errorf("ciJobURL() = %q, want %q", got, want)
+}
+
+func useMetadata(t *testing.T, key, value string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, defaults.MetadataFile), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
+	defaults.UseRunner(&command.Recorder{Reply: func(c command.Call) (string, error) {
+		switch {
+		case c.Name == "git":
+			return root, nil
+		case value != "":
+			return key + " = " + value, nil
+		}
+		return "", nil
+	}})
+	t.Cleanup(func() { defaults.UseRunner(nil) })
 }
 
 func TestReleaseNotesFlag(t *testing.T) {
@@ -384,7 +512,11 @@ func TestReleaseNotesFlag(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PATH", t.TempDir())
+			prev := commandRunner
+			commandRunner = &command.Recorder{Reply: func(command.Call) (string, error) {
+				return "", errors.New("not logged in")
+			}}
+			t.Cleanup(func() { commandRunner = prev })
 			for _, key := range github.TokenEnvVars {
 				t.Setenv(key, "")
 			}

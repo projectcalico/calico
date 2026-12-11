@@ -30,6 +30,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/felix/bpf/qos"
+	linuxqos "github.com/projectcalico/calico/felix/dataplane/linux/qos"
 	"github.com/projectcalico/calico/felix/fv/connectivity"
 	"github.com/projectcalico/calico/felix/fv/infrastructure"
 	"github.com/projectcalico/calico/felix/fv/utils"
@@ -348,6 +349,26 @@ var _ = infrastructure.DatastoreDescribe(
 					}
 				}
 
+				// Felix writes the cali_qos entry before it attaches the program
+				// that enforces it; until then the old program passes every
+				// packet without reading the entry. The enforcing program moves
+				// PacketRateTokens off the -1 sentinel on the first packet it
+				// handles, so probe from src to dst until it does.
+				waitForBPFPacketRateEnforced := func(felixId, wlId int, hook string, src, dst *workload.Workload, rate, burst int) {
+					Eventually(func() int16 {
+						_, _ = src.SendPacketsTo(dst.IP, 1, 56)
+						value := getBPFQoSRateValue(felixId, wlId, hook)
+						if value == nil {
+							return -1
+						}
+						return value.PacketRateTokens()
+					}, "10s", "200ms").ShouldNot(BeEquivalentTo(-1), "packet rate limit not enforced by the attached BPF program")
+					// The enforcing program took a token per probe it saw. Wait as
+					// long as an empty bucket needs to refill (burst/rate) so the
+					// peak run starts from a full bucket.
+					time.Sleep(time.Duration(burst) * time.Second / time.Duration(rate))
+				}
+
 				getBPFMaxConnections := func(felixId, wlId int, hook string) func() uint32 {
 					return func() uint32 {
 						value := getBPFQoSConnValue(felixId, wlId, hook)
@@ -401,6 +422,10 @@ var _ = infrastructure.DatastoreDescribe(
 						return out
 					}
 
+					// The 300Mbit burst takes 3s+ to drain at peakrate; it must
+					// stay outside the measured window.
+					const iperfOmitArg = "-O10"
+
 					It("should limit bandwidth correctly", func() {
 						By("Starting iperf3 server on workload 0")
 						serverCmd := w[0].ExecCommand("iperf3", "-s")
@@ -408,7 +433,7 @@ var _ = infrastructure.DatastoreDescribe(
 						Expect(err).NotTo(HaveOccurred())
 
 						By("Running iperf3 client on workload 1")
-						baselineRate, baselinePeakrate, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-O5", "-J")
+						baselineRate, baselinePeakrate, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, iperfOmitArg, "-J")
 						Expect(err).NotTo(HaveOccurred())
 						logrus.Infof("iperf client rate with no bandwidth limit (bps): %v", baselineRate)
 						// Expect the baseline rate and peakrate to be much greater (>=10x) than the rate and peakrate limits
@@ -430,7 +455,7 @@ var _ = infrastructure.DatastoreDescribe(
 						// egress config should not be present
 						Consistently(getQdisc, "5s", "1s").ShouldNot(MatchRegexp(`qdisc tbf \d+: dev bwcali.* root refcnt \d+ rate ` + regexp.QuoteMeta("10Mbit")))
 
-						ingressLimitedRate, ingressLimitedPeakrate, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-O5", "-J", "-R")
+						ingressLimitedRate, ingressLimitedPeakrate, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, iperfOmitArg, "-J", "-R")
 						Expect(err).NotTo(HaveOccurred())
 						logrus.Infof("iperf client rate with ingress bandwidth limit (bps): %v", ingressLimitedRate)
 						// Expect the limited rate and peakrate to be within 20% of the desired rate and peakrate
@@ -453,7 +478,7 @@ var _ = infrastructure.DatastoreDescribe(
 						// egress config should be present
 						Eventually(getQdisc, "10s", "1s").Should(And(MatchRegexp(`qdisc ingress ffff: dev `+regexp.QuoteMeta(w[1].InterfaceName)+` parent ffff:fff1`), MatchRegexp(`qdisc tbf \d+: dev bwcali.* root refcnt \d+ rate `+regexp.QuoteMeta("10Mbit")+`.* peakrate `+regexp.QuoteMeta("100Mbit"))))
 
-						egressLimitedRate, egressLimitedPeakrate, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-O5", "-J")
+						egressLimitedRate, egressLimitedPeakrate, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, iperfOmitArg, "-J")
 						Expect(err).NotTo(HaveOccurred())
 						logrus.Infof("iperf client rate with egress bandwidth limit (bps): %v", egressLimitedRate)
 						// Expect the limited rate and peakrate to be within 20% of the desired rate and peakrate
@@ -500,6 +525,64 @@ var _ = infrastructure.DatastoreDescribe(
 						// ingress config should be present
 						Eventually(getQdisc, "10s", "1s").Should(MatchRegexp(`qdisc tbf \d+: dev ` + regexp.QuoteMeta(w[1].InterfaceName) + ` root refcnt \d+ rate ` + regexp.QuoteMeta("10Mbit") + `.* peakrate ` + regexp.QuoteMeta("100Mbit")))
 					})
+
+					Describe("with an egress limit on workload 1", func() {
+						var ifbName string
+
+						getIfbs := func() string {
+							out, err := tc.Felixes[1].ExecOutput("ip", "-o", "link", "show", "type", "ifb")
+							Expect(err).NotTo(HaveOccurred())
+							return out
+						}
+						getEgressRedirect := func() string {
+							out, _ := tc.Felixes[1].ExecOutput("tc", "filter", "show", "dev", w[1].InterfaceName, "parent", "ffff:")
+							return out
+						}
+						whileFelixIsDown := func(action func()) {
+							startFelix := tc.Felixes[1].RestartWithDelayedStartup()
+							Eventually(func() []int { return tc.Felixes[1].GetPIDs("calico-felix") }, "10s", "100ms").Should(BeEmpty())
+							action()
+							startFelix()
+							tc.Felixes[1].WaitForReady()
+						}
+
+						JustBeforeEach(func() {
+							ifbName = linuxqos.GetIfbDeviceName(w[1].InterfaceName)
+							w[1].WorkloadEndpoint.Spec.QoSControls = &internalapi.QoSControls{
+								EgressBandwidth: 10000000,
+								EgressBurst:     300000000,
+							}
+							w[1].UpdateInInfra(infra)
+							Eventually(getEgressRedirect, "10s", "1s").Should(ContainSubstring(ifbName))
+						})
+
+						It("should remove the IFB device of a workload deleted while Felix is down", func() {
+							whileFelixIsDown(func() {
+								w[1].RemoveFromInfra(infra)
+								w[1].Stop()
+							})
+
+							Eventually(getIfbs, "10s", "1s").ShouldNot(ContainSubstring(ifbName))
+						})
+
+						It("should remove the IFB device when the veth disappears after the WorkloadEndpoint", func() {
+							whileFelixIsDown(func() { w[1].RemoveFromInfra(infra) })
+							Expect(getIfbs()).To(ContainSubstring(ifbName), "veth still exists, so its IFB should be kept")
+
+							w[1].Stop()
+
+							Eventually(getIfbs, "10s", "1s").ShouldNot(ContainSubstring(ifbName))
+						})
+
+						It("should restore the egress redirect when the IFB exists without one", func() {
+							tc.Felixes[1].Exec("tc", "filter", "del", "dev", w[1].InterfaceName, "parent", "ffff:")
+							Expect(getEgressRedirect()).NotTo(ContainSubstring(ifbName))
+
+							tc.Felixes[1].Restart()
+
+							Eventually(getEgressRedirect, "10s", "1s").Should(ContainSubstring(ifbName))
+						})
+					})
 				})
 
 				Context("With packet rate limits", func() {
@@ -510,13 +593,22 @@ var _ = infrastructure.DatastoreDescribe(
 						Expect(err).NotTo(HaveOccurred())
 
 						By("Running iperf2 client on workload 1 with no packet rate limits")
-						baselineRate, err := retryIperf2Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-u", "-l1000", "-b100M", "-t10")
+						// The baseline rate is bounded by the per-packet cost in the sender: both
+						// FV "nodes" share one kernel, so every BPF program on the path runs in the
+						// iperf client's sending context, and with bpfLogLevel=Debug each one does
+						// per-packet debug logging (~100us per packet in total). That caps the
+						// client below 100Mbit/sec of 1000-byte packets. iperf2's -b20M is
+						// 20*2^20 bit/s, about 2600 packets/s (one per ~380us), well within that
+						// budget.
+						const baselineRateMbps = 20
+						baselineRate, err := retryIperf2Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-u", "-l1000", fmt.Sprintf("-b%dM", baselineRateMbps), "-t10")
 						Expect(err).NotTo(HaveOccurred())
 						logrus.Infof("iperf client rate with no packet rate limit (bps): %v", baselineRate)
-						// Expect the baseline rate to be much greater than the bandwidth that we
-						// would get with the packet rate limit we are going to configure just below (within
-						// 20% of the requested 100Mbit/sec).
-						Expect(baselineRate).To(BeNumerically(">=", 100*1e6*0.8))
+						// Expect the baseline rate to be at least 80% of 20*10^6 bit/s, which is
+						// much greater than the bandwidth that we would get with the packet rate
+						// limit we are going to configure just below (0.8Mbit/sec sustained,
+						// 2.88Mbit/sec peak at most).
+						Expect(baselineRate).To(BeNumerically(">=", baselineRateMbps*1e6*0.8))
 
 						By("Setting 100 packets/s limit for ingress on workload 0 (iperf2 server)")
 						w[0].WorkloadEndpoint.Spec.QoSControls = &internalapi.QoSControls{
@@ -529,6 +621,8 @@ var _ = infrastructure.DatastoreDescribe(
 							By("Waiting for the config to appear in the BPF maps on workload 0")
 							Eventually(getBPFPacketRateAndBurst(0, 0, "ingress"), "10s", "1s").Should(Equal("100 200"))
 							Consistently(getBPFPacketRateAndBurst(0, 0, "egress"), "5s", "1s").Should(Equal("0 0"))
+							By("Waiting for the BPF program on workload 0 to enforce the ingress limit")
+							waitForBPFPacketRateEnforced(0, 0, "ingress", w[1], w[0], 100, 200)
 						} else {
 							By("Waiting for the config to appear in 'iptables-save/nft list ruleset' on workload 0")
 							if NFTMode() {
@@ -596,6 +690,8 @@ var _ = infrastructure.DatastoreDescribe(
 							By("Waiting for the config to appear in the BPF maps on workload 1")
 							Eventually(getBPFPacketRateAndBurst(1, 1, "ingress"), "10s", "1s").Should(Equal("0 0"))
 							Eventually(getBPFPacketRateAndBurst(1, 1, "egress"), "10s", "1s").Should(Equal("100 200"))
+							By("Waiting for the BPF program on workload 1 to enforce the egress limit")
+							waitForBPFPacketRateEnforced(1, 1, "egress", w[1], w[0], 100, 200)
 						} else {
 							By("Waiting for the config to appear in 'iptables-save/nft list ruleset' on workload 1")
 							if NFTMode() {

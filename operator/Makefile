@@ -62,9 +62,9 @@ $(BUILD_DIR):
 
 # Get version from git.
 ifeq ($(LOCAL_BUILD),true)
-  GIT_VERSION?=$(shell git describe --tags --dirty --always --abbrev=12)-dev-build
+  GIT_VERSION?=$(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --always --abbrev=12)-dev-build
 else
-  GIT_VERSION?=$(shell git describe --tags --dirty --always --abbrev=12)
+  GIT_VERSION?=$(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --always --abbrev=12)
 endif
 
 # The version, registry and image path the built operator resolves Calico images at. A
@@ -86,8 +86,8 @@ CALICO_LDFLAGS = -X $(PACKAGE_NAME)/pkg/components.CalicoRelease=$(CALICO_VERSIO
                  -X $(PACKAGE_NAME)/pkg/components.operatorImagePath=$(OPERATOR_IMAGE_PATH)
 
 # To update the Istio version, see "Updating the bundled version of Istio" in docs/common_tasks.md.
-ISTIO_HELM_REPO ?= https://istio-release.storage.googleapis.com/charts
-ISTIO_VERSION ?= 1.29.2
+ISTIO_HELM_REPO ?= https://blob.istio.io/istio-release/charts
+ISTIO_VERSION ?= 1.31.3
 ISTIO_RESOURCES_DIR = pkg/render/istio
 ISTIO_CHARTS = base istiod cni ztunnel
 ISTIO_CHART_FILES = $(addprefix $(ISTIO_RESOURCES_DIR)/,$(addsuffix .tgz,$(ISTIO_CHARTS)))
@@ -102,7 +102,7 @@ $(ISTIO_RESOURCES_DIR)/%.tgz:
 # To update the Envoy Gateway version, see "Updating the bundled version of
 # Envoy Gateway" in docs/common_tasks.md.
 ENVOY_GATEWAY_HELM_CHART ?= oci://docker.io/envoyproxy/gateway-helm
-ENVOY_GATEWAY_VERSION ?= v1.9.1
+ENVOY_GATEWAY_VERSION ?= v1.10.0
 ENVOY_GATEWAY_CHART = pkg/render/gatewayapi/gateway-helm.tgz
 
 $(ENVOY_GATEWAY_CHART): $(HACK_BIN)/helm-$(BUILDARCH)
@@ -190,17 +190,18 @@ FV_TEST_TIMEOUT ?= 60m
 # UT_DIR/FV_DIR to those packages as well.
 GINKGO_FOCUS ?=
 GINKGO_FOCUS_ARG = $(if $(GINKGO_FOCUS),-ginkgo.focus="$(GINKGO_FOCUS)")
-ENVTEST_K8S_VERSION?=1.34.x
 
 # gotestsum, rather than the ginkgo CLI, because it writes one JUnit report from the
 # directory it runs in. Ginkgo resolves its report path against each suite instead,
 # which scatters the reports through the package tree where CI cannot collect them.
 .PHONY: ut
-ut: $(ENVOY_GATEWAY_CHART) $(ISTIO_CHART_FILES)
+# UPDATE_EXPECTED_DATA=true rewrites the chart rendering golden files.
+UPDATE_EXPECTED_DATA ?= false
+ut: $(ENVOY_GATEWAY_CHART) $(ISTIO_CHART_FILES) setup-envtest
 	-mkdir -p .go-pkg-cache report
 	$(DOCKER_GO_BUILD) sh -c '$(GIT_CONFIG_SSH) \
-	go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.22 && \
-	export KUBEBUILDER_ASSETS=$$(setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir /tmp/envtest-bins -p path) && \
+	export KUBEBUILDER_ASSETS=$$(ls -d $(ENVTEST_CONTAINER_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1) && \
+	export UPDATE_EXPECTED_DATA=$(UPDATE_EXPECTED_DATA) && \
 	gotestsum --format testname --junitfile report/operator_ut.xml -- $(UT_DIR)/... $(GO_TEST_ARGS) $(GINKGO_FOCUS_ARG)'
 
 ## Run the functional tests against a local kind cluster.
@@ -416,7 +417,7 @@ manifests:
 	rm -f pkg/crds/operator/*.yaml
 	$(DOCKER_GO_BUILD) sh -c 'controller-gen crd paths="./api/..." output:crd:artifacts:config=pkg/crds/operator'
 	for x in $$(find pkg/crds/operator/*); do sed -i -e '/creationTimestamp: null/d' -e '/^---/d' -e '/^\s*$$/d' $$x; done
-	@docker run --rm --user $(id -u):$(id -g) -v $(CURDIR)/pkg/crds/operator/:/work/crds/operator/ tmknom/prettier --write --parser=yaml /work
+	@$(call format_crd_yaml,pkg/crds/operator)
 
 # Run go fmt against code
 fmt:

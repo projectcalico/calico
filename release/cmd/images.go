@@ -24,8 +24,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/operatorimages"
-	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
 
 var imagesSubCommands = func(cfg *Config) []*cli.Command {
@@ -100,19 +98,12 @@ var (
 			if err != nil {
 				return err
 			}
-			published, w, err := publishRecord(records, images.PublishStep, !c.Bool(localFlag.Name))
-			if err != nil {
-				return err
-			}
-			var refs steps.RefRecorder
-			if w != nil {
-				refs = w
-			}
 			opts := []images.PublishOption{
 				images.WithRunner(commandRunner),
 				images.WithRegistries(c.StringSlice(registryFlag.Name)...),
 				images.WithArches(c.StringSlice(archFlag.Name)...),
 				images.WithLogsDir(cfg.LogsDir),
+				images.WithForce(c.Bool(forceFlag.Name)),
 			}
 			if from := c.String(fromRegistryFlag.Name); from != "" {
 				opts = append(opts, images.WithRetag(from,
@@ -121,17 +112,11 @@ var (
 			if scan != nil {
 				opts = append(opts, images.WithScan(scan))
 			}
-			if refs != nil {
-				opts = append(opts, images.WithRecord(refs))
-			}
-			if len(published) > 0 {
-				opts = append(opts, images.WithResume(published, c.Bool(forceFlag.Name)))
-			}
 
 			return images.Publish(
 				cfg.RepoRootDir, ver.String(),
 				images.NarrowVariants(images.PublishVariants, dirs),
-				!c.Bool(localFlag.Name), registryDigestResolver, opts...,
+				records, !c.Bool(localFlag.Name), registryDigestResolver, opts...,
 			)
 		}
 	}
@@ -147,11 +132,7 @@ func imagesPublishCommand(cfg *Config) *cli.Command {
 }
 
 // releaseImageList runs make in every release directory, so a test replaces it.
-var releaseImageList = utils.BuildReleaseImageList
-
-// operatorCheckDirs lists the directories whose images the operator in this
-// repo must deploy.
-var operatorCheckDirs = images.ReleaseDirs
+var releaseImageList = images.BuildImages
 
 var imagesCheckOperatorAction = func(cfg *Config) func(ctx context.Context, c *cli.Command) error {
 	return func(_ context.Context, _ *cli.Command) error {
@@ -159,8 +140,8 @@ var imagesCheckOperatorAction = func(cfg *Config) func(ctx context.Context, c *c
 
 		// The operator publishes to registries of its own, so it is named apart from the
 		// release directories rather than discovered with them.
-		dirs := append(operatorCheckDirs(), operator.DirName)
-		built, err := releaseImageList(cfg.RepoRootDir, dirs...)
+		dirs := append(images.ReleaseDirs(), operator.DirName)
+		built, err := releaseImageList(commandRunner, cfg.RepoRootDir, dirs...)
 		if err != nil {
 			return err
 		}
@@ -186,7 +167,7 @@ func scanRequest(c *cli.Command, cfg *Config, dirs []string, stream, productCode
 	if !c.Bool(imageScanFlag.Name) {
 		return nil, nil
 	}
-	imgs, err := releaseImageList(cfg.RepoRootDir, dirs...)
+	imgs, err := releaseImageList(commandRunner, cfg.RepoRootDir, dirs...)
 	if err != nil {
 		return nil, err
 	}

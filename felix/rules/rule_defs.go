@@ -338,6 +338,7 @@ type RuleRenderer interface {
 	WireguardIncomingMarkChain() *generictables.Chain
 
 	IptablesFilterDenyAction() generictables.Action
+	NonFilterTableChains(chains []*generictables.Chain) []*generictables.Chain
 
 	FilterInputChainAllowWG(ipVersion uint8, c Config, allowAction generictables.Action) []generictables.Rule
 	ICMPv6Filter(action generictables.Action) []generictables.Rule
@@ -363,8 +364,16 @@ type DefaultRuleRenderer struct {
 	// maxNameLength is the maximum length of a chain name.
 	maxNameLength int
 
+	// matchCapabilities is how many CIDRs and ports one rule's match can hold before
+	// the policy renderer has to split them across a mark-bit match block.
+	matchCapabilities generictables.MatchCapabilities
+
 	// nft is true if we are generating NFTables rules.
 	nft bool
+
+	// nonFilterTableRenderer renders chains for the raw and mangle tables. It is this renderer
+	// itself when the deny action is DROP, and otherwise a copy that always drops.
+	nonFilterTableRenderer *DefaultRuleRenderer
 }
 
 func (r *DefaultRuleRenderer) IptablesFilterDenyAction() generictables.Action {
@@ -615,12 +624,14 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 
 	maxNameLength := iptables.MaxChainNameLength
 	wildcard := iptables.Wildcard
+	matchCapabilities := iptables.MatchCapabilities
 	if nft {
 		wildcard = nftrender.Wildcard
 		maxNameLength = nftrender.MaxChainNameLength
+		matchCapabilities = nftrender.MatchCapabilities
 	}
 
-	return &DefaultRuleRenderer{
+	renderer := &DefaultRuleRenderer{
 		Config:                   config,
 		ActionFactory:            actions,
 		NewMatch:                 newMatchFn,
@@ -631,7 +642,20 @@ func NewRenderer(config Config, nft bool) RuleRenderer {
 		iptablesFilterDenyAction: iptablesFilterDenyAction,
 		wildcard:                 wildcard,
 		maxNameLength:            maxNameLength,
+		matchCapabilities:        matchCapabilities,
 		CombineMatches:           combineMatches,
 		nft:                      nft,
 	}
+
+	// By default the raw and mangle tables share this renderer.
+	renderer.nonFilterTableRenderer = renderer
+	if iptablesFilterDenyAction != drop {
+		// iptables only allows REJECT in the filter table, so raw and mangle get a copy of the
+		// renderer that drops instead. nftables drops there too, so both dataplanes behave the same.
+		nonFilter := *renderer
+		nonFilter.iptablesFilterDenyAction = drop
+		nonFilter.nonFilterTableRenderer = &nonFilter
+		renderer.nonFilterTableRenderer = &nonFilter
+	}
+	return renderer
 }

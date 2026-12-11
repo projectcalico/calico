@@ -27,6 +27,13 @@ import (
 	"github.com/projectcalico/calico/release/internal/defaults"
 )
 
+var (
+	releasePattern         = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	operatorReleasePattern = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+	devTagPatternFormat = `^v\d+\.\d+\.\d+-%s-\d+-g[0-9a-f]{12}(-dirty)?$`
+)
+
 // Version is a parsed semver version. Build one with New; the zero value is
 // only good for String, which returns "".
 type Version struct {
@@ -103,16 +110,16 @@ func (v Version) NextBranchVersion() Version {
 	return fromSemver(ver.IncMinor())
 }
 
-var epIsEarlyPreview = func(v *semver.Version) (bool, int) {
-	if v.Prerelease() == "" {
-		return false, -1
-	}
-	if strings.HasPrefix(v.Prerelease(), "1.") {
-		return true, 1
-	} else if strings.HasPrefix(v.Prerelease(), "2.") {
-		return true, 2
-	}
-	return false, -1
+var epIsEarlyPreview = func(v *semver.Version) (bool, int) { return false, -1 }
+
+// IsRelease reports whether a release may carry v, as opposed to a dev build.
+func (v Version) IsRelease() bool {
+	return releasePattern.MatchString(v.String())
+}
+
+// IsOperatorRelease reports whether a release may ship the operator at v.
+func IsOperatorRelease(v string) bool {
+	return operatorReleasePattern.MatchString(v)
 }
 
 // IsEarlyPreviewVersion reports whether v is an early-preview version and, if
@@ -151,8 +158,8 @@ func (v Version) NextReleaseVersion() (Version, error) {
 }
 
 // GitVersion returns the current git version of the directory as a Version object.
-func GitVersion() (Version, error) {
-	previousTag, err := command.GitVersion(".", true)
+func GitVersion(r command.CommandRunner) (Version, error) {
+	previousTag, err := command.Git(r).In(".").Version(true)
 	if err != nil {
 		return Version{}, fmt.Errorf("determine git version: %w", err)
 	}
@@ -164,16 +171,17 @@ func GitVersion() (Version, error) {
 // The dev tag suffix is expected to be in one of the following formats:
 //   - vX.Y.Z-<devTagSuffix>-N-gCOMMIT
 //   - vX.Y.Z-<devTagSuffix>-N-gCOMMIT-dirty
-//   - vX.Y.Z-A.B-<devTagSuffix>-N-gCOMMIT
-//   - vX.Y.Z-A.B-<devTagSuffix>-N-gCOMMIT-dirty
 //
 // where vX.Y.Z is the semver version, <devTagSuffix> is the dev tag suffix, N is the number of commits since the tag,
-// A.B is the EP version, and COMMIT is the git commit hash abbreviated to 12 characters (e.g., 1a2b3c4d5e67).
+// and COMMIT is the git commit hash abbreviated to 12 characters (e.g., 1a2b3c4d5e67).
 // The "dirty" suffix indicates that the working directory is dirty.
-func HasDevTag(v Version, devTagSuffix string) bool {
+func HasDevTag(v Version, devTagSuffix string) (bool, error) {
 	devTagSuffix = strings.TrimPrefix(devTagSuffix, "-")
-	re := regexp.MustCompile(fmt.Sprintf(`^v\d+\.\d+\.\d+(-\d+\.\d+)?-%s-\d+-g[0-9a-f]{12}(-dirty)?$`, devTagSuffix))
-	return re.MatchString(v.String())
+	re, err := regexp.Compile(fmt.Sprintf(devTagPatternFormat, regexp.QuoteMeta(devTagSuffix)))
+	if err != nil {
+		return false, fmt.Errorf("failed to compile dev tag regex: %w", err)
+	}
+	return re.MatchString(v.String()), nil
 }
 
 // DetermineReleaseVersion uses historical clues to figure out the next semver
@@ -186,7 +194,9 @@ func DetermineReleaseVersion(v Version, devTagSuffix string) (Version, error) {
 
 	// There are two types of tag that this might be - either it was a previous patch release,
 	// or it was a "vX.Y.Z-<devTagSuffix>" tag produced when cutting the release branch.
-	if HasDevTag(v, devTagSuffix) {
+	if has, err := HasDevTag(v, devTagSuffix); err != nil {
+		return Version{}, fmt.Errorf("failed to check dev tag: %w", err)
+	} else if has {
 		// This is the first release from this branch - we can simply extract the version from
 		// the dev tag.
 		if !strings.HasPrefix(devTagSuffix, "-") {
@@ -208,59 +218,4 @@ func DetermineReleaseVersion(v Version, devTagSuffix string) (Version, error) {
 		}
 		return fromSemver(v.IncPatch()), nil
 	}
-}
-
-type ReleaseBranch struct {
-	prefix string
-	Stream string
-}
-
-var (
-	streamRe = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
-	epLineRe = regexp.MustCompile(`^v\d+\.\d+-(\d+)$`)
-)
-
-func NewReleaseBranch(prefix string, v Version) ReleaseBranch {
-	return ReleaseBranch{prefix: prefix, Stream: v.Stream()}
-}
-
-// ParseReleaseBranch returns false for the default branch and any branch that is not
-// "<prefix>-vX.Y...".
-func ParseReleaseBranch(prefix, branch string) (ReleaseBranch, bool) {
-	stream, ok := strings.CutPrefix(branch, prefix+"-")
-	if !ok || !streamRe.MatchString(stream) {
-		return ReleaseBranch{}, false
-	}
-	return ReleaseBranch{prefix: prefix, Stream: stream}, true
-}
-
-func (b ReleaseBranch) String() string {
-	return b.prefix + "-" + b.Stream
-}
-
-// EPLine returns N for a "vX.Y-N" stream, and 0 for any other stream.
-func (b ReleaseBranch) EPLine() int {
-	m := epLineRe.FindStringSubmatch(b.Stream)
-	if m == nil {
-		return 0
-	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil {
-		return 0
-	}
-	return n
-}
-
-// PublishStream returns the stream a build of v on branch publishes to.
-// Early preview line number comes from the branch.
-func PublishStream(branch string, v Version) string {
-	if branch == defaults.Branch {
-		return branch
-	}
-	if i := strings.LastIndex(branch, "-v"); i > 0 {
-		if rb, ok := ParseReleaseBranch(branch[:i], branch); ok && rb.EPLine() > 0 {
-			return fmt.Sprintf("%s-%d", v.PrimaryStream(), rb.EPLine())
-		}
-	}
-	return v.Stream()
 }

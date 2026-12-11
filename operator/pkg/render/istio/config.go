@@ -21,12 +21,17 @@ import (
 )
 
 type GlobalConfig struct {
-	IstioNamespace         string           `json:"istioNamespace,omitempty"`
-	OperatorManageWebhooks bool             `json:"operatorManageWebhooks,omitempty"`
-	Proxy                  *ProxyConfig     `json:"proxy,omitempty"`
-	ProxyInit              *ProxyInitConfig `json:"proxy_init,omitempty"`
-	Platform               string           `json:"platform,omitempty"`
-	ImagePullSecrets       []string         `json:"imagePullSecrets,omitempty"`
+	IstioNamespace         string              `json:"istioNamespace,omitempty"`
+	OperatorManageWebhooks bool                `json:"operatorManageWebhooks,omitempty"`
+	Proxy                  *ProxyConfig        `json:"proxy,omitempty"`
+	ProxyInit              *ProxyInitConfig    `json:"proxy_init,omitempty"`
+	Platform               string              `json:"platform,omitempty"`
+	ImagePullSecrets       []string            `json:"imagePullSecrets,omitempty"`
+	MultiCluster           *MultiClusterConfig `json:"multiCluster,omitempty"`
+}
+
+type MultiClusterConfig struct {
+	ClusterName string `json:"clusterName,omitempty"`
 }
 
 type ProxyConfig struct {
@@ -54,8 +59,22 @@ type IstiodOpts struct {
 	Image                   string          `json:"image,omitempty"`
 	Global                  *GlobalConfig   `json:"global,omitempty"`
 	Gateways                *GatewaysConfig `json:"gateways,omitempty"`
+	Pilot                   *PilotConfig    `json:"pilot,omitempty"`
+	MeshConfig              *MeshConfig     `json:"meshConfig,omitempty"`
 	Profile                 string          `json:"profile,omitempty"`
 	TrustedZtunnelNamespace string          `json:"trustedZtunnelNamespace,omitempty"`
+	ExtraContainerArgs      []string        `json:"extraContainerArgs,omitempty"`
+}
+
+// PilotConfig is the istiod chart's pilot block, which the chart copies to the
+// top level of its values.
+type PilotConfig struct {
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// MeshConfig is merged over the chart's default mesh config.
+type MeshConfig struct {
+	TrustDomain string `json:"trustDomain,omitempty"`
 }
 
 type CNIConfig struct {

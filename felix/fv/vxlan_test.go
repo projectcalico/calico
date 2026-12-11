@@ -17,6 +17,7 @@ package fv_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ import (
 	api "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
 
+	"github.com/projectcalico/calico/felix/bpf/nat"
+	"github.com/projectcalico/calico/felix/environment"
 	"github.com/projectcalico/calico/felix/fv/connectivity"
 	"github.com/projectcalico/calico/felix/fv/infrastructure"
 	"github.com/projectcalico/calico/felix/fv/utils"
@@ -173,6 +176,91 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 
 				cc.CheckConnectivity()
 			})
+
+			_ = BPFMode() && It("should share the VXLAN port with another VNI-filtering device", func() {
+				if !kernelSupportsVNIFilter() {
+					Skip("kernel does not support VXLAN vnifilter")
+				}
+				for _, felix := range felixes {
+					Eventually(felix.ExecOutputFn("ip", "-d", "link", "show", "vxlan.calico"), "60s", "500ms").
+						Should(ContainSubstring("vnifilter"))
+					Eventually(felix.ExecOutputFn("bridge", "vni", "show", "dev", "vxlan.calico"), "10s", "100ms").
+						Should(And(ContainSubstring("4096"), ContainSubstring(fmt.Sprint(nat.NodePortVXLANTunnelVNI))))
+
+					felix.Exec("ip", "link", "add", "vxlan-other", "type", "vxlan", "external", "vnifilter", "dstport", "4789")
+					felix.Exec("bridge", "vni", "add", "dev", "vxlan-other", "vni", "1010")
+					felix.Exec("ip", "link", "set", "vxlan-other", "up")
+				}
+
+				cc.ExpectSome(w[0], w[1])
+				cc.ExpectSome(w[1], w[0])
+				if enableIPv6 {
+					cc.ExpectSome(w6[0], w6[1])
+					cc.ExpectSome(w6[1], w6[0])
+				}
+				cc.CheckConnectivity()
+			})
+
+			// recreateUnderFlow deletes vxlan.calico on the client's node under a long-lived flow and checks the flow survives.
+			recreateUnderFlow := func(deleteDevice func(), pongTimeout string) {
+				cc.ExpectSome(w[0], w[1])
+				cc.CheckConnectivity()
+
+				// Without keepalives the server sends nothing on its own that could repair the client's leg.
+				const serverIP = "10.65.1.3"
+				infrastructure.AssignIP("w-nka", serverIP, felixes[1].Hostname, client)
+				server := workload.Run(felixes[1], "w-nka", "default", serverIP, "8055", "tcp", workload.WithoutTCPKeepAlive())
+				server.ConfigureInInfra(infra)
+				cc.ExpectSome(w[0], server)
+				cc.CheckConnectivity()
+
+				pc := w[0].StartPersistentConnection(server.IP, 8055, workload.PersistentConnectionOpts{
+					MonitorConnectivity: true,
+				})
+				defer pc.Stop()
+				expectPongs := func(timeout string) {
+					EventuallyWithOffset(2, pc.SinceLastPong, timeout, "100ms").Should(
+						BeNumerically("<", time.Second), "no pongs on the long-lived connection")
+				}
+				expectPongs("10s")
+
+				ifindex := func() string {
+					out, err := felixes[0].ExecOutput("cat", "/sys/class/net/vxlan.calico/ifindex")
+					if err != nil {
+						return ""
+					}
+					return strings.TrimSpace(out)
+				}
+				oldIfindex := ifindex()
+				Expect(oldIfindex).NotTo(BeEmpty())
+				repointed := felixes[0].WatchStdoutFor(regexp.MustCompile(
+					`Repointed conntrack entries to the replaced tunnel device.*ipVersion=4.*legs=[1-9]`))
+
+				deleteDevice()
+				Eventually(ifindex, "30s", "200ms").ShouldNot(Or(BeEmpty(), Equal(oldIfindex)))
+				expectPongs(pongTimeout)
+				Expect(pc.IsConnectionReset()).To(BeFalse())
+				Eventually(repointed, "5s", "100ms").Should(BeClosed())
+			}
+
+			_ = BPFMode() && vxlanMode == api.VXLANModeAlways && routeSource == "CalicoIPAM" && !enableIPv6 &&
+				It("_BPF_ should keep an established flow when the VXLAN device is recreated", func() {
+					recreateUnderFlow(func() {
+						By("deleting vxlan.calico on the client's node; Felix recreates it with a new ifindex")
+						felixes[0].Exec("ip", "link", "del", "vxlan.calico")
+					}, "15s")
+				})
+
+			_ = BPFMode() && vxlanMode == api.VXLANModeAlways && routeSource == "CalicoIPAM" && !enableIPv6 &&
+				It("_BPF_ should keep an established flow when the VXLAN device is deleted while Felix is down", func() {
+					recreateUnderFlow(func() {
+						By("deleting vxlan.calico on the client's node while Felix is down")
+						startFelix := felixes[0].RestartWithDelayedStartup()
+						Eventually(func() []int { return felixes[0].GetPIDs("calico-felix") }, "10s", "100ms").Should(BeEmpty())
+						felixes[0].Exec("ip", "link", "del", "vxlan.calico")
+						startFelix()
+					}, "60s")
+				})
 
 			It("should have some blackhole routes installed", func() {
 				if routeSource == "WorkloadIPs" {
@@ -1297,4 +1385,13 @@ func waitForVXLANDevice(tc infrastructure.TopologyContainers, enableIPv6 bool) {
 
 func vxlanTunnelSupported(vxlanMode api.VXLANMode, routeSource string) bool {
 	return vxlanMode != api.VXLANModeAlways || routeSource != "WorkloadIPs"
+}
+
+// kernelSupportsVNIFilter checks the kernel version, independently of Felix's own device probe.
+func kernelSupportsVNIFilter() bool {
+	versionReader, err := environment.GetKernelVersionReader()
+	Expect(err).NotTo(HaveOccurred())
+	kernelVersion, err := environment.GetKernelVersion(versionReader)
+	Expect(err).NotTo(HaveOccurred())
+	return kernelVersion.Compare(environment.MustParseVersion("5.18.0")) >= 0
 }

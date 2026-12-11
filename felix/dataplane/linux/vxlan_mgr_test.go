@@ -16,6 +16,7 @@ package intdataplane
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 
+	bpfnat "github.com/projectcalico/calico/felix/bpf/nat"
 	dpsets "github.com/projectcalico/calico/felix/dataplane/ipsets"
 	"github.com/projectcalico/calico/felix/dataplane/linux/dataplanedefs"
 	"github.com/projectcalico/calico/felix/ip"
@@ -72,6 +74,16 @@ var _ = DescribeTable("vxlanLinksIncompat",
 	}, &netlink.Vxlan{
 		VxlanId: 4096, VtepDevIndex: 2, Port: 4789,
 	}, "flow-based mode: true vs false"),
+	Entry("flow-based without to with VNI filter (upgrade)", &netlink.Vxlan{
+		FlowBased: true, Port: 4789,
+	}, &netlink.Vxlan{
+		FlowBased: true, VniFilter: true, Port: 4789,
+	}, "vni filter: false vs true"),
+	Entry("identical VNI-filtering devices", &netlink.Vxlan{
+		FlowBased: true, VniFilter: true, Port: 4789,
+	}, &netlink.Vxlan{
+		FlowBased: true, VniFilter: true, Port: 4789,
+	}, ""),
 	Entry("VNI mismatch", &netlink.Vxlan{
 		VxlanId: 4096, Port: 4789,
 	}, &netlink.Vxlan{
@@ -889,5 +901,284 @@ var _ = Describe("VXLANManager", func() {
 		Expect(ok).To(BeTrue())
 		Expect(vxlan.PortLow).To(Equal(49152))
 		Expect(vxlan.PortHigh).To(Equal(65535))
+	})
+})
+
+var _ = Describe("VXLANManager in BPF mode", func() {
+	var (
+		dataplane *mocknetlink.MockNetlinkDataplane
+		dpConfig  Config
+	)
+
+	BeforeEach(func() {
+		dataplane = mocknetlink.New()
+		_, err := dataplane.NewMockNetlink()
+		Expect(err).NotTo(HaveOccurred())
+		dataplane.ImmediateLinkUp = true
+		eth0 := dataplane.AddIface(2, "eth0", true, true)
+		Expect(dataplane.AddrAdd(eth0, &netlink.Addr{IPNet: &net.IPNet{IP: net.IPv4(172, 0, 0, 2)}})).To(Succeed())
+		dataplane.ResetDeltas()
+
+		dpConfig = Config{
+			MaxIPSetSize: 5,
+			Hostname:     "node1",
+			BPFEnabled:   true,
+			RulesConfig: rules.Config{
+				VXLANVNI:  4096,
+				VXLANPort: 4789,
+			},
+		}
+	})
+
+	newMgr := func(opts ...vxlanMgrOption) *vxlanManager {
+		mgr := newVXLANManagerWithShims(
+			dpsets.NewMockIPSets(),
+			&mockRouteTable{currentRoutes: map[string][]routetable.Target{}},
+			&mockVXLANFDB{},
+			dataplanedefs.VXLANIfaceNameV4,
+			4,
+			0,
+			dpConfig,
+			logrusr.NewSummarizer("test"),
+			dataplane,
+			opts...,
+		)
+		mgr.OnUpdate(&proto.VXLANTunnelEndpointUpdate{
+			Node:           "node1",
+			Mac:            "00:0a:74:9d:68:16",
+			Ipv4Addr:       "10.0.0.0",
+			ParentDeviceIp: "172.0.0.2",
+		})
+		mgr.routeMgr.OnParentDeviceUpdate("eth0")
+		return mgr
+	}
+
+	configure := func(mgr *vxlanManager) error {
+		parent, err := mgr.routeMgr.detectParentIface()
+		Expect(err).NotTo(HaveOccurred())
+		link, addr, err := mgr.device(parent)
+		Expect(err).NotTo(HaveOccurred())
+		return mgr.routeMgr.configureTunnelDevice(link, addr, 0, false)
+	}
+
+	configureDevice := func(opts ...vxlanMgrOption) error {
+		return configure(newMgr(opts...))
+	}
+
+	withVNIFilter := func() vxlanMgrOption {
+		return vxlanMgrWithVNIFilter(bpfOverlayTunnelID(&dpConfig.RulesConfig))
+	}
+
+	vxlanDevice := func() (*netlink.Vxlan, *mocknetlink.MockLink) {
+		ml := dataplane.NameToLink[dataplanedefs.VXLANIfaceNameV4]
+		Expect(ml).NotTo(BeNil())
+		vx, ok := ml.ConcreteLink.(*netlink.Vxlan)
+		Expect(ok).To(BeTrue())
+		return vx, ml
+	}
+
+	addExistingDevice := func(vniFilter bool, vnis ...uint32) {
+		la := netlink.NewLinkAttrs()
+		la.Name = dataplanedefs.VXLANIfaceNameV4
+		la.Index = 7 // Distinct from the mock's counter-based indexes, which restart on ResetDeltas.
+		vx := &netlink.Vxlan{LinkAttrs: la, FlowBased: true, VniFilter: vniFilter, Port: 4789}
+		Expect(dataplane.LinkAdd(vx)).To(Succeed())
+		for _, vni := range vnis {
+			Expect(dataplane.BridgeVniAdd(vx, vni)).To(Succeed())
+		}
+		dataplane.ResetDeltas()
+	}
+
+	It("creates a plain flow-based device without the VNI filter option", func() {
+		Expect(configureDevice()).To(Succeed())
+		vx, ml := vxlanDevice()
+		Expect(vx.FlowBased).To(BeTrue())
+		Expect(vx.VniFilter).To(BeFalse())
+		Expect(ml.VNIs).To(BeNil())
+	})
+
+	It("creates a VNI-filtering device that accepts only the overlay and NAT VNIs", func() {
+		Expect(configureDevice(withVNIFilter())).To(Succeed())
+		vx, ml := vxlanDevice()
+		Expect(vx.FlowBased).To(BeTrue())
+		Expect(vx.VniFilter).To(BeTrue())
+		Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
+	})
+
+	DescribeTable("filters on the BPF tunnel ID when another overlay is enabled",
+		func(enable func(rc *rules.Config)) {
+			enable(&dpConfig.RulesConfig)
+			Expect(configureDevice(withVNIFilter())).To(Succeed())
+			_, ml := vxlanDevice()
+			Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(1), bpfnat.NodePortVXLANTunnelVNI))
+		},
+		Entry("IPIP", func(rc *rules.Config) { rc.IPIPEnabled = true }),
+		Entry("WireGuard", func(rc *rules.Config) { rc.WireguardEnabled = true }),
+		Entry("WireGuard v6", func(rc *rules.Config) { rc.WireguardEnabledV6 = true }),
+	)
+
+	Describe("reporting the device ifindex", func() {
+		var reported []string
+		withCallback := func() vxlanMgrOption {
+			return vxlanMgrWithTunnelIfindexCallback(func(device string, ifindex int) {
+				reported = append(reported, fmt.Sprintf("%s %d deletes=%d", device, ifindex, dataplane.NumLinkDeleteCalls))
+			})
+		}
+		report := func(ifindex, deletes int) string {
+			return fmt.Sprintf("%s %d deletes=%d", dataplanedefs.VXLANIfaceNameV4, ifindex, deletes)
+		}
+		BeforeEach(func() {
+			reported = nil
+		})
+
+		It("reports the old device before deleting it to add the VNI filter, then the new one", func() {
+			addExistingDevice(false)
+			_, old := vxlanDevice()
+			mgr := newMgr(withVNIFilter(), withCallback())
+			mgr.routeMgr.allowVNIFilterRecreate()
+			Expect(configure(mgr)).To(Succeed())
+			_, ml := vxlanDevice()
+			Expect(ml.LinkAttrs.Index).NotTo(Equal(old.LinkAttrs.Index))
+			Expect(reported).To(Equal([]string{report(old.LinkAttrs.Index, 0), report(ml.LinkAttrs.Index, 1)}))
+		})
+
+		It("reports the device recreated after someone deleted it", func() {
+			mgr := newMgr(withVNIFilter(), withCallback())
+			Expect(configure(mgr)).To(Succeed())
+			_, old := vxlanDevice()
+
+			Expect(dataplane.LinkDel(old)).To(Succeed())
+			Expect(configure(mgr)).To(Succeed())
+			_, ml := vxlanDevice()
+			Expect(reported).To(Equal([]string{report(old.LinkAttrs.Index, 0), report(ml.LinkAttrs.Index, 1)}))
+		})
+
+		It("reports an unchanged device once", func() {
+			addExistingDevice(true, 4096, bpfnat.NodePortVXLANTunnelVNI)
+			mgr := newMgr(withVNIFilter(), withCallback())
+			Expect(configure(mgr)).To(Succeed())
+			Expect(configure(mgr)).To(Succeed())
+			Expect(reported).To(Equal([]string{report(7, 0)}))
+		})
+	})
+
+	Describe("deferring the VNI filter recreate", func() {
+		var reported []int
+		newDeferringMgr := func() *vxlanManager {
+			return newMgr(withVNIFilter(),
+				vxlanMgrWithTunnelIfindexCallback(func(_ string, ifindex int) {
+					reported = append(reported, ifindex)
+				}))
+		}
+		BeforeEach(func() {
+			reported = nil
+		})
+
+		It("keeps an unfiltered device until allowed, then recreates it with the filter", func() {
+			addExistingDevice(false)
+			_, old := vxlanDevice()
+			mgr := newDeferringMgr()
+
+			Expect(configure(mgr)).To(Succeed())
+			Expect(dataplane.NumLinkDeleteCalls).To(BeZero())
+			Expect(dataplane.NumBridgeVniListCalls).To(BeZero())
+			vx, _ := vxlanDevice()
+			Expect(vx.VniFilter).To(BeFalse())
+
+			mgr.routeMgr.allowVNIFilterRecreate()
+			Expect(mgr.routeMgr.tunnelChangedC).To(HaveLen(1), "device thread should be kicked")
+			Expect(configure(mgr)).To(Succeed())
+			Expect(dataplane.NumLinkDeleteCalls).To(Equal(1))
+			vx, ml := vxlanDevice()
+			Expect(vx.VniFilter).To(BeTrue())
+			Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
+			Expect(reported).To(Equal([]int{old.LinkAttrs.Index, ml.LinkAttrs.Index}))
+		})
+
+		It("recreates at once when something else mismatches too", func() {
+			la := netlink.NewLinkAttrs()
+			la.Name = dataplanedefs.VXLANIfaceNameV4
+			la.Index = 7
+			Expect(dataplane.LinkAdd(&netlink.Vxlan{LinkAttrs: la, FlowBased: true, Port: 4790})).To(Succeed())
+			dataplane.ResetDeltas()
+
+			Expect(configure(newDeferringMgr())).To(Succeed())
+			Expect(dataplane.NumLinkDeleteCalls).To(Equal(1))
+			vx, _ := vxlanDevice()
+			Expect(vx.VniFilter).To(BeTrue())
+		})
+	})
+
+	It("removes stale VNIs from an existing VNI-filtering device", func() {
+		addExistingDevice(true, 4096, 7777)
+		Expect(configureDevice(withVNIFilter())).To(Succeed())
+		Expect(dataplane.NumLinkDeleteCalls).To(Equal(0))
+		_, ml := vxlanDevice()
+		Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
+	})
+
+	It("removes a stale VNI range in one call", func() {
+		addExistingDevice(true, 4096)
+		vx := dataplane.NameToLink[dataplanedefs.VXLANIfaceNameV4].ConcreteLink
+		Expect(dataplane.BridgeVniAddRange(vx, 1, 100000)).To(Succeed())
+		dataplane.ResetDeltas()
+
+		Expect(configureDevice(withVNIFilter())).To(Succeed())
+		Expect(dataplane.NumBridgeVniDelCalls).To(Equal(1))
+		_, ml := vxlanDevice()
+		Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
+	})
+
+	It("keeps a range that holds only wanted VNIs", func() {
+		dpConfig.RulesConfig.VXLANVNI = 0xca11bf
+		addExistingDevice(true, 0xca11bf, bpfnat.NodePortVXLANTunnelVNI)
+		Expect(configureDevice(withVNIFilter())).To(Succeed())
+		Expect(dataplane.NumBridgeVniDelCalls).To(Equal(0))
+		_, ml := vxlanDevice()
+		Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(0xca11bf), bpfnat.NodePortVXLANTunnelVNI))
+	})
+
+	It("restores a VNI removed from the live device", func() {
+		mgr := newMgr(withVNIFilter())
+		Expect(configure(mgr)).To(Succeed())
+
+		vx, ml := vxlanDevice()
+		Expect(dataplane.BridgeVniDel(vx, 4096)).To(Succeed())
+		dataplane.ResetDeltas()
+
+		Expect(configure(mgr)).To(Succeed())
+		Expect(dataplane.NumLinkDeleteCalls).To(Equal(0))
+		Expect(dataplane.NumBridgeVniListCalls).To(Equal(1))
+		Expect(ml.VNIs.Slice()).To(ConsistOf(uint32(4096), bpfnat.NodePortVXLANTunnelVNI))
+	})
+
+	It("keeps an unfiltered device when the kernel ignores the VNI filter", func() {
+		dataplane.KernelLacksVniFilter = true
+		mgr := newMgr(withVNIFilter())
+		Expect(configure(mgr)).To(Succeed())
+		deletes := dataplane.NumLinkDeleteCalls
+
+		Expect(configure(mgr)).To(Succeed())
+		Expect(dataplane.NumLinkDeleteCalls).To(Equal(deletes), "device should not be recreated again")
+		Expect(dataplane.NumBridgeVniListCalls).To(BeZero())
+		Expect(mgr.routeMgr.vniFilterSupported).To(BeFalse(), "the filter dropped by the kernel is noticed, so a new device is not deferred")
+		vx, _ := vxlanDevice()
+		Expect(vx.VniFilter).To(BeFalse())
+	})
+
+	It("names the conflict when another device on the port owns the overlay VNI", func() {
+		la := netlink.NewLinkAttrs()
+		la.Name = "vxlan-other"
+		other := &netlink.Vxlan{LinkAttrs: la, FlowBased: true, VniFilter: true, Port: 4789}
+		Expect(dataplane.LinkAdd(other)).To(Succeed())
+		Expect(dataplane.BridgeVniAdd(other, 4096)).To(Succeed())
+
+		Expect(configureDevice(withVNIFilter())).To(MatchError(
+			ContainSubstring("VNI 4096 is already used by another VXLAN device on port 4789")))
+	})
+
+	It("returns an error if the VNI filter cannot be listed", func() {
+		dataplane.FailuresToSimulate = mocknetlink.FailNextBridgeVni
+		Expect(configureDevice(withVNIFilter())).To(MatchError(ContainSubstring("VNI filter")))
 	})
 })

@@ -17,6 +17,7 @@ package render_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -71,7 +72,7 @@ var _ = Describe("Node rendering tests", func() {
 			var defaultInstance *operatorv1.InstallationSpec
 			var typhaNodeTLS *render.TyphaNodeTLS
 			var k8sServiceEp k8sapi.ServiceEndpoint
-			one := intstr.FromInt(1)
+			one := intstr.FromInt32(1)
 			defaultNumExpectedResources := 10
 			const defaultClusterDomain = "svc.cluster.local"
 			var defaultMode int32 = 420
@@ -232,6 +233,19 @@ var _ = Describe("Node rendering tests", func() {
 					Resources: []string{"cniannotations"},
 					Verbs:     []string{"write"},
 				}))
+
+				// The CNI plugin may read ClusterInformation but never write it, since flipping
+				// datastoreReady locks the cluster and the CNI token is on every node's disk.
+				Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+					Resources: []string{"clusterinformations"},
+					Verbs:     []string{"get"},
+				}))
+				for _, rule := range cniRole.Rules {
+					if slices.Contains(rule.Resources, "clusterinformations") {
+						Expect(rule.Verbs).To(ConsistOf("get"))
+					}
+				}
 
 				// The permission protect-cni-annotations.projectcalico.org checks for on the AWS VPC CNI's
 				// pod IP annotation, granted to the account AWS runs the CNI under.
@@ -499,6 +513,7 @@ var _ = Describe("Node rendering tests", func() {
     {
       "type": "portmap",
       "snat": true,
+      "backend": "nftables",
       "capabilities": {
         "portMappings": true
       }
@@ -1852,7 +1867,6 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			It("should not enable prometheus metrics if NodeMetricsPort is nil", func() {
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = nil
 
 				component := render.Node(&cfg)
@@ -1867,20 +1881,96 @@ var _ = Describe("Node rendering tests", func() {
 				ds := dsResource.(*appsv1.DaemonSet)
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(notExpectedEnvVar))
 
-				// The reporter port env is added by the enterprise node modifier, not the
-				// base render, so it should be absent here.
+				// The reporter port env is not part of the base render.
 				expected := corev1.EnvVar{Name: "FELIX_PROMETHEUSREPORTERPORT"}
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(expected))
 			})
 
+			Context("metrics Service", func() {
+				// renderMetricsService returns the rendered Service, or nil, and whether the
+				// component queued one for deletion.
+				renderMetricsService := func() (*corev1.Service, bool) {
+					component := render.Node(&cfg)
+					Expect(component.ResolveImages(nil)).To(BeNil())
+					resources, toDelete := component.Objects()
+					created := rtest.GetResource(resources, "calico-node-metrics", "calico-system", "", "v1", "Service")
+					deleted := rtest.GetResource(toDelete, "calico-node-metrics", "calico-system", "", "v1", "Service")
+					if created == nil {
+						return nil, deleted != nil
+					}
+					svc, ok := created.(*corev1.Service)
+					Expect(ok).To(BeTrue())
+					return svc, deleted != nil
+				}
+
+				felixPortOnly := func(port int) []corev1.ServicePort {
+					return []corev1.ServicePort{{
+						Name:       "felix-metrics-port",
+						Port:       int32(port),
+						TargetPort: intstr.FromInt32(int32(port)),
+						Protocol:   corev1.ProtocolTCP,
+					}}
+				}
+
+				BeforeEach(func() {
+					defaultInstance.NodeMetricsPort = nil
+				})
+
+				It("should render only Felix's port, from FelixConfiguration, when metrics are on", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(deleted).To(BeFalse())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(9092)))
+					Expect(svc.Spec.ClusterIP).To(Equal("None"))
+					Expect(svc.Spec.Selector).To(Equal(map[string]string{"k8s-app": "calico-node"}))
+				})
+
+				It("should use the default Felix port when FelixConfiguration enables metrics without one", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
+
+					svc, _ := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(render.DefaultFelixMetricsPort)))
+				})
+
+				It("should let NodeMetricsPort turn metrics on and win over FelixConfiguration's port", func() {
+					defaultInstance.NodeMetricsPort = ptr.To(int32(1234))
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(deleted).To(BeFalse())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(1234)))
+				})
+
+				It("should delete the Service when Felix metrics are off", func() {
+					svc, deleted := renderMetricsService()
+					Expect(svc).To(BeNil())
+					Expect(deleted).To(BeTrue())
+				})
+
+				It("should delete the Service when FelixConfiguration disables metrics explicitly", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(false)
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).To(BeNil())
+					Expect(deleted).To(BeTrue())
+				})
+			})
+
 			It("should set FELIX_PROMETHEUSMETRICSPORT with a custom value if NodeMetricsPort is set", func() {
 				var nodeMetricsPort int32 = 1234
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = &nodeMetricsPort
 				component := render.Node(&cfg)
 				Expect(component.ResolveImages(nil)).To(BeNil())
 				resources, _ := component.Objects()
-				Expect(len(resources)).To(Equal(defaultNumExpectedResources))
+
+				// NodeMetricsPort turns Felix metrics on, which adds the metrics Service.
+				Expect(len(resources)).To(Equal(defaultNumExpectedResources + 1))
 
 				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
 				Expect(dsResource).ToNot(BeNil())
@@ -1925,19 +2015,35 @@ var _ = Describe("Node rendering tests", func() {
 				}
 			})
 
-			It("should not render a FlexVolume container if FlexVolumePath is set to None", func() {
-				defaultInstance.FlexVolumePath = "None"
-				component := render.Node(&cfg)
-				Expect(component.ResolveImages(nil)).To(BeNil())
-				resources, _ := component.Objects()
-				Expect(len(resources)).To(Equal(defaultNumExpectedResources))
+			DescribeTable("should replace an installed FlexVolume driver in the provider's plugin dir if FlexVolumePath is None",
+				func(provider operatorv1.Provider, root, target string) {
+					defaultInstance.FlexVolumePath = "None"
+					defaultInstance.KubernetesProvider = provider
+					component := render.Node(&cfg)
+					Expect(component.ResolveImages(nil)).To(BeNil())
+					resources, _ := component.Objects()
 
-				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
-				Expect(dsResource).ToNot(BeNil())
-				ds := dsResource.(*appsv1.DaemonSet)
-				Expect(ds).ToNot(BeNil())
-				verifyInitContainers(ds, defaultInstance)
-			})
+					dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
+					Expect(dsResource).ToNot(BeNil())
+					ds := dsResource.(*appsv1.DaemonSet)
+
+					fv := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
+					Expect(fv).NotTo(BeNil())
+					Expect(fv.Command).To(Equal([]string{components.CalicoBinaryPath, "component", "flexvol", "install", "--if-present", "--target", target}))
+					Expect(fv.VolumeMounts).To(Equal([]corev1.VolumeMount{{MountPath: "/host/driver", Name: "flexvol-driver-host"}}))
+
+					dirMustExist := corev1.HostPathDirectory
+					Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(corev1.Volume{
+						Name:         "flexvol-driver-host",
+						VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: root, Type: &dirMustExist}},
+					}))
+				},
+				Entry("default", operatorv1.ProviderNone, "/usr", "/host/driver/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds/uds"),
+				Entry("OpenShift", operatorv1.ProviderOpenShift, "/etc/kubernetes", "/host/driver/kubelet-plugins/volume/exec/nodeagent~uds/uds"),
+				Entry("GKE", operatorv1.ProviderGKE, "/home/kubernetes", "/host/driver/flexvolume/nodeagent~uds/uds"),
+				Entry("AKS", operatorv1.ProviderAKS, "/etc/kubernetes", "/host/driver/volumeplugins/nodeagent~uds/uds"),
+				Entry("RKE2", operatorv1.ProviderRKE2, "/var/lib/kubelet", "/host/driver/volumeplugins/nodeagent~uds/uds"),
+			)
 
 			It("should omit the cni-plugins init container when CNI.InstallMode is CalicoOnly", func() {
 				mode := operatorv1.CNIInstallModeCalicoOnly
@@ -1968,7 +2074,7 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			It("should render MaxUnavailable if a custom value was set", func() {
-				two := intstr.FromInt(2)
+				two := intstr.FromInt32(2)
 				defaultInstance.NodeUpdateStrategy.RollingUpdate.MaxUnavailable = &two
 				component := render.Node(&cfg)
 				Expect(component.ResolveImages(nil)).To(BeNil())
@@ -2003,6 +2109,26 @@ var _ = Describe("Node rendering tests", func() {
 					}))
 				}
 			})
+
+			DescribeTable("should render the nftables backend for portmap when the dataplane uses nftables", func(dataplane operatorv1.LinuxDataplaneOption) {
+				defaultInstance.CalicoNetwork.LinuxDataplane = &dataplane
+
+				component := render.Node(&cfg)
+				Expect(component.ResolveImages(nil)).To(BeNil())
+				resources, _ := component.Objects()
+				cniCmResource := rtest.GetResource(resources, "cni-config", "calico-system", "", "v1", "ConfigMap")
+				Expect(cniCmResource).ToNot(BeNil())
+
+				var config cniNetworkConfig
+				cniCm := cniCmResource.(*corev1.ConfigMap)
+				Expect(json.Unmarshal([]byte(cniCm.Data["config"]), &config)).NotTo(HaveOccurred())
+				Expect(config.Plugins).To(HaveLen(2))
+				Expect(config.Plugins[1].Type).To(Equal("portmap"))
+				Expect(config.Plugins[1].Backend).To(Equal("nftables"))
+			},
+				Entry("with the nftables dataplane", operatorv1.LinuxDataplaneNftables),
+				Entry("with the BPF dataplane", operatorv1.LinuxDataplaneBPF),
+			)
 
 			It("should render cni config without portmap when HostPorts disabled", func() {
 				expectedResources := []struct {
@@ -2752,16 +2878,12 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			DescribeTable("test node probes",
-				func(isOpenshift, isEnterprise bool, bgpOption operatorv1.BGPOption) {
+				func(isOpenshift bool, bgpOption operatorv1.BGPOption) {
 					if isOpenshift {
 						defaultInstance.KubernetesProvider = operatorv1.ProviderOpenShift
 						defaultCNIConfDir, defaultCNIBinDir := render.DefaultCNIDirectories(defaultInstance.KubernetesProvider)
 						defaultInstance.CNI.ConfDir, defaultInstance.CNI.BinDir = &defaultCNIConfDir, &defaultCNIBinDir
 						cfg.FelixConfiguration = &v3.FelixConfiguration{Spec: v3.FelixConfigurationSpec{HealthPort: ptr.To(9199)}}
-					}
-
-					if isEnterprise {
-						defaultInstance.Variant = operatorv1.CalicoEnterprise
 					}
 
 					defaultInstance.CalicoNetwork.BGP = &bgpOption
@@ -2776,14 +2898,10 @@ var _ = Describe("Node rendering tests", func() {
 					verifyProbesAndLifecycle(ds, isOpenshift)
 				},
 
-				Entry("k8s Calico OS no BGP", false, false, operatorv1.BGPDisabled),
-				Entry("k8s Calico OS w/ BGP", false, false, operatorv1.BGPEnabled),
-				Entry("k8s Enterprise no BGP", false, true, operatorv1.BGPDisabled),
-				Entry("k8s Enterprise w/ BGP", false, true, operatorv1.BGPEnabled),
-				Entry("OCP Calico OS no BGP", true, false, operatorv1.BGPDisabled),
-				Entry("OCP Calico OSS w/ BGP", true, false, operatorv1.BGPEnabled),
-				Entry("OCP Enterprise no BGP", true, true, operatorv1.BGPDisabled),
-				Entry("OCP Enterprise w/ BGP", true, true, operatorv1.BGPEnabled),
+				Entry("k8s Calico OS no BGP", false, operatorv1.BGPDisabled),
+				Entry("k8s Calico OS w/ BGP", false, operatorv1.BGPEnabled),
+				Entry("OCP Calico OS no BGP", true, operatorv1.BGPDisabled),
+				Entry("OCP Calico OSS w/ BGP", true, operatorv1.BGPEnabled),
 			)
 
 			Context("With VPP dataplane", func() {
@@ -3123,14 +3241,14 @@ func verifyProbesAndLifecycle(ds *appsv1.DaemonSet, isOpenshift bool) {
 			HTTPGet: &corev1.HTTPGetAction{
 				Host: "localhost",
 				Path: "/liveness",
-				Port: intstr.FromInt(9099),
+				Port: intstr.FromInt32(9099),
 			},
 		},
 		TimeoutSeconds: 10,
 	}
 
 	if isOpenshift {
-		expectedLiveness.HTTPGet.Port = intstr.FromInt(9199)
+		expectedLiveness.HTTPGet.Port = intstr.FromInt32(9199)
 	}
 
 	var found bool
@@ -3146,9 +3264,7 @@ func verifyProbesAndLifecycle(ds *appsv1.DaemonSet, isOpenshift bool) {
 	}
 	ExpectWithOffset(1, found).To(BeTrue())
 
-	// The base render produces the same readiness command for all variants; the
-	// enterprise --bgp-metrics-ready check is added by the node modifier and is
-	// covered in the enterprise package tests.
+	// The base render produces the same readiness command for every configuration.
 	var expectedReadinessCmd []string
 	if bgp {
 		expectedReadinessCmd = []string{"/usr/bin/calico", "component", "node", "health", "--bird-ready", "--felix-ready"}
@@ -3220,9 +3336,7 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 		numInitContainers++
 	}
 	// FlexVolume adds an additional FlexVolume init container.
-	if instance.FlexVolumePath != "None" {
-		numInitContainers++
-	}
+	numInitContainers++
 	Expect(ds.Spec.Template.Spec.InitContainers).To(HaveLen(numInitContainers))
 
 	// Verify the key/cert init container is correct when certificate management is enabled.
@@ -3270,11 +3384,6 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 					},
 				},
 			},
-		}
-		if instance.Variant.IsEnterprise() {
-			if instance.CalicoNetwork != nil && instance.CalicoNetwork.MultiInterfaceMode != nil {
-				expectedCNIEnv = append(expectedCNIEnv, corev1.EnvVar{Name: "MULTI_INTERFACE_MODE", Value: instance.CalicoNetwork.MultiInterfaceMode.Value()})
-			}
 		}
 		Expect(cniContainer.Env).To(ConsistOf(expectedCNIEnv))
 		expectedCNIVolumeMounts := []corev1.VolumeMount{
@@ -3347,28 +3456,26 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 
 	// Verify the Flex volume container image.
 	flexvolContainer := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
+	Expect(flexvolContainer).NotTo(BeNil())
+	Expect(flexvolContainer.Image).To(Equal(fmt.Sprintf("quay.io/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)))
 	if instance.FlexVolumePath != "None" {
-		Expect(flexvolContainer).NotTo(BeNil())
-		Expect(flexvolContainer.Image).To(Equal(fmt.Sprintf("quay.io/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)))
 		Expect(flexvolContainer.Command).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "install", "--target", "/host/driver/uds"}))
-
-		Expect(*flexvolContainer.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
-		Expect(*flexvolContainer.SecurityContext.Privileged).To(BeTrue())
-		Expect(*flexvolContainer.SecurityContext.RunAsGroup).To(BeEquivalentTo(0))
-		Expect(*flexvolContainer.SecurityContext.RunAsNonRoot).To(BeFalse())
-		Expect(*flexvolContainer.SecurityContext.RunAsUser).To(BeEquivalentTo(0))
-		Expect(flexvolContainer.SecurityContext.Capabilities).To(Equal(
-			&corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-		))
-		Expect(flexvolContainer.SecurityContext.SeccompProfile).To(Equal(
-			&corev1.SeccompProfile{
-				Type: corev1.SeccompProfileTypeRuntimeDefault,
-			}))
-	} else {
-		Expect(flexvolContainer).To(BeNil())
 	}
+
+	Expect(*flexvolContainer.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
+	Expect(*flexvolContainer.SecurityContext.Privileged).To(BeTrue())
+	Expect(*flexvolContainer.SecurityContext.RunAsGroup).To(BeEquivalentTo(0))
+	Expect(*flexvolContainer.SecurityContext.RunAsNonRoot).To(BeFalse())
+	Expect(*flexvolContainer.SecurityContext.RunAsUser).To(BeEquivalentTo(0))
+	Expect(flexvolContainer.SecurityContext.Capabilities).To(Equal(
+		&corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+	))
+	Expect(flexvolContainer.SecurityContext.SeccompProfile).To(Equal(
+		&corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		}))
 }
 
 var _ = Describe("Node CNI address family selection", func() {
@@ -3471,5 +3578,7 @@ type cniNetworkConfig struct {
 }
 
 type cniPluginConfig struct {
-	IPAM map[string]any `json:"ipam"`
+	Type    string         `json:"type"`
+	Backend string         `json:"backend"`
+	IPAM    map[string]any `json:"ipam"`
 }

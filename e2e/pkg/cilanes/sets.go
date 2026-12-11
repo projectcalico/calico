@@ -18,13 +18,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
-const configPrefix = "e2e/config/"
+// nonSlug matches every run of characters a set name leaves out.
+var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
-// ResolveSets maps each distinct selection to a stable name. Two lanes claiming
-// one name with different selections is CI drift.
+// ResolveSets maps every lane that runs the e2e binary to its set name. Two
+// lanes claiming one name would overwrite each other's set, so that is an error.
 func ResolveSets(lanes []Lane) (map[string]Lane, error) {
 	sets := map[string]Lane{}
 	for _, l := range lanes {
@@ -39,38 +41,60 @@ func ResolveSets(lanes []Lane) (map[string]Lane, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s (%s): %w", l.Name, l.Source, err)
 		}
-		if _, ok := sets[name]; !ok {
-			sets[name] = l
+		if other, ok := sets[name]; ok {
+			return nil, fmt.Errorf("%s (%s) and %s (%s) both resolve to set %s", other.Name, other.Source, l.Name, l.Source, name)
 		}
+		sets[name] = l
 	}
 	return sets, nil
 }
 
-// SetName is the lane's config path, relative to e2e/config and without the
-// extension.
+// SetName names the lane's set after the lane itself: the sets/ subdirectory of
+// the lane's source directory, the file that declares it, and the lane name
+// reduced to lowercase words joined by hyphens. It fails for a source outside
+// the known lane directories and for a name with nothing left to slug.
 func SetName(l Lane) (string, error) {
-	if !strings.HasPrefix(l.Config, configPrefix) {
-		return "", fmt.Errorf("config %q is not under %s", l.Config, configPrefix)
+	dir := ""
+	for _, src := range laneSources {
+		if src.dir == filepath.Dir(l.Source) {
+			dir = src.setDir
+		}
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(l.Config, configPrefix), ".yaml"), nil
+	if dir == "" {
+		return "", fmt.Errorf("source %q is not a known lane directory", l.Source)
+	}
+	file := strings.TrimSuffix(filepath.Base(l.Source), filepath.Ext(l.Source))
+	lane := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(l.Name), "-"), "-")
+	if lane == "" {
+		return "", fmt.Errorf("lane name %q leaves nothing to name a set by", l.Name)
+	}
+	return dir + "/" + file + "/" + lane, nil
 }
 
-// Write records the index and one file per set under dir.
-func Write(dir string, lanes []Lane, specs map[string][]string) error {
+// dropsSuffix ends the name of a lane's drop list, which sits beside its set
+// file. No set name can contain a dot, so it never collides with another set.
+const dropsSuffix = ".drops.txt"
+
+// Write records the index and, for each set, a file of the specs the lane runs
+// and a file of the specs a suite selected that it dropped, with the reasons.
+func Write(dir string, lanes []Lane, audits map[string]Audit) error {
 	setsDir := filepath.Join(dir, "sets")
 	if err := os.RemoveAll(setsDir); err != nil {
 		return err
 	}
-	for name, list := range specs {
-		path := filepath.Join(setsDir, filepath.FromSlash(name)+".txt")
+	for name, audit := range audits {
+		path := filepath.Join(setsDir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
 		var body string
-		if len(list) > 0 {
-			body = strings.Join(list, "\n") + "\n"
+		if len(audit.Runs) > 0 {
+			body = strings.Join(audit.Runs, "\n") + "\n"
 		}
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(path+".txt", []byte(body), 0o644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path+dropsSuffix, []byte(FormatDrops(audit.Drops)), 0o644); err != nil {
 			return err
 		}
 	}
@@ -88,7 +112,7 @@ func Write(dir string, lanes []Lane, specs map[string][]string) error {
 			if err != nil {
 				return err
 			}
-			set, count = name, fmt.Sprint(len(specs[name]))
+			set, count = name, fmt.Sprint(len(audits[name].Runs))
 		}
 		fmt.Fprintf(&index, "%s | %s | %s | %s\n", l.Source, l.Name, set, count)
 	}

@@ -22,6 +22,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
@@ -313,6 +315,63 @@ var _ = Describe("LoadBalancer controller UTs", func() {
 		Expect(c.allocationTracker.ipsByBlock).To(BeEmpty())
 	})
 
+	Context("block deletes and non-LoadBalancer blocks", func() {
+		var hook *logtest.Hook
+		var svcKey *serviceKey
+		var key model.BlockKey
+
+		BeforeEach(func() {
+			hook = captureLogs()
+			var err error
+			svcKey, err = serviceKeyFromService(&svc)
+			Expect(err).ToNot(HaveOccurred())
+			key = model.BlockKey{CIDR: model.PrefixFromIPNet(cnet.MustParseCIDR("10.0.0.4/30"))}
+			c.allocationTracker.assignAddressToBlock(key.String(), "10.0.0.4", *svcKey)
+		})
+
+		It("should release the block on delete without logging an error", func() {
+			// The syncer signals a delete with a nil Value.
+			c.handleBlockUpdate(model.KVPair{Key: key})
+
+			Expect(c.allocationTracker.ipsByBlock).To(BeEmpty())
+			Expect(c.allocationTracker.servicesByIP).To(BeEmpty())
+			Expect(c.allocationTracker.ipsByService[*svcKey]).To(BeEmpty())
+			Expect(errorEntries(hook)).To(BeEmpty())
+		})
+
+		It("should log an error and release the block for an unexpected value type", func() {
+			c.handleBlockUpdate(model.KVPair{Key: key, Value: &model.BlockAffinity{}})
+
+			Expect(c.allocationTracker.ipsByBlock).To(BeEmpty())
+			Expect(c.allocationTracker.servicesByIP).To(BeEmpty())
+			Expect(errorEntries(hook)).To(HaveLen(1))
+		})
+
+		It("should release a block with no affinity", func() {
+			idx0 := 0
+			block := model.AllocationBlock{
+				CIDR:        cnet.MustParseCIDR("10.0.0.4/30"),
+				Allocations: []*int{&idx0, nil, nil, nil},
+				Unallocated: []int{1, 2, 3},
+				Attributes: []model.AllocationAttribute{{
+					HandleID: &svcKey.handle,
+					ActiveOwnerAttrs: map[string]string{
+						ipam.AttributeService:   svc.Name,
+						ipam.AttributeNamespace: svc.Namespace,
+					},
+				}},
+			}
+
+			Expect(func() {
+				c.handleBlockUpdate(model.KVPair{Key: key, Value: &block})
+			}).ToNot(Panic())
+
+			Expect(c.allocationTracker.ipsByBlock).To(BeEmpty())
+			Expect(c.allocationTracker.servicesByIP).To(BeEmpty())
+			Expect(errorEntries(hook)).To(BeEmpty())
+		})
+	})
+
 	It("should skip allocations without a handle and track the rest of the block", func() {
 		svcKey, err := serviceKeyFromService(&svc)
 		Expect(err).ToNot(HaveOccurred())
@@ -573,19 +632,43 @@ var _ = Describe("LoadBalancer controller UTs", func() {
 		Expect(cli.IPAMUpgradeCallCount()).To(Equal(2))
 	})
 
-	It("should recognize spec.loadBalancerIP as calico-managed in RequestedServicesOnly mode", func() {
-		// With no annotations and no spec.loadBalancerIP, not managed in RequestedServicesOnly mode.
-		managed := IsCalicoManagedLoadBalancer(&svc, apiv3.RequestedServicesOnly)
-		Expect(managed).To(BeFalse())
+	It("should require loadBalancerClass calico for spec.loadBalancerIP in RequestedServicesOnly mode", func() {
+		svc.Spec.LoadBalancerIP = "10.0.0.5" //nolint:staticcheck // Ignore SA1019: Calico still supports spec.loadBalancerIP.
+		Expect(IsCalicoManagedLoadBalancer(&svc, apiv3.RequestedServicesOnly)).To(BeFalse())
+		Expect(IsCalicoManagedLoadBalancer(&svc, apiv3.AllServices)).To(BeTrue())
 
-		// Setting spec.loadBalancerIP should make it calico-managed (user is requesting a specific IP).
-		svc.Spec.LoadBalancerIP = "10.0.0.5"
-		managed = IsCalicoManagedLoadBalancer(&svc, apiv3.RequestedServicesOnly)
-		Expect(managed).To(BeTrue())
+		loadBalancerClass := "calico"
+		svc.Spec.LoadBalancerClass = &loadBalancerClass
+		Expect(IsCalicoManagedLoadBalancer(&svc, apiv3.RequestedServicesOnly)).To(BeTrue())
+	})
 
-		// Should still be managed in AllServices mode.
-		managed = IsCalicoManagedLoadBalancer(&svc, apiv3.AllServices)
-		Expect(managed).To(BeTrue())
+	// Another LB implementation owns this Service; Calico must
+	// neither allocate its IP nor clear the status the other controller wrote.
+	It("should leave a service with only spec.loadBalancerIP alone in RequestedServicesOnly mode", func() {
+		c.cfg.AssignIPs = apiv3.RequestedServicesOnly
+		c.syncStatus = bapi.InSync
+		c.ipPools["test-pool"] = apiv3.IPPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-pool"},
+			Spec: apiv3.IPPoolSpec{
+				CIDR:        "10.0.0.0/24",
+				AllowedUses: []apiv3.IPPoolAllowedUse{apiv3.IPPoolAllowedUseLoadBalancer},
+			},
+		}
+
+		svc.Spec.LoadBalancerIP = "10.0.0.5" //nolint:staticcheck // Ignore SA1019: Calico still supports spec.loadBalancerIP.
+		svc.Status.LoadBalancer.Ingress = []v1.LoadBalancerIngress{{IP: "10.0.0.5"}}
+		created, err := c.clientSet.CoreV1().Services(svc.Namespace).Create(context.Background(), &svc, metav1.CreateOptions{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(c.serviceInformer.GetIndexer().Add(created)).To(Succeed())
+		svcKey, err := serviceKeyFromService(&svc)
+		Expect(err).ToNot(HaveOccurred())
+
+		c.syncService(*svcKey)
+
+		Expect(c.allocationTracker.ipsByService[*svcKey]).To(BeEmpty())
+		fetched, err := c.clientSet.CoreV1().Services(svc.Namespace).Get(context.Background(), svc.Name, metav1.GetOptions{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(fetched.Status.LoadBalancer.Ingress).To(ConsistOf(v1.LoadBalancerIngress{IP: "10.0.0.5"}))
 	})
 
 	It("should handle invalid IP addresses in allocation tracker without panicking", func() {
@@ -678,3 +761,21 @@ var _ = Describe("LoadBalancer controller UTs", func() {
 		Expect(fetched.Status.LoadBalancer.Ingress[0].IP).To(Equal("10.0.0.4"))
 	})
 })
+
+func captureLogs() *logtest.Hook {
+	logger := log.StandardLogger()
+	oldHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	hook := logtest.NewLocal(logger)
+	DeferCleanup(func() { logger.ReplaceHooks(oldHooks) })
+	return hook
+}
+
+func errorEntries(hook *logtest.Hook) []log.Entry {
+	var entries []log.Entry
+	for _, e := range hook.AllEntries() {
+		if e.Level <= log.ErrorLevel {
+			entries = append(entries, *e)
+		}
+	}
+	return entries
+}
