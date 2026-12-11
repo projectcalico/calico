@@ -222,6 +222,19 @@ func TestCalicoGrantsTheCNIPluginItsAnnotationPermission(t *testing.T) {
 	}
 }
 
+func TestCalicoGrantsTheCNIPluginFelixConfigurationReadPermission(t *testing.T) {
+	g := NewWithT(t)
+	values := map[string]string{"datastore": "kubernetes", "network": "calico"}
+
+	var cniRole rbacv1.ClusterRole
+	renderCalicoResourceWith(t, values, "templates/calico-node-rbac.yaml", "ClusterRole", "calico-cni-plugin", &cniRole)
+	g.Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+		APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+		Resources: []string{"felixconfigurations"},
+		Verbs:     []string{"get"},
+	}))
+}
+
 // The AWS VPC CNI is let through protect-cni-annotations.projectcalico.org on its pod IP annotation by
 // a permission Calico grants to the account AWS runs it under, whichever CNI Calico is installed with.
 func TestCalicoGrantsTheAWSVPCCNIItsAnnotationPermission(t *testing.T) {

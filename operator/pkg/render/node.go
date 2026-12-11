@@ -754,6 +754,12 @@ func (c *nodeComponent) cniPluginRole() *rbacv1.ClusterRole {
 				Verbs:     []string{"get"},
 			},
 			{
+				// The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"felixconfigurations"},
+				Verbs:     []string{"get"},
+			},
+			{
 				// The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
 				APIGroups: []string{"kubevirt.io"},
 				Resources: []string{"virtualmachineinstances", "virtualmachines"},

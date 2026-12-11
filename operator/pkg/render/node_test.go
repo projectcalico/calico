@@ -247,6 +247,13 @@ var _ = Describe("Node rendering tests", func() {
 					}
 				}
 
+				// The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+				Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+					Resources: []string{"felixconfigurations"},
+					Verbs:     []string{"get"},
+				}))
+
 				// The permission protect-cni-annotations.projectcalico.org checks for on the AWS VPC CNI's
 				// pod IP annotation, granted to the account AWS runs the CNI under.
 				awsRole := rtest.GetResource(resources, "calico-aws-vpc-annotations", "", "rbac.authorization.k8s.io", "v1", "ClusterRole").(*rbacv1.ClusterRole)
