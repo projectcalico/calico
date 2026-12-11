@@ -859,6 +859,10 @@ func (c *L3RouteResolver) flush() {
 		// the same CIDR (a dedicated /32 tunnel pool) still needs it, so the route manager
 		// programs the correct directly-connected route.
 		if blockSeen && !hasHostRef && (blockMatchesRoute || !hasTunnelRef) {
+			if rt.Types&proto.RouteType_LOCAL_TUNNEL != 0 {
+				// Our own tunnel IP is never remote, even when borrowed from another node's block.
+				blockTypes &^= proto.RouteType_REMOTE_WORKLOAD
+			}
 			rt.Types |= blockTypes
 		}
 
