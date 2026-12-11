@@ -3837,15 +3837,22 @@ spec:
                 - message:
                     vxlanSrcPortMin and vxlanSrcPortMax must both be set or both
                     be unset
+                  optionalOldSelf: true
                   reason: FieldValueInvalid
                   rule:
-                    (has(self.vxlanSrcPortMin) && self.vxlanSrcPortMin != 0) == (has(self.vxlanSrcPortMax)
-                    && self.vxlanSrcPortMax != 0)
+                    (oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0)
+                    == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0)
+                    == self.?vxlanSrcPortMax.orValue(0)) || ((self.?vxlanSrcPortMin.orValue(0)
+                    == 0) == (self.?vxlanSrcPortMax.orValue(0) == 0))
                 - message: vxlanSrcPortMin must be less than vxlanSrcPortMax
+                  optionalOldSelf: true
                   reason: FieldValueInvalid
                   rule:
-                    "!has(self.vxlanSrcPortMin) || !has(self.vxlanSrcPortMax) || self.vxlanSrcPortMin
-                    == 0 || self.vxlanSrcPortMin < self.vxlanSrcPortMax"
+                    (oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0)
+                    == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0)
+                    == self.?vxlanSrcPortMax.orValue(0)) || self.?vxlanSrcPortMin.orValue(0)
+                    == 0 || self.?vxlanSrcPortMax.orValue(0) == 0 || self.vxlanSrcPortMin
+                    < self.vxlanSrcPortMax
                 - message: routeTableRange and routeTableRanges cannot both be set
                   reason: FieldValueForbidden
                   rule: "!has(self.routeTableRange) || !has(self.routeTableRanges)"
