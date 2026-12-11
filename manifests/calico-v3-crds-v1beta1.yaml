@@ -16472,3 +16472,31 @@ webhooks:
         resources:
           - clusterinformations
         scope: '*'
+  # Rejects IPPools and BGPPeers whose selectors do not parse, which the CRD schema cannot check.
+  - name: selectors.api.projectcalico.org
+    admissionReviewVersions:
+      - v1
+    clientConfig:
+      # Replace with the CA bundle for the webhook TLS certificate.
+      caBundle: ""
+      service:
+        name: calico-webhooks
+        namespace: kube-system
+        path: /selectors
+    # Ignore rather than Fail: the default IPPool is created while the cluster bootstraps, before
+    # the webhook pod has networking, so Fail would deadlock a fresh install.
+    failurePolicy: Ignore
+    sideEffects: None
+    timeoutSeconds: 5
+    rules:
+      - apiGroups:
+          - projectcalico.org
+        apiVersions:
+          - v3
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - ippools
+          - bgppeers
+        scope: '*'
