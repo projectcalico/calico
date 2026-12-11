@@ -286,6 +286,94 @@ var _ = Describe("L3RouteResolver", func() {
 			Expect(tunnelRoute.Types&proto.RouteType_REMOTE_WORKLOAD).NotTo(BeZero(),
 				"tunnel route in /32 block should have REMOTE_WORKLOAD")
 		})
+
+		// addVXLANPool adds a VXLAN pool covering 10.0.0.0/16.
+		addVXLANPool := func() {
+			poolCIDR, _ := ip.CIDRFromString("10.0.0.0/16")
+			pool := model.IPPool{
+				CIDR:      net.IPNet{IPNet: poolCIDR.ToIPNet()},
+				VXLANMode: encap.Always,
+			}
+			l3RR.OnPoolUpdate(api.Update{
+				KVPair: model.KVPair{
+					Key:   model.IPPoolKey{CIDR: model.PrefixFromIPNet(pool.CIDR)},
+					Value: &pool,
+				},
+			})
+		}
+
+		// addBorrowedBlock adds the /31 block 10.0.1.0/31, affine to owner, whose
+		// second address 10.0.1.1 is borrowed by borrower.
+		addBorrowedBlock := func(owner, borrower string) {
+			affinity := "host:" + owner
+			blockCIDR := net.MustParseCIDR("10.0.1.0/31")
+			attr0, attr1 := 0, 1
+			l3RR.OnBlockUpdate(api.Update{
+				KVPair: model.KVPair{
+					Key: model.BlockKey{CIDR: model.PrefixFromIPNet(blockCIDR)},
+					Value: &model.AllocationBlock{
+						CIDR:        blockCIDR,
+						Affinity:    &affinity,
+						Allocations: []*int{&attr0, &attr1},
+						Unallocated: []int{},
+						Attributes: []model.AllocationAttribute{
+							{ActiveOwnerAttrs: map[string]string{model.IPAMBlockAttributeNode: owner}},
+							{ActiveOwnerAttrs: map[string]string{model.IPAMBlockAttributeNode: borrower}},
+						},
+					},
+				},
+			})
+		}
+
+		It("should not add REMOTE_WORKLOAD to the local node's borrowed tunnel IP", func() {
+			// REMOTE_WORKLOAD here makes the route manager route our own tunnel IP via our own node IP.
+			addVXLANPool()
+			addBorrowedBlock("remote-host", "local-host")
+			l3RR.flush()
+			drainEvents()
+			l3RR.onNodeUpdate("remote-host", &l3rrNodeInfo{
+				V4Addr:    ip.FromString("192.168.0.2").(ip.V4Addr),
+				VXLANAddr: ip.FromString("10.0.1.0"),
+			})
+			l3RR.onNodeUpdate("local-host", &l3rrNodeInfo{
+				V4Addr:    ip.FromString("192.168.0.1").(ip.V4Addr),
+				VXLANAddr: ip.FromString("10.0.1.1"),
+			})
+			l3RR.flush()
+
+			tunnelRoute := findRoute(drainEvents(), "10.0.1.1/32")
+			Expect(tunnelRoute).NotTo(BeNil(), "expected a route for the local tunnel IP 10.0.1.1/32")
+			Expect(tunnelRoute.DstNodeName).To(Equal("local-host"))
+			Expect(tunnelRoute.Types&proto.RouteType_LOCAL_TUNNEL).NotTo(BeZero(),
+				"local tunnel route should have LOCAL_TUNNEL")
+			Expect(tunnelRoute.Types&proto.RouteType_REMOTE_WORKLOAD).To(BeZero(),
+				"local tunnel route should NOT have REMOTE_WORKLOAD from the owner's block")
+		})
+
+		It("should keep REMOTE_WORKLOAD on a remote node's borrowed tunnel IP", func() {
+			addVXLANPool()
+			addBorrowedBlock("remote-host", "remote-host-2")
+			l3RR.flush()
+			drainEvents()
+			l3RR.onNodeUpdate("remote-host", &l3rrNodeInfo{
+				V4Addr:    ip.FromString("192.168.0.2").(ip.V4Addr),
+				VXLANAddr: ip.FromString("10.0.1.0"),
+			})
+			l3RR.onNodeUpdate("remote-host-2", &l3rrNodeInfo{
+				V4Addr:    ip.FromString("192.168.0.3").(ip.V4Addr),
+				VXLANAddr: ip.FromString("10.0.1.1"),
+			})
+			l3RR.flush()
+
+			tunnelRoute := findRoute(drainEvents(), "10.0.1.1/32")
+			Expect(tunnelRoute).NotTo(BeNil(), "expected a route for the borrowed tunnel IP 10.0.1.1/32")
+			Expect(tunnelRoute.DstNodeName).To(Equal("remote-host-2"))
+			Expect(tunnelRoute.Borrowed).To(BeTrue())
+			Expect(tunnelRoute.Types&proto.RouteType_REMOTE_TUNNEL).NotTo(BeZero(),
+				"borrowed tunnel route should have REMOTE_TUNNEL")
+			Expect(tunnelRoute.Types&proto.RouteType_REMOTE_WORKLOAD).NotTo(BeZero(),
+				"borrowed tunnel route should keep REMOTE_WORKLOAD")
+		})
 	})
 
 	Describe("host IP within IPAM block", func() {
