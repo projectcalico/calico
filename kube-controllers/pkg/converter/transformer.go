@@ -53,12 +53,40 @@ func keptCalicoNodeEnv(pod *v1.Pod) []v1.EnvVar {
 			continue
 		}
 		for _, env := range container.Env {
-			if slices.Contains(calicoNodeCachedEnv, env.Name) {
-				kept = append(kept, v1.EnvVar{Name: env.Name, Value: env.Value})
+			if !slices.Contains(calicoNodeCachedEnv, env.Name) {
+				continue
 			}
+			kept = append(kept, v1.EnvVar{Name: env.Name, Value: env.Value, ValueFrom: keptEnvSource(env.ValueFrom)})
 		}
 	}
 	return kept
+}
+
+// keptEnvSource keeps only a ConfigMap reference from a variable's source. calico.yaml sets
+// CALICO_NETWORKING_BACKEND from the calico-config ConfigMap, and the other source kinds are
+// never used for the cached variables.
+func keptEnvSource(source *v1.EnvVarSource) *v1.EnvVarSource {
+	if source == nil || source.ConfigMapKeyRef == nil {
+		return nil
+	}
+	return &v1.EnvVarSource{ConfigMapKeyRef: source.ConfigMapKeyRef.DeepCopy()}
+}
+
+// CalicoNodeEnvConfigMapRef returns the ConfigMap key one environment variable on the pod's
+// calico-node container is read from, or nil if it has none. Only the variables PodTransformer
+// keeps are visible on a cached pod.
+func CalicoNodeEnvConfigMapRef(pod *v1.Pod, name string) *v1.ConfigMapKeySelector {
+	for _, container := range pod.Spec.Containers {
+		if container.Name != calicoNodeContainerName {
+			continue
+		}
+		for _, env := range container.Env {
+			if env.Name == name && env.ValueFrom != nil {
+				return env.ValueFrom.ConfigMapKeyRef
+			}
+		}
+	}
+	return nil
 }
 
 // CalicoNodeEnv returns the value of one environment variable on the pod's calico-node container,

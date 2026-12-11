@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes/fake"
 	v1lister "k8s.io/client-go/listers/core/v1"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 
@@ -158,6 +159,54 @@ var _ = Describe("nodeConditionController", func() {
 			addPod(policyOnlyPod("calico-node-xyz", testNodeName, notReady, pastGrace))
 
 			Expect(sync().Status.Conditions).To(BeEmpty())
+		})
+
+		Describe("with the networking backend read from a ConfigMap, as calico.yaml sets it", func() {
+			addBackendConfigMap := func(backend string) {
+				GinkgoHelper()
+				cm := &v1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: "calico-config", Namespace: "kube-system"},
+					Data:       map[string]string{"calico_backend": backend},
+				}
+				_, err := fakeClient.CoreV1().ConfigMaps("kube-system").Create(context.Background(), cm, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			It("does not mark a node whose ConfigMap names another CNI", func() {
+				addBackendConfigMap("none")
+				addNode(node(testNodeName))
+				addPod(backendFromConfigMapPod("calico-node-xyz", testNodeName, notReady, pastGrace))
+
+				Expect(sync().Status.Conditions).To(BeEmpty())
+			})
+
+			It("marks a node whose ConfigMap names Calico's own backend", func() {
+				addBackendConfigMap("bird")
+				addNode(node(testNodeName))
+				addPod(backendFromConfigMapPod("calico-node-xyz", testNodeName, notReady, pastGrace))
+
+				Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue))
+			})
+
+			It("treats Calico as the CNI when the ConfigMap is missing", func() {
+				addNode(node(testNodeName))
+				addPod(backendFromConfigMapPod("calico-node-xyz", testNodeName, notReady, pastGrace))
+
+				Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue))
+				Expect(fakeClient.Actions()).To(ContainElement(Satisfy(func(a k8stesting.Action) bool {
+					return a.GetVerb() == "get" && a.GetResource().Resource == "configmaps"
+				})))
+			})
+
+			It("reads nothing for a healthy node", func() {
+				addNode(node(testNodeName))
+				addPod(backendFromConfigMapPod("calico-node-xyz", testNodeName, ready, withinGrace))
+				sync()
+
+				for _, action := range fakeClient.Actions() {
+					Expect(action.GetResource().Resource).NotTo(Equal("configmaps"))
+				}
+			})
 		})
 
 		It("still clears the taint on a policy-only node", func() {
@@ -375,6 +424,17 @@ func calicoNodePod(name, nodeName string, isReady bool, since time.Duration) *v1
 func policyOnlyPod(name, nodeName string, isReady bool, since time.Duration) *v1.Pod {
 	pod := calicoNodePod(name, nodeName, isReady, since)
 	pod.Spec.Containers[0].Env = []v1.EnvVar{{Name: "CALICO_NETWORKING_BACKEND", Value: "none"}}
+	return pod
+}
+
+// backendFromConfigMapPod is a calico-node pod that reads CALICO_NETWORKING_BACKEND from the
+// calico_backend key of the calico-config ConfigMap.
+func backendFromConfigMapPod(name, nodeName string, isReady bool, since time.Duration) *v1.Pod {
+	pod := calicoNodePod(name, nodeName, isReady, since)
+	ref := &v1.ConfigMapKeySelector{LocalObjectReference: v1.LocalObjectReference{Name: "calico-config"}, Key: "calico_backend"}
+	pod.Spec.Containers[0].Env = []v1.EnvVar{
+		{Name: "CALICO_NETWORKING_BACKEND", ValueFrom: &v1.EnvVarSource{ConfigMapKeyRef: ref}},
+	}
 	return pod
 }
 

@@ -113,6 +113,28 @@ var _ = Describe("PodTransformer", func() {
 			Expect(transform(false, pod).CreationTimestamp).To(Equal(pod.CreationTimestamp))
 		})
 
+		It("keeps the ConfigMap the networking backend is read from", func() {
+			// calico.yaml sets the backend from the calico-config ConfigMap, not a literal value.
+			pod := calicoNodePod()
+			ref := &v1.ConfigMapKeySelector{LocalObjectReference: v1.LocalObjectReference{Name: "calico-config"}, Key: "calico_backend"}
+			pod.Spec.Containers[0].Env = []v1.EnvVar{
+				{Name: "CALICO_NETWORKING_BACKEND", ValueFrom: &v1.EnvVarSource{ConfigMapKeyRef: ref}},
+			}
+
+			Expect(converter.CalicoNodeEnvConfigMapRef(transform(false, pod), "CALICO_NETWORKING_BACKEND")).To(Equal(ref))
+		})
+
+		It("drops a networking backend source that is not a ConfigMap", func() {
+			pod := calicoNodePod()
+			pod.Spec.Containers[0].Env = []v1.EnvVar{
+				{Name: "CALICO_NETWORKING_BACKEND", ValueFrom: &v1.EnvVarSource{FieldRef: &v1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+			}
+
+			out := transform(false, pod)
+			Expect(converter.CalicoNodeEnvConfigMapRef(out, "CALICO_NETWORKING_BACKEND")).To(BeNil())
+			Expect(out.Spec.Containers[0].Env[0].ValueFrom).To(BeNil())
+		})
+
 		It("caches no conditions or containers for an ordinary workload pod", func() {
 			// Every pod in the cluster passes through here, so the extra fields are worth
 			// keeping only on the pods the node condition controller actually reads.

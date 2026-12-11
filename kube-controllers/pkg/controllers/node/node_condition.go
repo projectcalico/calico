@@ -68,6 +68,10 @@ type nodeConditionController struct {
 	// Removal is unconditional, so turning the feature off drains the taint.
 	manageTaint bool
 
+	// warnedBackendRefs holds the ConfigMap keys already logged as unreadable. Only the single
+	// worker touches it, so it needs no lock.
+	warnedBackendRefs map[string]bool
+
 	nowFn func() time.Time
 }
 
@@ -244,7 +248,62 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 		return nil
 	}
 
+	// calico.yaml sets the backend from a ConfigMap, which the pod cache doesn't hold. Read it only
+	// here, for a node about to be marked, so a healthy node never costs a GET.
+	otherCNI, err := c.configMapNamesOtherCNI(ctx, pods)
+	if err != nil {
+		return err
+	}
+	if otherCNI {
+		return c.markAvailable(ctx, node)
+	}
+
 	return c.markUnavailable(ctx, node)
+}
+
+// configMapNamesOtherCNI reports whether a calico-node pod reads CALICO_NETWORKING_BACKEND from a
+// ConfigMap key that says "none". A missing ConfigMap or key leaves Calico as the CNI, as kubelet
+// would with an optional reference, and is logged once. Any other read error is returned to retry.
+func (c *nodeConditionController) configMapNamesOtherCNI(ctx context.Context, pods []*v1.Pod) (bool, error) {
+	for _, pod := range pods {
+		ref := converter.CalicoNodeEnvConfigMapRef(pod, networkingBackendEnvVar)
+		if ref == nil {
+			continue
+		}
+		cm, err := c.k8sClientset.CoreV1().ConfigMaps(pod.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+
+		// A missing ConfigMap reads the same as a missing key: no backend set, so Calico's own.
+		if kerrors.IsNotFound(err) {
+			c.warnBackendUnreadable(pod.Namespace, ref)
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read networking backend from ConfigMap %s/%s: %w", pod.Namespace, ref.Name, err)
+		}
+		backend, ok := cm.Data[ref.Key]
+		if !ok {
+			c.warnBackendUnreadable(pod.Namespace, ref)
+			continue
+		}
+		if backend == "none" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// warnBackendUnreadable logs, once per ConfigMap key, that calico-node's networking backend can't be
+// read. The unhealthy node is retried on every pod event, so logging each time would flood.
+func (c *nodeConditionController) warnBackendUnreadable(namespace string, ref *v1.ConfigMapKeySelector) {
+	key := namespace + "/" + ref.Name + "/" + ref.Key
+	if c.warnedBackendRefs[key] {
+		return
+	}
+	if c.warnedBackendRefs == nil {
+		c.warnedBackendRefs = map[string]bool{}
+	}
+	c.warnedBackendRefs[key] = true
+	log.WithField("configMapKey", key).Warn("Can't read calico-node's networking backend; treating Calico as the CNI")
 }
 
 // untilClearExpires returns how much of the grace period is left since Calico set the node's
