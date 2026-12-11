@@ -105,6 +105,12 @@ var (
 			Operator: corev1.TolerationOpExists,
 			Effect:   corev1.TaintEffectNoSchedule,
 		},
+		{
+			// Calico's own network-ready taint, which Typha must get past so calico-node can become ready.
+			Key:      "node.projectcalico.org/network-not-ready",
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		},
 	}
 
 	// TolerateAll returns tolerations to tolerate all taints. When used, it is not necessary

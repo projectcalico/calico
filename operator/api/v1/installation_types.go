@@ -320,7 +320,7 @@ const (
 
 // NetworkReadyTaintIsEnabled reports whether the network-ready taint is turned on.
 func (s *InstallationSpec) NetworkReadyTaintIsEnabled() bool {
-	return s.NetworkReadyTaint != nil && s.NetworkReadyTaint.State != nil && *s.NetworkReadyTaint.State == NetworkReadyTaintEnabled
+	return s != nil && s.NetworkReadyTaint != nil && s.NetworkReadyTaint.State != nil && *s.NetworkReadyTaint.State == NetworkReadyTaintEnabled
 }
 
 // BPFNetworkBootstrapType defines how the initial networking configuration is executed.

@@ -489,6 +489,12 @@ func (c *kubeControllersComponent) controllersDeployment() *appsv1.Deployment {
 	}
 
 	env = append(env, c.cfg.K8sServiceEpPodNetwork.EnvVars()...)
+
+	// The node controller adds the network-ready taint back to a node whose calico-node stops being
+	// ready, but only when told to. Removing the taint needs no flag.
+	if slices.Contains(c.cfg.EnabledControllers, "node") && c.cfg.Installation.NetworkReadyTaintIsEnabled() {
+		env = append(env, corev1.EnvVar{Name: "CALICO_MANAGE_NETWORK_READY_TAINT", Value: "true"})
+	}
 	env = append(env, c.cfg.ExtraEnv...)
 
 	if c.cfg.TrustedBundle != nil {
