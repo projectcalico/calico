@@ -15,6 +15,7 @@
 package v3
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -89,13 +90,7 @@ func TestCRDValidation_FelixConfiguration_AllDurationsValidated(t *testing.T) {
 
 func checkFelixConfigSpecValidation(t *testing.T, spec map[string]any, errSubstr string) {
 	t.Helper()
-	fc := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "projectcalico.org/v3",
-		"kind":       "FelixConfiguration",
-		"metadata":   map[string]any{"name": "default"},
-		"spec":       spec,
-	}}
-	err := Validate(fc)
+	err := Validate(felixConfigUnstructured(spec))
 	if errSubstr == "" {
 		if err != nil {
 			t.Errorf("expected no error, got: %v", err)
@@ -142,4 +137,38 @@ func TestCRDValidation_FelixConfiguration_Integers(t *testing.T) {
 			checkFelixConfigSpecValidation(t, tc.spec, tc.errSubstr)
 		})
 	}
+}
+
+// TestCRDValidation_FelixConfiguration_VXLANSrcPortRatchet checks that a bad
+// source-port pair stored before the rules existed doesn't block updates to
+// other fields, but can't be changed to another bad pair.
+func TestCRDValidation_FelixConfiguration_VXLANSrcPortRatchet(t *testing.T) {
+	badPair := map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(1000)}
+	for _, tc := range []struct {
+		name       string
+		newSpec    map[string]any
+		expectErrs bool
+	}{
+		{name: "unrelated field changed", newSpec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(1000), "logSeverityScreen": "Debug"}},
+		{name: "pair fixed", newSpec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(2000)}},
+		{name: "pair removed", newSpec: map[string]any{}},
+		{name: "pair changed to another bad pair", newSpec: map[string]any{"vxlanSrcPortMin": int64(2000), "vxlanSrcPortMax": int64(1000)}, expectErrs: true},
+		{name: "max removed", newSpec: map[string]any{"vxlanSrcPortMin": int64(1000)}, expectErrs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := defaultAndValidateCRD(context.Background(), felixConfigUnstructured(tc.newSpec), felixConfigUnstructured(badPair))
+			if tc.expectErrs != (len(errs) > 0) {
+				t.Errorf("expectErrs=%v, got: %v", tc.expectErrs, errs)
+			}
+		})
+	}
+}
+
+func felixConfigUnstructured(spec map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "projectcalico.org/v3",
+		"kind":       "FelixConfiguration",
+		"metadata":   map[string]any{"name": "default"},
+		"spec":       spec,
+	}}
 }
