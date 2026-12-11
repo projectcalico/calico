@@ -63,16 +63,13 @@ func eachConfig(t *testing.T, fn func(t *testing.T, rel string, cfg *testconfig.
 
 // TestRepoConfigsAreValid loads and converts every config in e2e/config, so a
 // malformed entry fails here rather than in a CI run that has already
-// provisioned a cluster. A file without a kind skips the per-kind key checks,
-// so every file must declare one.
+// provisioned a cluster. Load already rejects a file without a kind.
 func TestRepoConfigsAreValid(t *testing.T) {
 	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
 		if _, err := testconfig.ToFlags(cfg); err != nil {
 			t.Fatalf("to flags: %v", err)
 		}
 		switch cfg.Kind {
-		case "":
-			t.Error("no kind, so nothing checks which keys this file may carry")
 		case testconfig.KindSuite:
 			if len(cfg.Include.Labels) == 0 && len(cfg.Include.NamePatterns) == 0 {
 				t.Error("a suite with no include selects nothing")

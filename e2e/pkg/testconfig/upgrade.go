@@ -53,7 +53,8 @@ func ApplyUpgradePhase(cfg *Config, phase, from string) error {
 		if from != "" {
 			return fmt.Errorf("%s=%q is set without %s", UpgradeFromEnvVar, from, UpgradePhaseEnvVar)
 		}
-		// Not every lane config extends the one carrying these excludes, and a
+
+		// Not every lane names the config carrying these excludes, and a
 		// scenario spec in a normal run mutates the cluster and then fails.
 		for _, l := range []string{UpgradeSeedLabel, UpgradeVerifyLabel} {
 			if !excludesLabel(cfg, l) {

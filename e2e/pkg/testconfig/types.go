@@ -26,29 +26,17 @@ import (
 // test name patterns.
 type Config struct {
 	// Kind says what the file is for, which fixes the keys it may carry and the
-	// directory it sits in. A file without one loads as the old shape, with
-	// every key allowed.
+	// directory it sits in. Every file declares one.
 	Kind Kind `yaml:"kind,omitempty"`
 
-	// Extends names parent config files (relative to this file's directory)
-	// whose include and exclude lists this config inherits. Parents are merged
-	// left-to-right and this config's own entries are appended last, so a lane
-	// can compose a pipeline's scope with a shared platform exclusion list.
-	Extends ExtendsList `yaml:"extends,omitempty"`
-
 	// Include selects which tests run, by label expression and, where a lane
-	// needs a spec the labels cannot reach, by test name pattern. When a parent
-	// config is extended, include entries are appended (OR'd together).
+	// needs a spec the labels cannot reach, by test name pattern. When a lane
+	// names several configs, their include entries are appended (OR'd together).
 	Include IncludeList `yaml:"include,omitempty"`
 
 	// Exclude defines labels and name patterns to exclude from the selected
-	// tests. When a parent config is extended, exclude entries are appended.
+	// tests. When a lane names several configs, their exclude entries are appended.
 	Exclude Exclude `yaml:"exclude,omitempty"`
-
-	// Enable cancels a label exclusion this config inherits, for a lane whose
-	// cluster does provide what the label needs. Each entry must match a label
-	// an ancestor excludes.
-	Enable []EnableLabel `yaml:"enable,omitempty"`
 
 	// Provides lists the capabilities the lane's cluster has. Once declared,
 	// even empty, a spec runs only if every Requires:<Capability> label it
@@ -63,34 +51,6 @@ type Config struct {
 	// Upstream lists upstream Kubernetes specs a platform can't run. Those specs
 	// can't carry our labels, so they are skipped by name.
 	Upstream []NamePatternEntry `yaml:"upstream,omitempty"`
-}
-
-// ExtendsList is the parent list for a config. It accepts a bare string for the
-// single-parent case and a sequence for composition:
-//
-//	extends: pipeline.yaml
-//	extends: [pipeline.yaml, ../platform/eks.yaml]
-type ExtendsList []string
-
-// UnmarshalYAML implements custom unmarshaling for ExtendsList to support both
-// the bare string and sequence forms.
-func (e *ExtendsList) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
-		*e = ExtendsList{value.Value}
-		return nil
-	}
-
-	var parents []string
-	if err := value.Decode(&parents); err != nil {
-		return fmt.Errorf("invalid extends (want a path or a list of paths): %w", err)
-	}
-	for i, p := range parents {
-		if p == "" {
-			return fmt.Errorf("extends[%d] is empty (line %d)", i, value.Line)
-		}
-	}
-	*e = parents
-	return nil
 }
 
 // IncludeList is the include section of a config. It accepts a bare sequence
@@ -166,15 +126,6 @@ func (e *IncludeEntry) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*e = IncludeEntry(r)
 	return nil
-}
-
-// EnableLabel is an inherited label exclusion to cancel.
-type EnableLabel struct {
-	// Label is the Ginkgo label to re-include (e.g., "Feature:Wireguard").
-	Label string `yaml:"label"`
-
-	// Reason documents what this lane provides that the label needs. Required.
-	Reason string `yaml:"reason"`
 }
 
 // Exclude defines what to exclude from the test selection.
