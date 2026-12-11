@@ -4,7 +4,7 @@
 # The project Go version
 GO_VERSION=1.27.5
 # Version of Kubernetes to use for dependencies, tests, registry.k8s.io/kubectl, and kubectl binary release.
-K8S_VERSION=v1.37.3
+K8S_VERSION=v1.37.4
 # The version of LLVM to use for go-build and calico/base images.
 LLVM_VERSION=22.1.8
 # Calico toolchain versions and the calico/base image to use.
@@ -15,7 +15,7 @@ GO_BUILD_VER_SUFFIX=
 GO_BUILD_VER=$(GO_VERSION)-llvm$(LLVM_VERSION)-k8s$(K8S_VERSION:v%=%)$(GO_BUILD_VER_SUFFIX)
 RUST_BUILD_VER=1.99.1
 
-CALICO_BASE_VER=ubi9-1796761400
+CALICO_BASE_VER=ubi9-1796874168
 
 # Version of various tools used in the build and tests.
 COREDNS_VERSION=1.5.2
