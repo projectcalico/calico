@@ -83,6 +83,11 @@ fi
 #     networks created, ready for a Tempest run after the stack setup has
 #     completed.
 #
+# TEMPEST_BRANCH
+#
+#     The Tempest release to use.  By default this script uses one that suits
+#     OPENSTACK_RELEASE.
+#
 # SCALE_ONLY
 #
 #     By default this script runs the QoS responsiveness tests and the resync
@@ -116,6 +121,22 @@ export CALICO_REPO_DIR="${CALICO_REPO_DIR:-/home/semaphore/calico}"
 
 if [ -z "${DEVSTACK_BRANCH}" ]; then
     DEVSTACK_BRANCH=$(./infer-openstack-branch.sh ${OPENSTACK_RELEASE} devstack)
+fi
+
+# Tempest is branchless, so we pin a release.  For Gazpacho that's the release
+# that Tempest made for it.  Older releases keep the Tempest that we have long
+# tested them with, which doesn't work with Gazpacho's DevStack: that builds
+# Tempest's venv with master constraints, whose oslo.utils no longer has the md5
+# that Tempest 29.1.0 imports.
+if [ -z "${TEMPEST_BRANCH}" ]; then
+    case "${OPENSTACK_RELEASE}" in
+        gazpacho )
+            TEMPEST_BRANCH=46.3.0
+            ;;
+        * )
+            TEMPEST_BRANCH=29.1.0
+            ;;
+    esac
 fi
 
 # Set correct constraints for Tempest to use.  We need to do this because we're pinning to a
@@ -173,7 +194,7 @@ disable_service horizon
 LOGFILE=stack.log
 LOG_COLOR=False
 
-TEMPEST_BRANCH=29.1.0
+TEMPEST_BRANCH=${TEMPEST_BRANCH}
 
 # Setting to prevent DevStack from configuring a value of dhcp_client that old Tempest code does not
 # support.
