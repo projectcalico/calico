@@ -406,9 +406,9 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 				FailurePolicy:           ptr.To(admissionregistrationv1.Ignore),
 			},
 			{
-				// Rejects IPPools and BGPPeers with unparseable selectors. It fails open because the default IPPool
+				// Runs Calico's API validator on IPPools and BGPPeers. It fails open because the default IPPool
 				// is created before this webhook's pod has networking, so Fail would deadlock a fresh install.
-				Name: "selectors.api.projectcalico.org",
+				Name: "validation.api.projectcalico.org",
 				Rules: []admissionregistrationv1.RuleWithOperations{
 					{
 						Operations: []admissionregistrationv1.OperationType{
@@ -427,7 +427,7 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 					Service: &admissionregistrationv1.ServiceReference{
 						Namespace: common.CalicoNamespace,
 						Name:      WebhooksName,
-						Path:      ptr.To("/selectors"),
+						Path:      ptr.To("/validate"),
 					},
 					CABundle: c.cfg.KeyPair.GetCertificatePEM(),
 				},

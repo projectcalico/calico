@@ -16472,8 +16472,8 @@ webhooks:
         resources:
           - clusterinformations
         scope: '*'
-  # Rejects IPPools and BGPPeers whose selectors do not parse, which the CRD schema cannot check.
-  - name: selectors.api.projectcalico.org
+  # Runs Calico's API validator on IPPools and BGPPeers, catching what the CRD schema and CEL cannot, such as selector syntax.
+  - name: validation.api.projectcalico.org
     admissionReviewVersions:
       - v1
     clientConfig:
@@ -16482,7 +16482,7 @@ webhooks:
       service:
         name: calico-webhooks
         namespace: kube-system
-        path: /selectors
+        path: /validate
     # Ignore rather than Fail: the default IPPool is created while the cluster bootstraps, before
     # the webhook pod has networking, so Fail would deadlock a fresh install.
     failurePolicy: Ignore
