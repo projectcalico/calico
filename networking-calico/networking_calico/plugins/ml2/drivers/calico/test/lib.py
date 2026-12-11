@@ -20,9 +20,12 @@ Common code for Neutron driver UT.
 """
 import contextlib
 import logging
+import time
 from types import SimpleNamespace
 
 import eventlet
+import eventlet.green.threading
+import eventlet.queue
 import fixtures
 import mock
 from neutron.db import models_v2
@@ -438,53 +441,91 @@ class Lib(base.BaseTestCase):
     def setUp_eventlet(self):
         """setUp_eventlet
 
-        Setup to intercept sleep calls made by the code under test, and hence
-        to (i) control when those expire, and (ii) allow time to appear to pass
-        (to the code under test) without actually having to wait for that time.
+        The code under test uses the stdlib's threading, time and queue modules.  In
+        production those are either cooperative, because eventlet has monkey-patched
+        the process (Neutron before 2026.1), or real OS threads.  These tests are
+        written for cooperative scheduling, but the test process isn't
+        monkey-patched.  So we substitute eventlet's green versions of those modules
+        in the modules under test, with sleeps and thread spawns hooked so as to (i)
+        control when sleeps expire, (ii) allow time to appear to pass (to the code
+        under test) without actually having to wait for that time, and (iii) track
+        spawned threads, so that we can kill them all when a test case ends.
         """
         # Reset the list of spawned eventlet threads.
         self.threads = []
+        self.real_eventlet_sleep = eventlet.sleep
+        self.real_eventlet_spawn = eventlet.spawn
 
-        # Replacement for eventlet.sleep.  For the testing that uses this Lib class we
-        # only expect calls with no arg, i.e. to yield to other green threads.
+        # Replacement for time.sleep.  For the testing that uses this Lib class we
+        # only expect calls with 0, i.e. to yield to other green threads.
         def simulated_sleep(secs=None):
-            assert secs is None
-            if secs is None:
-                # Thread just wants to yield to any other waiting thread.
-                self.real_eventlet_sleep(REAL_EVENTLET_SLEEP_TIME)
-                return
+            assert not secs
+            # Thread just wants to yield to any other waiting thread.
+            self.real_eventlet_sleep(REAL_EVENTLET_SLEEP_TIME)
 
         # Replacement for eventlet.spawn: track spawned threads so that we can
         # kill them all when a test case ends.
         def simulated_spawn(*args):
-
-            # Do the real spawn.
             thread = self.real_eventlet_spawn(*args)
-
-            # Remember this thread.
             self.threads.append(thread)
             _log.info("New thread %s", thread)
-
-            # Also return it.
             return thread
 
-        def simulated_spawn_after(secs, fn, *args, **kwargs):
-            def sleep_then_run():
-                simulated_sleep(secs)
-                fn(*args, **kwargs)
+        class Thread(object):
+            """Minimal threading.Thread, as a tracked green thread."""
 
-            return simulated_spawn(sleep_then_run)
+            def __init__(self, target=None, args=(), name=None, daemon=None):
+                self._target = target
+                self._args = args
+                self.name = name
+                self.daemon = daemon
+                self._gt = None
 
-        # Hook sleeping.
-        self.real_eventlet_sleep = eventlet.sleep
-        self.useFixture(fixtures.MockPatchObject(eventlet, "sleep", simulated_sleep))
+            def start(self):
+                self._gt = simulated_spawn(self._target, *self._args)
 
-        # Similarly hook spawning.
-        self.real_eventlet_spawn = eventlet.spawn
-        self.useFixture(fixtures.MockPatchObject(eventlet, "spawn", simulated_spawn))
-        self.useFixture(
-            fixtures.MockPatchObject(eventlet, "spawn_after", simulated_spawn_after)
+            def is_alive(self):
+                return self._gt is not None and not self._gt.dead
+
+            def join(self, timeout=None):
+                with eventlet.Timeout(timeout, False):
+                    self._gt.wait()
+
+        class Timer(Thread):
+            """Minimal threading.Timer, as a tracked green thread."""
+
+            def __init__(self, interval, function, args=()):
+                def sleep_then_run():
+                    simulated_sleep(interval)
+                    function(*args)
+
+                super(Timer, self).__init__(target=sleep_then_run)
+
+        class GreenModule(object):
+            """A module, with some of its attributes overridden."""
+
+            def __init__(self, module, **overrides):
+                self._module = module
+                self.__dict__.update(overrides)
+
+            def __getattr__(self, name):
+                return getattr(self._module, name)
+
+        green_threading = GreenModule(
+            eventlet.green.threading, Thread=Thread, Timer=Timer
         )
+        green_time = GreenModule(time, sleep=simulated_sleep)
+        for module, name, green in [
+            (election, "threading", green_threading),
+            (election, "time", green_time),
+            (etcdutils, "threading", green_threading),
+            (etcdutils, "time", green_time),
+            (etcdv3, "time", green_time),
+            (mech_calico, "threading", green_threading),
+            (mech_calico, "time", green_time),
+            (mech_calico, "queue", eventlet.queue),
+        ]:
+            self.useFixture(fixtures.MockPatchObject(module, name, green))
 
     def setUp_logging(self):
         """Setup to intercept and display logging by the code under test.
