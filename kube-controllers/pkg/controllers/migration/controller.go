@@ -70,7 +70,7 @@ const (
 	nudgeAnnotation = "migration.projectcalico.org/cleanup-nudge"
 
 	// savedAPIServiceAnnotation holds the serialized APIService object so it
-	// can be restored on abort.
+	// can be restored on rollback.
 	savedAPIServiceAnnotation = "migration.projectcalico.org/saved-apiservice"
 
 	// lockedByAnnotation holds the UID of the DatastoreMigration CR that set
@@ -1159,8 +1159,8 @@ func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.Dat
 	// reading from crd.projectcalico.org/v1 resume normal operation. Pending takes
 	// the lock before Migrating starts, so this runs whenever the lock was taken.
 	if v1LockTaken(dm) {
-		// This is the only unlock: nothing on the success path clears the v1 lock,
-		// so giving up here leaves the datastore locked with no CR left to retry from.
+		// This is the only unlock: nothing on the success path clears the v1 lock.
+		// Return the error so the caller keeps the CR and retries, rather than leaving v1 locked.
 		if _, err := m.setV1ClusterInfoReady(logCtx, true); err != nil {
 			var doesNotExist cerrors.ErrorResourceDoesNotExist
 			if !errors.As(err, &doesNotExist) {
@@ -1177,14 +1177,14 @@ func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.Dat
 
 	// Step 4: Restore the aggregated APIService from the saved annotation.
 	if err := m.restoreAPIService(logCtx, dm); err != nil {
-		logCtx.WithError(err).Error("Failed to restore APIService during abort")
+		logCtx.WithError(err).Error("Failed to restore APIService during rollback")
 		return fmt.Errorf("restoring APIService: %w", err)
 	}
 
 	return nil
 }
 
-// v1LockTaken reports whether this migration locked the v1 datastore, so abort
+// v1LockTaken reports whether this migration locked the v1 datastore, so rollback
 // knows whether there is a lock to undo. DatastoreLockedAt records the lock from
 // v3.32.2 onward. A CR written by v3.32.0 or v3.32.1, which locked v1 on entering
 // Migrating, only has StartedAt set.
@@ -1193,7 +1193,7 @@ func v1LockTaken(dm *migrationv1.DatastoreMigration) bool {
 }
 
 // cleanupPartialV3Resources deletes v3 resources that this migration created.
-// This is best-effort: failures are logged but don't block the abort.
+// This is best-effort: failures are logged but don't block the rollback.
 func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) {
 	migrationID := string(dm.UID)
 	if migrationID == "" {
@@ -1217,7 +1217,7 @@ func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm
 			}
 			if err := migrator.DeleteV3(m.ctx, obj); err != nil {
 				if !kerrors.IsNotFound(err) {
-					logCtx.WithError(err).WithFields(logrus.Fields{"kind": migrator.Kind(), "name": obj.GetName(), "namespace": obj.GetNamespace()}).Warn("Failed to delete v3 resource during abort")
+					logCtx.WithError(err).WithFields(logrus.Fields{"kind": migrator.Kind(), "name": obj.GetName(), "namespace": obj.GetNamespace()}).Warn("Failed to delete v3 resource during rollback")
 				}
 				continue
 			}
@@ -1241,7 +1241,7 @@ func (m *migrationController) restoreV3ClusterInfo(logCtx *logrus.Entry, dm *mig
 	ci := &apiv3.ClusterInformation{}
 	if err := m.rtClient.Get(m.ctx, types.NamespacedName{Name: clusterInfoName}, ci); err != nil {
 		if !kerrors.IsNotFound(err) {
-			logCtx.WithError(err).Warn("Failed to read v3 ClusterInformation during abort")
+			logCtx.WithError(err).Warn("Failed to read v3 ClusterInformation during rollback")
 		}
 		return
 	}
@@ -1249,7 +1249,7 @@ func (m *migrationController) restoreV3ClusterInfo(logCtx *logrus.Entry, dm *mig
 	switch {
 	case ci.Annotations[migratedByAnnotation] == migrationID:
 		if err := m.rtClient.Delete(m.ctx, ci); err != nil && !kerrors.IsNotFound(err) {
-			logCtx.WithError(err).Warn("Failed to delete v3 ClusterInformation during abort")
+			logCtx.WithError(err).Warn("Failed to delete v3 ClusterInformation during rollback")
 			return
 		}
 		logCtx.Info("Deleted v3 ClusterInformation created by this migration")
@@ -1257,7 +1257,7 @@ func (m *migrationController) restoreV3ClusterInfo(logCtx *logrus.Entry, dm *mig
 		delete(ci.Annotations, lockedByAnnotation)
 		ci.Spec.DatastoreReady = ptr.To(true)
 		if err := m.rtClient.Update(m.ctx, ci); err != nil {
-			logCtx.WithError(err).Warn("Failed to unlock v3 ClusterInformation during abort")
+			logCtx.WithError(err).Warn("Failed to unlock v3 ClusterInformation during rollback")
 			return
 		}
 		logCtx.Info("Set DatastoreReady=true on v3 ClusterInformation locked by this migration")
