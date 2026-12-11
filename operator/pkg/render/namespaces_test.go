@@ -54,6 +54,19 @@ var _ = Describe("Namespace rendering tests", func() {
 		Expect(namespace.GetAnnotations()).NotTo(ContainElement("openshift.io/node-selector"))
 	})
 
+	It("should copy the pull secrets into calico-system", func() {
+		cfg.PullSecrets = []*corev1.Secret{{
+			ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "tigera-operator"},
+			Data:       map[string][]byte{".dockerconfigjson": []byte("{}")},
+		}}
+		resources, _ := render.Namespaces(cfg).Objects()
+
+		// Whisker, Goldmane and the API server rely on this copy and do not render their own.
+		s, err := rtest.GetResourceOfType[*corev1.Secret](resources, "pull-secret", "calico-system")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Data).To(HaveKeyWithValue(".dockerconfigjson", []byte("{}")))
+	})
+
 	It("should render a namespace for openshift", func() {
 		cfg.Installation.KubernetesProvider = operatorv1.ProviderOpenShift
 		component := render.Namespaces(cfg)
