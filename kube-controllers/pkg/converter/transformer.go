@@ -53,6 +53,7 @@ func keptCalicoNodeEnv(pod *v1.Pod) []v1.EnvVar {
 			continue
 		}
 		for _, env := range container.Env {
+			// Keep only the variables the node condition controller reads.
 			if !slices.Contains(calicoNodeCachedEnv, env.Name) {
 				continue
 			}
@@ -76,33 +77,38 @@ func keptEnvSource(source *v1.EnvVarSource) *v1.EnvVarSource {
 // calico-node container is read from, or nil if it has none. Only the variables PodTransformer
 // keeps are visible on a cached pod.
 func CalicoNodeEnvConfigMapRef(pod *v1.Pod, name string) *v1.ConfigMapKeySelector {
-	for _, container := range pod.Spec.Containers {
-		if container.Name != calicoNodeContainerName {
-			continue
-		}
-		for _, env := range container.Env {
-			if env.Name == name && env.ValueFrom != nil {
-				return env.ValueFrom.ConfigMapKeyRef
-			}
-		}
+	env := findCalicoNodeEnv(pod, name)
+	if env == nil || env.ValueFrom == nil {
+		return nil
 	}
-	return nil
+	return env.ValueFrom.ConfigMapKeyRef
 }
 
 // CalicoNodeEnv returns the value of one environment variable on the pod's calico-node container,
 // or "" if it isn't set. Only the variables PodTransformer keeps are visible on a cached pod.
 func CalicoNodeEnv(pod *v1.Pod, name string) string {
+	env := findCalicoNodeEnv(pod, name)
+	if env == nil {
+		return ""
+	}
+	return env.Value
+}
+
+// findCalicoNodeEnv returns the named environment variable on the pod's calico-node container, or
+// nil if the pod has no calico-node container or the container doesn't set it.
+func findCalicoNodeEnv(pod *v1.Pod, name string) *v1.EnvVar {
 	for _, container := range pod.Spec.Containers {
+		// Canal and Calico pods carry other containers; only calico-node's variables count.
 		if container.Name != calicoNodeContainerName {
 			continue
 		}
-		for _, env := range container.Env {
-			if env.Name == name {
-				return env.Value
+		for i := range container.Env {
+			if container.Env[i].Name == name {
+				return &container.Env[i]
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 func ownedByDaemonSet(pod *v1.Pod) bool {

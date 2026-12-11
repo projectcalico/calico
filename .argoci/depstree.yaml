@@ -1636,6 +1636,7 @@ components:
       - ^lib\.Makefile$
       - ^libcalico-go/config/crd/[^/]*\.go$
       - ^libcalico-go/config/crd/[^/]*\.yaml$
+      - ^libcalico-go/lib/nodestatus/[^/]*\.go$
       - ^metadata\.mk$
       - ^operator/
     exclude:

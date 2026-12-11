@@ -255,6 +255,7 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 		return err
 	}
 	if otherCNI {
+		// The ConfigMap names no Calico backend, so clear anything Calico wrote, as for another CNI.
 		return c.markAvailable(ctx, node)
 	}
 
@@ -266,6 +267,7 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 // would with an optional reference, and is logged once. Any other read error is returned to retry.
 func (c *nodeConditionController) configMapNamesOtherCNI(ctx context.Context, pods []*v1.Pod) (bool, error) {
 	for _, pod := range pods {
+		// A pod that sets the backend as a literal was already judged from the pod cache.
 		ref := converter.CalicoNodeEnvConfigMapRef(pod, networkingBackendEnvVar)
 		if ref == nil {
 			continue
@@ -280,11 +282,15 @@ func (c *nodeConditionController) configMapNamesOtherCNI(ctx context.Context, po
 		if err != nil {
 			return false, fmt.Errorf("read networking backend from ConfigMap %s/%s: %w", pod.Namespace, ref.Name, err)
 		}
+
+		// The key may be missing from the ConfigMap; treat it as unset, like a missing ConfigMap.
 		backend, ok := cm.Data[ref.Key]
 		if !ok {
 			c.warnBackendUnreadable(pod.Namespace, ref)
 			continue
 		}
+
+		// "none" means calico-node runs policy only and another CNI provides networking.
 		if backend == "none" {
 			return true, nil
 		}
@@ -296,6 +302,8 @@ func (c *nodeConditionController) configMapNamesOtherCNI(ctx context.Context, po
 // read. The unhealthy node is retried on every pod event, so logging each time would flood.
 func (c *nodeConditionController) warnBackendUnreadable(namespace string, ref *v1.ConfigMapKeySelector) {
 	key := namespace + "/" + ref.Name + "/" + ref.Key
+
+	// This key was already logged once; stay quiet.
 	if c.warnedBackendRefs[key] {
 		return
 	}
@@ -311,6 +319,7 @@ func (c *nodeConditionController) warnBackendUnreadable(namespace string, ref *v
 // period has passed. It lets kubelet catch up with a calico-node that cleared the condition
 // itself, while still re-marking one that cleared it and then died.
 func (c *nodeConditionController) untilClearExpires(node *v1.Node) time.Duration {
+	// Only a False condition that Calico itself wrote counts as calico-node's clear.
 	if nodestatus.NetworkUnavailable(node) != v1.ConditionFalse || !nodestatus.OwnsNetworkUnavailable(node) {
 		return 0
 	}

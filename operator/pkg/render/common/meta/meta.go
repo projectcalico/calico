@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/projectcalico/calico/libcalico-go/lib/nodestatus"
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
 
@@ -107,7 +108,7 @@ var (
 		},
 		{
 			// Calico's own network-ready taint, which Typha must get past so calico-node can become ready.
-			Key:      "node.projectcalico.org/network-not-ready",
+			Key:      nodestatus.NetworkReadyTaintKey,
 			Operator: corev1.TolerationOpExists,
 			Effect:   corev1.TaintEffectNoSchedule,
 		},

@@ -1942,6 +1942,7 @@ func (r *ReconcileInstallation) updateValidatingAdmissionPolicies(ctx context.Co
 // reconcileNetworkReadyTaintPolicy installs the policy that taints new nodes while the network-ready
 // taint is enabled, and removes it otherwise, so turning the feature off uninstalls it.
 func (r *ReconcileInstallation) reconcileNetworkReadyTaintPolicy(ctx context.Context, install *operatorv1.Installation, log logr.Logger) error {
+	// Unset counts as off, so only an explicit Enabled installs the policy.
 	if install.Spec.NetworkReadyTaintIsEnabled() {
 		return r.updateMutatingAdmissionPolicies(ctx, install, log, admission.PolicySetNetworkReadyTaint)
 	}
@@ -1951,6 +1952,8 @@ func (r *ReconcileInstallation) reconcileNetworkReadyTaintPolicy(ctx context.Con
 // removeMutatingAdmissionPolicies deletes the operator's MutatingAdmissionPolicies in the given set.
 func (r *ReconcileInstallation) removeMutatingAdmissionPolicies(ctx context.Context, install *operatorv1.Installation, log logr.Logger, set admission.PolicySet) error {
 	mapAPIVersion := r.opts.APIDiscovery.ServedVersion(admission.APIGroup, admission.KindPolicy)
+
+	// A cluster that serves no MutatingAdmissionPolicy version can't hold any to remove.
 	if mapAPIVersion == "" {
 		return nil
 	}
@@ -1961,6 +1964,7 @@ func (r *ReconcileInstallation) removeMutatingAdmissionPolicies(ctx context.Cont
 		return err
 	}
 
+	// No desired objects, so every managed policy and binding in the set is deleted.
 	return r.syncManagedAdmissionPolicies(
 		ctx,
 		install,
