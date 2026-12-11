@@ -1,0 +1,27 @@
+#!/bin/bash
+# Runs one BPF test binary for `make ut-bpf` and kernels/vm-init, printing test2json.
+# Usage: run-ut-bpf bpf|ut [RUN_REGEX] [SKIP_REGEX]
+#   bpf  bin/bpf.test    (package felix/bpf)
+#   ut   bin/bpf_ut.test (package felix/bpf/ut), objects from /usr/lib/calico/bpf
+set -e
+
+felix=$(cd "$(dirname "$0")/../.." && pwd)
+run=${2:-}
+skip=${3:-}
+
+grep -q ' /sys/fs/bpf bpf ' /proc/mounts || mount bpffs /sys/fs/bpf -t bpf
+
+case $1 in
+bpf)
+	cd "$felix/bpf"
+	BPF_FORCE_REAL_LIB=true exec ../bin/bpf.test -test.v=test2json -test.run "$run" -test.skip "$skip"
+	;;
+ut)
+	cd "$felix/bpf/ut"
+	exec ../../bin/bpf_ut.test -test.v=test2json -test.run "$run" -test.skip "$skip"
+	;;
+*)
+	echo "usage: $0 bpf|ut [RUN_REGEX] [SKIP_REGEX]" >&2
+	exit 2
+	;;
+esac

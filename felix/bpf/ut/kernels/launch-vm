@@ -1,0 +1,50 @@
+#!/bin/bash
+# Boots one kernel VM with lvh, enforces its deadline, and records the outcome.
+# Usage: launch-vm OUT ROOTFS KERNEL_DIR DEADLINE MEM CPU
+set -u
+out=$1 rootfs=$2 kdir=$3 deadline=$4 mem=$5 cpu=$6
+felix=$(cd "$(dirname "$0")/../../.." && pwd)
+
+# A thin overlay per VM: lvh writes its disk in place.
+overlay=$(dirname "$rootfs")/vm-$(basename "$out")-$$.qcow2
+qemu-img create -q -f qcow2 -b "$rootfs" -F raw "$overlay"
+
+start=$(date +%s)
+timeout --kill-after=10s "$deadline" lvh run --pull-image=false \
+	--image "$overlay" --kernel "$(ls "$kdir"/boot/vmlinuz-*)" \
+	--host-mount "$felix" --console-log-file "$out/console.log" \
+	--cpu "$cpu" --mem "$mem" --cpu-kind host \
+	--append rw --append oops=panic --append init=/usr/local/sbin/kmatrix-init \
+	--append "KMATRIX_OUT=${out#"$felix"/}" </dev/null >"$out/lvh.log" 2>&1
+rc=$?
+wall=$(($(date +%s) - start))
+echo "$wall" >"$out/wall"
+rm -f "$overlay"
+
+. "$out/vm.env"
+bins=ut
+[ "$SUITE" = full ] && bins="bpf ut"
+all_passed() {
+	for b in $bins; do [ "$(cat "$out/$b.rc" 2>/dev/null)" = 0 ] || return 1; done
+}
+
+# rc 137 is also an OOM kill, so judge a timeout by elapsed time.
+secs() { local n=${1%[smhd]}; case $1 in *m) n=$((n * 60)) ;; *h) n=$((n * 3600)) ;; *d) n=$((n * 86400)) ;; esac; echo "$n"; }
+timed_out=0
+[ "$wall" -ge "$(secs "$deadline")" ] && timed_out=1
+if [ -f "$out/infra" ]; then
+	outcome=infra msg="vm-init: $(cat "$out/infra")"
+elif [ ! -f "$out/started" ]; then
+	outcome=infra msg="the kernel never reached vm-init (lvh exit $rc)"
+elif [ -f "$out/done" ]; then
+	if all_passed; then outcome=pass msg="all tests passed"; else outcome=fail msg="tests failed"; fi
+elif all_passed; then
+	outcome=hang-after-pass msg="all tests passed, then the VM hung or crashed (lvh exit $rc)"
+elif [ $timed_out = 1 ]; then
+	outcome=timeout msg="tests did not finish within $deadline"
+else
+	outcome=crash msg="the VM stopped before the tests finished (lvh exit $rc)"
+fi
+echo "$outcome" >"$out/outcome"
+echo "$msg" >"$out/outcome.msg"
+echo "kernel $(basename "$out"): $outcome: $msg ($(cat "$out/wall")s)"
