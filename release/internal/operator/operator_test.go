@@ -96,6 +96,24 @@ func recordedRefs(t testing.TB, dir, step string) []string {
 	return refs
 }
 
+// replyArches answers make valid-arches as lib.Makefile does for a Makefile
+// that keeps the ARCHES it is given.
+func replyArches(c command.Call) (string, bool) {
+	if c.Name != "make" || !slices.Contains(c.Args, "valid-arches") {
+		return "", false
+	}
+	arches, _ := envValue(c.Env, env.Arches)
+	return arches, true
+}
+
+// archesRecorder stands in for a Makefile that builds every arch it is asked for.
+func archesRecorder() *command.Recorder {
+	return &command.Recorder{Reply: func(c command.Call) (string, error) {
+		arches, _ := replyArches(c)
+		return arches, nil
+	}}
+}
+
 func envValue(vars []string, name string) (string, bool) {
 	prefix := name + "="
 	// Last wins, as it does for the process the env is handed to.
@@ -522,7 +540,7 @@ func TestVerbs(t *testing.T) {
 			"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
 			"quay.io/b/operator-alt:v1.44.0-arm64": "sha256:alt-arm64",
 		}
-		err := Publish(o, variants, records, false, WithRunner(&command.Recorder{}),
+		err := Publish(o, variants, records, false, WithRunner(archesRecorder()),
 			WithResolver(resolve.resolve), WithArches("arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -797,14 +815,13 @@ func TestResolve(t *testing.T) {
 	twoRegistries := func() Operator {
 		o := oneRegistryOperator()
 		o.Registries = []string{"quay.io/a", "quay.io/b"}
-		o.RepoRoot = ""
 		return o
 	}
 	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
 
 	t.Run("records what exists and needs only the first registry", func(t *testing.T) {
 		records := recordsWith(t)
-		f := &command.Recorder{}
+		f := archesRecorder()
 		resolve := fakeResolver{
 			"quay.io/a/operator:v1.44.0":       "sha256:a",
 			"quay.io/a/operator:v1.44.0-arm64": "sha256:a-arm64",
@@ -819,8 +836,10 @@ func TestResolve(t *testing.T) {
 		if diff := cmp.Diff(want, recordedRefs(t, records, ResolveStep)); diff != "" {
 			t.Errorf("refs mismatch (-want +got):\n%s", diff)
 		}
-		if len(f.Calls()) != 0 {
-			t.Errorf("ran %v", targets(f))
+		for _, c := range f.Calls() {
+			if _, ok := replyArches(c); !ok {
+				t.Errorf("ran %s %v, want only the arch reads", c.Name, c.Args)
+			}
 		}
 	})
 
@@ -915,8 +934,19 @@ func TestPublished(t *testing.T) {
 }
 
 func TestVariantArches(t *testing.T) {
-	narrow := Variant{Name: "alt", Image: "operator-alt", Arches: []string{"amd64"}}
+	narrow := Variant{Name: "alt", Image: "operator-alt", Env: []string{"VARIANT=alt"}}
 	variants := []Variant{{Name: standardVariant}, narrow}
+	// The narrow variant's Makefile sets ARCHES itself, which only overrides an
+	// ARCHES that reaches make through the environment.
+	runner := func() *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			arches, ok := replyArches(c)
+			if variant, _ := envValue(c.Env, "VARIANT"); ok && variant == "alt" {
+				return "amd64", nil
+			}
+			return arches, nil
+		}}
+	}
 	resolve := fakeResolver{
 		"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
 		"quay.io/a/operator-alt:v1.44.0-amd64": "sha256:alt-amd64",
@@ -937,36 +967,36 @@ func TestVariantArches(t *testing.T) {
 	// The narrow variant pushes no arm64 tag, so expecting one fails every run.
 	t.Run("published checks only the arches a variant builds", func(t *testing.T) {
 		err := Published(oneRegistryOperator(), variants, records(t),
-			WithArches("amd64", "arm64"), WithResolver(resolve.resolve))
+			WithRunner(runner()), WithArches("amd64", "arm64"), WithResolver(resolve.resolve))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 
-	t.Run("a variant with no arches still needs every arch", func(t *testing.T) {
+	t.Run("a variant that keeps the run's arches needs every arch", func(t *testing.T) {
 		partial := maps.Clone(resolve)
 		delete(partial, "quay.io/a/operator:v1.44.0-arm64")
 		err := Published(oneRegistryOperator(), variants, records(t),
-			WithArches("amd64", "arm64"), WithResolver(partial.resolve))
+			WithRunner(runner()), WithArches("amd64", "arm64"), WithResolver(partial.resolve))
 		if err == nil || !strings.HasSuffix(err.Error(), "not published: "+standardVariant) {
 			t.Fatalf("err = %v, want it to name only %s", err, standardVariant)
 		}
 	})
 
-	t.Run("build asks each variant for its own arches", func(t *testing.T) {
-		f := &command.Recorder{}
+	t.Run("make gets the run's arches through the environment", func(t *testing.T) {
+		f := runner()
 		err := Build(testOperator(), variants, false,
 			WithRunner(f), WithValidation(false), WithArches("amd64", "arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		var got []string
 		for _, c := range f.Calls() {
-			arches, _ := envValue(c.Env, env.Arches)
-			got = append(got, arches)
-		}
-		if diff := cmp.Diff([]string{"amd64 arm64", "amd64"}, got); diff != "" {
-			t.Errorf("ARCHES per variant (-want +got):\n%s", diff)
+			if arches, _ := envValue(c.Env, env.Arches); arches != "amd64 arm64" {
+				t.Errorf("make %v: env ARCHES = %q, want %q", c.Args, arches, "amd64 arm64")
+			}
+			if slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, env.Arches+"=") }) {
+				t.Errorf("make %v: ARCHES on the command line beats the Makefile's own", c.Args)
+			}
 		}
 	})
 }
@@ -1003,6 +1033,9 @@ func TestBuilt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if arches, ok := replyArches(c); ok {
+					return arches, nil
+				}
 				if c.Args[len(c.Args)-1] == tc.absent {
 					return "", errors.New("no such image")
 				}
@@ -1011,7 +1044,9 @@ func TestBuilt(t *testing.T) {
 			err := Built(oneRegistryOperator(), variants, WithRunner(f), WithArches(tc.arches...))
 			var got []string
 			for _, c := range f.Calls() {
-				got = append(got, c.Args[len(c.Args)-1])
+				if c.Name == "docker" {
+					got = append(got, c.Args[len(c.Args)-1])
+				}
 			}
 			slices.Sort(got)
 			if diff := cmp.Diff(tc.want, got); diff != "" {

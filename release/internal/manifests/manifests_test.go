@@ -115,14 +115,16 @@ func madeTarget(r *command.Recorder, target string) bool {
 func TestBuild(t *testing.T) {
 	t.Run("generates and collects", func(t *testing.T) {
 		r := &command.Recorder{}
-		if err := Build(testManifests(t), true, false, WithRunner(r), WithCollect()); err != nil {
+		m := testManifests(t)
+		writeManifest(t, m.RepoRoot, "calico.yaml")
+		if err := Build(m, true, false, WithRunner(r), WithCollect()); err != nil {
 			t.Fatalf("Build: %v", err)
 		}
 		if !madeTarget(r, generateTarget) {
 			t.Error("expected the manifests to be generated")
 		}
-		if got := len(named(r, "rsync")); got != 1 {
-			t.Errorf("expected the manifests to be collected once, got %d", got)
+		if _, err := os.Stat(filepath.Join(Dir(m.OutputDir), "calico.yaml")); err != nil {
+			t.Errorf("expected the manifests to be collected: %v", err)
 		}
 		if madeTarget(r, ocpBundleTarget) {
 			t.Error("expected no OCP bundle")
@@ -141,8 +143,8 @@ func TestBuild(t *testing.T) {
 		if madeTarget(r, generateTarget) {
 			t.Error("expected no manifest generation")
 		}
-		if len(named(r, "rsync")) != 0 {
-			t.Error("expected no manifests copy")
+		if _, err := os.Stat(Dir(m.OutputDir)); !os.IsNotExist(err) {
+			t.Errorf("expected no manifests copy, got %v", err)
 		}
 		if !madeTarget(r, ocpBundleTarget) {
 			t.Error("expected the OCP bundle to be built")
@@ -211,20 +213,32 @@ func TestBuild(t *testing.T) {
 		}
 	})
 
-	t.Run("excludes repo mechanics from the copy", func(t *testing.T) {
-		r := &command.Recorder{}
+	t.Run("copies only the shipped files", func(t *testing.T) {
 		m := testManifests(t)
-		if err := Build(m, true, false, WithRunner(r), WithCollect()); err != nil {
+		nested := filepath.Join("ocp", "02-tigera-operator.yaml")
+		writeManifest(t, m.RepoRoot, nested)
+		for _, name := range excluded {
+			writeManifest(t, m.RepoRoot, name)
+			writeManifest(t, m.RepoRoot, filepath.Join("ocp", name))
+		}
+		writeManifest(t, m.OutputDir, "stale.yaml")
+		if err := Build(m, true, false, WithRunner(&command.Recorder{}), WithCollect()); err != nil {
 			t.Fatalf("Build: %v", err)
 		}
-		args := named(r, "rsync")[0].Args
-		for _, name := range excluded {
-			if !slices.Contains(args, "--exclude="+name) {
-				t.Errorf("expected %s to be excluded, got %v", name, args)
+		var got []string
+		err := filepath.WalkDir(Dir(m.OutputDir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
 			}
+			rel, err := filepath.Rel(Dir(m.OutputDir), path)
+			got = append(got, rel)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := args[len(args)-1]; got != Dir(m.OutputDir)+"/" {
-			t.Errorf("expected the destination to be %s, got %s", Dir(m.OutputDir), got)
+		if !slices.Equal(got, []string{nested}) {
+			t.Errorf("expected only %s collected, got %v", nested, got)
 		}
 	})
 

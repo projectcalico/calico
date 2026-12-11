@@ -146,6 +146,27 @@ func buildImages(r command.CommandRunner, dir string, vars []string) ([]string, 
 	return strings.Fields(out), nil
 }
 
+// Arches returns the arches in want that the Makefile in dir builds. A Makefile
+// that sets ARCHES itself overrides the ones a release asks for, but only when
+// vars pass ARCHES as env.
+func Arches(r command.CommandRunner, dir string, want, vars []string) ([]string, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	out, err := command.Make(r, dir).Print("valid-arches", command.WithEnv(vars...))
+	if err != nil {
+		return nil, fmt.Errorf("reading arches in %s: %w", dir, err)
+	}
+	built := strings.Fields(out)
+	var got []string
+	for _, arch := range want {
+		if slices.Contains(built, arch) {
+			got = append(got, arch)
+		}
+	}
+	return got, nil
+}
+
 // Variant is one kind of image and the directories that ship it.
 type Variant struct {
 	Name        string
@@ -764,8 +785,12 @@ func (c Image) unitTags(u unit) ([]string, error) {
 	if u.variant == WindowsVariant {
 		return []string{prefix + c.Version}, nil
 	}
+	arches, err := Arches(c.Runner(), filepath.Join(c.RepoRoot, u.dir), c.Arches, u.env)
+	if err != nil {
+		return nil, err
+	}
 	tags := []string{prefix + c.Version}
-	for _, arch := range c.Arches {
+	for _, arch := range arches {
 		tags = append(tags, fmt.Sprintf("%s%s-%s", prefix, c.Version, arch))
 	}
 	return tags, nil

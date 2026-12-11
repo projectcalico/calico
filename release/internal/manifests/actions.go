@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
@@ -89,29 +88,25 @@ func (s settings) reset() error {
 	return nil
 }
 
+// Clearing dest first drops what an earlier run collected but generation no
+// longer makes.
 func (s settings) collectInto(dest string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return s.Errorf("clearing %s: %w", dest, err)
+	}
 	if err := os.MkdirAll(dest, fsutil.DirPerms); err != nil {
 		return s.Errorf("creating %s: %w", dest, err)
 	}
-	// Trailing separators stop rsync nesting the directory inside itself.
-	args := rsyncArgs()
-	args = append(args, Dir(s.RepoRoot)+"/", dest+"/")
-	if _, err := s.Run("rsync", args, command.WithLogFile(s.LogPath("rsync"))); err != nil {
+	src := Dir(s.RepoRoot)
+	files, err := fsutil.ListFiles(src, shipped...)
+	if err != nil {
+		return s.Errorf("listing manifests in %s: %w", src, err)
+	}
+	if err := fsutil.LinkOrCopyFiles(src, dest, files); err != nil {
 		return s.Errorf("copying manifests to %s: %w", dest, err)
 	}
-	s.Logger().WithField("dir", dest).Info("Collected manifests")
+	s.Logger().WithField("dir", dest).WithField("files", len(files)).Info("Collected manifests")
 	return nil
-}
-
-func rsyncArgs() []string {
-	args := []string{"-av", "--delete"}
-	for _, name := range excluded {
-		args = append(args, "--exclude="+name)
-	}
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		args = append(args, "--verbose", "--progress")
-	}
-	return args
 }
 
 // The make target writes the bundle outside the manifests tree, so it needs

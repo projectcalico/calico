@@ -26,6 +26,7 @@ import (
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -42,12 +43,30 @@ func newFakeRunner() *fakeRunner {
 		if len(c.Args) > 2 && c.Args[0] == "repo" && c.Args[1] == "index" {
 			_ = os.WriteFile(filepath.Join(c.Args[2], "index.yaml"), []byte("entries:"), 0o644)
 		}
+		if arches, ok := replyArches(c); ok {
+			return arches, nil
+		}
 		if slices.Contains(c.Args, "build-images") {
 			// The publish asks each directory for its image names.
 			return "calico calico-windows", nil
 		}
 		return "", nil
 	}}}
+}
+
+// replyArches answers make valid-arches as lib.Makefile does for a Makefile
+// that keeps the ARCHES it is given.
+func replyArches(c command.Call) (string, bool) {
+	if c.Name != "make" || !slices.Contains(c.Args, "valid-arches") {
+		return "", false
+	}
+	arches := ""
+	for _, kv := range c.Env {
+		if v, ok := strings.CutPrefix(kv, env.Arches+"="); ok {
+			arches = v
+		}
+	}
+	return arches, true
 }
 
 // dirAndArgs lets a match name the dir a command ran in as if it were an arg.
@@ -75,10 +94,13 @@ func (r *fakeRunner) envs() [][]string {
 	return out
 }
 
+// logPaths skips calls that write no log, such as make reading a value.
 func (r *fakeRunner) logPaths() []string {
 	var out []string
 	for _, c := range r.Calls() {
-		out = append(out, c.LogFile)
+		if c.LogFile != "" {
+			out = append(out, c.LogFile)
+		}
 	}
 	return out
 }
