@@ -171,13 +171,11 @@ steps:
     reports: [felix/report:test-results]
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
-      project: tigera-cc-dev
       env: [NO_LIBBPF_CLONE]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
@@ -206,7 +204,7 @@ steps:
   - name: felix-fv
     tiers: []
     depends: [felix-build, build-vm-runner]
-    timeout: 2h30m
+    timeout: 2h50m
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
       - name: google-service-account-for-gce
@@ -232,7 +230,7 @@ steps:
       # The step timeout less the setup before the fleet starts; a preempted
       # batch reruns only if this leaves time for it.
       - name: FV_STEP_TIMEOUT_MINUTES
-        value: "135"
+        value: "155"
       # go runs the lane on a reused pool of VM_POOL_SIZE VMs, each taking
       # several of VM_RUNNER_BATCHES in turn; anything else runs the one-VM-
       # per-batch fleet with FV_BATCHES_OVERRIDE batches.
@@ -381,6 +379,7 @@ steps:
         value: 1.7.28
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     checkout: true
     goCache: read
     # Skipped specs are stripped on the machine before this is pushed.
@@ -389,18 +388,17 @@ steps:
     # own.
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
         # A preempted run reruns once on demand.
         spot: true
-      project: tigera-cc-dev
       env: [AZ_SUBSCRIPTION_ID, AZ_TENANT_ID, AZ_SP_ID, AZ_SP_PASSWORD, ARGOCI_RESOURCE_PREFIX]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/node-image/node.tar:calico-build/node.tar
       source: |
         set -euo pipefail
         repo=$PWD
@@ -461,6 +459,7 @@ steps:
         # under this same name for the rerun to collide with.
         ( cd process/testing/aso && ./vmss.sh delete )
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export NODE_IMAGE_TAR="$HOME/calico-build/node.tar"
         .argoci/scripts/load-cached-images calico node
         # Touched: make would rebuild anything older than the checkout.
         artifact pull workflow win-fv.exe --destination felix/fv/win-fv.exe

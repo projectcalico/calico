@@ -73,7 +73,7 @@ func (s settings) unitBuilt(u unit) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if len(s.Arches) > 0 && !slices.Contains(s.Arches, "amd64") {
+	if len(s.Arches) > 0 && !slices.Contains(tags, tags[0]+"-amd64") {
 		// Only an amd64 build gets the bare version tag, which unitTags lists first.
 		tags = tags[1:]
 	}
