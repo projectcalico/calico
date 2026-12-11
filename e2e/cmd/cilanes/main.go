@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// cilanes explains why an e2e lane runs or drops each spec, without writing
-// anything. Run `cilanes explain` for its usage.
+// cilanes inspects the e2e lanes CI declares, without writing anything.
+// `cilanes explain` says why a lane runs or drops each spec, and `cilanes
+// check` runs the PR-time lane checks.
 package main
 
 import (
@@ -25,22 +26,46 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/cilanes"
 )
 
-const usage = "usage: cilanes explain [-repo-root dir] [-binary path] <lane> [spec]"
+const (
+	explainUsage = "usage: cilanes explain [-repo-root dir] [-binary path] <lane> [spec]"
+	checkUsage   = "usage: cilanes check [-repo-root dir] [-binary path] [-sets dir]"
+)
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "explain" {
-		fmt.Fprintln(os.Stderr, usage)
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, explainUsage)
+		fmt.Fprintln(os.Stderr, checkUsage)
 		os.Exit(2)
 	}
 
+	var err error
+	switch os.Args[1] {
+	case "explain":
+		err = runExplain(os.Args[2:])
+	case "check":
+		err = runCheck(os.Args[2:])
+	default:
+		fmt.Fprintln(os.Stderr, explainUsage)
+		fmt.Fprintln(os.Stderr, checkUsage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cilanes:", err)
+		os.Exit(1)
+	}
+}
+
+// runExplain parses the explain flags, then audits the lane the query names
+// and prints the result.
+func runExplain(args []string) error {
 	flags := flag.NewFlagSet("explain", flag.ExitOnError)
 	repoRoot := flags.String("repo-root", ".", "path to the repository root")
 	binary := flags.String("binary", "e2e/bin/k8s/e2e.test", "e2e test binary, relative to the repo root")
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, usage)
+		fmt.Fprintln(os.Stderr, explainUsage)
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(os.Args[2:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		os.Exit(2)
 	}
 	if flags.NArg() < 1 || flags.NArg() > 2 {
@@ -52,31 +77,76 @@ func main() {
 	if flags.NArg() == 2 {
 		spec = flags.Arg(1)
 	}
-	if err := explain(*repoRoot, *binary, flags.Arg(0), spec); err != nil {
-		fmt.Fprintln(os.Stderr, "cilanes:", err)
-		os.Exit(1)
-	}
-}
 
-// explain audits the lane the query names and prints the result.
-func explain(repoRoot, binary, query, spec string) error {
-	lanes, err := cilanes.Load(repoRoot)
+	lanes, err := cilanes.Load(*repoRoot)
 	if err != nil {
 		return err
 	}
-	name, lane, err := cilanes.FindLane(lanes, query)
+	name, lane, err := cilanes.FindLane(lanes, flags.Arg(0))
 	if err != nil {
 		return err
 	}
-
-	binary, err = filepath.Abs(filepath.Join(repoRoot, binary))
+	bin, err := filepath.Abs(filepath.Join(*repoRoot, *binary))
 	if err != nil {
 		return err
 	}
-	audit, err := cilanes.AuditLane(binary, repoRoot, lane)
+	audit, err := cilanes.AuditLane(bin, *repoRoot, lane)
 	if err != nil {
 		return err
 	}
 	fmt.Print(cilanes.Explain(name, lane, audit, spec))
+	return nil
+}
+
+// runCheck parses the check flags, runs every lane check against the committed
+// test sets, and prints each problem found. It fails when there are any.
+func runCheck(args []string) error {
+	flags := flag.NewFlagSet("check", flag.ExitOnError)
+	repoRoot := flags.String("repo-root", ".", "path to the repository root")
+	binary := flags.String("binary", "e2e/bin/k8s/e2e.test", "e2e test binary, relative to the repo root")
+	setsDir := flags.String("sets", "e2e/testsets", "committed test sets, relative to the repo root")
+	flags.Usage = func() {
+		fmt.Fprintln(os.Stderr, checkUsage)
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		flags.Usage()
+		os.Exit(2)
+	}
+
+	// Gather what the checks compare: the lanes, the sets committed for them,
+	// and every spec the binary defines.
+	lanes, err := cilanes.Load(*repoRoot)
+	if err != nil {
+		return err
+	}
+	sets, err := cilanes.ResolveSets(lanes)
+	if err != nil {
+		return err
+	}
+	audits, err := cilanes.ReadAudits(filepath.Join(*repoRoot, *setsDir), sets)
+	if err != nil {
+		return err
+	}
+	bin, err := filepath.Abs(filepath.Join(*repoRoot, *binary))
+	if err != nil {
+		return err
+	}
+	specs, err := cilanes.ListSpecs(bin, *repoRoot)
+	if err != nil {
+		return err
+	}
+
+	problems, err := cilanes.CheckLanes(cilanes.CheckInputs{RepoRoot: *repoRoot, Sets: sets, Audits: audits, Specs: specs})
+	if err != nil {
+		return err
+	}
+	for _, p := range problems {
+		fmt.Println(p)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%d lane check problems", len(problems))
+	}
+	fmt.Printf("%d lanes and %d specs pass every lane check\n", len(sets), len(specs))
 	return nil
 }

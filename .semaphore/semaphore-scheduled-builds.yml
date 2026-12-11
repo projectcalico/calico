@@ -997,9 +997,11 @@ blocks:
         - name: BUILD_CACHE_GROUP
           value: calico
       jobs:
-        - name: "E2E test set drift: check-test-set"
+        - name: "E2E test set drift: check-test-set and check-lanes"
           commands:
             - .semaphore/run-and-monitor e2e-check-test-set.log make -C e2e check-test-set
+            # check-lanes reads the committed sets, which check-test-set just proved current.
+            - .semaphore/run-and-monitor e2e-check-lanes.log make -C e2e check-lanes
   - name: "E2E unit tests"
     run:
       when: "true"

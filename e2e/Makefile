@@ -98,6 +98,12 @@ check-test-set: gen-test-set
 	@test -z "$$(git status --porcelain testsets)" || \
 		( echo "e2e/testsets is out of date; run 'make -C e2e gen-test-set' and commit the result" && false )
 
+# check-lanes fails when a lane names a broken config, or a lane or spec runs
+# nothing. It reads the committed test sets, so run it after check-test-set.
+.PHONY: check-lanes
+check-lanes: bin/k8s/e2e.test
+	$(DOCKER_GO_BUILD) go run ./cmd/cilanes check -repo-root .. -binary e2e/bin/k8s/e2e.test
+
 # explain-lane prints which specs a lane runs and why it drops the rest, without
 # writing anything. LANE is a set name from testsets/index.txt, and SPEC is an
 # optional substring of a spec name.
