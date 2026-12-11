@@ -69,14 +69,17 @@ func review(kind string, op v1.Operation, newObj, oldObj runtime.RawExtension) v
 	}}
 }
 
+// admitCase is one admission request and whether the webhook should allow it.
+type admitCase struct {
+	name        string
+	op          v1.Operation
+	newObj      runtime.RawExtension
+	oldObj      runtime.RawExtension
+	expectAllow bool
+}
+
 func TestAdmitIPPool(t *testing.T) {
-	tests := []struct {
-		name        string
-		op          v1.Operation
-		newObj      runtime.RawExtension
-		oldObj      runtime.RawExtension
-		expectAllow bool
-	}{
+	tests := []admitCase{
 		{
 			name:        "create with valid selectors is allowed",
 			op:          v1.Create,
@@ -153,6 +156,7 @@ func TestAdmitIPPool(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Run the request through the webhook and check the verdict.
 			resp := admit(review("IPPool", tt.op, tt.newObj, tt.oldObj))
 			assert.Equal(t, tt.expectAllow, resp.Allowed)
 			if !tt.expectAllow {
@@ -164,13 +168,7 @@ func TestAdmitIPPool(t *testing.T) {
 }
 
 func TestAdmitBGPPeer(t *testing.T) {
-	tests := []struct {
-		name        string
-		op          v1.Operation
-		newObj      runtime.RawExtension
-		oldObj      runtime.RawExtension
-		expectAllow bool
-	}{
+	tests := []admitCase{
 		{
 			name:        "create with valid selectors is allowed",
 			op:          v1.Create,
@@ -213,6 +211,7 @@ func TestAdmitBGPPeer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Run the request through the webhook and check the verdict.
 			resp := admit(review("BGPPeer", tt.op, tt.newObj, tt.oldObj))
 			assert.Equal(t, tt.expectAllow, resp.Allowed)
 			if !tt.expectAllow {

@@ -406,9 +406,8 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 				FailurePolicy:           ptr.To(admissionregistrationv1.Ignore),
 			},
 			{
-				// This webhook rejects IPPools and BGPPeers whose selectors do not parse, which a CRD schema cannot
-				// check. It fails open: the default IPPool is created while the cluster bootstraps, before this
-				// webhook's own pod has networking, so Fail would deadlock a fresh install.
+				// Rejects IPPools and BGPPeers with unparseable selectors. It fails open because the default IPPool
+				// is created before this webhook's pod has networking, so Fail would deadlock a fresh install.
 				Name: "selectors.api.projectcalico.org",
 				Rules: []admissionregistrationv1.RuleWithOperations{
 					{
