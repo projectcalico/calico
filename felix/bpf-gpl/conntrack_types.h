@@ -331,7 +331,8 @@ enum calico_ct_result_type {
 	/* CALI_CT_RELATED_MISS is returned for an ICMP error whose inner packet has no
 	 * conntrack entry.  Like CALI_CT_MID_FLOW_MISS, it is a miss that the Maglev
 	 * program may resolve: an error for a Maglev VIP is relayed to the backend's
-	 * node.  Otherwise it is handled exactly like CALI_CT_INVALID. */
+	 * node.  Otherwise, on host ingress it falls through to *tables, which accepts it
+ * only if Linux conntrack knows the flow; elsewhere it is dropped. */
 	CALI_CT_RELATED_MISS = 8,
 };
 
