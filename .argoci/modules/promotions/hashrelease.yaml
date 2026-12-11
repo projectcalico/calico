@@ -15,6 +15,8 @@ steps:
     prologue: |
       . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/hashrelease_prologue.sh"
     commands: |
+      # The hashrelease regenerates manifests, which reads the chart with yq.
+      . "${CI_HOME}/${CI_GIT_DIR}/hack/ensure-go.sh"
       cd "${CI_HOME}/${CI_GIT_DIR}/release"
       make hashrelease
       if [ -f _output/hashrelease/hashrelease.yaml ]; then

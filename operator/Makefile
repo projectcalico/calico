@@ -351,8 +351,8 @@ check-release-image-tags:
 # A release run that resumes after a failure re-enters this, so an image already at
 # this version is skipped rather than treated as an error.
 .PHONY: release-publish
-release-publish: operator-release-prereqs var-require-all-VERSION bin/crane
-	@if $(REPO_ROOT)/hack/image-published $(CRANE_CMD) "$(DEV_REGISTRIES)" "$(BUILD_IMAGES)" "$(VERSION)" "$(VALIDARCHES)"; then \
+release-publish: operator-release-prereqs var-require-all-VERSION
+	@if $(REPO_ROOT)/hack/image-published "$(CRANE_CMD)" "$(DEV_REGISTRIES)" "$(BUILD_IMAGES)" "$(VERSION)" "$(VALIDARCHES)"; then \
 		echo "$(BUILD_IMAGES):$(VERSION) is already published, skipping"; \
 	else \
 		$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM); \

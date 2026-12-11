@@ -61,6 +61,7 @@ steps:
     commands: |
       # Versioned from the chart rather than the ref, so these are the
       # release's packages.
+      . hack/ensure-go.sh
       MAKE_TARGET=publish-openstack .argoci/scripts/with-openstack-packaging.sh
     epilogue: |
       cd "${CI_HOME}/${CI_GIT_DIR}"

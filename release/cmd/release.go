@@ -400,7 +400,8 @@ func releaseValidationSubCommand(cfg *Config) *cli.Command {
 			}
 
 			logTestCmdSecure(postreleaseDir, "gotestsum", args)
-			_, err = commandRunner.Run(filepath.Join(cfg.RepoRootDir, "bin", "gotestsum"), args, command.WithDir(postreleaseDir), command.WithStream())
+			// postreleaseDir is inside the root module, which is where `go tool` finds gotestsum.
+			_, err = commandRunner.Run("go", append([]string{"tool", "gotestsum"}, args...), command.WithDir(postreleaseDir), command.WithStream())
 			return err
 		},
 	}
