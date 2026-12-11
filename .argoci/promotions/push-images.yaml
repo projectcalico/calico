@@ -44,6 +44,8 @@ steps:
       for dir in ${manifests}; do
         make -C "${dir}" cd push-manifests-with-tag CONFIRM=true
       done
+      # release-windows runs crane through `go tool`.
+      [ -z "${windows}" ] || . hack/ensure-go.sh
       for dir in ${windows}; do
         make -C "${dir}" release-windows CONFIRM=true
       done

@@ -102,7 +102,7 @@ update-x-libraries:
 check-dockerfiles:
 	./hack/check-dockerfiles.sh
 
-check-images-availability: bin/crane
+check-images-availability:
 	cd ./hack && RELEASE_BRANCH_PREFIX=$(RELEASE_BRANCH_PREFIX) ./check-images-availability.sh
 
 check-language:
