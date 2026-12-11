@@ -1049,7 +1049,7 @@ The rescan can be disabled by setting the interval to 0.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_InterfaceRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `interfaceRefreshInterval` (YAML) `InterfaceRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1140,7 +1140,7 @@ IP is added.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_LocalSubnetL2ReachabilityRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `120` (2m0s) |
 | `FelixConfiguration` field | `localSubnetL2ReachabilityRefreshInterval` (YAML) `LocalSubnetL2ReachabilityRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1261,7 +1261,7 @@ routes, rules, and other kernel objects.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NetlinkTimeoutSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s |
 | Default value (above encoding) | `10` (10s) |
 | `FelixConfiguration` field | `netlinkTimeout` (YAML) `NetlinkTimeout` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1351,7 +1351,7 @@ Set to 0 to disable route refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_RouteRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `routeRefreshInterval` (YAML) `RouteRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1485,7 +1485,7 @@ Set to 0 to disable the periodic refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IpsetsRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `ipsetsRefreshInterval` (YAML) `IpsetsRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1630,7 +1630,7 @@ to reduce Felix CPU usage.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IptablesRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `180` (3m0s) |
 | `FelixConfiguration` field | `iptablesRefreshInterval` (YAML) `IptablesRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1737,7 +1737,7 @@ Controls the interval at which Felix periodically refreshes the nftables rules.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NftablesRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `180` (3m0s) |
 | `FelixConfiguration` field | `nftablesRefreshInterval` (YAML) `NftablesRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2158,7 +2158,7 @@ batching up more work.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFKubeProxyMinSyncPeriod` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at most 1h0m0s |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `bpfKubeProxyMinSyncPeriod` (YAML) `BPFKubeProxyMinSyncPeriod` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2511,7 +2511,7 @@ by the OpenStack integration.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_EndpointReportingDelaySecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 100ms |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `endpointReportingDelay` (YAML) `EndpointReportingDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2590,7 +2590,7 @@ Must be non-zero in OpenStack deployments.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_ReportingIntervalSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `30` (30s) |
 | `FelixConfiguration` field | `reportingInterval` (YAML) `ReportingInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2648,7 +2648,7 @@ disable XDP refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_XDPRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `xdpRefreshInterval` (YAML) `XDPRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2914,7 +2914,7 @@ Controls Wireguard PersistentKeepalive option. Set 0 to disable.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardPersistentKeepAlive` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at most 18h12m15s |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `wireguardKeepAlive` (YAML) `WireguardPersistentKeepAlive` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2974,7 +2974,7 @@ Configures the interval at which Felix exports flow logs.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_FlowLogsFlushInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s |
 | Default value (above encoding) | `300` (5m0s) |
 | `FelixConfiguration` field | `flowLogsFlushInterval` (YAML) `FlowLogsFlushInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3127,7 +3127,7 @@ Unsupported diagnostic setting, used when testing Felix.  Not exposed in `FelixC
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugPanicAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 
 ### `DebugPort` (config file) / `debugPort` (YAML)
@@ -3152,7 +3152,7 @@ This is useful in tests of the watchdog system only!
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateCalcGraphHangAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateCalcGraphHangAfter` (YAML) `DebugSimulateCalcGraphHangAfter` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3176,7 +3176,7 @@ simulating a heavily loaded system for test purposes only.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateDataplaneApplyDelay` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateDataplaneApplyDelay` (YAML) `DebugSimulateDataplaneApplyDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3190,7 +3190,7 @@ This is useful in tests of the watchdog system only!
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateDataplaneHangAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateDataplaneHangAfter` (YAML) `DebugSimulateDataplaneHangAfter` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3232,7 +3232,7 @@ Controls the interval at which Felix makes reports.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_UsageReportingIntervalSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1h0m0s |
 | Default value (above encoding) | `86400` (24h0m0s) |
 | `FelixConfiguration` field | `usageReportingInterval` (YAML) `UsageReportingInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
