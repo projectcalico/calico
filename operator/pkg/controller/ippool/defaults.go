@@ -243,7 +243,6 @@ func isDualStack(spec *operator.InstallationSpec) bool {
 }
 
 // platformPodCIDRs returns the pod network CIDRs configured in the underlying Kubernetes platform.
-// A cluster without a kubeadm config map has none.
 func platformPodCIDRs(ctx context.Context, c client.Client, spec *operator.InstallationSpec) ([]string, error) {
 	if spec.KubernetesProvider.IsOpenShift() {
 		openshiftConfig := &configv1.Network{}
