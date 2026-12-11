@@ -84,11 +84,11 @@ func GetMetadata(ed calc.EndpointData, ip [16]byte) (Metadata, error) {
 		if err != nil {
 			return Metadata{}, err
 		}
-		_, isJobPod := ed.Labels().GetString(names.JobNameLabel)
+		jobName, _ := ed.Labels().GetString(names.JobNameLabel)
 		em = Metadata{
 			Type:           Wep,
 			Name:           name,
-			AggregatedName: names.AggregatedPodName(name, ed.GenerateName(), isJobPod),
+			AggregatedName: names.AggregatedPodName(name, ed.GenerateName(), jobName),
 			Namespace:      ns,
 		}
 	case model.HostEndpointKey:

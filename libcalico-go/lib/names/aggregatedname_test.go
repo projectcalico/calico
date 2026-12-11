@@ -22,12 +22,15 @@ import (
 )
 
 var _ = DescribeTable("AggregatedPodName",
-	func(name, generateName string, isJobPod bool, expected string) {
-		Expect(names.AggregatedPodName(name, generateName, isJobPod)).To(Equal(expected))
+	func(name, generateName, jobName, expected string) {
+		Expect(names.AggregatedPodName(name, generateName, jobName)).To(Equal(expected))
 	},
-	Entry("cronjob pod drops the per-run job suffix", "report-sync-29935418-x7k2p", "report-sync-29935418-", true, "report-sync-*"),
-	Entry("job with a short number in its name is unchanged", "backup-2024-abcde", "backup-2024-", true, "backup-2024-*"),
-	Entry("non-job pod with a long number in its name is unchanged", "web-12345678-abcde", "web-12345678-", false, "web-12345678-*"),
-	Entry("deployment pod is unchanged", "web-7d9f8b6c5d-abcde", "web-7d9f8b6c5d-", false, "web-7d9f8b6c5d-*"),
-	Entry("pod without generateName uses its name", "standalone", "", false, "standalone"),
+	Entry("cronjob pod drops the per-run job suffix", "report-sync-29935418-x7k2p", "report-sync-29935418-", "report-sync-29935418", "report-sync-*"),
+	Entry("indexed cronjob pod drops the run and the index", "report-sync-29935418-3-x7k2p", "report-sync-29935418-3-", "report-sync-29935418", "report-sync-*"),
+	Entry("job with a short number in its name is unchanged", "backup-2024-abcde", "backup-2024-", "backup-2024", "backup-2024-*"),
+	Entry("indexed job not run by a cronjob is unchanged", "backup-0-abcde", "backup-0-", "backup", "backup-0-*"),
+	Entry("pod whose generateName is not its job's is unchanged", "web-29935418-abcde", "web-29935418-", "report-sync-29935418", "web-29935418-*"),
+	Entry("non-job pod with a long number in its name is unchanged", "web-12345678-abcde", "web-12345678-", "", "web-12345678-*"),
+	Entry("deployment pod is unchanged", "web-7d9f8b6c5d-abcde", "web-7d9f8b6c5d-", "", "web-7d9f8b6c5d-*"),
+	Entry("pod without generateName uses its name", "standalone", "", "", "standalone"),
 )
