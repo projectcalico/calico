@@ -122,6 +122,11 @@ steps:
         exit 1
       fi
       kill "$progress" 2>/dev/null || true
+      # The disk is snapshotted for the next run, so drop what this build didn't
+      # use, or it accumulates every commit's outputs. Go refreshes an entry's
+      # mtime when a build uses it, but not one written within the last hour,
+      # hence the margin.
+      find /cache/go/build -mindepth 2 -type f ! -newermt "@$(( s - 3600 ))" -delete
       du -sh /cache/go/build /cache/go/mod
 
   # Copies go-cache's disk to GCS for the steps that still build in docker, which
@@ -464,10 +469,15 @@ steps:
       url="https://github.com/${CI_GIT_URL#git@github.com:}"
       git clone -q --filter=blob:none "$url" "${CI_GIT_DIR}"
       cd "${CI_GIT_DIR}"
-      git fetch -q origin "${CI_GIT_SHA}"
       # A fork carries no recent tags, and GIT_VERSION is described from them.
       git fetch -q --tags "https://github.com/${CI_GIT_REPO_SLUG}.git"
-      git -c advice.detachedHead=false checkout -q "${CI_GIT_SHA}"
+      # A cron run has no commit, so it builds the tip of its branch.
+      if [ -n "${CI_GIT_SHA}" ]; then
+        git fetch -q origin "${CI_GIT_SHA}"
+        git -c advice.detachedHead=false checkout -q "${CI_GIT_SHA}"
+      else
+        git checkout -q -B "${CI_GIT_CLONED_BRANCH}" "origin/${CI_GIT_CLONED_BRANCH}" --
+      fi
       cd whisker
       make -s --no-print-directory bin/LICENSE \
         --eval='print-build-args: ; @echo CALICO_BASE=$(CALICO_BASE); echo GIT_VERSION=$(GIT_VERSION)' \
