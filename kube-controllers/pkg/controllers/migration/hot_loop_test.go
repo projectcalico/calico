@@ -25,9 +25,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 	rtclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -373,6 +375,25 @@ func TestHandleFailed(t *testing.T) {
 		g.Expect(m.rtClient.Get(ctx, key, dm)).To(Succeed())
 		g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
 		g.Expect(dm.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+		g.Expect(meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)).To(BeNil())
+	})
+
+	t.Run("APIService restore error keeps v1 locked", func(t *testing.T) {
+		g := NewWithT(t)
+		bc := &mockBackendClient{clusterInfo: lockedV1ClusterInfo()}
+		m, fakeAPIReg, _ := newErrorTestController(t, bc, failedCR(t, true))
+		fakeAPIReg.PrependReactor("create", "apiservices", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("apiservices is forbidden")
+		})
+
+		// Unlocking v1 first would let components write to v1 while v3 still
+		// resolves to the CRDs, and those writes would vanish once the APIService returns.
+		m.queue.Add(defaultMigrationName)
+		g.Expect(m.processNextWorkItem()).To(BeTrue())
+		g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(false)))
+
+		dm := &migrationv1.DatastoreMigration{}
+		g.Expect(m.rtClient.Get(ctx, key, dm)).To(Succeed())
 		g.Expect(meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)).To(BeNil())
 	})
 }

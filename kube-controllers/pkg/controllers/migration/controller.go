@@ -1144,7 +1144,8 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 }
 
 // rollBack undoes what a migration did to the cluster, short of removing the
-// finalizer. Every step is safe to repeat.
+// finalizer. It reverses the forward order: the v3 changes and the APIService
+// come back before v1 is unlocked. Every step is safe to repeat.
 func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	// Step 1: Delete v3 resources created during migration. Only the Migrating
 	// phase creates them, so there is nothing to delete before it starts. This is
@@ -1155,32 +1156,35 @@ func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.Dat
 		logCtx.Info("Migration never started, skipping v3 resource cleanup")
 	}
 
-	// Step 2: Restore v1 ClusterInformation to DatastoreReady=true so components
-	// reading from crd.projectcalico.org/v1 resume normal operation. Pending takes
-	// the lock before Migrating starts, so this runs whenever the lock was taken.
-	if v1LockTaken(dm) {
-		// This is the only unlock: nothing on the success path clears the v1 lock.
-		// Return the error so the caller keeps the CR and retries, rather than leaving v1 locked.
-		if _, err := m.setV1ClusterInfoReady(logCtx, true); err != nil {
-			var doesNotExist cerrors.ErrorResourceDoesNotExist
-			if !errors.As(err, &doesNotExist) {
-				return fmt.Errorf("restoring v1 ClusterInformation: %w", err)
-			}
-			logCtx.WithError(err).Info("No v1 ClusterInformation to restore")
-		}
-	} else {
-		logCtx.Info("Datastore was never locked, skipping v1 ClusterInformation restore")
-	}
-
-	// Step 3: Undo whatever this migration did to the v3 ClusterInformation.
+	// Step 2: Undo whatever this migration did to the v3 ClusterInformation. Like
+	// step 1, this only reaches the v3 CRDs while the APIService is still away.
 	m.restoreV3ClusterInfo(logCtx, dm)
 
-	// Step 4: Restore the aggregated APIService from the saved annotation.
+	// Step 3: Restore the aggregated APIService from the saved annotation. If this
+	// fails, v1 stays locked, so components can't write to v1 while v3 still
+	// resolves to the CRDs.
 	if err := m.restoreAPIService(logCtx, dm); err != nil {
 		logCtx.WithError(err).Error("Failed to restore APIService during rollback")
 		return fmt.Errorf("restoring APIService: %w", err)
 	}
 
+	// Step 4: Restore v1 ClusterInformation to DatastoreReady=true so components
+	// reading from crd.projectcalico.org/v1 resume normal operation. Pending takes
+	// the lock before Migrating starts, so this runs whenever the lock was taken.
+	if !v1LockTaken(dm) {
+		logCtx.Info("Datastore was never locked, skipping v1 ClusterInformation restore")
+		return nil
+	}
+
+	// This is the only unlock: nothing on the success path clears the v1 lock.
+	// Return the error so the caller keeps the CR and retries, rather than leaving v1 locked.
+	if _, err := m.setV1ClusterInfoReady(logCtx, true); err != nil {
+		var doesNotExist cerrors.ErrorResourceDoesNotExist
+		if !errors.As(err, &doesNotExist) {
+			return fmt.Errorf("restoring v1 ClusterInformation: %w", err)
+		}
+		logCtx.WithError(err).Info("No v1 ClusterInformation to restore")
+	}
 	return nil
 }
 
