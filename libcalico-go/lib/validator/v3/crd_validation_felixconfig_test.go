@@ -131,6 +131,11 @@ func TestCRDValidation_FelixConfiguration_Integers(t *testing.T) {
 		{name: "vxlanSrcPort inverted", spec: map[string]any{"vxlanSrcPortMin": int64(2000), "vxlanSrcPortMax": int64(1000)}, errSubstr: "must be less than vxlanSrcPortMax"},
 		{name: "vxlanSrcPort equal", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(1000)}, errSubstr: "must be less than vxlanSrcPortMax"},
 
+		{name: "iptablesMarkMask default", spec: map[string]any{"iptablesMarkMask": int64(0xffff0000)}},
+		{name: "iptablesMarkMask 4 bits", spec: map[string]any{"iptablesMarkMask": int64(0x80000007)}},
+		{name: "iptablesMarkMask 3 bits", spec: map[string]any{"iptablesMarkMask": int64(0x7)}, errSubstr: "must have at least 4 bits set"},
+		{name: "nftablesMarkMask zero", spec: map[string]any{"nftablesMarkMask": int64(0)}, errSubstr: "must have at least 4 bits set"},
+
 		{name: "serviceLoopPrevention lower case", spec: map[string]any{"serviceLoopPrevention": "drop"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
