@@ -184,7 +184,7 @@ type Config struct {
 	WireguardMTU                   int           `config:"int;0"`
 	WireguardMTUV6                 int           `config:"int;0"`
 	WireguardHostEncryptionEnabled bool          `config:"bool;false"`
-	WireguardPersistentKeepAlive   time.Duration `config:"seconds;0"`
+	WireguardPersistentKeepAlive   time.Duration `config:"seconds(0:65535);0"`
 	WireguardThreadingEnabled      bool          `config:"bool;false"`
 
 	// nftables configuration.
@@ -212,7 +212,7 @@ type Config struct {
 	BPFExternalServiceMode             string            `config:"oneof(tunnel,dsr);tunnel;non-zero"`
 	BPFDSROptoutCIDRs                  []string          `config:"cidr-list;;"`
 	BPFKubeProxyIptablesCleanupEnabled bool              `config:"bool;true"`
-	BPFKubeProxyMinSyncPeriod          time.Duration     `config:"seconds;1"`
+	BPFKubeProxyMinSyncPeriod          time.Duration     `config:"seconds(0:1h);1"`
 	BPFKubeProxyHealthzPort            int               `config:"int;10256"`
 	BPFExtToServiceConnmark            int               `config:"int;0"`
 	BPFPSNATPorts                      numorstring.Port  `config:"portrange;20000:29999"`
@@ -310,26 +310,26 @@ type Config struct {
 	Ipv6Support bool `config:"bool;true"`
 
 	IptablesBackend                    string            `config:"oneof(legacy,nft,auto);auto"`
-	RouteRefreshInterval               time.Duration     `config:"seconds;90"`
-	InterfaceRefreshInterval           time.Duration     `config:"seconds;90"`
+	RouteRefreshInterval               time.Duration     `config:"seconds(1s:,zero-disables);90"`
+	InterfaceRefreshInterval           time.Duration     `config:"seconds(1s:,zero-disables);90"`
 	DeviceRouteSourceAddress           net.IP            `config:"ipv4;"`
 	DeviceRouteSourceAddressIPv6       net.IP            `config:"ipv6;"`
 	DeviceRouteProtocol                int               `config:"int;3"`
 	RemoveExternalRoutes               bool              `config:"bool;true"`
 	ProgramClusterRoutes               string            `config:"oneof(Enabled,Disabled,EnabledIPIPOnly,EnabledNoEncapOnly);EnabledIPIPOnly"`
 	IPForwarding                       string            `config:"oneof(Enabled,Disabled);Enabled"`
-	IptablesRefreshInterval            time.Duration     `config:"seconds;180"`
+	IptablesRefreshInterval            time.Duration     `config:"seconds(1s:,zero-disables);180"`
 	IptablesPostWriteCheckIntervalSecs time.Duration     `config:"seconds;5"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	IptablesLockProbeIntervalMillis    time.Duration     `config:"millis;50"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	FeatureDetectOverride              map[string]string `config:"keyvaluelist;;"`
 	FeatureGates                       map[string]string `config:"keyvaluelist;;"`
-	IpsetsRefreshInterval              time.Duration     `config:"seconds;90"`
+	IpsetsRefreshInterval              time.Duration     `config:"seconds(1s:,zero-disables);90"`
 	MaxIpsetSize                       int               `config:"int;1048576;non-zero"`
-	XDPRefreshInterval                 time.Duration     `config:"seconds;90"`
+	XDPRefreshInterval                 time.Duration     `config:"seconds(1s:,zero-disables);90"`
 
 	PolicySyncPathPrefix string `config:"file;;"`
 
-	NetlinkTimeoutSecs time.Duration `config:"seconds;10"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	NetlinkTimeoutSecs time.Duration `config:"seconds(1s:);10"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	MetadataAddr string `config:"hostname;127.0.0.1;die-on-fail"`
 	MetadataPort int    `config:"int(0:65535);8775;die-on-fail"`
@@ -393,7 +393,7 @@ type Config struct {
 	// neighbor caches and switch forwarding tables warm even when the set of
 	// proxied IPs is unchanged. Set to 0 to disable periodic re-announcement,
 	// leaving only the one-shot announce when an IP is added. [Default: 120s]
-	LocalSubnetL2ReachabilityRefreshInterval time.Duration `config:"seconds;120"`
+	LocalSubnetL2ReachabilityRefreshInterval time.Duration `config:"seconds(1s:,zero-disables);120"`
 
 	// WindowsManageFirewallRules configures whether or not Felix will program Windows Firewall rules. [Default: Disabled]
 	WindowsManageFirewallRules string `config:"oneof(Enabled,Disabled);Disabled"`
@@ -409,11 +409,11 @@ type Config struct {
 
 	WorkloadSourceSpoofing string `config:"oneof(Disabled,Any);Disabled"`
 
-	ReportingIntervalSecs time.Duration `config:"seconds;30"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
-	ReportingTTLSecs      time.Duration `config:"seconds;90"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	ReportingIntervalSecs time.Duration `config:"seconds(1s:,zero-disables);30"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	ReportingTTLSecs      time.Duration `config:"seconds;90"`                    //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	EndpointReportingEnabled   bool          `config:"bool;false"`
-	EndpointReportingDelaySecs time.Duration `config:"seconds;1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	EndpointReportingDelaySecs time.Duration `config:"seconds(100ms:);1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	// EndpointStatusPathPrefix is the path to the directory
 	// where endpoint status will be written. Endpoint status
@@ -447,7 +447,7 @@ type Config struct {
 	FailsafeInboundHostPorts  []ProtoPort `config:"port-list;tcp:22,udp:68,tcp:179,tcp:2379,tcp:2380,tcp:5473,tcp:6443,tcp:6666,tcp:6667;die-on-fail"`
 	FailsafeOutboundHostPorts []ProtoPort `config:"port-list;udp:53,udp:67,tcp:179,tcp:2379,tcp:2380,tcp:5473,tcp:6443,tcp:6666,tcp:6667;die-on-fail"`
 
-	FlowLogsFlushInterval        time.Duration `config:"seconds;300"`
+	FlowLogsFlushInterval        time.Duration `config:"seconds(1s:);300"`
 	FlowLogsCollectorDebugTrace  bool          `config:"bool;false"`
 	FlowLogsGoldmaneServer       string        `config:"string;"`
 	FlowLogsGoldmaneIncludeIPs   string        `config:"oneof(Enabled,Disabled);Enabled"`
@@ -460,8 +460,8 @@ type Config struct {
 	NATOutgoingExclusions string             `config:"oneof(IPPoolsOnly,IPPoolsAndHostIPs);IPPoolsOnly"`
 
 	UsageReportingEnabled          bool          `config:"bool;true"`
-	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`   //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
-	UsageReportingIntervalSecs     time.Duration `config:"seconds;86400"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`        //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	UsageReportingIntervalSecs     time.Duration `config:"seconds(1h:);86400"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	ClusterGUID                    string        `config:"string;baddecaf"`
 	ClusterType                    string        `config:"string;"`
 	CalicoVersion                  string        `config:"string;"`
@@ -471,10 +471,10 @@ type Config struct {
 	DebugMemoryProfilePath           string        `config:"file;;"`
 	DebugCPUProfilePath              string        `config:"file;/tmp/felix-cpu-<timestamp>.pprof;"`
 	DebugDisableLogDropping          bool          `config:"bool;false"`
-	DebugSimulateCalcGraphHangAfter  time.Duration `config:"seconds;0"`
-	DebugSimulateDataplaneHangAfter  time.Duration `config:"seconds;0"`
-	DebugSimulateDataplaneApplyDelay time.Duration `config:"seconds;0"`
-	DebugPanicAfter                  time.Duration `config:"seconds;0"`
+	DebugSimulateCalcGraphHangAfter  time.Duration `config:"seconds(:,zero-disables);0"`
+	DebugSimulateDataplaneHangAfter  time.Duration `config:"seconds(:,zero-disables);0"`
+	DebugSimulateDataplaneApplyDelay time.Duration `config:"seconds(:,zero-disables);0"`
+	DebugPanicAfter                  time.Duration `config:"seconds(:,zero-disables);0"`
 	DebugSimulateDataRace            bool          `config:"bool;false"`
 	// DebugHost is the host to bind the debug server port to.  Only used if DebugPort is non-zero.
 	DebugHost string `config:"host-address;localhost"`
@@ -528,7 +528,7 @@ type Config struct {
 	NFTablesEnabled bool
 
 	// NftablesRefreshInterval controls the interval at which Felix periodically refreshes the nftables rules. [Default: 180s]
-	NftablesRefreshInterval time.Duration `config:"seconds;180"`
+	NftablesRefreshInterval time.Duration `config:"seconds(1s:,zero-disables);180"`
 
 	NftablesFilterAllowAction string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
 	NftablesMangleAllowAction string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
@@ -1117,23 +1117,9 @@ func ParamForField(fieldName string, tag string) (param Param, defaultStr, flags
 	case "float":
 		param = &FloatParam{}
 	case "seconds":
-		paramMin := math.MinInt
-		paramMax := math.MaxInt
-		var err error
-		if kindParams != "" {
-			minAndMax := strings.Split(kindParams, ":")
-			paramMin, err = strconv.Atoi(minAndMax[0])
-			if err != nil {
-				log.Panicf("Failed to parse min value for %v", fieldName)
-			}
-			paramMax, err = strconv.Atoi(minAndMax[1])
-			if err != nil {
-				log.Panicf("Failed to parse max value for %v", fieldName)
-			}
-		}
-		param = &SecondsParam{Min: paramMin, Max: paramMax}
+		param = mustParseDurationParam(fieldName, time.Second, kindParams)
 	case "millis":
-		param = &MillisParam{}
+		param = mustParseDurationParam(fieldName, time.Millisecond, kindParams)
 	case "iface-list":
 		param = &RegexpParam{
 			Regexp: IfaceListRegexp,
@@ -1288,6 +1274,50 @@ func loadParams() {
 
 // mustParseOptionalInt returns defaultVal if the given value is empty, otherwise parses the value as an int.
 // Panics if the value is not a valid int.
+// maxDurationParam is effectively "forever" but leaves headroom for consumers
+// that scale an interval, such as interval*9/10 to add jitter.
+const maxDurationParam = 10 * 365 * 24 * time.Hour
+
+// mustParseDurationParam parses the parameters of a seconds or millis
+// param: "[<min>]:[<max>][,zero-disables]", where the bounds are Go
+// durations, such as "100ms", or plain numbers of seconds.
+func mustParseDurationParam(fieldName string, unit time.Duration, kindParams string) *DurationParam {
+	p := &DurationParam{Unit: unit, Min: math.MinInt64, Max: maxDurationParam}
+	if kindParams == "" {
+		return p
+	}
+	bounds, flag, _ := strings.Cut(kindParams, ",")
+	switch flag {
+	case "":
+	case "zero-disables":
+		p.ZeroDisables = true
+	default:
+		log.Panicf("Unknown flag %q for %v", flag, fieldName)
+	}
+	minStr, maxStr, ok := strings.Cut(bounds, ":")
+	if !ok {
+		log.Panicf("Duration range for %v must be of the form min:max", fieldName)
+	}
+	if minStr != "" {
+		p.Min = mustParseDurationBound(fieldName, minStr)
+	}
+	if maxStr != "" {
+		p.Max = mustParseDurationBound(fieldName, maxStr)
+	}
+	return p
+}
+
+func mustParseDurationBound(fieldName, s string) time.Duration {
+	if secs, err := strconv.ParseFloat(s, 64); err == nil {
+		return time.Duration(secs * float64(time.Second))
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		log.Panicf("Failed to parse duration bound %q for %v", s, fieldName)
+	}
+	return d
+}
+
 func mustParseOptionalInt(rawValue string, defaultVal int, fieldName string) int {
 	rawValue = strings.TrimSpace(rawValue)
 	if rawValue == "" {
