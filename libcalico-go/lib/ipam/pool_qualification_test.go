@@ -343,6 +343,15 @@ var _ = DescribeTable("qualifyPools",
 		pools:     []testPool{{cidr: v4Pool1, manual: true, nodeSelector: "invalid selector syntax ["}, {cidr: v4Pool2}},
 		qualified: []string{v4Pool2},
 	}),
+	Entry("a pool whose node selector doesn't parse is skipped, leaving the valid pool", qualificationCase{
+		pools:     []testPool{{cidr: v4Pool1, nodeSelector: "has("}, {cidr: v4Pool2, nodeSelector: "all()"}},
+		qualified: []string{v4Pool2},
+	}),
+	Entry("a pool whose namespace selector doesn't parse is skipped, leaving the valid pool", qualificationCase{
+		pools:     []testPool{{cidr: v4Pool1, namespaceSelector: "has("}, {cidr: v4Pool2, namespaceSelector: "all()"}},
+		namespace: testNamespace(nil),
+		qualified: []string{v4Pool2},
+	}),
 	Entry("no pool allows the use", qualificationCase{
 		pools: []testPool{{cidr: v4Pool1}, {cidr: v4Pool2}},
 		use:   v3.IPPoolAllowedUseLoadBalancer,
@@ -361,17 +370,17 @@ var _ = Describe("qualifyPools errors", func() {
 		Expect(err).To(MatchError(ErrNoQualifiedPool))
 	})
 
-	It("returns the error from an unparseable node selector", func() {
-		_, err := qualifyPools(poolRequest{use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32}, buildPools([]testPool{{cidr: v4Pool1, nodeSelector: "invalid selector syntax ["}}))
-		Expect(err).To(HaveOccurred())
+	It("reports no pool for the node when the only pool has an unparseable node selector", func() {
+		_, err := qualifyPools(poolRequest{host: "node1", use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32}, buildPools([]testPool{{cidr: v4Pool1, nodeSelector: "has("}}))
+		Expect(err).To(MatchError("no configured Calico pools for node node1"))
 	})
 
-	It("returns the error from an unparseable namespace selector", func() {
+	It("reports no pool for the node when the only pool has an unparseable namespace selector", func() {
 		_, err := qualifyPools(
-			poolRequest{use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32, namespace: testNamespace(nil)},
-			buildPools([]testPool{{cidr: v4Pool1, namespaceSelector: "invalid selector syntax ["}}),
+			poolRequest{host: "node1", use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32, namespace: testNamespace(nil)},
+			buildPools([]testPool{{cidr: v4Pool1, namespaceSelector: "has("}}),
 		)
-		Expect(err).To(HaveOccurred())
+		Expect(err).To(MatchError("no configured Calico pools for node node1"))
 	})
 })
 
