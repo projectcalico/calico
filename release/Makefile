@@ -32,8 +32,11 @@ bin/release: $(shell find . -name "*.go" -or -name "*.gotmpl") internal/defaults
 ###############################################################################
 GOTESTSUM          := $(if $(DOCKER_GO_BUILD),gotestsum,bin/gotestsum)
 # An empty DOCKER_GO_BUILD runs the tests on the host.
-UT_RUN             := $(DOCKER_GO_BUILD) $(GOTESTSUM)
-FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(GOTESTSUM)
+# A worktree exports GIT_DIR, which would point every test's temp repo at the
+# real checkout.
+NO_GIT_DIR         := env -u GIT_DIR -u GIT_WORK_TREE
+UT_RUN             := $(DOCKER_GO_BUILD) $(NO_GIT_DIR) $(GOTESTSUM)
+FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(NO_GIT_DIR) $(GOTESTSUM)
 
 # Each test layer runs only the relevant tests for that layer.
 UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*'))))
@@ -45,7 +48,7 @@ FV_IMAGE           := calico/release-fv:$(GO_BUILD_VER)
 FV_TOOLS           := git gpg make rpmkeys rpmbuild rpmsign tar
 
 bin/gotestsum:
-	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum
 
 .PHONY: ut
 ut: $(filter bin/%,$(GOTESTSUM))

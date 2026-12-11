@@ -57,6 +57,27 @@ func TestIPReturnsFirstDiscoveredAddress(t *testing.T) {
 	}
 }
 
+func TestSourceCIDRsForUsesTargetFamily(t *testing.T) {
+	gomega.RegisterTestingT(t)
+	c := &Client{
+		extIP:   "10.0.0.1",
+		intIPs:  []string{"172.16.102.152", "172.16.102.113"},
+		intIPv6: []string{"2600:1f18::5"},
+	}
+
+	err := gomega.InterceptGomegaFailure(func() {
+		if got, want := c.SourceCIDRsFor("172.16.101.217"), "172.16.102.152/32,172.16.102.113/32"; strings.Join(got, ",") != want {
+			t.Errorf("SourceCIDRsFor(v4) = %v, want %s", got, want)
+		}
+		if got, want := c.SourceCIDRsFor("2600:1f18::9"), "2600:1f18::5/128"; strings.Join(got, ",") != want {
+			t.Errorf("SourceCIDRsFor(v6) = %v, want %s", got, want)
+		}
+	})
+	if err != nil {
+		t.Fatalf("unexpected failure: %s", err)
+	}
+}
+
 func TestParseAddrs(t *testing.T) {
 	out := `2: eth0    inet 172.16.101.163/24 brd 172.16.101.255 scope global dynamic eth0\       valid_lft 3000sec preferred_lft 3000sec
 2: eth0    inet6 2600:1f18:abcd::5/128 scope global dynamic noprefixroute \       valid_lft 400sec preferred_lft 300sec
@@ -92,8 +113,8 @@ func TestTestsNeedingTheExternalNodeCarryTheLabel(t *testing.T) {
 		t.Fatal("no e2e test calls externalnode.MustNewClient, so this guard checks nothing")
 	}
 	for _, path := range paths {
-		if !fileContains(t, path, "describe.WithExternalNode(") {
-			t.Errorf("%s: needs the external node but carries no describe.WithExternalNode label", path)
+		if !fileContains(t, path, "describe.Requires(capability.ExternalNode)") {
+			t.Errorf("%s: needs the external node but carries no Requires:ExternalNode label", path)
 		}
 	}
 }

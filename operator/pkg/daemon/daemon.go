@@ -432,7 +432,7 @@ admission policy installation; once an Installation exists it is the authority o
 	variant := waitForVariant(ctx, c, setupLog)
 	setupLog.WithValues("variant", variant).Info("Resolved product variant")
 
-	// The bootstrap pass above used the flag default, which doesn't cover the enterprise APIs.
+	// The bootstrap pass above used the flag default, which may not cover the resolved variant's APIs.
 	if manageCRDs && variant != operatortigeraiov1.ProductVariant(bootstrapVariant) {
 		setupLog.WithValues("variant", variant).Info("Ensuring CRDs are installed for the resolved variant")
 
@@ -553,7 +553,7 @@ admission policy installation; once an Installation exists it is the authority o
 	}
 
 	// Same for the variant, which the process can only change by restarting.
-	if err = monitorVariant(ctx, mgr, variant); err != nil {
+	if err = monitorVariant(ctx, mgr, variant, extensionRegistry.Startup().SameVariant); err != nil {
 		log.Error(err, "Failed to monitor the product variant")
 		os.Exit(1)
 	}
@@ -678,8 +678,9 @@ func effectiveVariant(ctx context.Context, c client.Client) (operatortigeraiov1.
 }
 
 // monitorVariant restarts the operator when the effective variant moves off the one this
-// process booted with.
-func monitorVariant(ctx context.Context, mgr manager.Manager, booted operatortigeraiov1.ProductVariant) error {
+// process booted with. sameVariant comes from the extension, so respelling a product's
+// variant doesn't count as a move.
+func monitorVariant(ctx context.Context, mgr manager.Manager, booted operatortigeraiov1.ProductVariant, sameVariant func(a, b operatortigeraiov1.ProductVariant) bool) error {
 	// The cache isn't running yet, so don't wait on a sync that can't happen.
 	informer, err := mgr.GetCache().GetInformer(ctx, &operatortigeraiov1.Installation{}, cache.BlockUntilSynced(false))
 	if err != nil {
@@ -703,7 +704,7 @@ func monitorVariant(ctx context.Context, mgr manager.Manager, booted operatortig
 			return
 		}
 
-		if requested != "" && requested != booted {
+		if requested != "" && !sameVariant(requested, booted) {
 			log.Info("Requested variant changed, rebooting", "booted", booted, "requested", requested)
 			os.Exit(0)
 		}

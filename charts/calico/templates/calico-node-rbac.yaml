@@ -254,7 +254,6 @@ rules:
       - blockaffinities
       - ipamblocks
       - ipamhandles
-      - clusterinformations
       - ippools
       - ipreservations
       - ipamconfigurations
@@ -265,6 +264,13 @@ rules:
       - create
       - update
       - delete
+  # The CNI plugin only reads ClusterInformation, to check the datastore is ready. It must not
+  # write it, since flipping datastoreReady locks the whole cluster and this token sits on every node.
+  - apiGroups: ["projectcalico.org", "crd.projectcalico.org"]
+    resources:
+      - clusterinformations
+    verbs:
+      - get
   # The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
   - apiGroups: ["kubevirt.io"]
     resources:

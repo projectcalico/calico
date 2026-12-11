@@ -25,6 +25,7 @@ import (
 
 	"github.com/projectcalico/calico/felix/bpf/failsafes"
 	"github.com/projectcalico/calico/felix/bpf/polprog"
+	"github.com/projectcalico/calico/felix/environment"
 	"github.com/projectcalico/calico/felix/proto"
 )
 
@@ -396,7 +397,16 @@ func TestXDPV6Programs(t *testing.T) {
 
 	defer func() { bpfIfaceName = "" }()
 
+	// XDP walks IPv6 extension headers with bpf_xdp_load_bytes, added in 5.18.
+	fd := environment.NewFeatureDetector(make(map[string]string))
+	hasXDPLoadBytes, err := fd.KernelIsAtLeast("5.18.0")
+	Expect(err).NotTo(HaveOccurred())
+
 	for i, tc := range xdpV6TestCases {
+		if tc.NextHeader != nil && !hasXDPLoadBytes {
+			t.Logf("Skipping case %d (%s): extension headers need bpf_xdp_load_bytes", i, tc.Description)
+			continue
+		}
 		bpfIfaceName = fmt.Sprintf("XDPV6-%d", i)
 		runBpfTest(t, "xdp_calico_entrypoint", tc.Rules, func(bpfrun bpfProgRunFn) {
 
