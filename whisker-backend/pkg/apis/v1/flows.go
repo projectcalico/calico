@@ -20,8 +20,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
+
+	"github.com/go-playground/validator/v10"
 
 	"github.com/projectcalico/calico/goldmane/proto"
 	"github.com/projectcalico/calico/lib/httpmachinery/pkg/codec"
@@ -36,6 +39,11 @@ const (
 )
 
 func init() {
+	// Register the check that keeps a page window inside int64.
+	codec.RegisterValidation(pageWindowTag, pageWindowFits, false, func(fieldError validator.FieldError) string {
+		return fmt.Sprintf("page window is too large: page * pageSize must fit in a 64-bit integer, got pageSize %v", fieldError.Value())
+	})
+
 	// Register a decoder for the SortBys.
 	codec.RegisterCustomDecodeTypeFunc(func(vals []string) (SortBys, error) {
 		var values []SortBy
@@ -377,7 +385,22 @@ type FlowFilterHintsRequest struct {
 // Goldmane multiplies the two values together to find where the page starts.
 type Pagination struct {
 	Page     int `urlQuery:"page" validate:"gte=0"`
-	PageSize int `urlQuery:"pageSize" validate:"gte=0"`
+	PageSize int `urlQuery:"pageSize" validate:"gte=0,pagewindow"`
+}
+
+const pageWindowTag = "pagewindow"
+
+// pageWindowFits reports whether the end of the page window, (page+1)*pageSize, fits in an int64. It runs on
+// PageSize and reads Page from the enclosing Pagination, because the validator has no check across two fields.
+func pageWindowFits(fl validator.FieldLevel) bool {
+	pageSize := fl.Field().Int()
+	pagination, ok := fl.Parent().Interface().(Pagination)
+	if !ok || pageSize <= 0 {
+		return true
+	}
+
+	// Dividing instead of multiplying detects the overflow without causing it.
+	return int64(pagination.Page) < math.MaxInt64/pageSize
 }
 
 type FlowFilterHintResponse struct {

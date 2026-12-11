@@ -197,12 +197,15 @@ type paginationCase struct {
 	wantErr     string
 }
 
-func TestPagination_RejectsNegativeValues(t *testing.T) {
+func TestPagination_RejectsInvalidWindows(t *testing.T) {
 	sc := setupTest(t)
 
 	tt := []paginationCase{
 		{description: "negative page", query: map[string][]string{"page": {"-1"}}, wantErr: "page must be at least 0, got -1"},
 		{description: "negative pageSize", query: map[string][]string{"pageSize": {"-5"}}, wantErr: "pageSize must be at least 0, got -5"},
+		{description: "page window overflows int64", query: map[string][]string{"page": {"4611686018427387904"}, "pageSize": {"2"}}, wantErr: "page window is too large"},
+		{description: "window end overflows when page is max", query: map[string][]string{"page": {"9223372036854775807"}, "pageSize": {"1"}}, wantErr: "page window is too large"},
+		{description: "largest page that fits", query: map[string][]string{"page": {"9223372036854775806"}, "pageSize": {"1"}}},
 		{description: "zero page is the first page", query: map[string][]string{"page": {"0"}, "pageSize": {"10"}}},
 	}
 
