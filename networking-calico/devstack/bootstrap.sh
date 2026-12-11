@@ -289,7 +289,11 @@ sudo -u stack -H -E bash -x <<'EOF'
 # other documented workaround -- PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 # swaps in the pure-Python parser, which would slow down every etcd operation
 # this benchmark is timing and make the numbers incomparable with per-PR runs.
-sudo pip install openstacksdk etcd3 pymysql 'protobuf<4'
+#
+# These go in a venv of their own, because from Ubuntu 24.04 the system Python
+# is externally managed (PEP 668), so pip won't install into it.
+python3 -m venv /opt/stack/calico-test-venv
+/opt/stack/calico-test-venv/bin/pip install openstacksdk etcd3 pymysql 'protobuf<4'
 EOF
 
 # Run QoS responsiveness tests
@@ -302,7 +306,7 @@ cd /opt/stack/devstack
 . openrc admin admin
 
 export ETCD_HOST=${SERVICE_HOST}
-python3 ../calico/networking-calico/devstack/qos_responsiveness_tests.py -v
+/opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/qos_responsiveness_tests.py -v
 EOF
 fi
 
@@ -317,7 +321,7 @@ cd /opt/stack/devstack
 
 export ETCD_HOST=${SERVICE_HOST}
 export RESYNC_CALICO_RESYNC=${DEVSTACK_VENV:-/usr/local}/bin/calico-resync
-python3 ../calico/networking-calico/devstack/resync_concurrency_test.py
+/opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/resync_concurrency_test.py
 EOF
 fi
 
@@ -344,9 +348,9 @@ if ${SCALE_ONLY:-false}; then
     # Producing these numbers is the whole purpose of the scheduled run, so a
     # failure here has to fail the run.  Under `|| true` this test aborted on
     # an import error and the run still went green, with nothing published.
-    python3 ../calico/networking-calico/devstack/resync_scale_test.py
+    /opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/resync_scale_test.py
 else
-    python3 ../calico/networking-calico/devstack/resync_scale_test.py || true
+    /opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/resync_scale_test.py || true
 fi
 EOF
 
