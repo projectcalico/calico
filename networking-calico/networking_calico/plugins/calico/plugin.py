@@ -30,6 +30,51 @@ from networking_calico.plugins.calico.context import SGUpdateContext
 LOG = log.getLogger(__name__)
 
 
+def force_ml2_options(conf=cfg.CONF):
+    """Set the ML2 and service plugin options that Calico needs.
+
+    This saves the user from setting them.  These options belong to Neutron, which can
+    rename them, so this is separate from CalicoPlugin.__init__ to let the unit tests
+    run it against Neutron's real options.
+    """
+    LOG.info("Forcing ML2 mechanism_drivers to 'calico'")
+    conf.set_override("mechanism_drivers", ["calico"], group="ml2")
+    LOG.info("Forcing ML2 type_drivers to 'local, flat'")
+    conf.set_override("type_drivers", ["local", "flat"], group="ml2")
+
+    # Neutron 2026.1 has renamed ML2's tenant_network_types option to
+    # project_network_types, keeping the old name only as a deprecated alias for
+    # config files.  set_override() doesn't accept the alias, so use whichever name
+    # this Neutron defines.
+    try:
+        conf.set_override("project_network_types", ["local"], group="ml2")
+        LOG.info("Forced ML2 project_network_types to 'local'")
+    except cfg.NoSuchOptError:
+        conf.set_override("tenant_network_types", ["local"], group="ml2")
+        LOG.info("Forced ML2 tenant_network_types to 'local'")
+
+    # Here we add, rather than forcing the entire value, because DevStack
+    # testing configures 'port-security' here.
+    LOG.info("Add 'qos' to ML2 extension_drivers, if not already present")
+    if "qos" not in conf.ml2.extension_drivers:
+        conf.set_override(
+            "extension_drivers",
+            conf.ml2.extension_drivers + ["qos"],
+            group="ml2",
+        )
+
+    # Calico's QoS support requires Neutron's 'qos' service plugin to be loaded.
+    # Add to whatever the operator has configured rather than forcing the whole
+    # list, since deployments often need other service plugins (segments, trunk,
+    # log, etc.).  Neutron loads core_plugin first and then iterates
+    # conf.service_plugins to load the rest, so an override here is honoured for
+    # the subsequent load.
+    LOG.info("Add 'qos' to service_plugins, if not already present")
+    existing_service_plugins = conf.service_plugins or []
+    if "qos" not in existing_service_plugins:
+        conf.set_override("service_plugins", existing_service_plugins + ["qos"])
+
+
 class CalicoPlugin(Ml2Plugin, l3_db.L3_NAT_db_mixin):
 
     # These attributes specify whether the plugin supports or not
@@ -48,43 +93,7 @@ class CalicoPlugin(Ml2Plugin, l3_db.L3_NAT_db_mixin):
         # but that are actually spurious in a Calico/OpenStack deployment.
         self._supported_extension_aliases.remove("dhcp_agent_scheduler")
 
-        # Set ML2 options so the user doesn't have to.
-        LOG.info("Forcing ML2 mechanism_drivers to 'calico'")
-        cfg.CONF.set_override("mechanism_drivers", ["calico"], group="ml2")
-        LOG.info("Forcing ML2 type_drivers to 'local, flat'")
-        cfg.CONF.set_override("type_drivers", ["local", "flat"], group="ml2")
-
-        # Neutron 2026.1 has renamed ML2's tenant_network_types option to
-        # project_network_types, keeping the old name only as a deprecated alias for
-        # config files.  set_override() doesn't accept the alias, so use whichever name
-        # this Neutron defines.
-        try:
-            cfg.CONF.set_override("project_network_types", ["local"], group="ml2")
-            LOG.info("Forced ML2 project_network_types to 'local'")
-        except cfg.NoSuchOptError:
-            cfg.CONF.set_override("tenant_network_types", ["local"], group="ml2")
-            LOG.info("Forced ML2 tenant_network_types to 'local'")
-
-        # Here we add, rather than forcing the entire value, because DevStack
-        # testing configures 'port-security' here.
-        LOG.info("Add 'qos' to ML2 extension_drivers, if not already present")
-        if "qos" not in cfg.CONF.ml2.extension_drivers:
-            cfg.CONF.set_override(
-                "extension_drivers",
-                cfg.CONF.ml2.extension_drivers + ["qos"],
-                group="ml2",
-            )
-
-        # Calico's QoS support requires Neutron's 'qos' service plugin to be loaded.
-        # Add to whatever the operator has configured rather than forcing the whole
-        # list, since deployments often need other service plugins (segments, trunk,
-        # log, etc.).  Neutron loads core_plugin first and then iterates
-        # cfg.CONF.service_plugins to load the rest, so an override here is honoured for
-        # the subsequent load.
-        LOG.info("Add 'qos' to service_plugins, if not already present")
-        existing_service_plugins = cfg.CONF.service_plugins or []
-        if "qos" not in existing_service_plugins:
-            cfg.CONF.set_override("service_plugins", existing_service_plugins + ["qos"])
+        force_ml2_options()
 
         # This is a bit of a hack to get the models_v2.Port attributes setup in such
         # a way as to avoid tracebacks in the neutron-server log.
