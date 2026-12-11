@@ -191,13 +191,19 @@ func ipamIs(want operatorv1.IPAMPluginType) installationCheck {
 	}
 }
 
-// bgpEnabled passes when the computed Installation turns BGP on.
+// bgpEnabled passes when the computed Installation turns BGP on and BIRD runs.
 func bgpEnabled(inst *operatorv1.Installation) finding {
 	network := inst.Status.Computed.CalicoNetwork
-	if network != nil && network.BGP != nil && *network.BGP == operatorv1.BGPEnabled {
-		return present("Installation has BGP enabled")
+	if network == nil || network.BGP == nil || *network.BGP != operatorv1.BGPEnabled {
+		return absent("Installation has BGP disabled")
 	}
-	return absent("Installation has BGP disabled")
+
+	// VPP runs its own BGP daemon, so the operator turns BIRD off and nothing
+	// fills in the routes CalicoNodeStatus reports.
+	if dp := linuxDataplane(inst); dp == operatorv1.LinuxDataplaneVPP {
+		return absent("Installation has BGP enabled, but the %s dataplane replaces BIRD", dp)
+	}
+	return present("Installation has BGP enabled")
 }
 
 // dataplaneIn passes when the Linux dataplane is one of want. The operator

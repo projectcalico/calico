@@ -138,15 +138,15 @@
 .argoci/cron/e2e-upgrade.yaml | calico-tests-rke2 [-stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-rke2-stable-2-operator-calicoiptables | 91
 .argoci/cron/e2e-vpp.yaml | iptables-openshift [aws-openshift] | cron/e2e-vpp/iptables-openshift-aws-openshift | 132
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-v3-28-regression-test [gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0] | cron/e2e-vpp/k8s-e2e-st-v3-28-regression-test-gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0 | 124
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks [calico-calico-vpp-eks-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-calico-calico-vpp-eks-yaml | 122
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks-dpdk [calico-calico-vpp-eks-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-dpdk-calico-calico-vpp-eks-dpdk-yaml | 122
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm [aws-kubeadm-calico-vpp-nohuge-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-aws-kubeadm-calico-vpp-nohuge-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm [gcp-kubeadm-calico-vpp-nohuge-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-gcp-kubeadm-calico-vpp-nohuge-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-huge [aws-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-ipsec-huge [aws-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-ipsec-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-vx-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-vx-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-wg-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-wg-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 124
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks [calico-calico-vpp-eks-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-calico-calico-vpp-eks-yaml | 119
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks-dpdk [calico-calico-vpp-eks-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-dpdk-calico-calico-vpp-eks-dpdk-yaml | 119
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm [aws-kubeadm-calico-vpp-nohuge-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-aws-kubeadm-calico-vpp-nohuge-yaml | 120
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm [gcp-kubeadm-calico-vpp-nohuge-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-gcp-kubeadm-calico-vpp-nohuge-yaml | 120
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-huge [aws-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 120
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 120
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-ipsec-huge [aws-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-ipsec-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 120
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-vx-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-vx-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 120
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-wg-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-wg-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 121
 .argoci/cron/e2e-vpp.yaml | vpp-openshift [aws-openshift] | cron/e2e-vpp/vpp-openshift-aws-openshift | 120
 .argoci/cron/e2e-windows.yaml | calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | cron/e2e-windows/calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | 8
 .argoci/cron/e2e-windows.yaml | calico-windows-azr-aso-2022-stable-nftables-vxlan | cron/e2e-windows/calico-windows-azr-aso-2022-stable-nftables-vxlan | 8

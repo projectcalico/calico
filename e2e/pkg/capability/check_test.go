@@ -219,6 +219,8 @@ func TestProbes(t *testing.T) {
 		{name: "IPIP pool", capability: NoEncap, objects: []ctrlclient.Object{ipPool("a", v3.IPIPModeAlways, "")}},
 		{name: "BPF with DSR", capability: BPFDSR, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneBPF), felixConfig(externalServiceMode("dsr"))}, wantPresent: true},
 		{name: "BPF with tunnel", capability: BPFDSR, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneBPF), felixConfig(externalServiceMode("Tunnel"))}},
+		{name: "BGP with BIRD", capability: BGP, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneIptables)}, wantPresent: true},
+		{name: "VPP replaces BIRD", capability: BGP, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneVPP)}},
 		{name: "VPP has no tiers", capability: PolicyTiers, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneVPP)}},
 		{name: "BPF has tiers", capability: PolicyTiers, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneBPF)}, wantPresent: true},
 		{name: "WireGuard v4", capability: WireGuard, objects: []ctrlclient.Object{felixConfig(wireGuardV4On)}, wantPresent: true},

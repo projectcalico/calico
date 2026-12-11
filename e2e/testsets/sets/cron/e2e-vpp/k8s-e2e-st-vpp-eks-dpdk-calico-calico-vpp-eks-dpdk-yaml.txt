@@ -1,6 +1,3 @@
-[sig-calico] [Team:CORE] [Covers:BGPPeer] [Requires:BGP] [Requires:Operator] [Requires:V3CRDs] BGP password should enforce BGP password authentication [Serial]
-[sig-calico] [Team:CORE] [Covers:BGPPeer] [Requires:BGP] [Requires:Operator] [Requires:V3CRDs] BGPPeer should support BGP peers [Serial]
-[sig-calico] [Team:CORE] [Covers:BGPPeer] [Requires:BGP] [Requires:Operator] [Requires:V3CRDs] [Requires:IPv4] BGP export tests should not export pools with export disabled [Serial]
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Egress Datapath ClusterIP access scenario-0C0: pod0 -> clusterIP -> pod0 (loopback)
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Egress Datapath ClusterIP access scenario-0C1: pod0 -> clusterIP -> pod1 (same node)
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Egress Datapath ClusterIP access scenario-0C2: pod0 -> clusterIP -> pod2 (cross node) [Conformance]
