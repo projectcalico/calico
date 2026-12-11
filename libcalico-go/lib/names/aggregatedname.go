@@ -14,22 +14,27 @@
 
 package names
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // JobNameLabel is set by the Job controller on every pod it creates.
 const JobNameLabel = "batch.kubernetes.io/job-name"
 
-// CronJobs name each Job <cronjob>-<minutes since epoch>, which would otherwise give every run's
-// pods their own aggregated name.
-var cronJobRunSuffix = regexp.MustCompile(`-\d{8,}-$`)
+// CronJobs name each Job <cronjob>-<scheduled time in minutes since epoch>.
+var cronJobRun = regexp.MustCompile(`^(.+)-\d{8,}$`)
 
 // AggregatedPodName is the name flow logs record for a pod. Code that matches pods to flows must use it.
-func AggregatedPodName(name, generateName string, isJobPod bool) string {
+//
+// jobName is the pod's JobNameLabel value, or "". Each CronJob run is a new Job, which would otherwise
+// give every run its own name. Indexed Jobs put the pod's index after the Job name in generateName.
+func AggregatedPodName(name, generateName, jobName string) string {
 	if generateName == "" {
 		return name
 	}
-	if isJobPod {
-		generateName = cronJobRunSuffix.ReplaceAllString(generateName, "-")
+	if m := cronJobRun.FindStringSubmatch(jobName); m != nil && strings.HasPrefix(generateName, jobName+"-") {
+		return m[1] + "-*"
 	}
 	return generateName + "*"
 }
