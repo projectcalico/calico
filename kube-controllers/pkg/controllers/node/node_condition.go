@@ -236,7 +236,31 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 		return nil
 	}
 
+	// calico-node clears the condition once it is ready, a probe period before kubelet marks the
+	// pod Ready. Don't undo a clear that recent; a pod still not Ready after the window gets marked.
+	if remaining := c.untilClearExpires(node); remaining > 0 {
+		log.WithField("node", nodeName).WithField("remaining", remaining).Info("calico-node just cleared NetworkUnavailable")
+		c.workqueue.AddAfter(nodeName, remaining)
+		return nil
+	}
+
 	return c.markUnavailable(ctx, node)
+}
+
+// untilClearExpires returns how much of the grace period is left since Calico set the node's
+// NetworkUnavailable condition to False, or zero if it isn't False, Calico didn't set it, or the
+// period has passed. It lets kubelet catch up with a calico-node that cleared the condition
+// itself, while still re-marking one that cleared it and then died.
+func (c *nodeConditionController) untilClearExpires(node *v1.Node) time.Duration {
+	if nodestatus.NetworkUnavailable(node) != v1.ConditionFalse || !nodestatus.OwnsNetworkUnavailable(node) {
+		return 0
+	}
+	for _, cond := range node.Status.Conditions {
+		if cond.Type == v1.NodeNetworkUnavailable {
+			return max(c.gracePeriod-c.nowFn().Sub(cond.LastTransitionTime.Time), 0)
+		}
+	}
+	return 0
 }
 
 // syncNodeWithoutPod handles a node with no calico-node pod, where there is nothing to observe.

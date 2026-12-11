@@ -246,6 +246,37 @@ var _ = Describe("nodeConditionController", func() {
 		})
 	})
 
+	Describe("a calico-node that cleared the condition itself", func() {
+		It("waits for kubelet to mark a pod Ready that just cleared it after a restart", func() {
+			// The restart outlasted the grace period, but calico-node is up and cleared the
+			// condition a moment ago; kubelet just hasn't probed it yet.
+			ctrl.manageTaint = true
+			addNode(nodeClearedAgo(testNodeName, nodestatus.NetworkReadyReason, withinGrace))
+			addPod(calicoNodePod("calico-node-xyz", testNodeName, notReady, pastGrace))
+
+			synced := sync()
+			Expect(networkUnavailable(synced)).To(Equal(v1.ConditionFalse))
+			Expect(nodestatus.HasNetworkReadyTaint(synced)).To(BeFalse())
+		})
+
+		It("re-marks a node whose calico-node cleared it and then died", func() {
+			ctrl.manageTaint = true
+			addNode(nodeClearedAgo(testNodeName, nodestatus.NetworkReadyReason, pastGrace))
+			addPod(calicoNodePod("calico-node-xyz", testNodeName, notReady, pastGrace))
+
+			synced := sync()
+			Expect(networkUnavailable(synced)).To(Equal(v1.ConditionTrue))
+			Expect(nodestatus.HasNetworkReadyTaint(synced)).To(BeTrue())
+		})
+
+		It("does not wait on a recent clear that another controller made", func() {
+			addNode(nodeClearedAgo(testNodeName, "RouteCreated", withinGrace))
+			addPod(calicoNodePod("calico-node-xyz", testNodeName, notReady, pastGrace))
+
+			Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue))
+		})
+	})
+
 	Describe("managing the taint", func() {
 		It("adds the taint alongside the condition when the feature is on", func() {
 			ctrl.manageTaint = true
@@ -295,6 +326,13 @@ func nodeWithCondition(name string, status v1.ConditionStatus, reason string) *v
 			Reason: reason,
 		},
 	}
+	return n
+}
+
+// nodeClearedAgo builds a node whose NetworkUnavailable condition went False `ago` with the given reason.
+func nodeClearedAgo(name, reason string, ago time.Duration) *v1.Node {
+	n := nodeWithCondition(name, v1.ConditionFalse, reason)
+	n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-ago))
 	return n
 }
 
