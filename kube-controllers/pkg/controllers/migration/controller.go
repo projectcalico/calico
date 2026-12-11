@@ -33,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextclient "k8s.io/apiextensions-api/pkg/client/clientset/clientset"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -93,13 +94,15 @@ const (
 	datastoreMigrationCRDName = "datastoremigrations.migration.projectcalico.org"
 
 	// Condition types used in DatastoreMigration status.
-	conditionTypeConflict = "Conflict"
-	conditionTypeFailed   = "Failed"
+	conditionTypeConflict   = "Conflict"
+	conditionTypeFailed     = "Failed"
+	conditionTypeRolledBack = "RolledBack"
 
 	// Condition reasons used in DatastoreMigration status.
 	conditionReasonResourceMismatch = "ResourceMismatch"
 	conditionReasonMigrationError   = "MigrationError"
 	conditionReasonConflictsOmitted = "ConflictsOmitted"
+	conditionReasonRollbackComplete = "RollbackComplete"
 
 	// maxConflictConditions caps the number of per-resource Conflict conditions
 	// emitted to status.conditions. This must stay strictly below the schema's
@@ -1104,14 +1107,14 @@ func (m *migrationController) handleAbort(logCtx *logrus.Entry, dm *migrationv1.
 	return m.removeFinalizer(dm)
 }
 
-// handleFailed releases the datastore lock of a migration that gave up. Without
-// this the CR would sit in Failed with both datastores locked, and CNI would
-// refuse every new pod until someone deleted the CR. The finalizer stays, so
-// deleting the CR later runs the same rollback, which is safe to repeat.
+// handleFailed rolls back a migration that gave up, once. Without this the CR
+// would sit in Failed with both datastores locked, and CNI would refuse every
+// new pod until someone deleted the CR. The finalizer stays, so deleting the CR
+// later runs the same rollback, which is safe to repeat.
 func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
-	// A CR being deleted is handled by the abort path, and a rollback that is
-	// already complete has nothing left to do. Either way, leave the cluster alone.
-	if dm.DeletionTimestamp != nil || !m.rollBackPending(logCtx, dm) {
+	// The APIService and v3 changes all come after the v1 lock, so a migration
+	// that never took it changed nothing. A recorded rollback has nothing left to do.
+	if !v1LockTaken(dm) || meta.IsStatusConditionTrue(dm.Status.Conditions, conditionTypeRolledBack) {
 		logCtx.Debug("Migration has failed, no further action")
 		return nil
 	}
@@ -1123,41 +1126,21 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 		logCtx.WithError(err).Error("Failed to roll back after migration failure, will retry")
 		return requeueAfter(m.waitingPollInterval)
 	}
+
+	// Record the rollback so later passes skip it. If this write fails, the next
+	// pass repeats the rollback, which is safe.
+	meta.SetStatusCondition(&dm.Status.Conditions, metav1.Condition{
+		Type:    conditionTypeRolledBack,
+		Status:  metav1.ConditionTrue,
+		Reason:  conditionReasonRollbackComplete,
+		Message: "Restored the pre-migration datastore after the failure",
+	})
+	if err := m.updateStatus(dm); err != nil {
+		logCtx.WithError(err).Warn("Failed to record the rollback, will repeat it")
+		return requeueAfter(m.waitingPollInterval)
+	}
+	logCtx.Info("Rolled back failed migration")
 	return nil
-}
-
-// rollBackPending reports whether a failed migration still holds the v1 lock or
-// still has the aggregated APIService unregistered.
-func (m *migrationController) rollBackPending(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) bool {
-	// If this migration never locked v1, there is nothing to unlock.
-	if !v1LockTaken(dm) {
-		return false
-	}
-
-	// A v1 ClusterInformation we can't read counts as nothing to unlock. The
-	// rollback itself tolerates it being missing.
-	key := model.ResourceKey{Kind: apiv3.KindClusterInformation, Name: clusterInfoName}
-	kvp, err := m.backendClient.Get(m.ctx, key, "")
-	if err == nil {
-		// If v1 still reads as not ready, our lock is still in place.
-		if ci, ok := kvp.Value.(*apiv3.ClusterInformation); ok && (ci.Spec.DatastoreReady == nil || !*ci.Spec.DatastoreReady) {
-			return true
-		}
-	} else {
-		logCtx.WithError(err).Debug("Could not read v1 ClusterInformation to check the lock")
-	}
-
-	// The APIService is restored after the v1 unlock, so a failure in between
-	// leaves it missing while v1 already reads as unlocked.
-	if dm.Annotations[savedAPIServiceAnnotation] == "" {
-		// No saved APIService means we never removed it, so there is nothing to restore.
-		return false
-	}
-
-	// The APIService is still pending if it is missing, or if it is the
-	// auto-managed one rather than the aggregated one we saved.
-	apiSvc, err := m.apiregClient.APIServices().Get(m.ctx, apiServiceName, metav1.GetOptions{})
-	return kerrors.IsNotFound(err) || (err == nil && isAutomanagedAPIService(apiSvc))
 }
 
 // rollBack undoes what a migration did to the cluster, short of removing the
