@@ -12,11 +12,14 @@ defaults:
       keys:
         - name: QUAY_USER
         - name: QUAY_TOKEN
+        - name: QUAY_API_TOKEN
         - name: DOCKER_USER
         - name: DOCKER_TOKEN
   env:
     - name: DEV_REGISTRIES
       value: quay.io/calico docker.io/calico
+    - name: BUILDX_NO_DEFAULT_ATTESTATIONS
+      value: "1"
 
 steps:
   - name: push-images
