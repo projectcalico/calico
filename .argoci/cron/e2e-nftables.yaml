@@ -404,6 +404,7 @@ steps:
         value: >-
           ci-base.yaml
           suite/kubevirt.yaml
+          quarantine/cal-500-kubevirt-ebgp-external-client.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
           cluster/api/aggregated.yaml
