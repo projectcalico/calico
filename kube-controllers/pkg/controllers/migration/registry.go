@@ -327,7 +327,7 @@ func migrateOneResource(ctx context.Context, m migrators.ResourceMigrator, item 
 
 		// A validation rejection repeats on every attempt, so retrying only keeps
 		// the datastore locked. Fail the migration naming the object instead.
-		if kerrors.IsInvalid(err) || kerrors.IsBadRequest(err) {
+		if kerrors.IsInvalid(err) {
 			createErr = asTerminal(createErr)
 		}
 		return migrationWorkResult{err: createErr}

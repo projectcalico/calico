@@ -213,24 +213,33 @@ func TestValidationRejectionFailsMigration(t *testing.T) {
 }
 
 // TestTransientCreateErrorIsNotTerminal is the negative case for the test above:
-// an error that is not a validation rejection still goes through the retry path.
+// an error that is not a validation rejection, including a 400 that isn't about
+// the object, still goes through the retry path.
 func TestTransientCreateErrorIsNotTerminal(t *testing.T) {
-	g := NewWithT(t)
+	transientErrors := map[string]error{
+		"forbidden":   kerrors.NewForbidden(schema.GroupResource{Group: "projectcalico.org", Resource: "tiers"}, "ok", nil),
+		"bad request": kerrors.NewBadRequest("the server could not decode the request"),
+	}
+	for name, createErr := range transientErrors {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
 
-	bc := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
-	m, _, _ := newErrorTestController(t, bc, migratingCR(t))
-	m.migrators = []migrators.ResourceMigrator{&scriptedTierMigrator{
-		v1Tiers:   []rtclient.Object{&apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "ok"}}},
-		createErr: kerrors.NewForbidden(schema.GroupResource{Group: "projectcalico.org", Resource: "tiers"}, "ok", nil),
-	}}
+			bc := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
+			m, _, _ := newErrorTestController(t, bc, migratingCR(t))
+			m.migrators = []migrators.ResourceMigrator{&scriptedTierMigrator{
+				v1Tiers:   []rtclient.Object{&apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "ok"}}},
+				createErr: createErr,
+			}}
 
-	m.queue.Add(defaultMigrationName)
-	g.Expect(m.processNextWorkItem()).To(BeTrue())
-	g.Expect(m.queue.NumRequeues(defaultMigrationName)).To(Equal(1))
+			m.queue.Add(defaultMigrationName)
+			g.Expect(m.processNextWorkItem()).To(BeTrue())
+			g.Expect(m.queue.NumRequeues(defaultMigrationName)).To(Equal(1))
 
-	dm := &migrationv1.DatastoreMigration{}
-	g.Expect(m.rtClient.Get(context.Background(), types.NamespacedName{Name: defaultMigrationName}, dm)).To(Succeed())
-	g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseMigrating))
+			dm := &migrationv1.DatastoreMigration{}
+			g.Expect(m.rtClient.Get(context.Background(), types.NamespacedName{Name: defaultMigrationName}, dm)).To(Succeed())
+			g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseMigrating))
+		})
+	}
 }
 
 // TestOwnCopiesAreNotConflicts verifies that a v3 object this migration created
