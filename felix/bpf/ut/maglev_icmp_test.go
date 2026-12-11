@@ -29,6 +29,7 @@ import (
 	chtypes "github.com/projectcalico/calico/felix/bpf/consistenthash/test"
 	"github.com/projectcalico/calico/felix/bpf/nat"
 	"github.com/projectcalico/calico/felix/bpf/routes"
+	tcdefs "github.com/projectcalico/calico/felix/bpf/tc/defs"
 	"github.com/projectcalico/calico/felix/ip"
 )
 
@@ -337,6 +338,8 @@ func TestMaglevICMPErrorWithoutCTLocalBackendUnchanged(t *testing.T) {
 		Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_UNSPEC]))
 		Expect(res.dataOut).To(Equal(icmpBytes))
 	})
+	// Left to Linux conntrack, which accepts it only for a flow it knows.
+	expectMark(tcdefs.MarkSeenFallThrough)
 
 	expectCTMapEmpty()
 }
@@ -362,6 +365,8 @@ func TestICMPErrorWithoutCTNonMaglevServiceUnchanged(t *testing.T) {
 		Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_UNSPEC]))
 		Expect(res.dataOut).To(Equal(icmpBytes))
 	})
+	// Left to Linux conntrack, which accepts it only for a flow it knows.
+	expectMark(tcdefs.MarkSeenFallThrough)
 
 	expectCTMapEmpty()
 }
@@ -524,4 +529,51 @@ func TestMaglevICMPErrorDirectToBackendNodeDeliveredByCT(t *testing.T) {
 	ctAfter, err := conntrack.LoadMapMem(ctMap)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(ctAfter).To(HaveLen(len(ctBefore)))
+}
+
+// An ICMP error must never be answered with another, even when its TTL is spent.
+func TestMaglevICMPErrorTTL1RelayedNotAnswered(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer resetBPFMaps()
+	resetBPFMaps()
+	hostIP = node3ip
+	skbMark = 0
+	bpfIfaceName = "MICt"
+	defer func() { bpfIfaceName = "" }()
+
+	backend := maglevICMPBackend{net.IPv4(8, 8, 8, 8).To4(), 666}
+	setupMaglevICMPService(nat.NATFlgMaglev, backend)
+	addMaglevICMPRoute(net.IPNet{IP: backend.ip, Mask: net.CIDRMask(24, 32)},
+		routes.NewValueWithNextHop(routes.FlagsRemoteWorkload|routes.FlagInIPAMPool, ip.FromNetIP(node1ip).(ip.V4Addr)))
+	addMaglevICMPRoute(node1CIDR, routes.NewValue(routes.FlagsRemoteHost))
+	addMaglevICMPRoute(node3CIDR, routes.NewValue(routes.FlagsLocalHost))
+
+	icmpBytes := withOuterTTL(maglevFragNeeded(40000), 1)
+	runBpfTest(t, "calico_from_host_ep", nil, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(icmpBytes)
+		Expect(err).NotTo(HaveOccurred())
+		// TTL 1 is left to the host stack instead of a FIB redirect.
+		Expect(retvalToStr[res.Retval]).To(Equal(retvalToStr[resTC_ACT_UNSPEC]))
+
+		pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
+		outer := pktR.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+		Expect(outer.DstIP.String()).To(Equal(node1ip.String()), "error should be relayed, not answered")
+		inner := checkVxlan(pktR)
+		icmp := inner.Layer(layers.LayerTypeICMPv4).(*layers.ICMPv4)
+		Expect(icmp.TypeCode.Type()).To(Equal(uint8(icmpDestUnreach)))
+	})
+
+	expectCTMapEmpty()
+}
+
+func withOuterTTL(pkt []byte, ttl uint8) []byte {
+	p := gopacket.NewPacket(pkt, layers.LayerTypeEthernet, gopacket.Default)
+	eth := p.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
+	ipv4 := p.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+	ipv4.TTL = ttl
+	buf := gopacket.NewSerializeBuffer()
+	Expect(gopacket.SerializeLayers(buf, gopacket.SerializeOptions{ComputeChecksums: true},
+		eth, ipv4, gopacket.Payload(ipv4.Payload))).NotTo(HaveOccurred())
+	return buf.Bytes()
 }
