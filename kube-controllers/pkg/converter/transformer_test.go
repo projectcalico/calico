@@ -15,6 +15,8 @@
 package converter_test
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
@@ -103,13 +105,24 @@ var _ = Describe("PodTransformer", func() {
 			Expect(out.Status.Conditions).To(ConsistOf(v1.PodCondition{Type: v1.PodReady, Status: v1.ConditionTrue}))
 		})
 
+		It("keeps the creation time for a calico-node pod", func() {
+			// The node condition controller times its grace period from the creation time when
+			// the pod has no Ready condition yet.
+			pod := calicoNodePod()
+			pod.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+			Expect(transform(false, pod).CreationTimestamp).To(Equal(pod.CreationTimestamp))
+		})
+
 		It("caches no conditions or containers for an ordinary workload pod", func() {
 			// Every pod in the cluster passes through here, so the extra fields are worth
 			// keeping only on the pods the node condition controller actually reads.
-			out := transform(false, workloadPod())
+			pod := workloadPod()
+			pod.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+			out := transform(false, pod)
 			Expect(out.Status.Conditions).To(BeEmpty())
 			Expect(out.Spec.Containers).To(BeEmpty())
 			Expect(out.OwnerReferences).To(BeEmpty())
+			Expect(out.CreationTimestamp.IsZero()).To(BeTrue())
 		})
 
 		When("the pod controller is enabled", func() {

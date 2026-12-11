@@ -126,6 +126,10 @@ func PodTransformer(podControllerEnabled bool) cache.TransformFunc {
 			// Keep the few fields the node condition controller reads, and only for the pods it
 			// reads them from - a Ready condition per pod across the cluster is not worth caching.
 			p.OwnerReferences = pod.OwnerReferences
+
+			// The creation time stands in for the Ready transition on a pod that has never reported one.
+			p.CreationTimestamp = pod.CreationTimestamp
+
 			p.Spec.Containers = []v1.Container{
 				{
 					Name: calicoNodeContainerName,
