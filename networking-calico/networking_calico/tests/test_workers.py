@@ -26,7 +26,9 @@ path: elector present, elector absent, and elector raising.
 import unittest
 
 import mock
+from oslo_config import cfg
 
+from networking_calico.plugins.ml2.drivers.calico import mech_calico
 from networking_calico.plugins.ml2.drivers.calico import workers
 
 
@@ -143,6 +145,37 @@ class TestCalicoWorker(unittest.TestCase):
         )
         worker.stop()
         worker.wait()  # must return, now that stop() has been called
+
+
+class TestNeutronStartsOurWorkers(unittest.TestCase):
+    """Check our workers against the rule that Neutron uses to choose which to start."""
+
+    def setUp(self):
+        super(TestNeutronStartsOurWorkers, self).setUp()
+        cfg.CONF.set_override("startup_resync", "always", group="calico")
+        self.addCleanup(cfg.CONF.clear_override, "startup_resync", group="calico")
+
+    def test_periodic_workers_start_all_of_ours(self):
+        # From Neutron 2026.1, neutron-periodic-workers is the only process that starts
+        # plugin workers, and it starts only those that ask for no process of their
+        # own.  Earlier Neutron starts them all in neutron-server.
+        from neutron import service
+
+        if not hasattr(service, "start_periodic_workers"):
+            self.skipTest("This Neutron starts plugin workers in neutron-server")
+
+        # neutron-periodic-workers isn't monkey-patched by eventlet.
+        with mock.patch("eventlet.patcher.is_monkey_patched", return_value=False):
+            ours = mech_calico.CalicoMechanismDriver.get_workers(mock.Mock())
+        self.assertEqual(4, len(ours))
+
+        with mock.patch.object(
+            service, "_get_plugins_workers", return_value=ours
+        ), mock.patch.object(service, "_start_workers") as m_start, mock.patch.object(
+            service.registry, "publish"
+        ):
+            service.start_periodic_workers()
+        self.assertEqual(ours, m_start.call_args[0][0])
 
 
 if __name__ == "__main__":
