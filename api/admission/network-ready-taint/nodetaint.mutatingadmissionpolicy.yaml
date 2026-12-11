@@ -1,10 +1,9 @@
 # This MutatingAdmissionPolicy taints new nodes with node.projectcalico.org/network-not-ready:NoSchedule
-# so that workloads don't schedule onto a node before Calico networking is ready. calico-node removes
-# the taint once Felix and BIRD are ready.
-#
-# This policy is only installed when the network-ready taint feature is enabled in the Installation
-# resource. The operator gates installation on that flag and wires the matching tolerations, so this
-# must never be applied on its own - without something to remove the taint, nodes would stay tainted.
+# so that workloads don't schedule onto a node before Calico networking is ready, and calico-node
+# removes the taint once Felix and BIRD are ready.
+
+# It sits in its own directory so it is installed only when the taint is enabled: by the operator when
+# networkReadyTaint.state is Enabled, and by the calico chart when networkReadyTaint.enabled is true.
 apiVersion: admissionregistration.k8s.io/v1beta1
 kind: MutatingAdmissionPolicy
 metadata:
@@ -20,9 +19,8 @@ spec:
     # Don't add the taint if it's already there (e.g. the node was registered with it).
     - name: taint-absent
       expression: "!has(object.spec.taints) || !object.spec.taints.exists(t, t.key == 'node.projectcalico.org/network-not-ready')"
-  # Refuse the node if the policy fails to evaluate, so no node joins untainted and takes workloads
-  # before Calico is ready. Manifest installs can switch it to Ignore with the calico chart's
-  # networkReadyTaint.failurePolicy value, which replaces this exact line.
+  # Refuse the node if the policy fails to evaluate, so no node joins untainted. The Installation's
+  # and the calico chart's networkReadyTaint.failurePolicy can switch it to Ignore.
   failurePolicy: Fail
   reinvocationPolicy: Never
   mutations:

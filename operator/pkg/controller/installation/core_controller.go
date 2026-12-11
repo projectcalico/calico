@@ -30,6 +30,7 @@ import (
 	"github.com/go-logr/logr"
 	configv1 "github.com/openshift/api/config/v1"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -1543,6 +1544,12 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		return reconcile.Result{}, err
 	}
 
+	// calico-node's grant to clear the network-ready taint, rendered above, has to exist before the
+	// policy that adds it.
+	if err = r.reconcileNetworkReadyTaintPolicy(ctx, defaulted, reqLogger); err != nil {
+		return reconcile.Result{}, err
+	}
+
 	// TODO: We handle too many components in this controller at the moment. Once we are done consolidating,
 	// we can have the CreateOrUpdate logic handle this for us.
 	r.status.AddDaemonsets([]types.NamespacedName{{Name: common.NodeDaemonSetName, Namespace: common.CalicoNamespace}})
@@ -1893,6 +1900,12 @@ func (r *ReconcileInstallation) updateMutatingAdmissionPolicies(ctx context.Cont
 	}
 
 	desired := admission.GetMutatingAdmissionPolicies(install.Spec.Variant, set, mapAPIVersion)
+
+	// The taint policy file says Fail. A failure policy set on the Installation replaces it.
+	if taint := install.Spec.NetworkReadyTaint; set == admission.PolicySetNetworkReadyTaint && taint != nil && taint.FailurePolicy != nil {
+		admission.SetFailurePolicy(desired, admissionregistrationv1.FailurePolicyType(*taint.FailurePolicy))
+	}
+
 	existingMAPs, existingMAPBs, err := admission.ListManaged(ctx, r.client, mapAPIVersion, set)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error listing managed MutatingAdmissionPolicy resources", err, log)
@@ -1924,6 +1937,41 @@ func (r *ReconcileInstallation) updateValidatingAdmissionPolicies(ctx context.Co
 	}
 
 	return r.syncManagedAdmissionPolicies(ctx, install, log, desired, existingVAPs, existingVAPBs, admission.IsValidatingPolicyKind, admission.IsValidatingBindingKind, "Error syncing ValidatingAdmissionPolicy resources")
+}
+
+// reconcileNetworkReadyTaintPolicy installs the policy that taints new nodes while the network-ready
+// taint is enabled, and removes it otherwise, so turning the feature off uninstalls it.
+func (r *ReconcileInstallation) reconcileNetworkReadyTaintPolicy(ctx context.Context, install *operatorv1.Installation, log logr.Logger) error {
+	if install.Spec.NetworkReadyTaintIsEnabled() {
+		return r.updateMutatingAdmissionPolicies(ctx, install, log, admission.PolicySetNetworkReadyTaint)
+	}
+	return r.removeMutatingAdmissionPolicies(ctx, install, log, admission.PolicySetNetworkReadyTaint)
+}
+
+// removeMutatingAdmissionPolicies deletes the operator's MutatingAdmissionPolicies in the given set.
+func (r *ReconcileInstallation) removeMutatingAdmissionPolicies(ctx context.Context, install *operatorv1.Installation, log logr.Logger, set admission.PolicySet) error {
+	mapAPIVersion := r.opts.APIDiscovery.ServedVersion(admission.APIGroup, admission.KindPolicy)
+	if mapAPIVersion == "" {
+		return nil
+	}
+
+	existingMAPs, existingMAPBs, err := admission.ListManaged(ctx, r.client, mapAPIVersion, set)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceReadError, "Error listing managed MutatingAdmissionPolicy resources", err, log)
+		return err
+	}
+
+	return r.syncManagedAdmissionPolicies(
+		ctx,
+		install,
+		log,
+		nil,
+		existingMAPs,
+		existingMAPBs,
+		admission.IsPolicyKind,
+		admission.IsBindingKind,
+		"Error removing MutatingAdmissionPolicy resources",
+	)
 }
 
 // removeValidatingAdmissionPolicies deletes the operator's ValidatingAdmissionPolicies in the given set.

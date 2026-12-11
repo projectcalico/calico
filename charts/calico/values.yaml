@@ -25,8 +25,10 @@ flannelMigration:
 useV3CRDs: false
 includeCRDs: true
 
-# The admission policy that taints new nodes until Calico networking is ready, installed with the v3 CRDs.
+# Taint nodes with node.projectcalico.org/network-not-ready:NoSchedule until Calico networking is ready
+# on them. The admission policy that taints new nodes needs useV3CRDs.
 networkReadyTaint:
+  enabled: false
   # Fail refuses a node when the policy can't evaluate, so no node joins untainted. Ignore registers the
   # node untainted instead.
   failurePolicy: Fail

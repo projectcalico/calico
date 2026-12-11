@@ -16126,44 +16126,6 @@ spec:
           ]
 ---
 # Source: calico/templates/admission-policies.yaml
-# This MutatingAdmissionPolicy taints new nodes with node.projectcalico.org/network-not-ready:NoSchedule
-# so that workloads don't schedule onto a node before Calico networking is ready. calico-node removes
-# the taint once Felix and BIRD are ready.
-#
-# This policy is only installed when the network-ready taint feature is enabled in the Installation
-# resource. The operator gates installation on that flag and wires the matching tolerations, so this
-# must never be applied on its own - without something to remove the taint, nodes would stay tainted.
-apiVersion: admissionregistration.k8s.io/v1beta1
-kind: MutatingAdmissionPolicy
-metadata:
-  name: "networkreadytaint.projectcalico.org"
-spec:
-  matchConstraints:
-    resourceRules:
-      - apiGroups: [""]
-        apiVersions: ["v1"]
-        operations: ["CREATE"]
-        resources: ["nodes"]
-  matchConditions:
-    # Don't add the taint if it's already there (e.g. the node was registered with it).
-    - name: taint-absent
-      expression: "!has(object.spec.taints) || !object.spec.taints.exists(t, t.key == 'node.projectcalico.org/network-not-ready')"
-  # Refuse the node if the policy fails to evaluate, so no node joins untainted and takes workloads
-  # before Calico is ready. Manifest installs can switch it to Ignore with the calico chart's
-  # networkReadyTaint.failurePolicy value, which replaces this exact line.
-  failurePolicy: Fail
-  reinvocationPolicy: Never
-  mutations:
-    - patchType: "JSONPatch"
-      jsonPatch:
-        # JSON Patch can only append to an array that exists, so a node registered with no taints
-        # needs the whole list added instead.
-        expression: |
-          has(object.spec.taints) ?
-            [JSONPatch{op: "add", path: "/spec/taints/-", value: {"key": "node.projectcalico.org/network-not-ready", "effect": "NoSchedule"}}] :
-            [JSONPatch{op: "add", path: "/spec/taints", value: [{"key": "node.projectcalico.org/network-not-ready", "effect": "NoSchedule"}]}]
----
-# Source: calico/templates/admission-policies.yaml
 # This MutatingAdmissionPolicy defaults the spec.tier field to "default" if not specified,
 # and sets the projectcalico.org/tier label to match.
 apiVersion: admissionregistration.k8s.io/v1beta1
@@ -16289,21 +16251,6 @@ spec:
           - stagednetworkpolicies
           - stagedglobalnetworkpolicies
           - stagedkubernetesnetworkpolicies
----
-# Source: calico/templates/admission-policies.yaml
-# This MutatingAdmissionPolicyBinding binds the network-ready taint mutation to node creates.
-apiVersion: admissionregistration.k8s.io/v1beta1
-kind: MutatingAdmissionPolicyBinding
-metadata:
-  name: networkreadytaint-binding
-spec:
-  policyName: networkreadytaint.projectcalico.org
-  matchResources:
-    resourceRules:
-      - apiGroups: [""]
-        apiVersions: ["v1"]
-        operations: ["CREATE"]
-        resources: ["nodes"]
 ---
 # Source: calico/templates/admission-policies.yaml
 # This MutatingAdmissionPolicyBinding binds the tier label mutation to the relevant resources.
