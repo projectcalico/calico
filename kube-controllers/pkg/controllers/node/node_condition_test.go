@@ -79,7 +79,7 @@ var _ = Describe("nodeConditionController", func() {
 		factory := informers.NewSharedInformerFactory(fakeClient, 0)
 		nodeInformer := factory.Core().V1().Nodes().Informer()
 		podInformer := factory.Core().V1().Pods().Informer()
-		Expect(podInformer.AddIndexers(cache.Indexers{calicoNodePodsByNodeIndex: calicoNodePodsByNode})).To(Succeed())
+		Expect(podInformer.AddIndexers(cache.Indexers{calicoNodePodsByNodeIndex: nodeNameOfCalicoNodePod})).To(Succeed())
 
 		nodeStore = nodeInformer.GetIndexer()
 		podIndexer = podInformer.GetIndexer()

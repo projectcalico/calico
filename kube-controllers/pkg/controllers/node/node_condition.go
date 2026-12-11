@@ -88,7 +88,7 @@ func newNodeConditionController(
 		manageTaint:          nodestatus.AddNetworkReadyTaintEnabled(),
 		nowFn:                time.Now,
 	}
-	indexers := cache.Indexers{calicoNodePodsByNodeIndex: calicoNodePodsByNode}
+	indexers := cache.Indexers{calicoNodePodsByNodeIndex: nodeNameOfCalicoNodePod}
 	if err := podInformer.AddIndexers(indexers); err != nil {
 		log.WithError(err).Fatal("Failed to index calico-node pods by node")
 	}
@@ -340,9 +340,11 @@ func (c *nodeConditionController) calicoNodePodsOn(nodeName string) ([]*v1.Pod, 
 	return pods, nil
 }
 
-// calicoNodePodsByNode indexes calico-node pods by the node they run on. Pods are matched on the
-// container name rather than a label, because Canal labels the same DaemonSet "canal".
-func calicoNodePodsByNode(obj any) ([]string, error) {
+// nodeNameOfCalicoNodePod is the cache.IndexFunc behind calicoNodePodsByNodeIndex, so client-go
+// fixes its signature. It returns the node a calico-node pod runs on, and nothing for any other
+// pod. Pods are matched on the container name rather than a label, because Canal labels the same
+// DaemonSet "canal". Look pods up with calicoNodePodsOn.
+func nodeNameOfCalicoNodePod(obj any) ([]string, error) {
 	pod, ok := obj.(*v1.Pod)
 	if !ok || pod.Spec.NodeName == "" || !converter.IsCalicoNodePod(pod) {
 		return nil, nil
