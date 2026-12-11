@@ -49,8 +49,8 @@ import (
 
 const (
 	// MinIptablesMarkBits is the number of single-bit marks that the dataplane
-	// allocates unconditionally: accept, pass and two scratch bits.
-	MinIptablesMarkBits = 4
+	// allocates unconditionally: accept, pass, drop and two scratch bits.
+	MinIptablesMarkBits = 5
 )
 
 type Metadata struct {
