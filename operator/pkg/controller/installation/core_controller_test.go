@@ -3409,6 +3409,118 @@ var _ = Describe("AWS VPC CNI annotation admission policy", func() {
 	})
 })
 
+var _ = Describe("network-ready taint admission policy", func() {
+	const (
+		policyName  = "networkreadytaint.projectcalico.org"
+		bindingName = "networkreadytaint-binding"
+	)
+
+	var (
+		ctx              context.Context
+		scheme           *runtime.Scheme
+		componentHandler *fakeComponentHandler
+	)
+
+	reconcilerWith := func(initial ...client.Object) ReconcileInstallation {
+		mockStatus := &status.MockStatus{}
+		mockStatus.On("SetDegraded", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return()
+		return ReconcileInstallation{
+			ext: coreExtensions.Installation(),
+			opts: options.ControllerOptions{
+				APIDiscovery: discovery.NewStaticAPIDiscovery(map[schema.GroupKind]string{admission.PolicyGroupKind: admission.VersionV1}),
+			},
+			client: ctrlrfake.DefaultFakeClientBuilder(scheme).WithObjects(initial...).Build(),
+			scheme: scheme,
+			status: mockStatus,
+			newComponentHandler: func(logr.Logger, client.Client, *runtime.Scheme, metav1.Object, ...utils.ComponentHandlerOption) utils.ComponentHandler {
+				return componentHandler
+			},
+		}
+	}
+
+	installationWith := func(taint *operator.NetworkReadyTaint) *operator.Installation {
+		return &operator.Installation{
+			ObjectMeta: metav1.ObjectMeta{Name: "default"},
+			Spec:       operator.InstallationSpec{Variant: operator.Calico, NetworkReadyTaint: taint},
+		}
+	}
+
+	// createdPolicy returns the MutatingAdmissionPolicy the reconcile asked to create.
+	createdPolicy := func() *admissionregistrationv1.MutatingAdmissionPolicy {
+		GinkgoHelper()
+		for _, obj := range componentHandler.objectsToCreate {
+			if p, ok := obj.(*admissionregistrationv1.MutatingAdmissionPolicy); ok {
+				return p
+			}
+		}
+		Fail("no MutatingAdmissionPolicy was created")
+		return nil
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme = runtime.NewScheme()
+		Expect(apis.AddToScheme(scheme, false)).NotTo(HaveOccurred())
+		Expect(operator.SchemeBuilder.AddToScheme(scheme)).NotTo(HaveOccurred())
+		Expect(admissionregistrationv1.SchemeBuilder.AddToScheme(scheme)).NotTo(HaveOccurred())
+		componentHandler = newFakeComponentHandler()
+	})
+
+	It("installs the policy in its own set, failing closed, when enabled", func() {
+		r := reconcilerWith()
+		taint := &operator.NetworkReadyTaint{State: ptr.To(operator.NetworkReadyTaintEnabled)}
+		Expect(r.reconcileNetworkReadyTaintPolicy(ctx, installationWith(taint), logr.Discard())).NotTo(HaveOccurred())
+
+		var created []string
+		for _, obj := range componentHandler.objectsToCreate {
+			created = append(created, obj.GetName())
+			Expect(obj.GetLabels()).To(HaveKeyWithValue(admission.PolicySetLabel, string(admission.PolicySetNetworkReadyTaint)))
+		}
+		Expect(created).To(ConsistOf(policyName, bindingName))
+		Expect(createdPolicy().Spec.FailurePolicy).To(Equal(ptr.To(admissionregistrationv1.Fail)))
+	})
+
+	It("uses the failure policy the Installation sets", func() {
+		r := reconcilerWith()
+		taint := &operator.NetworkReadyTaint{
+			State:         ptr.To(operator.NetworkReadyTaintEnabled),
+			FailurePolicy: ptr.To(operator.NetworkReadyTaintFailurePolicyIgnore),
+		}
+		Expect(r.reconcileNetworkReadyTaintPolicy(ctx, installationWith(taint), logr.Discard())).NotTo(HaveOccurred())
+
+		Expect(createdPolicy().Spec.FailurePolicy).To(Equal(ptr.To(admissionregistrationv1.Ignore)))
+	})
+
+	DescribeTable("removes the policy and leaves other sets alone when not enabled",
+		func(taint *operator.NetworkReadyTaint) {
+			meta := func(name string, set admission.PolicySet) metav1.ObjectMeta {
+				return metav1.ObjectMeta{
+					Name: name,
+					Labels: map[string]string{
+						admission.ManagedMAPLabel: admission.ManagedMAPLabelValue,
+						admission.PolicySetLabel:  string(set),
+					},
+				}
+			}
+			r := reconcilerWith(
+				&admissionregistrationv1.MutatingAdmissionPolicy{ObjectMeta: meta(policyName, admission.PolicySetNetworkReadyTaint)},
+				&admissionregistrationv1.MutatingAdmissionPolicyBinding{ObjectMeta: meta(bindingName, admission.PolicySetNetworkReadyTaint)},
+				&admissionregistrationv1.MutatingAdmissionPolicy{ObjectMeta: meta("strip-cni-annotations.projectcalico.org", admission.PolicySetCNIAnnotations)},
+			)
+			Expect(r.reconcileNetworkReadyTaintPolicy(ctx, installationWith(taint), logr.Discard())).NotTo(HaveOccurred())
+
+			var deleted []string
+			for _, obj := range componentHandler.objectsToDelete {
+				deleted = append(deleted, obj.GetName())
+			}
+			Expect(deleted).To(ConsistOf(policyName, bindingName))
+			Expect(componentHandler.objectsToCreate).To(BeEmpty())
+		},
+		Entry("unset", nil),
+		Entry("Disabled", &operator.NetworkReadyTaint{State: ptr.To(operator.NetworkReadyTaintDisabled)}),
+	)
+})
+
 // rejectingInstallation rejects the configuration, so the controller's degrade path
 // runs without a variant extension in the tree.
 type rejectingInstallation struct {

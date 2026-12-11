@@ -145,6 +145,7 @@ local:api/config/crd
 local:api/pkg/apis/projectcalico/v3
 local:api/pkg/lib/numorstring
 local:libcalico-go/config/crd
+local:libcalico-go/lib/nodestatus
 local:operator/api/v1
 local:operator/cmd
 local:operator/hack/gen-bundle

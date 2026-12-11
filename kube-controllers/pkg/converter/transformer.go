@@ -15,6 +15,7 @@ package converter
 
 import (
 	"fmt"
+	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +23,102 @@ import (
 
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s/conversion"
 )
+
+// calicoNodeContainerName identifies a calico-node pod. The pod label varies by install flavour
+// (Canal uses "canal"), but every flavour names the container calico-node.
+const calicoNodeContainerName = "calico-node"
+
+// IsCalicoNodePod reports whether the pod is a calico-node pod managed by a DaemonSet. It works
+// on both full pods and the slimmed-down copies PodTransformer puts in the kube-controllers cache.
+func IsCalicoNodePod(pod *v1.Pod) bool {
+	if !ownedByDaemonSet(pod) {
+		return false
+	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == calicoNodeContainerName {
+			return true
+		}
+	}
+	return false
+}
+
+// calicoNodeCachedEnv is the calico-node environment the node condition controller reads. The
+// rest is dropped, since calico-node carries a few dozen variables per pod.
+var calicoNodeCachedEnv = []string{"CALICO_NETWORKING_BACKEND"}
+
+func keptCalicoNodeEnv(pod *v1.Pod) []v1.EnvVar {
+	var kept []v1.EnvVar
+	for _, container := range pod.Spec.Containers {
+		if container.Name != calicoNodeContainerName {
+			continue
+		}
+		for _, env := range container.Env {
+			// Keep only the variables the node condition controller reads.
+			if !slices.Contains(calicoNodeCachedEnv, env.Name) {
+				continue
+			}
+			kept = append(kept, v1.EnvVar{Name: env.Name, Value: env.Value, ValueFrom: keptEnvSource(env.ValueFrom)})
+		}
+	}
+	return kept
+}
+
+// keptEnvSource keeps only a ConfigMap reference from a variable's source. calico.yaml sets
+// CALICO_NETWORKING_BACKEND from the calico-config ConfigMap, and the other source kinds are
+// never used for the cached variables.
+func keptEnvSource(source *v1.EnvVarSource) *v1.EnvVarSource {
+	if source == nil || source.ConfigMapKeyRef == nil {
+		return nil
+	}
+	return &v1.EnvVarSource{ConfigMapKeyRef: source.ConfigMapKeyRef.DeepCopy()}
+}
+
+// CalicoNodeEnvConfigMapRef returns the ConfigMap key one environment variable on the pod's
+// calico-node container is read from, or nil if it has none. Only the variables PodTransformer
+// keeps are visible on a cached pod.
+func CalicoNodeEnvConfigMapRef(pod *v1.Pod, name string) *v1.ConfigMapKeySelector {
+	env := findCalicoNodeEnv(pod, name)
+	if env == nil || env.ValueFrom == nil {
+		return nil
+	}
+	return env.ValueFrom.ConfigMapKeyRef
+}
+
+// CalicoNodeEnv returns the value of one environment variable on the pod's calico-node container,
+// or "" if it isn't set. Only the variables PodTransformer keeps are visible on a cached pod.
+func CalicoNodeEnv(pod *v1.Pod, name string) string {
+	env := findCalicoNodeEnv(pod, name)
+	if env == nil {
+		return ""
+	}
+	return env.Value
+}
+
+// findCalicoNodeEnv returns the named environment variable on the pod's calico-node container, or
+// nil if the pod has no calico-node container or the container doesn't set it.
+func findCalicoNodeEnv(pod *v1.Pod, name string) *v1.EnvVar {
+	for _, container := range pod.Spec.Containers {
+		// Canal and Calico pods carry other containers; only calico-node's variables count.
+		if container.Name != calicoNodeContainerName {
+			continue
+		}
+		for i := range container.Env {
+			if container.Env[i].Name == name {
+				return &container.Env[i]
+			}
+		}
+	}
+	return nil
+}
+
+func ownedByDaemonSet(pod *v1.Pod) bool {
+	for _, ref := range pod.OwnerReferences {
+		if ref.Kind == "DaemonSet" {
+			return true
+		}
+	}
+	return false
+}
 
 // podTransformer is passed to the pod informer used by kube-controllers in order to reduce the amount of
 // memory used by the pod cache.  It takes a full v1.Pod and returns a slimmed down version of the pod
@@ -53,10 +150,32 @@ func PodTransformer(podControllerEnabled bool) cache.TransformFunc {
 		}
 
 		if podControllerEnabled {
-			// We only need the full labels and service account name if we are running the Pod
-			// controller, as they are sync'd to etcd for policy matching.
+			// The Pod controller needs the full label set and service account name, as they
+			// are sync'd to etcd for policy matching.
 			p.Labels = pod.Labels
 			p.Spec.ServiceAccountName = pod.Spec.ServiceAccountName
+		}
+
+		if IsCalicoNodePod(pod) {
+			// Keep the few fields the node condition controller reads, and only for the pods it
+			// reads them from - a Ready condition per pod across the cluster is not worth caching.
+			p.OwnerReferences = pod.OwnerReferences
+
+			// The creation time stands in for the Ready transition on a pod that has never reported one.
+			p.CreationTimestamp = pod.CreationTimestamp
+
+			p.Spec.Containers = []v1.Container{
+				{
+					Name: calicoNodeContainerName,
+					Env:  keptCalicoNodeEnv(pod),
+				},
+			}
+			for _, cond := range pod.Status.Conditions {
+				if cond.Type == v1.PodReady {
+					p.Status.Conditions = []v1.PodCondition{cond}
+					break
+				}
+			}
 		}
 
 		// Include the annotations we care about, if they exist.

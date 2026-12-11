@@ -275,6 +275,52 @@ type InstallationSpec struct {
 	// it installs to protect the Calico components it manages.
 	// +optional
 	NetworkPolicy *NetworkPolicySpec `json:"networkPolicy,omitempty"`
+
+	// NetworkReadyTaint configures tainting nodes with node.projectcalico.org/network-not-ready:NoSchedule
+	// until Calico networking is ready on them, so workloads don't schedule onto a node Calico can't serve
+	// yet. Left unset, nodes are not tainted.
+	// +optional
+	NetworkReadyTaint *NetworkReadyTaint `json:"networkReadyTaint,omitempty"`
+}
+
+// NetworkReadyTaint configures the taint Calico keeps on a node until its networking is ready. A
+// MutatingAdmissionPolicy adds the taint when a node registers, calico-node removes it once Felix and
+// BIRD are ready, and kube-controllers adds it back if they fail later.
+type NetworkReadyTaint struct {
+	// State turns the taint on or off, and turning it off removes the taint from nodes that carry it.
+	// +kubebuilder:default=Disabled
+	// +optional
+	State *NetworkReadyTaintState `json:"state,omitempty"`
+
+	// FailurePolicy decides whether a registering node is refused (Fail) or joins untainted (Ignore)
+	// when the admission policy that taints it fails to evaluate.
+	// +kubebuilder:default=Fail
+	// +optional
+	FailurePolicy *NetworkReadyTaintFailurePolicy `json:"failurePolicy,omitempty"`
+}
+
+// NetworkReadyTaintState specifies whether Calico taints nodes until their networking is ready.
+// +kubebuilder:validation:Enum=Enabled;Disabled
+type NetworkReadyTaintState string
+
+const (
+	NetworkReadyTaintEnabled  NetworkReadyTaintState = "Enabled"
+	NetworkReadyTaintDisabled NetworkReadyTaintState = "Disabled"
+)
+
+// NetworkReadyTaintFailurePolicy specifies how the node-tainting admission policy handles its own
+// evaluation errors.
+// +kubebuilder:validation:Enum=Fail;Ignore
+type NetworkReadyTaintFailurePolicy string
+
+const (
+	NetworkReadyTaintFailurePolicyFail   NetworkReadyTaintFailurePolicy = "Fail"
+	NetworkReadyTaintFailurePolicyIgnore NetworkReadyTaintFailurePolicy = "Ignore"
+)
+
+// NetworkReadyTaintIsEnabled reports whether the network-ready taint is turned on.
+func (s *InstallationSpec) NetworkReadyTaintIsEnabled() bool {
+	return s != nil && s.NetworkReadyTaint != nil && s.NetworkReadyTaint.State != nil && *s.NetworkReadyTaint.State == NetworkReadyTaintEnabled
 }
 
 // BPFNetworkBootstrapType defines how the initial networking configuration is executed.

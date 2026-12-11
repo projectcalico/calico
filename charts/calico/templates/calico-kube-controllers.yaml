@@ -73,6 +73,11 @@ spec:
             # Choose which controllers to run.
             - name: ENABLED_CONTROLLERS
               value: policy,namespace,serviceaccount,workloadendpoint,node,loadbalancer
+{{- if .Values.networkReadyTaint.enabled }}
+            # Add the network-ready taint back to a node whose calico-node stops being ready.
+            - name: CALICO_MANAGE_NETWORK_READY_TAINT
+              value: "true"
+{{- end }}
 {{- if ne (include "nodeName" .) "calico-node" }}
             # Name of the DaemonSet whose rollout the policy name migrator waits for.
             - name: CALICO_NODE_DAEMONSET_NAME
@@ -123,6 +128,11 @@ spec:
             # Choose which controllers to run.
             - name: ENABLED_CONTROLLERS
               value: node,loadbalancer
+{{- if .Values.networkReadyTaint.enabled }}
+            # Add the network-ready taint back to a node whose calico-node stops being ready.
+            - name: CALICO_MANAGE_NETWORK_READY_TAINT
+              value: "true"
+{{- end }}
             - name: DATASTORE_TYPE
               value: kubernetes
 {{- if ne (include "nodeName" .) "calico-node" }}

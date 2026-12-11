@@ -44,6 +44,10 @@ func npSpec(m *opv1.NetworkPolicyManagement) *opv1.NetworkPolicySpec {
 	return &opv1.NetworkPolicySpec{ManagePolicies: m}
 }
 
+func taintSpec(state opv1.NetworkReadyTaintState) *opv1.NetworkReadyTaint {
+	return &opv1.NetworkReadyTaint{State: &state}
+}
+
 var _ = Describe("Installation merge tests", func() {
 	DescribeTable("merge Variant", func(main, second, expectVariant *opv1.ProductVariant) {
 		m := opv1.InstallationSpec{}
@@ -1652,6 +1656,19 @@ var _ = Describe("Installation merge tests", func() {
 			Entry("Main set, second unset", npSpec(&enabled), nil, npSpec(&enabled)),
 			Entry("Main unset, second set", nil, npSpec(&enabled), npSpec(&enabled)),
 			Entry("Both set, different", npSpec(&enabled), npSpec(&disabled), npSpec(&disabled)),
+		)
+
+		DescribeTable("merge NetworkReadyTaint",
+			func(main, second, expect *opv1.NetworkReadyTaint) {
+				m := opv1.InstallationSpec{NetworkReadyTaint: main}
+				s := opv1.InstallationSpec{NetworkReadyTaint: second}
+				inst := OverrideInstallationSpec(m, s)
+				Expect(inst.NetworkReadyTaint).To(Equal(expect))
+			},
+			Entry("Both unset", nil, nil, nil),
+			Entry("Main set, second unset", taintSpec(opv1.NetworkReadyTaintEnabled), nil, taintSpec(opv1.NetworkReadyTaintEnabled)),
+			Entry("Main unset, second set", nil, taintSpec(opv1.NetworkReadyTaintEnabled), taintSpec(opv1.NetworkReadyTaintEnabled)),
+			Entry("Both set, different", taintSpec(opv1.NetworkReadyTaintEnabled), taintSpec(opv1.NetworkReadyTaintDisabled), taintSpec(opv1.NetworkReadyTaintDisabled)),
 		)
 	})
 })

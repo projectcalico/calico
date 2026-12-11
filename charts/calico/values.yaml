@@ -24,6 +24,14 @@ flannelMigration:
 # Some defaults used in the templates.
 useV3CRDs: false
 includeCRDs: true
+
+# Taint nodes with node.projectcalico.org/network-not-ready:NoSchedule until Calico networking is ready
+# on them. The admission policy that taints new nodes needs useV3CRDs.
+networkReadyTaint:
+  enabled: false
+  # Fail refuses a node when the policy can't evaluate, so no node joins untainted. Ignore registers the
+  # node untainted instead.
+  failurePolicy: Fail
 imagePullPolicy: IfNotPresent
 mtu: "1440"
 ipam: "calico-ipam"
