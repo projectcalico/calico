@@ -12,5 +12,7 @@ timeout: 6h
 # Without the CI workflow's persist: a snapshot only ever seeds a PR's next run.
 cache:
   strategy: shared
-  size: 32Gi
+  size: 16Gi
+  sizes:
+    go: 32Gi
   storageClass: premium-rwo
