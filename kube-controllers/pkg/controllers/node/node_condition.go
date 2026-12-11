@@ -222,8 +222,8 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 
 	if !calicoOwnsNetworking(pods) {
 		// Another CNI provides pod networking here, so NetworkUnavailable is not ours to set.
-		// The taint is still ours to clear.
-		return c.releaseNode(ctx, node)
+		// The taint and any condition Calico set are still ours to clear.
+		return c.markAvailable(ctx, node)
 	}
 
 	if anyPodReady(pods) {
@@ -251,14 +251,8 @@ func (c *nodeConditionController) syncNodeWithoutPod(ctx context.Context, node *
 	}
 
 	// The DaemonSet controller replaces a deleted pod within seconds, so a sustained absence
-	// means Calico is gone from this node - uninstalled, or the node is on its way out.
-	return c.releaseNode(ctx, node)
-}
-
-// releaseNode gives up whatever Calico wrote on a node it can no longer speak for. Without it an
-// uninstall would leave every node it had marked permanently unschedulable.
-func (c *nodeConditionController) releaseNode(ctx context.Context, node *v1.Node) error {
-	// Same writes as the healthy path: clear our condition, clear our taint, touch nothing else.
+	// means Calico is gone from this node. Clear what Calico wrote, or an uninstall leaves every
+	// marked node unschedulable.
 	return c.markAvailable(ctx, node)
 }
 
@@ -275,7 +269,7 @@ func (c *nodeConditionController) markAvailable(ctx context.Context, node *v1.No
 		return nil
 	}
 
-	log.WithField("node", node.Name).Info("Calico-node pod is Ready, setting NetworkUnavailable=False")
+	log.WithField("node", node.Name).Info("Clearing the NetworkUnavailable condition Calico set")
 	return c.patchCondition(ctx, node.Name, false)
 }
 
