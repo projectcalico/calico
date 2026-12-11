@@ -1,4 +1,4 @@
-// Copyright (c) 2017 Tigera, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -180,8 +180,10 @@ var _ = testutils.E2eDatastoreDescribe("FelixConfiguration tests", testutils.Dat
 			By("Attempting to update the FelixConfiguration the wrong UID")
 			res, outError = c.FelixConfigurations().Update(ctx, &apiv3.FelixConfiguration{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:              name1,
-					ResourceVersion:   "1234",
+					Name: name1,
+					// etcd checks only the revision, which is global, so a hardcoded one can match name1's by chance.
+					// name2's revision predates name1's latest update, so it is always stale.
+					ResourceVersion:   res2.ResourceVersion,
 					CreationTimestamp: metav1.Now(),
 					UID:               uid,
 				},
