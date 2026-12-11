@@ -8,7 +8,6 @@ github.com/Masterminds/semver/v3 v3.5.0
 github.com/antlr4-go/antlr/v4 v4.13.1
 github.com/beorn7/perks v1.0.1
 github.com/blang/semver/v4 v4.0.0
-github.com/cenkalti/backoff/v5 v5.0.3
 github.com/cespare/xxhash/v2 v2.3.0
 github.com/clipperhouse/uax29/v2 v2.7.0
 github.com/coreos/go-semver v0.3.1
@@ -16,13 +15,11 @@ github.com/coreos/go-systemd/v22 v22.7.0
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 github.com/evanphx/json-patch v5.9.11+incompatible
 github.com/evanphx/json-patch/v5 v5.9.11
-github.com/felixge/httpsnoop v1.1.0
 github.com/fsnotify/fsnotify v1.10.1
 github.com/fxamacker/cbor/v2 v2.10.0
 github.com/go-kit/log v0.2.1
 github.com/go-logfmt/logfmt v0.6.1
 github.com/go-logr/logr v1.4.4
-github.com/go-logr/stdr v1.2.2
 github.com/go-openapi/jsonpointer v1.0.3
 github.com/go-openapi/jsonreference v1.0.3
 github.com/go-openapi/swag v0.29.2
@@ -67,16 +64,8 @@ github.com/x448/float16 v0.8.4
 go.etcd.io/etcd/api/v3 v3.7.4
 go.etcd.io/etcd/client/pkg/v3 v3.7.4
 go.etcd.io/etcd/client/v3 v3.7.4
-go.opentelemetry.io/auto/sdk v1.2.2
-go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
 go.opentelemetry.io/otel v1.47.0
-go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0
-go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
-go.opentelemetry.io/otel/log v1.47.0
-go.opentelemetry.io/otel/metric v1.47.0
-go.opentelemetry.io/otel/sdk v1.47.0
 go.opentelemetry.io/otel/trace v1.47.0
-go.opentelemetry.io/proto/otlp v1.11.1
 go.uber.org/multierr v1.11.0
 go.uber.org/zap v1.28.0
 go.yaml.in/yaml/v2 v2.4.5
@@ -118,7 +107,6 @@ kubevirt.io/api v1.10.0
 kubevirt.io/client-go v1.10.0
 kubevirt.io/containerized-data-importer-api v1.66.1
 kubevirt.io/controller-lifecycle-operator-sdk/api v0.2.4
-sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.37.2
 sigs.k8s.io/controller-runtime v0.25.1-0.20261116153404-aa5ca99b22ff
 sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5
 sigs.k8s.io/kind v0.33.0
