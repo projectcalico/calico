@@ -41,10 +41,6 @@ const (
 	// call its network unavailable. Long enough to ride out a calico-node restart.
 	notReadyGracePeriod = 30 * time.Second
 
-	// maxRetries is how many times a node is retried before it is dropped from the queue.
-	// A later pod or node event brings it back.
-	nodeConditionMaxRetries = 5
-
 	// calicoNodePodsByNodeIndex indexes calico-node pods by node name.
 	calicoNodePodsByNodeIndex = "calicoNodePodsByNode"
 
@@ -197,14 +193,11 @@ func (c *nodeConditionController) handleErr(err error, nodeName string) {
 		c.workqueue.Forget(nodeName)
 		return
 	}
-	if c.workqueue.NumRequeues(nodeName) < nodeConditionMaxRetries {
-		log.WithError(err).WithField("node", nodeName).Error("Failed to sync node network status")
-		c.workqueue.AddRateLimited(nodeName)
-		return
-	}
-	c.workqueue.Forget(nodeName)
-	uruntime.HandleError(err)
-	log.WithError(err).WithField("node", nodeName).Error("Dropping node out of the queue")
+
+	// Keep retrying with backoff rather than dropping the node. Nothing resyncs it periodically, and
+	// node updates aren't watched, so a dropped node would keep a stale condition or taint.
+	log.WithError(err).WithField("node", nodeName).Error("Failed to sync node network status")
+	c.workqueue.AddRateLimited(nodeName)
 }
 
 // syncNode reconciles one node's condition and taint against its calico-node pod readiness. It

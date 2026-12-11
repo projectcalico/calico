@@ -16,6 +16,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -230,6 +231,18 @@ var _ = Describe("nodeConditionController", func() {
 			addPod(calicoNodePod("calico-node-xyz", testNodeName, ready, withinGrace))
 
 			Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue))
+		})
+
+		It("keeps retrying a node whose writes keep failing", func() {
+			// The default rate limiter burns through a handful of retries in well under a second,
+			// so a capped retry count would drop the node on a brief API server outage.
+			for range 10 {
+				ctrl.handleErr(errors.New("apiserver unavailable"), testNodeName)
+			}
+			Expect(ctrl.workqueue.NumRequeues(testNodeName)).To(Equal(10))
+
+			ctrl.handleErr(nil, testNodeName)
+			Expect(ctrl.workqueue.NumRequeues(testNodeName)).To(BeZero(), "a successful sync should reset the backoff")
 		})
 	})
 
