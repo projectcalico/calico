@@ -12,6 +12,7 @@ defaults:
       keys:
         - name: QUAY_USER
         - name: QUAY_TOKEN
+        - name: QUAY_API_TOKEN
         - name: DOCKER_USER
         - name: DOCKER_TOKEN
   env:
