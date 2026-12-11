@@ -373,9 +373,11 @@ type FlowFilterHintsRequest struct {
 	Filters Filters     `urlQuery:"filters"`
 }
 
+// Pagination selects one page of a list. A negative value is rejected with a 400 because no page can match it, and
+// Goldmane multiplies the two values together to find where the page starts.
 type Pagination struct {
-	Page     int `urlQuery:"page"`
-	PageSize int `urlQuery:"pageSize"`
+	Page     int `urlQuery:"page" validate:"gte=0"`
+	PageSize int `urlQuery:"pageSize" validate:"gte=0"`
 }
 
 type FlowFilterHintResponse struct {
