@@ -32,6 +32,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 	rtclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	migrationv1 "github.com/projectcalico/calico/kube-controllers/pkg/apis/migration/v1"
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/migration/migrators"
@@ -395,5 +396,104 @@ func TestHandleFailed(t *testing.T) {
 		dm := &migrationv1.DatastoreMigration{}
 		g.Expect(m.rtClient.Get(ctx, key, dm)).To(Succeed())
 		g.Expect(meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)).To(BeNil())
+	})
+}
+
+// copyBehindAggregatedAPI is a Tier migrator holding one v3 copy made by the
+// migration in failedCR. Its first deletes return a Conflict, as when the
+// delete reaches the v1 original through the aggregated API server.
+type copyBehindAggregatedAPI struct {
+	recordingMigrator
+	conflictsLeft int
+	deleted       bool
+}
+
+func (c *copyBehindAggregatedAPI) ListV3(_ context.Context) ([]rtclient.Object, error) {
+	if c.deleted {
+		return nil, nil
+	}
+	copied := &apiv3.Tier{ObjectMeta: metav1.ObjectMeta{
+		Name:        "security",
+		UID:         "copy-uid",
+		Annotations: map[string]string{migratedByAnnotation: "migration-uid"},
+	}}
+	return []rtclient.Object{copied}, nil
+}
+
+func (c *copyBehindAggregatedAPI) DeleteV3(_ context.Context, obj rtclient.Object) error {
+	if c.conflictsLeft > 0 {
+		c.conflictsLeft--
+		return kerrors.NewConflict(schema.GroupResource{Group: "projectcalico.org", Resource: "tiers"}, obj.GetName(), nil)
+	}
+	c.deleted = true
+	return nil
+}
+
+var _ migrators.ResourceMigrator = &copyBehindAggregatedAPI{}
+
+// conflictOnFirstClusterInfoDelete wraps the controller's client so its first
+// v3 ClusterInformation delete returns a Conflict, as the aggregated API server
+// does when the delete's UID precondition names the v3 copy.
+func conflictOnFirstClusterInfoDelete(m *migrationController) {
+	conflictsLeft := 1
+	m.rtClient = interceptor.NewClient(m.rtClient, interceptor.Funcs{
+		Delete: func(ctx context.Context, c rtclient.WithWatch, obj rtclient.Object, opts ...rtclient.DeleteOption) error {
+			if _, ok := obj.(*apiv3.ClusterInformation); ok && conflictsLeft > 0 {
+				conflictsLeft--
+				return kerrors.NewConflict(schema.GroupResource{Group: "projectcalico.org", Resource: "clusterinformations"}, obj.GetName(), nil)
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+}
+
+// TestRollbackRetriesConflictingDeletes verifies that a rollback delete which
+// reaches an object with another UID leaves v1 locked and retries, instead of
+// recording a rollback that left the v3 copy behind.
+func TestRollbackRetriesConflictingDeletes(t *testing.T) {
+	ctx := context.Background()
+	key := types.NamespacedName{Name: defaultMigrationName}
+
+	// rolledBack runs one reconcile and reports whether it recorded the rollback.
+	rolledBack := func(g Gomega, m *migrationController) bool {
+		m.queue.Add(defaultMigrationName)
+		g.Expect(m.processNextWorkItem()).To(BeTrue())
+		dm := &migrationv1.DatastoreMigration{}
+		g.Expect(m.rtClient.Get(ctx, key, dm)).To(Succeed())
+		return meta.IsStatusConditionTrue(dm.Status.Conditions, conditionTypeRolledBack)
+	}
+
+	t.Run("v3 copy", func(t *testing.T) {
+		g := NewWithT(t)
+		bc := &mockBackendClient{clusterInfo: lockedV1ClusterInfo()}
+		m, _, _ := newErrorTestController(t, bc, failedCR(t, true))
+		copied := &copyBehindAggregatedAPI{conflictsLeft: 1}
+		m.migrators = []migrators.ResourceMigrator{copied}
+
+		g.Expect(rolledBack(g, m)).To(BeFalse())
+		g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(false)))
+
+		g.Expect(rolledBack(g, m)).To(BeTrue())
+		g.Expect(copied.deleted).To(BeTrue())
+		g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(true)))
+	})
+
+	t.Run("v3 ClusterInformation", func(t *testing.T) {
+		g := NewWithT(t)
+		bc := &mockBackendClient{clusterInfo: lockedV1ClusterInfo()}
+		m, _, _ := newErrorTestController(t, bc, failedCR(t, true))
+		g.Expect(m.rtClient.Create(ctx, &apiv3.ClusterInformation{ObjectMeta: metav1.ObjectMeta{
+			Name:        clusterInfoName,
+			Annotations: map[string]string{migratedByAnnotation: "migration-uid"},
+		}})).To(Succeed())
+		conflictOnFirstClusterInfoDelete(m)
+
+		g.Expect(rolledBack(g, m)).To(BeFalse())
+		g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(false)))
+
+		g.Expect(rolledBack(g, m)).To(BeTrue())
+		err := m.rtClient.Get(ctx, types.NamespacedName{Name: clusterInfoName}, &apiv3.ClusterInformation{})
+		g.Expect(kerrors.IsNotFound(err)).To(BeTrue(), "expected the v3 ClusterInformation to be gone, got %v", err)
+		g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(true)))
 	})
 }

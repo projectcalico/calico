@@ -1148,17 +1148,21 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 // come back before v1 is unlocked. Every step is safe to repeat.
 func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	// Step 1: Delete v3 resources created during migration. Only the Migrating
-	// phase creates them, so there is nothing to delete before it starts. This is
-	// best-effort, since they go inert once the APIService is restored.
+	// phase creates them, so there is nothing to delete before it starts. Most
+	// failures are skipped, since the copies go inert once the APIService is restored.
 	if dm.Status.StartedAt != nil {
-		m.cleanupPartialV3Resources(logCtx, dm)
+		if err := m.cleanupPartialV3Resources(logCtx, dm); err != nil {
+			return err
+		}
 	} else {
 		logCtx.Info("Migration never started, skipping v3 resource cleanup")
 	}
 
 	// Step 2: Undo whatever this migration did to the v3 ClusterInformation. Like
 	// step 1, this only reaches the v3 CRDs while the APIService is still away.
-	m.restoreV3ClusterInfo(logCtx, dm)
+	if err := m.restoreV3ClusterInfo(logCtx, dm); err != nil {
+		return err
+	}
 
 	// Step 3: Restore the aggregated APIService from the saved annotation. If this
 	// fails, v1 stays locked, so components can't write to v1 while v3 still
@@ -1197,14 +1201,17 @@ func v1LockTaken(dm *migrationv1.DatastoreMigration) bool {
 }
 
 // cleanupPartialV3Resources deletes v3 resources that this migration created.
-// This is best-effort: failures are logged but don't block the rollback.
-func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) {
+// Most failures are logged and skipped. A Conflict means the delete reached an
+// object with a different UID, usually the v1 original served by the aggregated
+// API server, so it returns an error and the rollback retries the cleanup.
+func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	migrationID := string(dm.UID)
 	if migrationID == "" {
 		logCtx.Warn("DatastoreMigration has no UID, skipping v3 resource cleanup")
-		return
+		return nil
 	}
 
+	raced := 0
 	for _, migrator := range m.migrators {
 		items, err := migrator.ListV3(m.ctx)
 		if err != nil {
@@ -1220,6 +1227,9 @@ func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm
 				continue
 			}
 			if err := migrator.DeleteV3(m.ctx, obj); err != nil {
+				if kerrors.IsConflict(err) {
+					raced++
+				}
 				if !kerrors.IsNotFound(err) {
 					logCtx.WithError(err).WithFields(logrus.Fields{
 						"kind":      migrator.Kind(),
@@ -1235,15 +1245,24 @@ func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm
 			logCtx.WithFields(logrus.Fields{"kind": migrator.Kind(), "deleted": deleted}).Info("Deleted partial v3 resources")
 		}
 	}
+
+	// The aggregated API server only answers v3 requests for a moment, so the
+	// next attempt reaches the copies and finishes the cleanup.
+	if raced > 0 {
+		return fmt.Errorf("%d v3 deletes reached an object with a different UID, retrying the cleanup", raced)
+	}
+	return nil
 }
 
 // restoreV3ClusterInfo reverses lockV3Datastore: delete the v3 ClusterInformation
-// this migration created, unlock one it locked, leave anything else alone.
-func (m *migrationController) restoreV3ClusterInfo(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) {
+// this migration created, unlock one it locked, leave anything else alone. It
+// returns an error only on a Conflict, which can mean the write reached the v1
+// ClusterInformation through the aggregated API server, so the rollback retries.
+func (m *migrationController) restoreV3ClusterInfo(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	migrationID := string(dm.UID)
 	if migrationID == "" {
 		logCtx.Warn("DatastoreMigration has no UID, leaving v3 ClusterInformation alone")
-		return
+		return nil
 	}
 
 	ci := &apiv3.ClusterInformation{}
@@ -1251,27 +1270,38 @@ func (m *migrationController) restoreV3ClusterInfo(logCtx *logrus.Entry, dm *mig
 		if !kerrors.IsNotFound(err) {
 			logCtx.WithError(err).Warn("Failed to read v3 ClusterInformation during rollback")
 		}
-		return
+		return nil
 	}
 
 	switch {
 	case ci.Annotations[migratedByAnnotation] == migrationID:
-		if err := m.rtClient.Delete(m.ctx, ci); err != nil && !kerrors.IsNotFound(err) {
+		// Without the UID check, a delete that reaches the aggregated API server
+		// removes the v1 ClusterInformation, which CNI needs to set up every pod.
+		err := m.rtClient.Delete(m.ctx, ci, rtclient.Preconditions{UID: ptr.To(ci.UID)})
+		if kerrors.IsConflict(err) {
+			return fmt.Errorf("deleting v3 ClusterInformation: %w", err)
+		}
+		if err != nil && !kerrors.IsNotFound(err) {
 			logCtx.WithError(err).Warn("Failed to delete v3 ClusterInformation during rollback")
-			return
+			return nil
 		}
 		logCtx.Info("Deleted v3 ClusterInformation created by this migration")
 	case ci.Annotations[lockedByAnnotation] == migrationID:
 		delete(ci.Annotations, lockedByAnnotation)
 		ci.Spec.DatastoreReady = ptr.To(true)
-		if err := m.rtClient.Update(m.ctx, ci); err != nil {
+		err := m.rtClient.Update(m.ctx, ci)
+		if kerrors.IsConflict(err) {
+			return fmt.Errorf("unlocking v3 ClusterInformation: %w", err)
+		}
+		if err != nil {
 			logCtx.WithError(err).Warn("Failed to unlock v3 ClusterInformation during rollback")
-			return
+			return nil
 		}
 		logCtx.Info("Set DatastoreReady=true on v3 ClusterInformation locked by this migration")
 	default:
 		logCtx.Info("v3 ClusterInformation was not created or locked by this migration, leaving it alone")
 	}
+	return nil
 }
 
 // saveAndDeleteAPIService saves the current APIService to an annotation on the

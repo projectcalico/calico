@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/api"
@@ -162,8 +163,13 @@ func (m *resourceMigrator[T, TList]) ListV3(ctx context.Context) ([]client.Objec
 	return result, nil
 }
 
+// DeleteV3 deletes the v3 copy listed by ListV3, refusing to delete anything
+// with a different UID. While the operator and kube-aggregator fight over the
+// APIService, a v3 request can briefly reach the aggregated API server, which
+// serves the v1 original under the same name. The UID check turns that into a
+// Conflict error instead of deleting the original.
 func (m *resourceMigrator[T, TList]) DeleteV3(ctx context.Context, obj client.Object) error {
-	return m.rtClient.Delete(ctx, obj)
+	return m.rtClient.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
 }
 
 // SpecsEqual compares the Spec field of two v3 objects using reflection.
