@@ -123,6 +123,8 @@ func StartDataplaneDriver(
 		// The pass bit is used to communicate from a policy chain up to the endpoint chain.
 		markPass, _ = markBitsManager.NextSingleBitMark()
 
+		// Optional: without a drop bit, deny rules repeat the rule's match on each
+		// action instead of matching on the mark.
 		markDrop, _ := markBitsManager.NextSingleBitMark()
 
 		// Scratch bits are short-lived bits used for calculating multi-rule results.
