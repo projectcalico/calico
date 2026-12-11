@@ -12,7 +12,7 @@
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aks-w-aks-cni [azr-aks] | cron/e2e-bpf/bpf-run-matrix-aks-w-aks-cni-azr-aks | 208
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aks-w-calico-cni | cron/e2e-bpf/bpf-run-matrix-aks-w-calico-cni | 211
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [false] | cron/e2e-bpf/bpf-run-matrix-aws-encap-false | 221
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [true] | cron/e2e-bpf/bpf-run-matrix-aws-encap-true | 219
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [true] | cron/e2e-bpf/bpf-run-matrix-aws-encap-true | 221
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kops-rhel8-2 | cron/e2e-bpf/bpf-run-matrix-aws-kops-rhel8-2 | 211
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kubeadm-dual-stack [dual-calicobpf] | cron/e2e-bpf/bpf-run-matrix-aws-kubeadm-dual-stack-dual-calicobpf | 222
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kubeadm-dual-stack [dual-calicoiptables] | cron/e2e-bpf/bpf-run-matrix-aws-kubeadm-dual-stack-dual-calicoiptables | 228
@@ -86,8 +86,8 @@
 .argoci/cron/e2e-iptables.yaml | openshift-ocp [4-21-30] | cron/e2e-iptables/openshift-ocp-4-21-30 | 221
 .argoci/cron/e2e-iptables.yaml | openshift-ocp [4-22-11] | cron/e2e-iptables/openshift-ocp-4-22-11 | 221
 .argoci/cron/e2e-iptables.yaml | openshift-ocp [5-0-0-rc-0] | cron/e2e-iptables/openshift-ocp-5-0-0-rc-0 | 221
-.argoci/cron/e2e-iptables.yaml | operator-migration-kind-dual-stack [stable-1] | cron/e2e-iptables/operator-migration-kind-dual-stack-stable-1 | 210
-.argoci/cron/e2e-iptables.yaml | operator-migration-kind-ipv6 [stable-1] | cron/e2e-iptables/operator-migration-kind-ipv6-stable-1 | 212
+.argoci/cron/e2e-iptables.yaml | operator-migration-kind-dual-stack [stable-1] | cron/e2e-iptables/operator-migration-kind-dual-stack-stable-1 | 209
+.argoci/cron/e2e-iptables.yaml | operator-migration-kind-ipv6 [stable-1] | cron/e2e-iptables/operator-migration-kind-ipv6-stable-1 | 211
 .argoci/cron/e2e-iptables.yaml | usage-reporting [stable] | (usage-reporting) | -
 .argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-false] | cron/e2e-iptables/wireguard-k8s-e2e-stable-false | 216
 .argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-true] | cron/e2e-iptables/wireguard-k8s-e2e-stable-true | 216
@@ -103,8 +103,8 @@
 .argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-ipv6-only | cron/e2e-nftables/nftables-mode-kind-nftables-mode-ipv6-only | 227
 .argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-vxlan-dual-stack | cron/e2e-nftables/nftables-mode-kind-nftables-mode-vxlan-dual-stack | 227
 .argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-aws | cron/e2e-nftables/nftables-talos-native-v3-crds-aws | 226
-.argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-gcp | cron/e2e-nftables/nftables-talos-native-v3-crds-gcp | 223
-.argoci/cron/e2e-nftables.yaml | nftables-talos-nftables-talos [stable] | cron/e2e-nftables/nftables-talos-nftables-talos-stable | 224
+.argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-gcp | cron/e2e-nftables/nftables-talos-native-v3-crds-gcp | 226
+.argoci/cron/e2e-nftables.yaml | nftables-talos-nftables-talos [stable] | cron/e2e-nftables/nftables-talos-nftables-talos-stable | 226
 .argoci/cron/e2e-openstack.yaml | full-fv [carajammy] | (openstack-e2e) | -
 .argoci/cron/e2e-openstack.yaml | full-fv [caranoble] | (openstack-e2e) | -
 .argoci/cron/e2e-openstack.yaml | multi-region [carajammy] | (openstack-e2e) | -
@@ -145,7 +145,7 @@
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-huge [aws-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 123
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 123
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-ipsec-huge [aws-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-ipsec-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 123
-.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-vx-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-vx-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 121
+.argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-vx-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-vx-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 123
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-kadm-wg-huge [gcp-kubeadm-calico-vpp-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-kadm-wg-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 124
 .argoci/cron/e2e-vpp.yaml | vpp-openshift [aws-openshift] | cron/e2e-vpp/vpp-openshift-aws-openshift | 120
 .argoci/cron/e2e-windows.yaml | calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | cron/e2e-windows/calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | 8
@@ -156,11 +156,11 @@
 .argoci/cron/resync-scale.yaml | resync-scale | (no tests) | -
 .argoci/modules/20-e2e.yaml | e2e-kind [conformance-bird] | modules/20-e2e/e2e-kind-conformance-bird | 77
 .argoci/modules/20-e2e.yaml | e2e-kind [conformance-felix] | modules/20-e2e/e2e-kind-conformance-felix | 78
-.argoci/modules/20-e2e.yaml | e2e-kind [sig-calico-bpf] | modules/20-e2e/e2e-kind-sig-calico-bpf | 126
+.argoci/modules/20-e2e.yaml | e2e-kind [sig-calico-bpf] | modules/20-e2e/e2e-kind-sig-calico-bpf | 128
 .argoci/modules/20-kubevirt-live-migration.yaml | kubevirt-live-migration | modules/20-kubevirt-live-migration/kubevirt-live-migration | 11
 .argoci/modules/20-manifest-install.yaml | manifest-install-kind | modules/20-manifest-install/manifest-install-kind | 13
 .semaphore/semaphore.yml.d/blocks/20-e2e.yml | E2E tests (KinD) / E2E tests: Conformance (cluster routing: BIRD) | semaphore/20-e2e/e2e-tests-kind-e2e-tests-conformance-cluster-routing-bird | 77
 .semaphore/semaphore.yml.d/blocks/20-e2e.yml | E2E tests (KinD) / E2E tests: Conformance (cluster routing: Felix) | semaphore/20-e2e/e2e-tests-kind-e2e-tests-conformance-cluster-routing-felix | 78
-.semaphore/semaphore.yml.d/blocks/20-e2e.yml | E2E tests (KinD) / E2E tests: sig-calico (dataplane: BPF) | semaphore/20-e2e/e2e-tests-kind-e2e-tests-sig-calico-dataplane-bpf | 126
+.semaphore/semaphore.yml.d/blocks/20-e2e.yml | E2E tests (KinD) / E2E tests: sig-calico (dataplane: BPF) | semaphore/20-e2e/e2e-tests-kind-e2e-tests-sig-calico-dataplane-bpf | 128
 .semaphore/semaphore.yml.d/blocks/20-kubevirt-live-migration.yml | KubeVirt live migration (KIND) / KubeVirt live migration (KIND) | semaphore/20-kubevirt-live-migration/kubevirt-live-migration-kind-kubevirt-live-migration-kind | 11
 .semaphore/semaphore.yml.d/blocks/20-manifest-install.yml | Manifest install (KIND) / Manifest install (KIND) | semaphore/20-manifest-install/manifest-install-kind-manifest-install-kind | 13
