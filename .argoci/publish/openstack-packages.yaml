@@ -1,13 +1,5 @@
-# Builds and publishes the OpenStack packages: debs to a Launchpad PPA, and RPMs
-# to binaries-projectcalico-org.
-#
-# Publishing is automatic only for merges.  For PRs it is available but not
-# automatic: a developer can build and publish pre-merge packages with the
-# "openstack-packages" promotion button.  Packages built from master go to the
-# "master" PPA, from a release branch like release-v3.32 to the "release-3.32"
-# PPA (and "release-332" Artifact Registry repo), and from a PR to the
-# "pr-<number>" PPA; the release and PR PPAs (and Artifact Registry repo) must
-# have been created by hand first.
+# Publishes debs to the branch's PPA and RPMs to binaries-projectcalico-org.
+# Release branches' PPA and RPM repo are made by hand.
 version: condensed
 generateName: openstack-packages-
 timeout: 1h
@@ -20,16 +12,14 @@ notifications:
 defaults:
   timeout: 1h
   secretBundles:
-    - name: google-service-account-for-tigera-infra
+    - name: oss-openstack-publisher
       keys:
-        - name: tigera-infra-access.json
-          as: TIGERA_INFRA_SA_KEY
-          localFile: /root/secrets/tigera-infra-access.json
-    - name: launchpad-secret-key
-      keys:
-        - name: marvin.txt
-          as: LAUNCHPAD_SECRET_KEY
-          localFile: /root/secrets/marvin.txt
+        - name: argoci-oss-openstack-sa.json
+          localFile: /root/secrets/gcp-sa.json
+          env: false
+        - name: launchpad-key.gpg
+          localFile: /root/secrets/launchpad-key.gpg
+          env: false
 
 steps:
   - name: openstack-packages
@@ -37,22 +27,9 @@ steps:
     requests: {cpu: 2000m, memory: 4Gi}
     env:
       - name: GOOGLE_APPLICATION_CREDENTIALS
-        value: /root/secrets/tigera-infra-access.json
+        value: /root/secrets/gcp-sa.json
       - name: SECRET_KEY
-        value: /root/secrets/marvin.txt
-      - name: GCLOUD_ARGS
-        value: --zone us-east1-c --project tigera-wp-tcp-redirect
-      - name: HOST
-        value: ubuntu@binaries-projectcalico-org
+        value: /root/secrets/launchpad-key.gpg
     commands: |
-      apt-get update -y && apt-get install -y --no-install-recommends devscripts moreutils patchelf jq rpm
-      git config --global user.email marvin@tigera.io
-      git config --global user.name Marvin
-      gcloud config set project tigera-wp-tcp-redirect
-      gcloud auth activate-service-account --key-file="${GOOGLE_APPLICATION_CREDENTIALS}"
-      # Check the ref type, not the PR number, because a merge build also carries a PR number.
-      if [ "${CI_GIT_REF_TYPE}" = PR ]; then
-        make -C release/packaging release-publish VERSION="pr-${CI_GIT_PR_NUMBER}"
-      else
-        make -C release/packaging release-publish VERSION="${CI_GIT_BRANCH}"
-      fi
+      VERSION="${CI_GIT_BRANCH}" MAKE_DIR=release/packaging MAKE_TARGET=release-publish \
+        .argoci/scripts/with-openstack-packaging.sh

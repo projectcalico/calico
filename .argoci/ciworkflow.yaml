@@ -39,6 +39,9 @@ promotions:
     workflowFile: .argoci/promotions/push-images.yaml
     description: Republish one component's images at this commit
     requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
     parameters:
       - name: COMPONENT
         description: Which component's images to push
@@ -54,20 +57,72 @@ promotions:
           - istio
           - envoy
 
-  # Runs by itself on merge; the button is for packaging a PR.
+  # Runs by itself on merge; the button allows reruns.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
     description: Build and publish the OpenStack packages for this ref
     requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
+    ref:
+      pr: false
 
   - name: hashrelease
     workflowFile: .argoci/promotions/hashrelease.yaml
     description: Build and publish a hashrelease from this build
     requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
+    parameters:
+      - name: BUILD_CONTAINER_IMAGES
+        description: >-
+          Build container images.
+          If false, the images for this commit must already be pushed, by the push-images
+          promotion.
+        default: "false"
+        options: ["true", "false"]
+      - name: ARCHIVE_IMAGES
+        description: >-
+          Add the images to the release tarball.
+          If true, BUILD_CONTAINER_IMAGES must also be true.
+        default: "false"
+        options: ["true", "false"]
+      - name: PUBLISH_IMAGES
+        description: >-
+          Push the images to the registries.
+          If true, BUILD_CONTAINER_IMAGES must also be true.
+        default: "false"
+        options: ["true", "false"]
 
   - name: publish-release
     workflowFile: .argoci/promotions/publish-release.yaml
     description: Publish an official release from this build
+    promoters:
+      google:
+        groups: ["engineering-release"]
+    ref:
+      pr: false
+      branch: ^build-v
+
+  - name: create-release-branch
+    workflowFile: .argoci/promotions/cut-branch.yaml
+    description: Cut the next release branch from this build
+    promoters:
+      google:
+        groups: ["engineering-release"]
+    ref:
+      pr: false
+      branch: ^master$
+
+  - name: post-release
+    workflowFile: .argoci/promotions/post-release.yaml
+    description: Check the release this branch last published
+    requires: none
+    ref:
+      pr: false
+      branch: ^release-v
 
 # The Makefiles expect the tree at its GOPATH location inside the build image.
 #
@@ -294,10 +349,10 @@ includes:
       dependsOn: [test-tools/mocknode]
       in: ['^\.argoci/modules/60-mock-node\.yaml$']
 
-  - path: .argoci/modules/90-release.yaml
+  - path: .argoci/modules/90-release-tool.yaml
     changes:
       dependsOn: [release]
-      in: ['^\.argoci/modules/90-release\.yaml$']
+      in: ['^\.argoci/modules/90-release-tool\.yaml$']
 
   # Literal paths: the generated `third_party` entry would fire all four on a
   # change to any one.
