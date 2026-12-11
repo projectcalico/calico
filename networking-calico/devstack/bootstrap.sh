@@ -325,6 +325,13 @@ export RESYNC_CALICO_RESYNC=${DEVSTACK_VENV:-/usr/local}/bin/calico-resync
 EOF
 fi
 
+# The benchmark runs as the stack user, which can't create directories in this
+# checkout on Ubuntu 24.04, so create its output directory here and let stack
+# write into it.  What it writes is readable by everyone, so that
+# send-perf-results below, and CI collecting artifacts/perf, can read it.
+mkdir -p ${CALICO_REPO_DIR}/artifacts/perf
+chmod a+rwx ${CALICO_REPO_DIR}/artifacts/perf
+
 # Run resync scale benchmark.  Prints one RESYNC_SCALE_RESULT line per
 # scale; grep for that to extract the numbers.
 sudo -u stack -H -E bash -x <<'EOF'
@@ -342,7 +349,6 @@ export RESYNC_CALICO_RESYNC=${DEVSTACK_VENV:-/usr/local}/bin/calico-resync
 # default 100,1000,3000 ladder.  The test drops per-iteration JSON
 # files under artifacts/perf/benchmark_data_neutron_resync/; the
 # send-perf-results call below picks them up.
-mkdir -p ${CALICO_REPO_DIR}/artifacts/perf
 export RESYNC_PERF_ARTIFACTS_DIR=${CALICO_REPO_DIR}/artifacts/perf
 if ${SCALE_ONLY:-false}; then
     # Producing these numbers is the whole purpose of the scheduled run, so a
