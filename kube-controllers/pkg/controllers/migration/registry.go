@@ -214,8 +214,9 @@ func MigrateResourceType(ctx context.Context, m migrators.ResourceMigrator, migr
 }
 
 // DetectConflicts checks all migrators for v1 resources that have a corresponding
-// v3 resource with a different spec. It returns a ConflictInfo for each mismatch.
-func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator) ([]ConflictInfo, error) {
+// v3 resource with a different spec, ignoring v3 resources the given migration
+// created itself. It returns a ConflictInfo for each mismatch.
+func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator, migrationID string) ([]ConflictInfo, error) {
 	var allConflicts []ConflictInfo
 	for _, m := range ms {
 		v1Objects, err := m.ListV1(ctx)
@@ -225,6 +226,11 @@ func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator) ([]Co
 		for _, obj := range v1Objects {
 			existing, err := m.GetV3(ctx, obj.GetName(), obj.GetNamespace())
 			if err != nil || existing == nil {
+				continue
+			}
+
+			// Copies this migration made earlier may have been defaulted by v3.
+			if createdByMigration(existing, migrationID) {
 				continue
 			}
 			if !m.SpecsEqual(obj, existing) {
@@ -260,8 +266,10 @@ func migrateOneResource(ctx context.Context, m migrators.ResourceMigrator, item 
 	}
 
 	if existing != nil {
-		if m.SpecsEqual(v3Obj, existing) {
-			item.logCtx.Debug("v3 resource already exists with matching spec, skipping")
+		// Skip the create if the copy matches or this migration made it. The v3 API
+		// may have defaulted our own copy since, so a spec difference isn't a conflict.
+		if createdByMigration(existing, migrationID) || m.SpecsEqual(v3Obj, existing) {
+			item.logCtx.Debug("v3 resource already exists with matching spec or was created by this migration, skipping")
 			r := migrationWorkResult{skipped: true, v1UID: item.v1UID, v3UID: existing.GetUID()}
 			if hasCalicoOwnerRefs(existing) {
 				r.v3Obj = existing
@@ -315,9 +323,14 @@ func migrateOneResource(ctx context.Context, m migrators.ResourceMigrator, item 
 			}
 			return r
 		}
-		return migrationWorkResult{
-			err: fmt.Errorf("creating v3 %s/%s: %w", m.Kind(), v3Obj.GetName(), err),
+		createErr := fmt.Errorf("creating v3 %s/%s: %w", m.Kind(), v3Obj.GetName(), err)
+
+		// A validation rejection repeats on every attempt, so retrying only keeps
+		// the datastore locked. Fail the migration naming the object instead.
+		if kerrors.IsInvalid(err) || kerrors.IsBadRequest(err) {
+			createErr = asTerminal(createErr)
 		}
+		return migrationWorkResult{err: createErr}
 	}
 	item.logCtx.Debug("Successfully migrated resource")
 
@@ -393,4 +406,10 @@ func RemapOwnerReferences(
 
 	logCtx.WithField("remapped", remapped).Info("Completed OwnerReference remapping")
 	return nil
+}
+
+// createdByMigration reports whether obj carries the stamp of the migration with
+// the given UID. An empty UID never matches, so unstamped objects stay unclaimed.
+func createdByMigration(obj client.Object, migrationID string) bool {
+	return migrationID != "" && obj.GetAnnotations()[migratedByAnnotation] == migrationID
 }

@@ -1,0 +1,282 @@
+// Copyright (c) 2026 Tigera, Inc. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package migration
+
+import (
+	"context"
+	"testing"
+
+	. "github.com/onsi/gomega"
+	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
+	rtclient "sigs.k8s.io/controller-runtime/pkg/client"
+
+	migrationv1 "github.com/projectcalico/calico/kube-controllers/pkg/apis/migration/v1"
+	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/migration/migrators"
+)
+
+// scriptedTierMigrator is a Tier migrator whose v1 list, existing v3 copy and
+// create result are set by the test.
+type scriptedTierMigrator struct {
+	recordingMigrator
+	v1Tiers      []rtclient.Object
+	existingV3   rtclient.Object
+	specsEqual   bool
+	createErr    error
+	createCalled bool
+}
+
+func (s *scriptedTierMigrator) ListV1(_ context.Context) ([]rtclient.Object, error) {
+	return s.v1Tiers, nil
+}
+
+func (s *scriptedTierMigrator) GetV3(_ context.Context, _, _ string) (rtclient.Object, error) {
+	return s.existingV3, nil
+}
+
+func (s *scriptedTierMigrator) CreateV3(_ context.Context, _ rtclient.Object) error {
+	s.createCalled = true
+	return s.createErr
+}
+
+func (s *scriptedTierMigrator) SpecsEqual(_, _ rtclient.Object) bool {
+	return s.specsEqual
+}
+
+var _ migrators.ResourceMigrator = &scriptedTierMigrator{}
+
+// dottedTier is a Tier name that v1 accepts and v3 validation rejects.
+const dottedTier = "crdv.dotted"
+
+// invalidTierError is what the v3 API returns for a Tier with a dotted name.
+func invalidTierError() error {
+	return kerrors.NewInvalid(
+		schema.GroupKind{Group: "projectcalico.org", Kind: "Tier"},
+		dottedTier,
+		field.ErrorList{field.Invalid(field.NewPath("metadata", "name"), dottedTier, "tier name must be a DNS label (no dots)")},
+	)
+}
+
+// crWithPhase builds a DatastoreMigration as the informer would hand it over.
+func crWithPhase(resourceVersion, phase, message string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{
+			"name":            defaultMigrationName,
+			"resourceVersion": resourceVersion,
+			"generation":      int64(1),
+			"finalizers":      []any{finalizerName},
+		},
+		"status": map[string]any{
+			"phase":   phase,
+			"message": message,
+		},
+	}}
+}
+
+// TestNeedsReconcile verifies that only changes the reconcile loop acts on wake
+// it. The status-only case is the one that bypassed the retry backoff.
+func TestNeedsReconcile(t *testing.T) {
+	migrating := string(migrationv1.DatastoreMigrationPhaseMigrating)
+
+	t.Run("status message change is ignored", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", migrating, "Migrating resources")
+		newCR := crWithPhase("2", migrating, "creating v3 Tier/crdv.dotted: invalid")
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeFalse())
+	})
+
+	t.Run("progress-only status change is ignored", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", migrating, "")
+		newCR := crWithPhase("2", migrating, "")
+		g.Expect(unstructured.SetNestedField(newCR.Object, "3 / 20", "status", "progress", "typeProgress")).To(Succeed())
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeFalse())
+	})
+
+	t.Run("phase change wakes the loop", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", string(migrationv1.DatastoreMigrationPhasePending), "")
+		newCR := crWithPhase("2", migrating, "")
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeTrue())
+	})
+
+	t.Run("resync of an unchanged object wakes the loop", func(t *testing.T) {
+		g := NewWithT(t)
+		g.Expect(needsReconcile(crWithPhase("7", migrating, ""), crWithPhase("7", migrating, ""))).To(BeTrue())
+	})
+
+	t.Run("deletion wakes the loop", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", migrating, "")
+		newCR := crWithPhase("2", migrating, "")
+		now := metav1.Now()
+		newCR.SetDeletionTimestamp(&now)
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeTrue())
+	})
+
+	t.Run("spec change wakes the loop", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", migrating, "")
+		newCR := crWithPhase("2", migrating, "")
+		newCR.SetGeneration(2)
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeTrue())
+	})
+
+	t.Run("finalizer change wakes the loop", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", migrating, "")
+		newCR := crWithPhase("2", migrating, "")
+		newCR.SetFinalizers(nil)
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeTrue())
+	})
+
+	t.Run("annotation change wakes the loop", func(t *testing.T) {
+		g := NewWithT(t)
+		oldCR := crWithPhase("1", migrating, "")
+		newCR := crWithPhase("2", migrating, "")
+		newCR.SetAnnotations(map[string]string{savedAPIServiceAnnotation: "{}"})
+		g.Expect(needsReconcile(oldCR, newCR)).To(BeTrue())
+	})
+}
+
+// TestValidationRejectionFailsMigration verifies that a v1 object the v3 API
+// rejects fails the migration, names the object, and then hands the datastore
+// back. Retrying instead would loop forever with the datastore locked.
+func TestValidationRejectionFailsMigration(t *testing.T) {
+	gomega := NewWithT(t)
+	ctx := context.Background()
+
+	backendClient := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
+	cr := migratingCR(t)
+	cr.UID = "migration-uid"
+	cr.Status.DatastoreLockedAt = ptr.To(metav1.Now())
+	controller, fakeAPIReg, _ := newErrorTestController(t, backendClient, cr)
+
+	bad := &scriptedTierMigrator{
+		v1Tiers:   []rtclient.Object{&apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: dottedTier}}},
+		createErr: invalidTierError(),
+	}
+	controller.migrators = []migrators.ResourceMigrator{bad}
+
+	// The migration pass hits the rejection and must not queue a retry.
+	controller.queue.Add(defaultMigrationName)
+	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
+	gomega.Expect(bad.createCalled).To(BeTrue())
+	gomega.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0), "a validation rejection must not be retried")
+
+	migration := &migrationv1.DatastoreMigration{}
+	gomega.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
+	gomega.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
+	gomega.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+	gomega.Expect(migration.Status.Message).To(ContainSubstring("tier name must be a DNS label"))
+
+	// The phase change wakes the loop again. That pass releases the lock.
+	gomega.Expect(v1DatastoreReady(gomega, backendClient)).To(Equal(ptr.To(false)), "v1 is still locked until the Failed pass runs")
+	controller.queue.Add(defaultMigrationName)
+	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
+
+	gomega.Expect(v1DatastoreReady(gomega, backendClient)).To(Equal(ptr.To(true)), "Failed must release the v1 lock")
+	apiSvc, err := fakeAPIReg.ApiregistrationV1().APIServices().Get(ctx, apiServiceName, metav1.GetOptions{})
+	gomega.Expect(err).NotTo(HaveOccurred(), "Failed must restore the aggregated APIService")
+	gomega.Expect(apiSvc.Spec.Service).NotTo(BeNil())
+
+	// The CR keeps its finalizer and its Failed message for kubectl to show.
+	gomega.Expect(controller.rtClient.Get(ctx, types.NamespacedName{Name: defaultMigrationName}, migration)).To(Succeed())
+	gomega.Expect(migration.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
+	gomega.Expect(migration.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
+	gomega.Expect(hasFinalizer(migration)).To(BeTrue())
+
+	// Once released, further passes leave the cluster alone.
+	controller.queue.Add(defaultMigrationName)
+	gomega.Expect(controller.processNextWorkItem()).To(BeTrue())
+	gomega.Expect(controller.queue.NumRequeues(defaultMigrationName)).To(Equal(0))
+}
+
+// TestTransientCreateErrorIsNotTerminal is the negative case for the test above:
+// an error that is not a validation rejection still goes through the retry path.
+func TestTransientCreateErrorIsNotTerminal(t *testing.T) {
+	g := NewWithT(t)
+
+	bc := &mockBackendClient{clusterInfo: mainlineV1ClusterInfo()}
+	m, _, _ := newErrorTestController(t, bc, migratingCR(t))
+	m.migrators = []migrators.ResourceMigrator{&scriptedTierMigrator{
+		v1Tiers:   []rtclient.Object{&apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "ok"}}},
+		createErr: kerrors.NewForbidden(schema.GroupResource{Group: "projectcalico.org", Resource: "tiers"}, "ok", nil),
+	}}
+
+	m.queue.Add(defaultMigrationName)
+	g.Expect(m.processNextWorkItem()).To(BeTrue())
+	g.Expect(m.queue.NumRequeues(defaultMigrationName)).To(Equal(1))
+
+	dm := &migrationv1.DatastoreMigration{}
+	g.Expect(m.rtClient.Get(context.Background(), types.NamespacedName{Name: defaultMigrationName}, dm)).To(Succeed())
+	g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseMigrating))
+}
+
+// TestOwnCopiesAreNotConflicts verifies that a v3 object this migration created
+// on an earlier attempt is not reported as a conflict when the v3 API has since
+// defaulted its spec, while an object from anywhere else still is.
+func TestOwnCopiesAreNotConflicts(t *testing.T) {
+	v1Tier := &apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "security"}}
+	existing := func(stamp string) *apiv3.Tier {
+		tier := &apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "security"}}
+		if stamp != "" {
+			tier.Annotations = map[string]string{migratedByAnnotation: stamp}
+		}
+		return tier
+	}
+
+	t.Run("created by this migration", func(t *testing.T) {
+		g := NewWithT(t)
+		mig := &scriptedTierMigrator{v1Tiers: []rtclient.Object{v1Tier}, existingV3: existing("mine"), specsEqual: false}
+
+		result, err := MigrateResourceType(context.Background(), mig, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.Conflicts).To(BeEmpty())
+		g.Expect(result.Skipped).To(Equal(1))
+
+		conflicts, err := DetectConflicts(context.Background(), []migrators.ResourceMigrator{mig}, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conflicts).To(BeEmpty())
+	})
+
+	t.Run("created by someone else", func(t *testing.T) {
+		g := NewWithT(t)
+		mig := &scriptedTierMigrator{v1Tiers: []rtclient.Object{v1Tier}, existingV3: existing("theirs"), specsEqual: false}
+
+		result, err := MigrateResourceType(context.Background(), mig, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.Conflicts).To(HaveLen(1))
+
+		conflicts, err := DetectConflicts(context.Background(), []migrators.ResourceMigrator{mig}, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conflicts).To(HaveLen(1))
+	})
+
+	t.Run("unstamped object is never claimed by an empty migration ID", func(t *testing.T) {
+		g := NewWithT(t)
+		mig := &scriptedTierMigrator{v1Tiers: []rtclient.Object{v1Tier}, existingV3: existing(""), specsEqual: false}
+
+		conflicts, err := DetectConflicts(context.Background(), []migrators.ResourceMigrator{mig}, "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conflicts).To(HaveLen(1))
+	})
+}
