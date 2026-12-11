@@ -54,15 +54,33 @@ var knownAPIFelixMismatches = map[string]string{
 	"DebugHost":        "API allows any string; Felix needs a host address",
 }
 
-// TestAPIValuesAcceptedByFelix checks that Felix can parse every value the
-// API accepts for a FelixConfiguration field.  A value that the API accepts
-// but Felix rejects is silently replaced by the default or, for die-on-fail
-// params, stops Felix on every node.  (Felix may still clamp a value, such as
-// a very short refresh interval, to a safe range.)
+// fieldsNotPassedToFelix lists FelixConfiguration fields that never reach
+// Felix's config, so no candidate for them can be compared.
+var fieldsNotPassedToFelix = map[string]string{
+	"NodeSelector": "selects the nodes a FelixConfiguration applies to",
+}
+
+// extraCandidates supplies values for string fields whose format none of the
+// generic string candidates match.
+var extraCandidates = map[string][]any{
+	"featureDetectOverride": {"SNATFullyRandom=true,MASQFullyRandom=false,RestoreSupportsLock=", "a-b_c=true"},
+	"featureGates":          {"BPFConnectTimeLoadBalancingWorkaround=enabled,XyZ=false", "a=b"},
+	"logActionRateLimit":    {"1/second", "10/minute", "9999/hour", "5/day"},
+}
+
+// TestAPIValuesAcceptedByFelix checks that Felix can parse the values the API
+// accepts for FelixConfiguration's integer, duration and string fields.  A
+// value that the API accepts but Felix rejects is silently replaced by the
+// default or, for die-on-fail params, stops Felix on every node.  (Felix may
+// still clamp a value, such as a very short refresh interval, to a safe
+// range.)  Bool, list, map and struct fields get no candidates, so they aren't
+// checked.
 //
 // The candidate values for each field include the bounds that both the CRD
 // and Felix declare, so a new field, or a range that changes on only one
-// side, is covered without updating this test.
+// side, is covered without updating this test.  The test fails if none of a
+// field's candidates reaches Felix, so that a field can't silently go
+// unchecked.
 func TestAPIValuesAcceptedByFelix(t *testing.T) {
 	v3validator.SetCRDValidationEnabled(true)
 	defer v3validator.SetCRDValidationEnabled(false)
@@ -77,24 +95,39 @@ func TestAPIValuesAcceptedByFelix(t *testing.T) {
 		jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		prop := specSchema.Properties[jsonName]
 
-		for _, candidate := range candidateValues(field.Type, prop, felixParamFor(params, field)) {
+		candidates := append(candidateValues(field.Type, prop, felixParamFor(params, field)), extraCandidates[jsonName]...)
+		compared := 0
+		for _, candidate := range candidates {
 			fc := apiv3.NewFelixConfiguration()
 			fc.Name = "default"
+			// Skip candidates that don't fit the field's Go type.
 			if !setField(&fc.Spec, i, candidate) {
 				continue
 			}
+			// Skip candidates the API rejects; only accepted values matter.
 			if v3validator.Validate(fc) != nil {
 				continue
 			}
+			// Skip values that the syncer omits, such as an empty string, so
+			// Felix never sees them.
 			key := felixParamName(field)
 			raw, ok := updateprocessors.ExtractFelixConfigFields(fc)[key]
 			if !ok {
 				continue
 			}
+			compared++
 			if problem := felixProblem(params[strings.ToLower(key)], raw); problem != "" {
 				mismatches[field.Name] = append(mismatches[field.Name],
 					fmt.Sprintf("%s=%q: %s", key, raw, problem))
 			}
+		}
+
+		_, notPassed := fieldsNotPassedToFelix[field.Name]
+		switch {
+		case len(candidates) > 0 && compared == 0 && !notPassed:
+			t.Errorf("No candidate value for %s reached Felix; add some that the API accepts to extraCandidates", field.Name)
+		case compared > 0 && notPassed:
+			t.Errorf("%s is listed in fieldsNotPassedToFelix but reaches Felix; remove it", field.Name)
 		}
 	}
 
