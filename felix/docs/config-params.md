@@ -2511,7 +2511,7 @@ by the OpenStack integration.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_EndpointReportingDelaySecs` |
-| Encoding (env var/config file) | Seconds (floating point), at least 100ms |
+| Encoding (env var/config file) | Seconds (floating point), clamped to the range 100ms to 1h0m0s |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `endpointReportingDelay` (YAML) `EndpointReportingDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
