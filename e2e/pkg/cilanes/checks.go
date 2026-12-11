@@ -17,6 +17,7 @@ package cilanes
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,12 +121,15 @@ func checkLaneConfigs(root string, sets map[string]Lane, found *problemSet) {
 		named := map[string]bool{}
 		var loaded []loadedConfig
 		for _, entry := range lane.Configs() {
+			// The entry must resolve to a path under e2e/config.
 			rel, err := configPath(entry)
 			if err != nil {
 				found.add(rulePaths, err.Error(), name)
 				continue
 			}
 			abs := filepath.Join(root, rel)
+
+			// A file the lane names but the repo lacks is a broken reference.
 			if _, err := os.Stat(abs); err != nil {
 				found.add(rulePaths, rel+" does not exist", name)
 				continue
@@ -134,6 +138,8 @@ func checkLaneConfigs(root string, sets map[string]Lane, found *problemSet) {
 			// A file that exists counts as named even if it fails to load, so
 			// its load error isn't reported a second time as an unmet need.
 			named[strings.TrimPrefix(rel, configPrefix)] = true
+
+			// A config that fails validation can't be checked further.
 			cfg, err := testconfig.Load(abs)
 			if err != nil {
 				found.add(rulePaths, err.Error(), name)
@@ -146,6 +152,7 @@ func checkLaneConfigs(root string, sets map[string]Lane, found *problemSet) {
 		// declare one.
 		for _, c := range loaded {
 			for _, need := range c.cfg.Needs {
+				// The lane must name the fragment this config needs.
 				if !named["cluster/"+need] {
 					found.add(ruleNeeds, fmt.Sprintf("%s needs cluster/%s, which the lane does not name", c.path, need), name)
 				}
@@ -171,6 +178,8 @@ func loadConfigTree(root string, found *problemSet) ([]loadedConfig, error) {
 		if err != nil {
 			return err
 		}
+
+		// Only config files matter; skip directories and anything else.
 		if d.IsDir() || filepath.Ext(path) != ".yaml" {
 			return nil
 		}
@@ -178,6 +187,8 @@ func loadConfigTree(root string, found *problemSet) ([]loadedConfig, error) {
 		if err != nil {
 			return err
 		}
+
+		// A file that fails to load is reported once, with no lane.
 		cfg, err := testconfig.Load(path)
 		if err != nil {
 			found.add(rulePaths, err.Error(), "")
@@ -199,6 +210,7 @@ func checkCapabilitiesDefined(tree []loadedConfig, found *problemSet) {
 	}
 	for _, c := range tree {
 		for _, p := range c.cfg.Provides {
+			// A provided name that isn't a defined capability matches nothing.
 			if !defined[p] {
 				found.add(ruleProvides, fmt.Sprintf("%s provides %q, which e2e/pkg/capability does not define", c.path, p), "")
 			}
@@ -216,6 +228,7 @@ func checkUpstreamPatterns(tree []loadedConfig, specs []DefinedSpec, found *prob
 				// The loader already rejected a pattern that doesn't compile.
 				re := regexp.MustCompile(pattern)
 				for _, s := range specs {
+					// Only Calico specs are protected from these patterns.
 					if s.Calico() && re.MatchString(s.SkipText()) {
 						found.add(ruleUpstream, fmt.Sprintf("%s: pattern %q matches Calico spec %q; give the spec a Requires: label instead", c.path, pattern, s.Text), "")
 					}
@@ -232,6 +245,7 @@ func checkUpstreamPatterns(tree []loadedConfig, specs []DefinedSpec, found *prob
 func quarantinePatterns(tree []loadedConfig) []*regexp.Regexp {
 	var res []*regexp.Regexp
 	for _, c := range tree {
+		// Only quarantine files hold quarantine entries.
 		if c.cfg.Kind != testconfig.KindQuarantine {
 			continue
 		}
@@ -249,6 +263,7 @@ func quarantinePatterns(tree []loadedConfig) []*regexp.Regexp {
 // specs all need something the lane doesn't provide.
 func checkLanesRunSpecs(audits map[string]Audit, found *problemSet) {
 	for name, a := range audits {
+		// A lane with no specs in its run list does nothing.
 		if len(a.Runs) == 0 {
 			found.add(ruleEmptyLane, "the lane runs no spec; cilanes explain names what it drops", name)
 		}
@@ -268,6 +283,7 @@ func checkSpecsRun(specs []DefinedSpec, audits map[string]Audit, quarantines []*
 			runs[r] = true
 		}
 		for _, d := range a.Drops {
+			// Start the reason set the first time a lane drops this spec.
 			if reasons[d.Spec] == nil {
 				reasons[d.Spec] = map[string]bool{}
 			}
@@ -276,12 +292,16 @@ func checkSpecsRun(specs []DefinedSpec, audits map[string]Audit, quarantines []*
 	}
 
 	for _, s := range specs {
+		// Skip specs that need no attention: upstream ones, ones some lane runs,
+		// and ones CI policy or quarantine keeps off every lane on purpose.
 		if !s.Calico() || runs[s.Text] || keptOffByPolicy(s) || quarantined(s, quarantines) {
 			continue
 		}
 
 		// Say why each lane that could have run it didn't, or that none tried.
 		why := "no suite selects it"
+
+		// If any lane dropped the spec, give its reasons instead.
 		if len(reasons[s.Text]) > 0 {
 			why = "lanes drop it for: " + strings.Join(sortedKeys(reasons[s.Text]), "; ")
 		}
@@ -321,11 +341,15 @@ func newProblemSet(root string) *problemSet {
 func (s *problemSet) add(check, detail, lane string) {
 	detail = strings.ReplaceAll(detail, s.root+string(filepath.Separator), "")
 	key := check + "\x00" + detail
+
+	// The first time we see this problem, record it.
 	p, ok := s.byKey[key]
 	if !ok {
 		p = &Problem{Check: check, Detail: detail}
 		s.byKey[key] = p
 	}
+
+	// Add the lane unless it's already listed or the problem has no lane.
 	if lane != "" && !slices.Contains(p.Lanes, lane) {
 		p.Lanes = append(p.Lanes, lane)
 	}
@@ -340,6 +364,7 @@ func (s *problemSet) sorted() []Problem {
 		out = append(out, *p)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		// Order by check first, then by detail within a check.
 		if out[i].Check != out[j].Check {
 			return out[i].Check < out[j].Check
 		}
@@ -350,10 +375,5 @@ func (s *problemSet) sorted() []Problem {
 
 // sortedKeys returns the keys of a set in order.
 func sortedKeys(set map[string]bool) []string {
-	keys := make([]string, 0, len(set))
-	for k := range set {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(set))
 }

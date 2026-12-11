@@ -121,6 +121,7 @@ func ReadAudits(dir string, sets map[string]Lane) (map[string]Audit, error) {
 		// Each drop line is the spec, a tab, then the reason FormatDrops wrote.
 		audit := Audit{Runs: runs}
 		for _, line := range dropLines {
+			// A drop line without a tab has lost its reason, so the file is malformed.
 			spec, reason, ok := strings.Cut(line, dropSeparator)
 			if !ok {
 				return nil, fmt.Errorf("set %s: drop line %q has no reason", name, line)
@@ -140,6 +141,7 @@ func readLines(path string) ([]string, error) {
 	}
 	var lines []string
 	for _, l := range strings.Split(string(data), "\n") {
+		// Skip blank lines, such as the one after the final newline.
 		if l != "" {
 			lines = append(lines, l)
 		}

@@ -32,6 +32,7 @@ const (
 )
 
 func main() {
+	// With no subcommand, print both usages.
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, explainUsage)
 		fmt.Fprintln(os.Stderr, checkUsage)
@@ -45,10 +46,13 @@ func main() {
 	case "check":
 		err = runCheck(os.Args[2:])
 	default:
+		// An unknown subcommand gets the same usage as none.
 		fmt.Fprintln(os.Stderr, explainUsage)
 		fmt.Fprintln(os.Stderr, checkUsage)
 		os.Exit(2)
 	}
+
+	// Report a failed subcommand and exit non-zero so CI fails.
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cilanes:", err)
 		os.Exit(1)
@@ -68,6 +72,8 @@ func runExplain(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		os.Exit(2)
 	}
+
+	// The lane is required, and a spec filter is optional.
 	if flags.NArg() < 1 || flags.NArg() > 2 {
 		flags.Usage()
 		os.Exit(2)
@@ -141,6 +147,8 @@ func runCheck(args []string) error {
 	if err != nil {
 		return err
 	}
+
+	// Print every problem, then fail if there were any.
 	for _, p := range problems {
 		fmt.Println(p)
 	}
