@@ -139,11 +139,8 @@ steps:
         sudo pkill -f '^[c]at /opt/stack/async/' || true
         exit $rc
 
-  # TODO: drop the `when`, which turns this step off while we get the Gazpacho
-  # step working, to save a DevStack machine on each iteration.
   - <<: *devstack-step
     name: openstack-devstack
-    when: "false"
     env:
       - name: OPENSTACK_RELEASE
         value: caracal
