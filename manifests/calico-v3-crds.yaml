@@ -16116,9 +16116,9 @@ spec:
     # Don't add the taint if it's already there (e.g. the node was registered with it).
     - name: taint-absent
       expression: "!has(object.spec.taints) || !object.spec.taints.exists(t, t.key == 'node.projectcalico.org/network-not-ready')"
-  # Never block node registration if the policy fails to evaluate - a node that can't register is
-  # worse than one that schedules a little early.
-  failurePolicy: Ignore
+  # Refuse the node if the policy fails to evaluate, so no node joins untainted and takes workloads
+  # before Calico is ready.
+  failurePolicy: Fail
   reinvocationPolicy: Never
   mutations:
     - patchType: "JSONPatch"
