@@ -28,17 +28,29 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
+type lookupNATOutgoingExclusionsCase struct {
+	name    string
+	config  *apiv3.FelixConfiguration
+	getErr  error
+	want    *apiv3.NATOutgoingExclusionsType
+	wantErr error
+}
+
+type calculateNATExclusionsCase struct {
+	name                  string
+	natOutgoing           bool
+	natOutgoingExclusions *apiv3.NATOutgoingExclusionsType
+	lookupErr             error
+	want                  []*net.IPNet
+	wantManagementLookups int
+	wantErr               error
+}
+
 func TestLookupNATOutgoingExclusions(t *testing.T) {
 	ipPoolsAndHostIPs := apiv3.NATOutgoingExclusionsIPPoolsAndHostIPs
 	getErr := errors.New("get FelixConfiguration")
 
-	tests := []struct {
-		name    string
-		config  *apiv3.FelixConfiguration
-		getErr  error
-		want    *apiv3.NATOutgoingExclusionsType
-		wantErr error
-	}{
+	tests := []lookupNATOutgoingExclusionsCase{
 		{
 			name: "configured",
 			config: &apiv3.FelixConfiguration{
@@ -96,15 +108,7 @@ func TestCalculateNATExclusions(t *testing.T) {
 	ipPoolsAndHostIPs := apiv3.NATOutgoingExclusionsIPPoolsAndHostIPs
 	lookupErr := errors.New("management interface lookup failed")
 
-	tests := []struct {
-		name                  string
-		natOutgoing           bool
-		natOutgoingExclusions *apiv3.NATOutgoingExclusionsType
-		lookupErr             error
-		want                  []*net.IPNet
-		wantManagementLookups int
-		wantErr               error
-	}{
+	tests := []calculateNATExclusionsCase{
 		{
 			name:        "unset uses IP pools only",
 			natOutgoing: true,
@@ -176,11 +180,7 @@ type stubFelixConfigurations struct {
 	getCalls int
 }
 
-func (s *stubFelixConfigurations) Get(
-	_ context.Context,
-	name string,
-	_ options.GetOptions,
-) (*apiv3.FelixConfiguration, error) {
+func (s *stubFelixConfigurations) Get(_ context.Context, name string, _ options.GetOptions) (*apiv3.FelixConfiguration, error) {
 	s.getName = name
 	s.getCalls++
 	return s.config, s.err

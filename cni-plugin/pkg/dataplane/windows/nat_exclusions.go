@@ -16,7 +16,7 @@ package windows
 
 import (
 	"context"
-	stderrors "errors"
+	"errors"
 	"net"
 	"time"
 
@@ -29,17 +29,16 @@ import (
 
 // lookupNATOutgoingExclusions reads only the cluster-wide default. Per-node and
 // selector-scoped FelixConfigurations are not reflected in HNS exclusions.
-func lookupNATOutgoingExclusions(
-	ctx context.Context,
-	calicoClient calicoclient.Interface,
-) (*apiv3.NATOutgoingExclusionsType, error) {
+func lookupNATOutgoingExclusions(ctx context.Context, calicoClient calicoclient.Interface) (*apiv3.NATOutgoingExclusionsType, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	felixConfiguration, err := calicoClient.FelixConfigurations().Get(ctx, "default", options.GetOptions{})
 	if err != nil {
+		// A missing default FelixConfiguration is normal and means no exclusions are configured.
+		// Any other error is a real failure to read it, so we pass it up.
 		var notFound cerrors.ErrorResourceDoesNotExist
-		if !stderrors.As(err, &notFound) {
+		if !errors.As(err, &notFound) {
 			return nil, err
 		}
 		return nil, nil
@@ -47,17 +46,23 @@ func lookupNATOutgoingExclusions(
 	return felixConfiguration.Spec.NATOutgoingExclusions, nil
 }
 
+// calculateNATExclusions returns the destinations that skip outgoing NAT: the IP pools, plus the
+// management subnet when NAT outgoing is on and exclusions are IPPoolsAndHostIPs. It never modifies
+// allIPAMPools, and only calls lookupManagementNet when the management subnet is needed.
 func calculateNATExclusions(
 	allIPAMPools []*net.IPNet,
 	natOutgoing bool,
 	natOutgoingExclusions *apiv3.NATOutgoingExclusionsType,
 	lookupManagementNet func() (*net.IPNet, error),
 ) ([]*net.IPNet, error) {
+	// Only the IPPoolsAndHostIPs setting adds the management subnet. For NAT outgoing disabled, or
+	// any other setting, the IP pools alone are the exclusions.
 	if !natOutgoing || natOutgoingExclusions == nil ||
 		*natOutgoingExclusions != apiv3.NATOutgoingExclusionsIPPoolsAndHostIPs {
 		return allIPAMPools, nil
 	}
 
+	// Look up the management subnet and append it to a copy of the pools, so the caller's slice is untouched.
 	managementNet, err := lookupManagementNet()
 	if err != nil {
 		return nil, err

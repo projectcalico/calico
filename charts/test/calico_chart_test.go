@@ -224,7 +224,10 @@ func TestCalicoGrantsTheCNIPluginItsAnnotationPermission(t *testing.T) {
 
 func TestCalicoGrantsTheCNIPluginFelixConfigurationReadPermission(t *testing.T) {
 	g := NewWithT(t)
-	values := map[string]string{"datastore": "kubernetes", "network": "calico"}
+	values := map[string]string{
+		"datastore": "kubernetes",
+		"network":   "calico",
+	}
 
 	var cniRole rbacv1.ClusterRole
 	renderCalicoResourceWith(t, values, "templates/calico-node-rbac.yaml", "ClusterRole", "calico-cni-plugin", &cniRole)

@@ -1,4 +1,4 @@
-// Copyright (c) 2018-2021 Tigera, Inc. All rights reserved.
+// Copyright (c) 2018-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -174,6 +174,8 @@ func (d *windowsDataplane) DoNetworking(
 		return "", "", err
 	}
 
+	// Exclusions only matter when the pod's pool NATs outgoing traffic. If it does, read the
+	// cluster-wide FelixConfiguration setting so the endpoint policies can exclude host IPs too.
 	var natOutgoingExclusions *apiv3.NATOutgoingExclusionsType
 	if natOutgoing {
 		natOutgoingExclusions, err = lookupNATOutgoingExclusions(ctx, calicoClient)
@@ -302,7 +304,6 @@ func lookupIPAMPools(
 			natOutgoing = p.Spec.NATOutgoing
 		}
 	}
-
 	return
 }
 
@@ -697,7 +698,6 @@ func (d *windowsDataplane) createAndAttachContainerEP(args *skel.CmdArgs,
 	result *cniv1.Result,
 	n *hns.NetConf,
 ) (*hcsshim.HNSEndpoint, *hcn.HostComputeEndpoint, error) {
-
 	var gatewayAddress string
 	if d.conf.Mode == "vxlan" {
 		gatewayAddress = getNthIP(affineBlockSubnet, 1).String()
@@ -711,6 +711,8 @@ func (d *windowsDataplane) createAndAttachContainerEP(args *skel.CmdArgs,
 		return nil, nil, fmt.Errorf("HNS network lost its management IP")
 	}
 
+	// Work out which destinations skip outgoing NAT: the IP pools, plus the management subnet when
+	// FelixConfiguration asks for host IPs to be excluded as well.
 	natExclusions, err := calculateNATExclusions(allIPAMPools, natOutgoing, natOutgoingExclusions, func() (*net.IPNet, error) {
 		d.logger.Debug("Looking up management subnet to add outgoing NAT exclusion.")
 		return lookupManagementAddr(mgmtIP, d.logger)
