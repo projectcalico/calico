@@ -464,7 +464,6 @@ class Etcd3AuthClient(Etcd3Client):
         username=None,
         password=None,
     ):
-        global _possible_etcd_api_paths
         possible_api_paths = _possible_etcd_api_paths
         created_working_client = False
         while not created_working_client:

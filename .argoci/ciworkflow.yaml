@@ -22,13 +22,15 @@ dependencies: .argoci/depstree.yaml
 # never gain a second writer, a retry, or a `when`.
 cache:
   strategy: shared
-  # A cold build is about 17G, and a persisted cache shrinks only after a passing
-  # run, so a change that recompiles most packages lands on top of the old outputs.
+  # A cold build is about 17G. go-cache prunes what its build didn't use, so a
+  # persisted cache stays about one build.
   size: 64Gi
   storageClass: premium-rwo
-  # A PR's next run starts go-cache from what its last one built. Go's caches are
+  # A PR's next run starts go-cache from what its last one built, or its first
+  # from its branch's, which this workflow's merge runs keep. Go's caches are
   # content-addressed, so what is stale goes unused rather than wrong.
   persist: [go]
+  persistBranches: true
 
 # A promotion runs at the source run's commit, so an old build republishes
 # itself rather than master.

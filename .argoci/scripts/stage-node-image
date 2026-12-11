@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# stage-node-image <out>: lays out node/Dockerfile's image as a buildkit
+# context in <out>, from the calico-cgo binary already built (`CALICO_CGO`) and
+# node's other inputs, built here. The Dockerfile takes the nftables RPMs as a
+# named build context, which a buildkit step can't pass, so the staged copy
+# defines that stage itself: the published image when the recipe's tag exists,
+# else the recipe built inline.
+set -euo pipefail
+
+out=${1:?usage: stage-node-image <out>}
+calico_cgo=${CALICO_CGO:?the calico-cgo-amd64 binary}
+arch=amd64
+
+fail() { echo "stage-node-image: $*" >&2; exit 1; }
+
+# KEY='value' lines, for eval. Never --eval a rule that builds: it reaches the
+# sub-makes through MAKEFLAGS and becomes their default goal.
+vars() {
+  make -s --no-print-directory -C node ARCH="$arch" \
+    --eval="print-vars: ; @\$(foreach v,\$(VARS),echo \"\$(v)='\$(\$(v))'\";)" print-vars VARS="$*"
+}
+
+# The calico binary the Makefile would rebuild is copied in instead; the rest
+# is what its image rule depends on.
+eval "$(vars INCLUDED_SOURCE TOOLS_MOUNTNS_BINARY)"
+# shellcheck disable=SC2086 # INCLUDED_SOURCE is a list of files.
+make -C node ARCH="$arch" filesystem/usr/lib/calico/bpf ${INCLUDED_SOURCE} "${TOOLS_MOUNTNS_BINARY}" dist/LICENSE
+mkdir -p "$out/dist/bin"
+cp "$calico_cgo" "$out/dist/bin/calico-$arch"
+cp "node/dist/bin/mountns-$arch" "$out/dist/bin/"
+cp node/dist/LICENSE "$out/dist/"
+cp -r node/filesystem node/patches node/clean-up-filesystem.sh "$out/"
+
+eval "$(vars NFT_RPMS_TAG NFTABLES_VER NFTABLES_SHA256 LIBNFTNL_VER LIBNFTNL_SHA256)"
+nft_image="calico/nftables-rpms:${NFT_RPMS_TAG}-${arch}"
+
+if crane_err=$(crane manifest "docker.io/${nft_image}" 2>&1 >/dev/null); then
+  echo "stage-node-image: ${nft_image} is published; the build pulls it"
+  nft_stage="FROM ${nft_image} AS nft-rpms"
+elif [[ "$crane_err" != *MANIFEST_UNKNOWN* ]]; then
+  # A rate limit or outage isn't an unpublished tag, and rebuilding the RPMs for
+  # one would hide it.
+  fail "checking for ${nft_image}: ${crane_err}"
+else
+  # A recipe change, whose tag is only published once it merges.
+  echo "stage-node-image: ${nft_image} is not published; the build makes its RPMs"
+  nft_dockerfile=hack/rpms/nftables/Dockerfile
+  copies=$(grep '^COPY ' "$nft_dockerfile")
+  expected=$'COPY libnftnl.spec /root/rpmbuild/SPECS/libnftnl.spec\nCOPY nftables.spec /root/rpmbuild/SPECS/nftables.spec\nCOPY patches/ /root/rpmbuild/SOURCES/'
+  [ "$copies" = "$expected" ] || fail "$nft_dockerfile copies something new; update what this stages"
+  [ "$(grep -c '^FROM ' "$nft_dockerfile")" = 1 ] || fail "$nft_dockerfile is no longer one stage"
+  mkdir -p "$out/nft-rpms"
+  cp -r hack/rpms/nftables/libnftnl.spec hack/rpms/nftables/nftables.spec hack/rpms/nftables/patches "$out/nft-rpms/"
+  nft_stage=$(sed -e 's|^\(FROM .*\)$|\1 AS nft-rpms|' -e 's|^COPY \([^/ ]*\)|COPY nft-rpms/\1|' "$nft_dockerfile")
+fi
+
+# The stage goes ahead of the first FROM, after the global ARGs.
+dockerfile=node/Dockerfile
+grep -q -- '--from=nft-rpms' "$dockerfile" || fail "$dockerfile no longer copies from nft-rpms"
+first_from=$(grep -n '^FROM ' "$dockerfile" | head -n 1 | cut -d: -f1)
+{
+  head -n "$((first_from - 1))" "$dockerfile"
+  echo "$nft_stage"
+  echo
+  tail -n "+$first_from" "$dockerfile"
+} >"$out/Dockerfile"
+
+{
+  echo "BIN_DIR=dist/bin"
+  vars BIRD_IMAGE BPFTOOL_IMAGE UBI_IMAGE GIT_VERSION | tr -d "'"
+  echo "NFTABLES_VER=${NFTABLES_VER}"
+  echo "NFTABLES_SHA256=${NFTABLES_SHA256}"
+  echo "LIBNFTNL_VER=${LIBNFTNL_VER}"
+  echo "LIBNFTNL_SHA256=${LIBNFTNL_SHA256}"
+} >"$out/build-args"
+
+# The list above copies node's image rule. A build arg added there that this
+# misses would quietly build with the Dockerfile's default, so fail instead. Only
+# those the Dockerfile declares count: DOCKER_BUILD passes every image's args.
+rule_args=$(
+  {
+    # shellcheck disable=SC2016 # The Makefile's own text, not an expansion.
+    sed -n '/^$(NODE_CONTAINER_CREATED): .*|/,/^$/p' node/Makefile
+    vars DOCKER_BUILD
+  } | grep -o -- '--build-arg [A-Z_]*' | cut -d' ' -f2 | sort -u
+)
+[ -n "$rule_args" ] || fail "found no --build-arg in node/Makefile's image rule; update how this reads it"
+declared=$(sed -n 's/^ARG \([A-Za-z_]*\).*/\1/p' node/Dockerfile | sort -u)
+for arg in $(comm -12 <(echo "$rule_args") <(echo "$declared")); do
+  grep -q "^${arg}=" "$out/build-args" || fail "node/Makefile builds the image with --build-arg ${arg}; add it to build-args"
+done
+cat "$out/build-args"

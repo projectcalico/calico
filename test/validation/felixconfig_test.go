@@ -368,6 +368,41 @@ func TestFelixConfiguration_NumericBounds(t *testing.T) {
 	}
 }
 
+// A failsafe port is a uint16, so a stored value outside that range can't be
+// decoded and breaks every reader of the FelixConfiguration list.
+func TestFelixConfiguration_FailsafePortBounds(t *testing.T) {
+	newConfig := func(field string, port int64) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]interface{}{
+				"apiVersion": "projectcalico.org/v3",
+				"kind":       "FelixConfiguration",
+				"metadata":   map[string]interface{}{"name": uniqueName("felixconfig")},
+				"spec": map[string]interface{}{
+					field: []interface{}{
+						map[string]interface{}{"protocol": "tcp", "port": port},
+					},
+				},
+			},
+		}
+	}
+
+	for _, field := range []string{"failsafeInboundHostPorts", "failsafeOutboundHostPorts"} {
+		t.Run(field+" below minimum", func(t *testing.T) {
+			expectCreateFails(t, newConfig(field, 0), "port")
+		})
+		t.Run(field+" negative", func(t *testing.T) {
+			expectCreateFails(t, newConfig(field, -1), "port")
+		})
+		t.Run(field+" above maximum", func(t *testing.T) {
+			expectCreateFails(t, newConfig(field, 65536), "port")
+		})
+		t.Run(field+" at the bounds", func(t *testing.T) {
+			expectCreateSucceeds(t, newConfig(field, 1))
+			expectCreateSucceeds(t, newConfig(field, 65535))
+		})
+	}
+}
+
 // Felix compiles these with regexp.Compile. The schema rule evaluates each value
 // as a regexp, so the rejection carries the parse error rather than a rule message.
 func TestFelixConfiguration_RegexpFields(t *testing.T) {
