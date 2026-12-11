@@ -51,8 +51,12 @@ steps:
 
   # DevStack installs OpenStack over the machine it runs on — uninstalling
   # system packages as it goes — so it gets one of its own, on stock Ubuntu
-  # rather than the CI image.
-  - name: openstack-devstack
+  # rather than the CI image.  There is a step for each OpenStack release that
+  # we test.  The Caracal step below reuses this one through YAML anchors and
+  # merge keys, and says only what differs: the release, and the Ubuntu that its
+  # DevStack supports.
+  - &devstack-step
+    name: openstack-devstack-gazpacho
     tiers: []
     depends: [check-python, openstack-perf-results]
     # Longer than the default hour: DevStack installs the whole control plane.
@@ -63,8 +67,11 @@ steps:
           - name: LENS_ELASTICSEARCH_USER
           - name: LENS_ELASTICSEARCH_TOKEN
     checkout: true
-    runOnVM:
-      createVM:
+    env:
+      - name: OPENSTACK_RELEASE
+        value: gazpacho
+    runOnVM: &devstack-vm
+      createVM: &devstack-machine
         # Building the control plane is mostly package installs, which is CPU and
         # small-file IO an e2 with a pd-balanced disk is slow at. Cheapest first,
         # all families that can attach a hyperdisk.
@@ -79,9 +86,10 @@ steps:
         diskSize: 100GB
         provisionedIops: 6000
         provisionedThroughput: 200
-        vmFamily: ubuntu-2204-lts
+        # DevStack for 2026.1 supports Ubuntu 24.04, but not 22.04.
+        vmFamily: ubuntu-2404-lts-amd64
         vmImageProject: ubuntu-os-cloud
-      env: [LENS_ELASTICSEARCH_USER, LENS_ELASTICSEARCH_TOKEN]
+      env: [LENS_ELASTICSEARCH_USER, LENS_ELASTICSEARCH_TOKEN, OPENSTACK_RELEASE]
       source: |
         # The machine is deleted when this ends, so its logs and perf documents
         # leave it here, failed run or not.
@@ -115,15 +123,30 @@ steps:
         # this same DevStack afterwards, and the fake agents the benchmark leaves
         # behind break instance networking for it.
         # The user comes from the secret too, so rotating to another account keeps
-        # publishing.
-        export ELASTICSEARCH_URL=https://banzai-lens-es.dev-tools.tigera.net:9200
-        export ELASTICSEARCH_USER=${LENS_ELASTICSEARCH_USER}
-        export ELASTICSEARCH_TOKEN=${LENS_ELASTICSEARCH_TOKEN}
+        # publishing.  Lens's documents don't say which OpenStack release they
+        # measured, so only Caracal's measurements go to its trend.
+        if [ "${OPENSTACK_RELEASE}" = caracal ]; then
+          export ELASTICSEARCH_URL=https://banzai-lens-es.dev-tools.tigera.net:9200
+          export ELASTICSEARCH_USER=${LENS_ELASTICSEARCH_USER}
+          export ELASTICSEARCH_TOKEN=${LENS_ELASTICSEARCH_TOKEN}
+        fi
         # A failed stack.sh leaves its log filter and an async FIFO reader holding
         # this SSH session's output, so the step would wait out its timeout.
         rc=0
-        TEMPEST=true OPENSTACK_RELEASE=caracal ./devstack/bootstrap.sh || rc=$?
+        TEMPEST=true ./devstack/bootstrap.sh || rc=$?
         # Bracketed so the patterns don't match the sudo running pkill.
         sudo pkill -f '/opt/stack/devstack/tools/[o]utfilter\.py' || true
         sudo pkill -f '^[c]at /opt/stack/async/' || true
         exit $rc
+
+  - <<: *devstack-step
+    name: openstack-devstack
+    env:
+      - name: OPENSTACK_RELEASE
+        value: caracal
+    runOnVM:
+      <<: *devstack-vm
+      createVM:
+        <<: *devstack-machine
+        # DevStack for 2024.1 supports Ubuntu 22.04, but not 24.04.
+        vmFamily: ubuntu-2204-lts

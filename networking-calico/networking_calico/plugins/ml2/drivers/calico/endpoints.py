@@ -15,6 +15,7 @@
 
 import re
 
+from keystoneauth1 import loading as ksa_loading
 from keystoneauth1 import session
 from keystoneauth1.identity import v3
 from keystoneclient.v3.client import Client as KeystoneClient
@@ -1394,6 +1395,29 @@ def _port_is_endpoint_port(port):
     return False
 
 
+def register_keystone_authtoken_opts(conf=cfg.CONF):
+    """Register the ``[keystone_authtoken]`` options for ``make_keystone_client``.
+
+    These are the options of keystoneauth's ``password`` plugin (username, password,
+    auth_url, etc).  keystonemiddleware registers them when it loads its auth plugin,
+    which neutron-server does for the API, but a process that serves no API -- such as
+    neutron-rpc-server or neutron-periodic-workers, from Neutron 2026.1 -- never loads
+    keystonemiddleware.  We register the ``password`` plugin's options because
+    ``make_keystone_client`` always builds a v3 Password client.
+
+    It's safe to call this whether or not keystonemiddleware has run.  Registering an
+    option again with the same definition does nothing, and we skip any option that
+    keystonemiddleware has already registered differently -- for example, because
+    ``auth_type`` names a different plugin.
+    """
+    loader = ksa_loading.get_plugin_loader("password")
+    for opt in ksa_loading.get_auth_plugin_conf_options(loader):
+        try:
+            conf.register_opt(opt, group="keystone_authtoken")
+        except cfg.DuplicateOptError:
+            pass
+
+
 def make_keystone_client():
     """Build a Keystone v3 client from oslo.config.
 
@@ -1401,6 +1425,7 @@ def make_keystone_client():
     resync runner (when constructing a fresh EndpointWriter for the CLI).  Tests inject
     a mock by patching this function.
     """
+    register_keystone_authtoken_opts()
     authcfg = cfg.CONF.keystone_authtoken
     LOG.debug("authcfg = %r", authcfg)
     for key in authcfg:

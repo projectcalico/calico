@@ -83,6 +83,11 @@ fi
 #     networks created, ready for a Tempest run after the stack setup has
 #     completed.
 #
+# TEMPEST_BRANCH
+#
+#     The Tempest release to use.  By default this script uses one that suits
+#     OPENSTACK_RELEASE.
+#
 # SCALE_ONLY
 #
 #     By default this script runs the QoS responsiveness tests and the resync
@@ -116,6 +121,22 @@ export CALICO_REPO_DIR="${CALICO_REPO_DIR:-/home/semaphore/calico}"
 
 if [ -z "${DEVSTACK_BRANCH}" ]; then
     DEVSTACK_BRANCH=$(./infer-openstack-branch.sh ${OPENSTACK_RELEASE} devstack)
+fi
+
+# Tempest is branchless, so we pin a release.  For Gazpacho that's the release
+# that Tempest made for it.  Older releases keep the Tempest that we have long
+# tested them with, which doesn't work with Gazpacho's DevStack: that builds
+# Tempest's venv with master constraints, whose oslo.utils no longer has the md5
+# that Tempest 29.1.0 imports.
+if [ -z "${TEMPEST_BRANCH}" ]; then
+    case "${OPENSTACK_RELEASE}" in
+        gazpacho )
+            TEMPEST_BRANCH=46.3.0
+            ;;
+        * )
+            TEMPEST_BRANCH=29.1.0
+            ;;
+    esac
 fi
 
 # Set correct constraints for Tempest to use.  We need to do this because we're pinning to a
@@ -173,7 +194,7 @@ disable_service horizon
 LOGFILE=stack.log
 LOG_COLOR=False
 
-TEMPEST_BRANCH=29.1.0
+TEMPEST_BRANCH=${TEMPEST_BRANCH}
 
 # Setting to prevent DevStack from configuring a value of dhcp_client that old Tempest code does not
 # support.
@@ -268,7 +289,11 @@ sudo -u stack -H -E bash -x <<'EOF'
 # other documented workaround -- PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 # swaps in the pure-Python parser, which would slow down every etcd operation
 # this benchmark is timing and make the numbers incomparable with per-PR runs.
-sudo pip install openstacksdk etcd3 pymysql 'protobuf<4'
+#
+# These go in a venv of their own, because from Ubuntu 24.04 the system Python
+# is externally managed (PEP 668), so pip won't install into it.
+python3 -m venv /opt/stack/calico-test-venv
+/opt/stack/calico-test-venv/bin/pip install openstacksdk etcd3 pymysql 'protobuf<4'
 EOF
 
 # Run QoS responsiveness tests
@@ -281,7 +306,7 @@ cd /opt/stack/devstack
 . openrc admin admin
 
 export ETCD_HOST=${SERVICE_HOST}
-python3 ../calico/networking-calico/devstack/qos_responsiveness_tests.py -v
+/opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/qos_responsiveness_tests.py -v
 EOF
 fi
 
@@ -296,9 +321,16 @@ cd /opt/stack/devstack
 
 export ETCD_HOST=${SERVICE_HOST}
 export RESYNC_CALICO_RESYNC=${DEVSTACK_VENV:-/usr/local}/bin/calico-resync
-python3 ../calico/networking-calico/devstack/resync_concurrency_test.py
+/opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/resync_concurrency_test.py
 EOF
 fi
+
+# The benchmark runs as the stack user, which can't create directories in this
+# checkout on Ubuntu 24.04, so create its output directory here and let stack
+# write into it.  What it writes is readable by everyone, so that
+# send-perf-results below, and CI collecting artifacts/perf, can read it.
+mkdir -p ${CALICO_REPO_DIR}/artifacts/perf
+chmod a+rwx ${CALICO_REPO_DIR}/artifacts/perf
 
 # Run resync scale benchmark.  Prints one RESYNC_SCALE_RESULT line per
 # scale; grep for that to extract the numbers.
@@ -317,15 +349,14 @@ export RESYNC_CALICO_RESYNC=${DEVSTACK_VENV:-/usr/local}/bin/calico-resync
 # default 100,1000,3000 ladder.  The test drops per-iteration JSON
 # files under artifacts/perf/benchmark_data_neutron_resync/; the
 # send-perf-results call below picks them up.
-mkdir -p ${CALICO_REPO_DIR}/artifacts/perf
 export RESYNC_PERF_ARTIFACTS_DIR=${CALICO_REPO_DIR}/artifacts/perf
 if ${SCALE_ONLY:-false}; then
     # Producing these numbers is the whole purpose of the scheduled run, so a
     # failure here has to fail the run.  Under `|| true` this test aborted on
     # an import error and the run still went green, with nothing published.
-    python3 ../calico/networking-calico/devstack/resync_scale_test.py
+    /opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/resync_scale_test.py
 else
-    python3 ../calico/networking-calico/devstack/resync_scale_test.py || true
+    /opt/stack/calico-test-venv/bin/python3 ../calico/networking-calico/devstack/resync_scale_test.py || true
 fi
 EOF
 
@@ -400,12 +431,18 @@ set -e
 # checked.)
 LOG=$(mktemp)
 trap 'rm -f "${LOG}"' EXIT
-sudo journalctl -u devstack@q-svc --no-pager > "${LOG}"
+# From OpenStack 2026.1 there is no neutron-server: its API, RPC workers and
+# periodic workers, which run Calico's own workers, are three services.
+UNITS=(devstack@q-svc)
+if [ "$(systemctl show --property LoadState --value devstack@q-svc)" != loaded ]; then
+  UNITS=(devstack@neutron-api devstack@neutron-rpc-server devstack@neutron-periodic-workers)
+fi
+sudo journalctl $(printf -- '-u %s ' "${UNITS[@]}") --no-pager > "${LOG}"
 # Defence-in-depth against a journalctl that exits 0 but emits nothing
 # (e.g. unit not found on a future devstack version): treat that as a
 # check failure rather than an implicit PASS.
 if [ ! -s "${LOG}" ]; then
-  echo "FAIL: q-svc journal capture produced no output"
+  echo "FAIL: Neutron server journal capture (${UNITS[*]}) produced no output"
   exit 1
 fi
 

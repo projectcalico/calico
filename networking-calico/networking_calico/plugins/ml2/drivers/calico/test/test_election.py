@@ -21,6 +21,7 @@ import unittest
 from etcd3gw import exceptions as e3e
 
 import eventlet
+import eventlet.green.threading
 
 import mock
 
@@ -32,29 +33,45 @@ from networking_calico.plugins.ml2.drivers.calico.test import stub_etcd
 LOG = logging.getLogger(__name__)
 
 
-def eventlet_sleep(time):
-    pass
+class _Event(eventlet.green.threading.Event):
+    """Green threading.Event whose timed waits don't wait, so the election thread's
+    retry and refresh intervals pass instantly."""
+
+    def wait(self, timeout=None):
+        if timeout is None:
+            return super(_Event, self).wait()
+        eventlet.sleep(0)
+        return self.is_set()
+
+
+class _Threading(object):
+    """Stands in for the threading module in election.py, so that the election
+    thread is a green thread, which can interact with the stub etcd client."""
+
+    Thread = eventlet.green.threading.Thread
+    Event = _Event
+    current_thread = staticmethod(eventlet.green.threading.current_thread)
 
 
 class TestElection(unittest.TestCase):
     def setUp(self):
         super(TestElection, self).setUp()
-        self._real_sleep = eventlet.sleep
-        eventlet.sleep = eventlet_sleep
+        self.threading_p = mock.patch.object(election, "threading", _Threading)
+        self.threading_p.start()
         # Stop eventlet from printing our expected NoMoreResults exception
         # to stdout directly.
         self.print_exc_patch = mock.patch("traceback.print_exception", autospec=True)
         self.print_exc_patch.start()
-        # Mock calls to sys.exit.
-        self.sys_exit_p = mock.patch("sys.exit")
-        self.sys_exit_p.start()
+        # Mock calls to os._exit.
+        self.os_exit_p = mock.patch.object(election.os, "_exit")
+        self.os_exit = self.os_exit_p.start()
         # Mock is_master variable
         self.mock_is_master = mock.MagicMock()
 
     def tearDown(self):
-        self.sys_exit_p.stop()
+        self.os_exit_p.stop()
         self.print_exc_patch.stop()
-        eventlet.sleep = self._real_sleep
+        self.threading_p.stop()
         etcdv3._client = None
         super(TestElection, self).tearDown()
 
@@ -90,16 +107,20 @@ class TestElection(unittest.TestCase):
         try:
             eventlet.with_timeout(5, client.no_more_results.wait)
         except eventlet.Timeout:
-            elector._greenlet.kill(AssertionError("Didn't reach end of results"))
-            elector._greenlet.wait()
-            raise
-        # This should shut down the Elector.
-        eventlet.with_timeout(5, elector.stop)
-        # The greenlet should be dead already, but just in case, let our
-        # client proceed to raise its exception.
+            elector.stop(timeout=0)
+            client.stop.send()
+            raise AssertionError("Didn't reach end of results")
+        # The election thread is now blocked in the stub client, as it would be in a
+        # real etcd call.  Tell the Elector to stop, then let the client raise its
+        # exception, which the election thread should treat as part of stopping.
+        stopper = eventlet.spawn(elector.stop)
+        eventlet.sleep(0)
         client.stop.send()
+        eventlet.with_timeout(5, stopper.wait)
+        self.assertFalse(elector._thread.is_alive())
         # Double-check there were no failures.
         self.assertIsNone(client.failure, msg=client.failure)
+        self.os_exit.assert_not_called()
         # Make sure the value is set back to 0
         self.assertEqual(self.mock_is_master.value, 0)
 
@@ -287,11 +308,47 @@ class TestElection(unittest.TestCase):
         elector.start()
         self._wait_and_stop(client, elector)
 
+    def test_unexpected_exception_exits_process(self):
+        # An unexpected exception in the election thread exits the process, so that
+        # its supervisor restarts it.
+        etcdv3._client = client = stub_etcd.Client()
+        client.add_read_exception(RuntimeError("unexpected"))
+        elector = election.Elector(
+            "test_basic",
+            "/bloop",
+            self.mock_is_master,
+            interval=5,
+            ttl=15,
+        )
+        elector.start()
+        eventlet.with_timeout(5, elector._thread.join)
+        self.os_exit.assert_called_once_with(1)
+
+    def test_stop_times_out(self):
+        # If the election thread doesn't exit, stop() steps down itself.
+        etcdv3._client = client = stub_etcd.Client()
+        client.add_read_result(key="/bloop", value="value")
+        elector = election.Elector(
+            "test_basic",
+            "/bloop",
+            self.mock_is_master,
+            interval=5,
+            ttl=15,
+        )
+        elector.start()
+        eventlet.with_timeout(5, client.no_more_results.wait)
+        with mock.patch.object(elector, "_attempt_step_down") as m_step_down:
+            elector.stop(timeout=0.1)
+        m_step_down.assert_called_once_with()
+        client.stop.send()
+        eventlet.with_timeout(5, elector._thread.join)
+        self.os_exit.assert_not_called()
+
 
 class TestCheckMasterProcess(unittest.TestCase):
     """Direct tests for Elector._check_master_process.
 
-    These tests instantiate the Elector but never start the election greenlet;
+    These tests instantiate the Elector but never start the election thread;
     they call _check_master_process synchronously with mocked /proc and
     etcdv3.delete.
     """
