@@ -99,10 +99,10 @@ type EntryScanner interface {
 	Check(KeyInterface, ValueInterface, EntryGet) (ScanVerdict, int64)
 }
 
-// queuedEntrySkipper is an EntryScanner that must not see an entry this scan
-// has already queued for the BPF cleaner.
-type queuedEntrySkipper interface {
-	skipsEntriesQueuedForCleanup()
+// QueuedEntryScanner is an EntryScanner that must not judge an entry queued
+// for the BPF cleaner until the cleaner has run.
+type QueuedEntryScanner interface {
+	CheckQueued(KeyInterface, EntryGet)
 }
 
 // EntryScannerSynced is a scanner synchronized with the iteration start/end.
@@ -115,8 +115,8 @@ type EntryScannerSynced interface {
 // Scanner iterates over a provided conntrack map and call a set of EntryScanner
 // functions on each entry in the order as they were passed to NewScanner.
 //
-// An entry deleted outright skips the remaining EntryScanners. One queued for
-// the BPF cleaner does not, since traffic may revive it.
+// Deleted entries skip later EntryScanners. Queued ones may survive the BPF
+// cleaner, so they still reach CheckQueued or Check.
 //
 // It provides a delete-save iteration over the conntrack table for multiple
 // evaluation functions, to keep their implementation simpler.
@@ -311,7 +311,8 @@ func (s *Scanner) Scan() {
 
 		queued := false
 		for _, scanner := range s.scanners {
-			if _, ok := scanner.(queuedEntrySkipper); ok && queued {
+			if qs, ok := scanner.(QueuedEntryScanner); ok && queued {
+				qs.CheckQueued(ctKey, s.get)
 				continue
 			}
 			verdict, ts := scanner.Check(ctKey, ctVal, s.get)
