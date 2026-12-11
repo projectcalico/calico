@@ -179,6 +179,7 @@ func updateBucketTextFile(bucket *storage.BucketHandle, filePath, content string
 	obj := bucket.Object(filePath)
 	w := obj.NewWriter(ctx)
 	w.ContentType = "text/plain"
+	w.CacheControl = "no-cache"
 	w.Metadata = map[string]string{
 		"updated-by": "hashreleaseserver",
 		"updated-at": time.Now().Format(time.RFC3339),
