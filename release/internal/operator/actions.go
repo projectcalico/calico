@@ -18,16 +18,17 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
 
 func Build(o Operator, variants []Variant, hashrelease bool, opts ...BuildOption) error {
@@ -43,7 +44,35 @@ func Build(o Operator, variants []Variant, hashrelease bool, opts ...BuildOption
 	})
 }
 
-func Publish(o Operator, variants []Variant, hashrelease bool, opts ...PublishOption) error {
+func Built(o Operator, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, o, validateBuild(false), opts)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, v := range variants {
+		tags, err := s.tags(v)
+		if err != nil {
+			return err
+		}
+		amd64 := slices.ContainsFunc(tags, func(t tag) bool { return t.tag == s.Version+"-amd64" })
+		for _, t := range tags {
+			// Only an amd64 build gets the bare version tag.
+			if t.tag == s.Version && len(s.arches) > 0 && !amd64 {
+				continue
+			}
+			if _, err := s.Runner().Run("docker", []string{"image", "inspect", "--format", "{{.Id}}", t.ref()}); err != nil {
+				missing = append(missing, t.ref())
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not built: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func Publish(o Operator, variants []Variant, recordsDir string, hashrelease bool, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {
 		return err
@@ -51,16 +80,17 @@ func Publish(o Operator, variants []Variant, hashrelease bool, opts ...PublishOp
 	if s.resolve == nil {
 		s.resolve = registry.ResolveDigest
 	}
+	// A dry run pushes nothing, so there is nothing to record.
+	writeStep := PublishStep
 	if s.dryRun {
-		// A dry run pushes nothing, so there is nothing to record.
-		s.refs = nil
+		writeStep = ""
 	}
-	env := []string{s.latch()}
+	if err := s.useRecordsDir(recordsDir, writeStep); err != nil {
+		return err
+	}
+	vars := []string{s.latch()}
 
-	var recorded registry.RecordedDigests
-	if s.resume != nil {
-		recorded = registry.DigestsByRepo(s.resume.published)
-	}
+	recorded := registry.DigestsByRepo(s.recordedRefs)
 	return eachVariant(variants, func(v Variant) error {
 		done, err := s.published(v, recorded)
 		if err != nil {
@@ -74,13 +104,81 @@ func Publish(o Operator, variants []Variant, hashrelease bool, opts ...PublishOp
 			s.Logger().WithField("variant", v.Name).Info("Dry run, not publishing operator images")
 		}
 		// Recorded even when the push failed, so a resume knows what landed.
-		return errors.Join(s.run(publishTarget, v, hashrelease, env), s.record(v))
+		return errors.Join(s.run(publishTarget, v, hashrelease, vars), s.record(v))
 	})
+}
+
+// Published fails unless every variant is in the registry at a digest recorded
+// under recordsDir.
+func Published(o Operator, variants []Variant, recordsDir string, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, o, validatePublish, opts)
+	if err != nil {
+		return err
+	}
+	if s.resolve == nil {
+		s.resolve = registry.ResolveDigest
+	}
+	if err := s.useRecordsDir(recordsDir, ""); err != nil {
+		return err
+	}
+	recorded := registry.DigestsByRepo(s.recordedRefs)
+	var missing []string
+	err = eachVariant(variants, func(v Variant) error {
+		done, err := s.published(v, recorded)
+		if err == nil && !done {
+			missing = append(missing, v.Name)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not published: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// CanPublish checks the version label of the image a publish pushes: a tag
+// can name an image built for another version.
+func CanPublish(o Operator, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, o, validatePublish, opts)
+	if err != nil {
+		return err
+	}
+	img := fmt.Sprintf("%s/%s:%s", Registry(o), o.Image, o.Version)
+	out, err := s.Runner().Run("docker", []string{"inspect", `--format='{{ index .Config.Labels "org.opencontainers.image.version" }}'`, img})
+	if err != nil {
+		return s.Errorf("get version from operator image %s: %w", img, err)
+	}
+	if !strings.Contains(out, o.Version) {
+		return s.Errorf("version does not match for image %s", img)
+	}
+	return nil
+}
+
+// useRecordsDir reads the publish record, and writes one under writeStep when
+// that is set.
+func (s *settings) useRecordsDir(recordsDir, writeStep string) error {
+	if recordsDir == "" {
+		return nil
+	}
+	var err error
+	if s.recordedRefs, err = outputs.ReadRefs(recordsDir, PublishStep); err != nil {
+		return s.Errorf("read published operator refs: %w", err)
+	}
+	if writeStep == "" {
+		return nil
+	}
+	if s.refs, err = outputs.NewRefsWriter(recordsDir, writeStep); err != nil {
+		return s.Errorf("%w", err)
+	}
+	return nil
 }
 
 // Resolve records an operator an earlier run published. Only the first
 // registry must hold each variant's release tag.
-func Resolve(o Operator, variants []Variant, opts ...ResolveOption) error {
+func Resolve(o Operator, variants []Variant, recordsDir string, opts ...ResolveOption) error {
 	s, err := newSettings(ResolveStep, o, validateResolve, opts)
 	if err != nil {
 		return err
@@ -88,13 +186,17 @@ func Resolve(o Operator, variants []Variant, opts ...ResolveOption) error {
 	if s.resolve == nil {
 		s.resolve = registry.ResolveDigest
 	}
+	// A resolve reaches the registry, so it records what it finds.
+	if err := s.useRecordsDir(recordsDir, ResolveStep); err != nil {
+		return err
+	}
 	var refs, missing []string
 	var errs []error
 	for _, v := range variants {
 		found, absent, err := s.lookup(v)
 		refs = append(refs, found...)
 		errs = append(errs, err)
-		if release := s.tags(v)[0].ref(); slices.Contains(absent, release) {
+		if release := s.releaseRef(v); slices.Contains(absent, release) {
 			missing = append(missing, release)
 		}
 	}
@@ -117,16 +219,12 @@ func PublishBranchTag(o Operator, variants []Variant, branch string, opts ...Pub
 	if branch == "" {
 		return s.Errorf("no branch specified")
 	}
-	// A ref names the version it published at, and this retags at the branch.
-	if s.refs != nil {
-		return s.Errorf("a branch tag records nothing")
-	}
 	// No manifest refers to another variant under a branch tag.
 	variants = Narrow(variants, []string{standardVariant})
-	env := []string{s.latch(), utils.Env(utils.EnvImageTag, branch)}
+	vars := []string{s.latch(), env.Var(env.ImageTag, branch)}
 
 	return eachVariant(variants, func(v Variant) error {
-		return s.run(branchTagTarget, v, false, env)
+		return s.run(branchTagTarget, v, false, vars)
 	})
 }
 
@@ -142,36 +240,46 @@ func eachVariant(variants []Variant, fn func(Variant) error) error {
 
 func (s settings) latch() string {
 	if s.dryRun {
-		return utils.EnvTrue(utils.EnvDryRun)
+		return env.True(env.DryRun)
 	}
-	return utils.EnvTrue(utils.EnvConfirm)
+	return env.True(env.Confirm)
 }
 
 // The variant's env goes last so an inherited value cannot pick the variant.
-func (s settings) run(target string, v Variant, hashrelease bool, env []string) error {
-	product, err := productEnv(s.Operator)
+func (s settings) run(target string, v Variant, hashrelease bool, vars []string) error {
+	full, err := s.variantEnv(v, hashrelease, vars)
 	if err != nil {
-		return s.Errorf("%w", err)
+		return err
 	}
-	full := append(os.Environ(), s.env(v, hashrelease)...)
-	full = append(full, product...)
-	full = append(full, env...)
-	full = append(full, v.Env...)
+	arches, err := images.Arches(s.Runner(), Dir(s.Operator), s.arches, full)
+	if err != nil {
+		return s.Errorf("%s: %w", v.Name, err)
+	}
 
 	logFields := logrus.Fields{
 		"variant":    v.Name,
 		"image":      image(s.Operator, v),
 		"registries": s.Registries,
 		"version":    s.Version,
+		"arches":     arches,
 	}
 	s.Logger().WithFields(logFields).Infof("Running %s", target)
-	args := append([]string{"-C", Dir(s.Operator)}, strings.Fields(target)...)
-	out, err := s.Run("make", args, full, s.LogPath(v.Name+"-"+logSlug(target)))
-	if err != nil {
-		s.Logger().Error(out)
+	if _, err := s.Make().Run(strings.Fields(target), command.WithEnv(full...), command.WithLogFile(s.LogPath(v.Name+"-"+logSlug(target)))); err != nil {
 		return s.Errorf("%s for %s: %w", target, v.Name, err)
 	}
 	return nil
+}
+
+// The variant's env goes last so an inherited value cannot pick the variant.
+func (s settings) variantEnv(v Variant, hashrelease bool, vars []string) ([]string, error) {
+	product, err := productEnv(s.Operator)
+	if err != nil {
+		return nil, s.Errorf("%w", err)
+	}
+	full := s.env(hashrelease)
+	full = append(full, product...)
+	full = append(full, vars...)
+	return append(full, v.Env...), nil
 }
 
 func logSlug(target string) string {
@@ -180,45 +288,47 @@ func logSlug(target string) string {
 
 // A replacement, not an append hook: a product can drop or rewrite a variable.
 var productEnv = func(o Operator) ([]string, error) {
-	var env []string
+	var vars []string
 	if o.ProductRegistry != "" {
 		reg, imagePath, err := registryParts(o.ProductRegistry)
 		if err != nil {
 			return nil, err
 		}
-		env = append(env,
-			utils.Env(utils.EnvCalicoRegistry, reg),
-			utils.Env(utils.EnvCalicoImagePath, imagePath),
+		vars = append(
+			vars,
+			env.Var(env.CalicoRegistry, reg),
+			env.Var(env.CalicoImagePath, imagePath),
 		)
 	}
 	if o.ProductVersion != "" {
-		env = append(env, utils.Env(utils.EnvCalicoVersion, o.ProductVersion))
+		vars = append(vars, env.Var(env.CalicoVersion, o.ProductVersion))
 	}
 	if opReg, opPath, err := registryParts(Registry(o)); err == nil {
-		env = append(env,
-			utils.Env(utils.EnvOperatorImageRegistry, opReg),
-			utils.Env(utils.EnvOperatorImagePath, opPath),
+		vars = append(
+			vars,
+			env.Var(env.OperatorImageRegistry, opReg),
+			env.Var(env.OperatorImagePath, opPath),
 		)
 	}
-	return env, nil
+	return vars, nil
 }
 
-func (s settings) env(v Variant, hashrelease bool) []string {
-	env := []string{
-		utils.Env(utils.EnvRegistry, Registry(s.Operator)),
-		utils.Env(utils.EnvVersion, s.Version),
-		utils.Env(utils.EnvDevRegistries, strings.Join(s.Registries, " ")),
+func (s settings) env(hashrelease bool) []string {
+	vars := []string{
+		env.Var(env.Registry, Registry(s.Operator)),
+		env.Var(env.Version, s.Version),
+		env.Var(env.DevRegistries, strings.Join(s.Registries, " ")),
 	}
 	if !hashrelease {
-		env = append(env, utils.EnvTrue(utils.EnvRelease))
+		vars = append(vars, env.True(env.Release))
 	}
 	if len(s.arches) > 0 {
-		env = append(env, utils.Env(utils.EnvArches, strings.Join(s.arches, " ")))
+		vars = append(vars, env.Var(env.Arches, strings.Join(s.arches, " ")))
 	}
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		env = append(env, utils.EnvTrue(utils.EnvDebug))
+		vars = append(vars, env.True(env.Debug))
 	}
-	return env
+	return vars
 }
 
 func (s settings) record(v Variant) error {
@@ -233,8 +343,12 @@ func (s settings) record(v Variant) error {
 }
 
 func (s settings) lookup(v Variant) (refs, absent []string, err error) {
+	tags, err := s.tags(v)
+	if err != nil {
+		return nil, nil, err
+	}
 	var errs []error
-	for _, t := range s.tags(v) {
+	for _, t := range tags {
 		digest, exists, err := s.resolve(t.ref())
 		if err != nil {
 			errs = append(errs, s.Errorf("resolving %s: %w", t.ref(), err))
@@ -254,16 +368,18 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 	if recorded.Empty() {
 		return false, nil
 	}
-	for _, t := range s.tags(v) {
+	tags, err := s.tags(v)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tags {
 		digests := recorded.Digests(t.repo)
 		if len(digests) == 0 {
 			return false, nil
 		}
 		got, exists, err := s.resolve(t.ref())
 		if err != nil {
-			// A failed lookup says nothing about what is published.
-			s.Logger().WithError(err).WithField("image", t.ref()).Warn("Could not resolve digest, will publish")
-			return false, nil
+			return false, s.Errorf("resolving %s: %w", t.ref(), err)
 		}
 		if !exists {
 			return false, nil
@@ -271,12 +387,13 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 		if _, known := digests[got]; known {
 			continue
 		}
-		if s.resume.force {
+		if s.force {
 			return false, nil
 		}
 		return false, s.Errorf(
 			"%s is published at %s; this release recorded %s. Pass --force to publish anyway",
-			t.ref(), got, strings.Join(slices.Sorted(maps.Keys(digests)), ", "))
+			t.ref(), got, strings.Join(slices.Sorted(maps.Keys(digests)), ", "),
+		)
 	}
 	return true, nil
 }
@@ -290,16 +407,29 @@ func (t tag) ref() string {
 	return t.repo + ":" + t.tag
 }
 
-func (s settings) tags(v Variant) []tag {
+func (s settings) tags(v Variant) ([]tag, error) {
+	// Arches do not depend on whether the build is a hashrelease.
+	vars, err := s.variantEnv(v, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	arches, err := images.Arches(s.Runner(), Dir(s.Operator), s.arches, vars)
+	if err != nil {
+		return nil, s.Errorf("%s: %w", v.Name, err)
+	}
 	var out []tag
 	for _, reg := range s.Registries {
 		repo := reg + "/" + image(s.Operator, v)
 		out = append(out, tag{repo: repo, tag: s.Version})
-		for _, arch := range s.arches {
+		for _, arch := range arches {
 			out = append(out, tag{repo: repo, tag: s.Version + "-" + arch})
 		}
 	}
-	return out
+	return out, nil
+}
+
+func (s settings) releaseRef(v Variant) string {
+	return tag{repo: s.Registries[0] + "/" + image(s.Operator, v), tag: s.Version}.ref()
 }
 
 func (s settings) preBuildValidation() error {
@@ -307,7 +437,7 @@ func (s settings) preBuildValidation() error {
 		s.Logger().Warn("Skipping pre-build validation")
 		return nil
 	}
-	dirty, err := utils.GitIsDirty(Dir(s.Operator))
+	dirty, err := command.Git(s.Runner()).In(Dir(s.Operator)).Dirty()
 	if err != nil {
 		return s.Errorf("checking if git is dirty: %w", err)
 	}

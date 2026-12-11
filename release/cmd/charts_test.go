@@ -63,21 +63,11 @@ var (
 	chartsCLIRegistry = "quay.test/charts"
 	chartsCLIDigest   = "sha256:aaa"
 
-	// The repository whose index a build merges with.
-	chartsCLIRepoURL = func(t *testing.T) string {
-		t.Helper()
-		u, err := charts.RepoURL()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return u
-	}
-
 	// A product serving charts from the repository it indexes replaces this:
 	// there the two URLs coincide.
 	chartsCLICheckDownloadURL = func(t *testing.T, url string) {
 		t.Helper()
-		if repo := chartsCLIRepoURL(t); url == repo {
+		if repo := charts.DefaultRepoURL; url == repo {
 			t.Errorf("expected the download url to differ from the repository url %q", repo)
 		}
 		if !strings.Contains(url, chartsCLITestVersion) {
@@ -98,7 +88,7 @@ func chartsCLIFirstChart(t *testing.T) string {
 
 // runCharts drives the real charts command with a recording runner. It returns
 // the runner and the config, so a test can assert on what reached disk.
-var runCharts = func(t *testing.T, args ...string) (*recordingRunner, *Config) {
+var runCharts = func(t *testing.T, args ...string) (*fakeRunner, *Config) {
 	t.Helper()
 	root := fakeRepo(t, chartsCLITestVersion)
 	cfg := &Config{
@@ -115,9 +105,9 @@ var runCharts = func(t *testing.T, args ...string) (*recordingRunner, *Config) {
 
 // runChartsIn drives the charts command against an existing config, so a test
 // can run twice over one output directory.
-func runChartsIn(t *testing.T, cfg *Config, args ...string) *recordingRunner {
+func runChartsIn(t *testing.T, cfg *Config, args ...string) *fakeRunner {
 	t.Helper()
-	r := &recordingRunner{}
+	r := newFakeRunner()
 	prev, prevResolve := commandRunner, registryDigestResolver
 	commandRunner = r
 	registryDigestResolver = func(string) (string, bool, error) { return chartsCLIDigest, true, nil }
@@ -136,10 +126,14 @@ func writeFakeCharts(t *testing.T, cfg *Config) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	// The chart target names files by the product version and a build renames
+	// them, while a publish alone reads the chart-version names.
 	for _, name := range charts.All() {
-		path := filepath.Join(dir, charts.FileName(name, chartsCLIChartVersion))
-		if err := os.WriteFile(path, []byte("chart"), 0o644); err != nil {
-			t.Fatalf("write %s: %v", path, err)
+		for _, v := range []string{chartsCLITestVersion, chartsCLIChartVersion} {
+			path := filepath.Join(dir, charts.FileName(name, v))
+			if err := os.WriteFile(path, []byte("chart"), 0o644); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
 		}
 	}
 }
@@ -151,8 +145,8 @@ func TestChartsBuildRunsTheChartTarget(t *testing.T) {
 		t.Fatalf("expected the %q target to run", chartsCLITarget)
 	}
 	env := r.envFor(chartsCLITarget)
-	if !slices.Contains(env, "GIT_VERSION="+chartsCLIChartVersion) {
-		t.Error("expected GIT_VERSION in the build environment")
+	if !slices.Contains(env, "GIT_VERSION="+chartsCLITestVersion) {
+		t.Error("expected the product version as GIT_VERSION in the build environment")
 	}
 	want := "CHART_DESTINATION=" + chartsCLIChartDir(cfg)
 	if !slices.Contains(env, want) {
@@ -183,7 +177,7 @@ func TestChartsBuildBuildsTheIndexByDefault(t *testing.T) {
 	if !r.ran("--merge") {
 		t.Error("expected the published index to be merged rather than replaced")
 	}
-	if repo := chartsCLIRepoURL(t); !r.ran(repo) {
+	if repo := charts.DefaultRepoURL; !r.ran(repo) {
 		t.Errorf("expected the index at %q to be downloaded", repo)
 	}
 	indexDir := chartsCLIIndexDir(cfg)
@@ -197,7 +191,7 @@ func TestChartsBuildIndexPointsAtTheDownloadURL(t *testing.T) {
 	r, _ := runCharts(t, "build")
 
 	var urlArg string
-	for _, args := range r.args {
+	for _, args := range r.args() {
 		if i := slices.Index(args, "--url"); i >= 0 && i+1 < len(args) {
 			urlArg = args[i+1]
 		}
@@ -212,8 +206,8 @@ func TestChartsBuildLogsUnderItsOwnStep(t *testing.T) {
 	r, cfg := runCharts(t, "build", "--no-helm-index")
 
 	want := filepath.Join(cfg.LogsDir, "charts-build", "charts.log")
-	if !slices.Contains(r.logPaths, want) {
-		t.Errorf("expected a build log at %q, got %v", want, r.logPaths)
+	if !slices.Contains(r.logPaths(), want) {
+		t.Errorf("expected a build log at %q, got %v", want, r.logPaths())
 	}
 }
 
@@ -260,7 +254,7 @@ func TestChartsPublishRecordsWhatItPushed(t *testing.T) {
 	if len(refs) != len(charts.All()) {
 		t.Fatalf("expected one ref per chart, got %d: %v", len(refs), refs)
 	}
-	want := chartsCLIRegistry + "/" + chartsCLIFirstChart(t) + ":" + chartsCLIChartVersion + "@" + chartsCLIDigest
+	want := chartsCLIRegistry + "/" + chartsCLIFirstChart(t) + ":" + chartsCLITestVersion + "@" + chartsCLIDigest
 	if !slices.Contains(refs, want) {
 		t.Errorf("expected %q in the record, got %v", want, refs)
 	}
@@ -270,15 +264,15 @@ func TestChartsPublishLogsPerChart(t *testing.T) {
 	r, cfg := runCharts(t, "publish", "--helm-registry", chartsCLIRegistry)
 
 	dir := filepath.Join(cfg.LogsDir, "charts-publish")
-	if !slices.ContainsFunc(r.logPaths, func(p string) bool { return strings.HasPrefix(p, dir) }) {
-		t.Errorf("expected publish logs under %q, got %v", dir, r.logPaths)
+	if !slices.ContainsFunc(r.logPaths(), func(p string) bool { return strings.HasPrefix(p, dir) }) {
+		t.Errorf("expected publish logs under %q, got %v", dir, r.logPaths())
 	}
 	// A chart goes to several registries, so its log names both.
 	want := chartsCLIFirstChart(t) + "-"
-	if !slices.ContainsFunc(r.logPaths, func(p string) bool {
+	if !slices.ContainsFunc(r.logPaths(), func(p string) bool {
 		return strings.HasPrefix(filepath.Base(p), want)
 	}) {
-		t.Errorf("expected a log named for %q, got %v", want, r.logPaths)
+		t.Errorf("expected a log named for %q, got %v", want, r.logPaths())
 	}
 }
 
@@ -300,7 +294,7 @@ func TestChartsPublishForceRepublishesOverAMovedDigest(t *testing.T) {
 	_, cfg := runCharts(t, "publish", "--helm-registry", chartsCLIRegistry)
 
 	prev, prevResolve := commandRunner, registryDigestResolver
-	r := &recordingRunner{}
+	r := newFakeRunner()
 	commandRunner = r
 	registryDigestResolver = func(string) (string, bool, error) { return "sha256:moved", true, nil }
 	t.Cleanup(func() { commandRunner, registryDigestResolver = prev, prevResolve })
@@ -320,7 +314,7 @@ func TestChartsPublishFailsOnAMovedDigestWithoutForce(t *testing.T) {
 	_, cfg := runCharts(t, "publish", "--helm-registry", chartsCLIRegistry)
 
 	prev, prevResolve := commandRunner, registryDigestResolver
-	r := &recordingRunner{}
+	r := newFakeRunner()
 	commandRunner = r
 	registryDigestResolver = func(string) (string, bool, error) { return "sha256:moved", true, nil }
 	t.Cleanup(func() { commandRunner, registryDigestResolver = prev, prevResolve })
@@ -426,8 +420,8 @@ func TestHashreleaseChartDirMatchesTheHashreleaseFlow(t *testing.T) {
 }
 
 // A product may qualify its charts with a suffix, so the chart version and the
-// product version differ. The build stamps and the recorded tags must both
-// follow the resolved chart version, not the product one.
+// product version differ. Users pass the product version to helm, so the build
+// stamps it and helm push tags with it; only file names carry the suffix.
 func TestChartsFollowTheResolvedChartVersion(t *testing.T) {
 	const suffix = "0"
 	resolved := chartsCLITestVersion + "-" + suffix
@@ -445,8 +439,8 @@ func TestChartsFollowTheResolvedChartVersion(t *testing.T) {
 	t.Cleanup(func() { pinnedChart, chartsCLIChartVersion = prevChart, prevVer })
 
 	r, cfg := runCharts(t, "build", "--no-helm-index")
-	if !slices.Contains(r.envFor(chartsCLITarget), "GIT_VERSION="+resolved) {
-		t.Errorf("GIT_VERSION did not follow the chart version, env: %v", r.envFor(chartsCLITarget))
+	if !slices.Contains(r.envFor(chartsCLITarget), "GIT_VERSION="+chartsCLITestVersion) {
+		t.Errorf("GIT_VERSION is not the product version, env: %v", r.envFor(chartsCLITarget))
 	}
 
 	runChartsIn(t, cfg, "publish", "--helm-registry", chartsCLIRegistry)
@@ -458,8 +452,8 @@ func TestChartsFollowTheResolvedChartVersion(t *testing.T) {
 		t.Errorf("record has %d refs, want %d", len(refs), len(charts.All()))
 	}
 	for _, ref := range refs {
-		if !strings.Contains(ref, ":"+resolved+"@") {
-			t.Errorf("ref %s is not tagged with the chart version %s", ref, resolved)
+		if !strings.Contains(ref, ":"+chartsCLITestVersion+"@") {
+			t.Errorf("ref %s is not tagged with the product version %s", ref, chartsCLITestVersion)
 		}
 	}
 }

@@ -32,6 +32,8 @@ import (
 	"k8s.io/kubernetes/test/e2e/framework"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -59,12 +61,12 @@ const (
 var _ = describe.CalicoDescribe(
 	describe.WithSerial(),
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Istio"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.Istio),
+	describe.Requires(capability.Istio),
 	// Creates the operator.tigera.io Istio CR and waits for its TigeraStatus, so it
 	// needs an operator to reconcile it -- on a manifest install it would block
 	// until istioEnableTimeout instead of skipping.
-	describe.RequiresOperator(),
+	describe.Requires(capability.Operator),
 	// Ordered so the Istio ambient install is created once for the whole container
 	// instead of per spec. Enabling Istio creates the operator Istio CR and waits for
 	// it to report Available, which is slow. Both specs run against the same install,
@@ -116,7 +118,7 @@ var _ = describe.CalicoDescribe(
 		// 2. Traffic encryption when the ambient label is applied
 		// 3. Traffic unencrypted when the ambient label is removed
 		// 4. Calico NetworkPolicy enforcement with Istio active
-		ginkgo.It("should encrypt traffic with ambient mode and enforce Calico NetworkPolicy", func(ctx context.Context) {
+		ginkgo.It("should encrypt traffic with ambient mode and enforce Calico NetworkPolicy", describe.Requires(capability.AmbientPolicy), func(ctx context.Context) {
 			ginkgo.By("Setting up connection tester with a client and two servers")
 			checker := conncheck.NewConnectionTester(f)
 			ginkgo.DeferCleanup(checker.Stop)

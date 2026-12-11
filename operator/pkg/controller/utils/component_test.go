@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 	ocsv1 "github.com/openshift/api/security/v1"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	apps "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1951,6 +1952,153 @@ var _ = Describe("Component handler tests", func() {
 			Expect(c.Get(ctx, client.ObjectKey{Name: "a", Namespace: "a"}, sa)).NotTo(HaveOccurred())
 			Expect(sa.Secrets).To(HaveLen(1))
 			Expect(sa.ImagePullSecrets).To(HaveLen(1))
+		})
+	})
+	Context("mutating webhook configuration updates", func() {
+		const injectedCA = "injected-ca"
+
+		// renderWebhooks returns a MutatingWebhookConfiguration with one webhook per name, each
+		// with the given caBundle.
+		renderWebhooks := func(caBundle []byte, names ...string) *admissionregv1.MutatingWebhookConfiguration {
+			mwc := &admissionregv1.MutatingWebhookConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "topology-injector"},
+			}
+			for _, n := range names {
+				mwc.Webhooks = append(mwc.Webhooks, admissionregv1.MutatingWebhook{
+					Name:         n,
+					ClientConfig: admissionregv1.WebhookClientConfig{CABundle: caBundle},
+				})
+			}
+			return mwc
+		}
+
+		// reconcile renders desired through the component handler and returns the webhooks
+		// stored on the cluster afterwards.
+		reconcile := func(desired *admissionregv1.MutatingWebhookConfiguration) []admissionregv1.MutatingWebhook {
+			fc := &fakeComponent{supportedOSType: rmeta.OSTypeLinux, objs: []client.Object{desired}}
+			Expect(handler.CreateOrUpdateOrDelete(ctx, fc, sm)).NotTo(HaveOccurred())
+			stored := &admissionregv1.MutatingWebhookConfiguration{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: desired.Name}, stored)).NotTo(HaveOccurred())
+			return stored.Webhooks
+		}
+
+		BeforeEach(func() {
+			Expect(c.Create(ctx, renderWebhooks([]byte(injectedCA), "a.webhook"))).NotTo(HaveOccurred())
+		})
+
+		It("keeps a caBundle injected by another controller when the rendered webhook has none", func() {
+			webhooks := reconcile(renderWebhooks(nil, "a.webhook", "b.webhook"))
+			Expect(webhooks).To(HaveLen(2))
+			Expect(webhooks[0].ClientConfig.CABundle).To(Equal([]byte(injectedCA)))
+			Expect(webhooks[1].ClientConfig.CABundle).To(BeEmpty())
+		})
+
+		It("writes the rendered caBundle when the operator sets one", func() {
+			webhooks := reconcile(renderWebhooks([]byte("operator-ca"), "a.webhook"))
+			Expect(webhooks).To(HaveLen(1))
+			Expect(webhooks[0].ClientConfig.CABundle).To(Equal([]byte("operator-ca")))
+		})
+
+		It("writes the rendered failurePolicy over a live Fail", func() {
+			live := &admissionregv1.MutatingWebhookConfiguration{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "topology-injector"}, live)).NotTo(HaveOccurred())
+			live.Webhooks[0].FailurePolicy = ptr.To(admissionregv1.Fail)
+			Expect(c.Update(ctx, live)).NotTo(HaveOccurred())
+
+			desired := renderWebhooks(nil, "a.webhook")
+			desired.Webhooks[0].FailurePolicy = ptr.To(admissionregv1.Ignore)
+			webhooks := reconcile(desired)
+			Expect(webhooks[0].FailurePolicy).To(Equal(ptr.To(admissionregv1.Ignore)))
+			Expect(webhooks[0].ClientConfig.CABundle).To(Equal([]byte(injectedCA)))
+		})
+	})
+	Context("validating webhook updates", func() {
+		webhook := func(name string, caBundle string, policy admissionregv1.FailurePolicyType) admissionregv1.ValidatingWebhook {
+			w := admissionregv1.ValidatingWebhook{Name: name, FailurePolicy: ptr.To(policy)}
+			if caBundle != "" {
+				w.ClientConfig.CABundle = []byte(caBundle)
+			}
+			return w
+		}
+
+		It("keeps the caBundle and failurePolicy a webhook server patched in", func() {
+			live := &admissionregv1.ValidatingWebhookConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "validator"},
+				Webhooks: []admissionregv1.ValidatingWebhook{
+					webhook("patched", "live-ca", admissionregv1.Fail),
+					webhook("owned", "rendered-ca", admissionregv1.Ignore),
+					webhook("unpatched", "", admissionregv1.Ignore),
+				},
+			}
+			Expect(c.Create(ctx, live)).NotTo(HaveOccurred())
+
+			desired := &admissionregv1.ValidatingWebhookConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "validator"},
+				Webhooks: []admissionregv1.ValidatingWebhook{
+					webhook("patched", "", admissionregv1.Ignore),
+					webhook("owned", "new-rendered-ca", admissionregv1.Fail),
+					webhook("unpatched", "", admissionregv1.Ignore),
+				},
+			}
+			fc := &fakeComponent{supportedOSType: rmeta.OSTypeLinux, objs: []client.Object{desired}}
+			Expect(handler.CreateOrUpdateOrDelete(ctx, fc, sm)).NotTo(HaveOccurred())
+
+			got := &admissionregv1.ValidatingWebhookConfiguration{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "validator"}, got)).NotTo(HaveOccurred())
+			Expect(got.Webhooks).To(Equal([]admissionregv1.ValidatingWebhook{
+				webhook("patched", "live-ca", admissionregv1.Fail),
+				webhook("owned", "new-rendered-ca", admissionregv1.Fail),
+				webhook("unpatched", "", admissionregv1.Ignore),
+			}))
+		})
+
+		It("does not update when only the API defaults and the patched fields differ", func() {
+			rule := func(scope *admissionregv1.ScopeType) admissionregv1.RuleWithOperations {
+				return admissionregv1.RuleWithOperations{
+					Operations: []admissionregv1.OperationType{admissionregv1.Create},
+					Rule:       admissionregv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: scope},
+				}
+			}
+			rendered := func(r admissionregv1.RuleWithOperations) *admissionregv1.ValidatingWebhookConfiguration {
+				w := webhook("patched", "", admissionregv1.Ignore)
+				w.ClientConfig.Service = &admissionregv1.ServiceReference{Name: "istiod", Namespace: "calico-system"}
+				w.Rules = []admissionregv1.RuleWithOperations{r}
+				return &admissionregv1.ValidatingWebhookConfiguration{
+					ObjectMeta: metav1.ObjectMeta{Name: "validator"},
+					Webhooks:   []admissionregv1.ValidatingWebhook{w},
+				}
+			}
+
+			fc := &fakeComponent{supportedOSType: rmeta.OSTypeLinux, objs: []client.Object{rendered(rule(nil))}}
+			Expect(handler.CreateOrUpdateOrDelete(ctx, fc, sm)).NotTo(HaveOccurred())
+
+			// Act as the API server's defaulting and istiod's patch.
+			live := &admissionregv1.ValidatingWebhookConfiguration{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "validator"}, live)).NotTo(HaveOccurred())
+			w := &live.Webhooks[0]
+			w.Rules[0].Scope = ptr.To(admissionregv1.AllScopes)
+			w.ClientConfig.CABundle = []byte("live-ca")
+			w.ClientConfig.Service.Port = ptr.To[int32](443)
+			w.FailurePolicy = ptr.To(admissionregv1.Fail)
+			w.MatchPolicy = ptr.To(admissionregv1.Equivalent)
+			w.NamespaceSelector = &metav1.LabelSelector{}
+			w.ObjectSelector = &metav1.LabelSelector{}
+			w.TimeoutSeconds = ptr.To[int32](10)
+			Expect(c.Update(ctx, live)).NotTo(HaveOccurred())
+
+			Expect(handler.CreateOrUpdateOrDelete(ctx, fc, sm)).NotTo(HaveOccurred())
+			got := &admissionregv1.ValidatingWebhookConfiguration{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "validator"}, got)).NotTo(HaveOccurred())
+			Expect(got.ResourceVersion).To(Equal(live.ResourceVersion))
+
+			changed := rule(nil)
+			changed.Operations = append(changed.Operations, admissionregv1.Update)
+			fc = &fakeComponent{supportedOSType: rmeta.OSTypeLinux, objs: []client.Object{rendered(changed)}}
+			Expect(handler.CreateOrUpdateOrDelete(ctx, fc, sm)).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKey{Name: "validator"}, got)).NotTo(HaveOccurred())
+			Expect(got.ResourceVersion).NotTo(Equal(live.ResourceVersion))
+			Expect(got.Webhooks[0].Rules[0].Operations).To(ContainElement(admissionregv1.Update))
+			Expect(got.Webhooks[0].ClientConfig.CABundle).To(Equal([]byte("live-ca")))
 		})
 	})
 	Context("volumes and volume mounts", func() {

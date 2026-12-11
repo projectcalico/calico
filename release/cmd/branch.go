@@ -22,6 +22,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/pkg/manager/calico"
 )
 
@@ -57,15 +58,13 @@ func branchSubCommands(cfg *Config) []*cli.Command {
 				configureLogging("branch-cut.log")
 
 				calicoManager, err := calico.NewManager(
-					calico.WithGithubOrg(c.String(orgFlag.Name)),
-					calico.WithRepoName(c.String(repoFlag.Name)),
-					calico.WithRepoRemote(c.String(repoRemoteFlag.Name)),
+					calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 					calico.WithRepoRoot(cfg.RepoRootDir),
 					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 					calico.WithMainBranch(c.String(mainBranchFlag.Name)),
 					calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
-					calico.WithDryRun(c.Bool(localFlag.Name)),
+					calico.WithPlanOptions(plan.Options{Local: c.Bool(localFlag.Name)}),
 					calico.WithBranchCutOptions(calico.CutOptions{
 						Plan:        c.Bool(planFlag.Name),
 						Skip:        skipSet(c.StringSlice(skipFlagName)),

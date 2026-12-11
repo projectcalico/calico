@@ -17,7 +17,10 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"sort"
+	"unique"
 
 	"github.com/sirupsen/logrus"
 
@@ -29,8 +32,6 @@ import (
 )
 
 var ErrStopBucketIteration = errors.New("stop bucket iteration")
-
-type lookupFn func(key types.FlowKey) *DiachronicFlow
 
 type BucketRing struct {
 	// buckets is a ring buffer of aggregation buckets for efficient rollover.
@@ -51,6 +52,10 @@ type BucketRing struct {
 	// contains the bucketed statistics for that flow. This is the primary data structure
 	// for storing per-Flow statistics over time.
 	diachronics map[types.FlowKey]*DiachronicFlow
+
+	// spareFlows is an empty flow set kept from the last rollover. Each rollover gives it to the
+	// bucket it resets and keeps that bucket's old set, so neither set has to be allocated or grown.
+	spareFlows set.Set[*DiachronicFlow]
 
 	// streams receives flows from the bucket ring on rollover in order to
 	// satisfy stream requests.
@@ -136,12 +141,9 @@ func NewBucketRing(n, interval int, now int64, opts ...BucketRingOption) *Bucket
 		ring.rollover(nil, false)
 	}
 
-	// Tell each bucket its absolute index and initialize the lookup function.
+	// Tell each bucket its absolute index.
 	for i := range ring.buckets {
 		ring.buckets[i].index = i
-		ring.buckets[i].lookupFlow = func(key types.FlowKey) *DiachronicFlow {
-			return ring.diachronics[key]
-		}
 	}
 
 	logrus.WithFields(logrus.Fields{
@@ -196,13 +198,13 @@ func (r *BucketRing) List(req *proto.FlowListRequest) ([]*types.Flow, *types.Lis
 	return flows, &meta, nil
 }
 
-// extractPolicyFieldsFromFlowKey is a convenience function to extract policy fields from a flow key. The given function
-// is run over all policy hits (enforced and pending) to get all of the values.
-func extractPolicyFieldsFromFlowKey(getField func(*proto.PolicyHit) string) func(key *types.FlowKey) []string {
-	return func(key *types.FlowKey) []string {
+// extractPolicyFields is a convenience function to extract policy fields from a flow key's policy trace. The given
+// function is run over all policy hits (enforced and pending) to get all of the values.
+func extractPolicyFields(getField func(*proto.PolicyHit) string) policyValueFunc {
+	return func(policies unique.Handle[string]) []string {
 		var values []string
 
-		policyTrace := types.FlowLogPolicyToProto(key.Policies())
+		policyTrace := types.CachedPolicyTrace(policies)
 		for _, policyList := range [][]*proto.PolicyHit{policyTrace.EnforcedPolicies, policyTrace.PendingPolicies} {
 			for _, p := range policyList {
 				// Skip Profiles in hints, as these aren't a real kind in Kubernetes clusters - these are
@@ -225,9 +227,25 @@ func extractPolicyFieldsFromFlowKey(getField func(*proto.PolicyHit) string) func
 	}
 }
 
+// eitherSideValues returns a value function that emits the source value, the destination value, or
+// both, depending on which sides of the flow match the filter's either entries.
+func eitherSideValues(filter *proto.Filter, source, dest func(*types.FlowKey) string) flowKeyValueFunc {
+	return func(key *types.FlowKey) []string {
+		var values []string
+		matchSource, matchDest := types.MatchingSides(filter, key)
+		if matchSource {
+			values = append(values, source(key))
+		}
+		if matchDest {
+			values = append(values, dest(key))
+		}
+		return values
+	}
+}
+
 func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *types.ListMeta, error) {
 	var sortBy proto.SortBy
-	var valueFunc func(*types.FlowKey) []string
+	var source hintValueSource
 	switch req.Type {
 	case proto.FilterType_FilterTypeDestName:
 		sortBy = proto.SortBy_DestName
@@ -238,29 +256,33 @@ func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *type
 	case proto.FilterType_FilterTypeSourceNamespace:
 		sortBy = proto.SortBy_SourceNamespace
 	case proto.FilterType_FilterTypePolicyTier:
-		valueFunc = extractPolicyFieldsFromFlowKey(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Tier
 			},
 		)
 	case proto.FilterType_FilterTypePolicyName:
-		valueFunc = extractPolicyFieldsFromFlowKey(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Name
 			},
 		)
 	case proto.FilterType_FilterTypePolicyKind:
-		valueFunc = extractPolicyFieldsFromFlowKey(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Kind.String()
 			},
 		)
 	case proto.FilterType_FilterTypePolicyNamespace:
-		valueFunc = extractPolicyFieldsFromFlowKey(
+		source.fromPolicies = extractPolicyFields(
 			func(p *proto.PolicyHit) string {
 				return p.Namespace
 			},
 		)
+	case proto.FilterType_FilterTypeNamespace:
+		source.fromFlowKey = eitherSideValues(req.Filter, (*types.FlowKey).SourceNamespace, (*types.FlowKey).DestNamespace)
+	case proto.FilterType_FilterTypeName:
+		source.fromFlowKey = eitherSideValues(req.Filter, (*types.FlowKey).SourceName, (*types.FlowKey).DestName)
 	default:
 		return nil, nil, fmt.Errorf("unsupported filter type '%s'", req.Type.String())
 	}
@@ -276,8 +298,8 @@ func (r *BucketRing) FilterHints(req *proto.FilterHintsRequest) ([]string, *type
 			page:        req.Page,
 			filter:      req.Filter,
 		})
-	} else if valueFunc != nil {
-		values, meta = r.defaultIndex.FilterValueSet(valueFunc, IndexFindOpts{
+	} else if source.fromPolicies != nil || source.fromFlowKey != nil {
+		values, meta = r.defaultIndex.FilterValueSet(source, IndexFindOpts{
 			startTimeGt: req.StartTimeGte,
 			startTimeLt: req.StartTimeLt,
 			pageSize:    req.PageSize,
@@ -297,8 +319,8 @@ func (r *BucketRing) Rollover(sink Sink) int64 {
 	return r.rollover(sink, true)
 }
 
-// rollover is Rollover with control over streaming. Seeding marks buckets ready for backfill without
-// sending them, because a queued empty bucket is later reused for real flows.
+// rollover is Rollover with control over streaming. Seeding rolls over without streaming, since the
+// seed buckets are empty.
 func (r *BucketRing) rollover(sink Sink, stream bool) int64 {
 	start := r.nowFunc()
 	defer func() {
@@ -314,24 +336,19 @@ func (r *BucketRing) rollover(sink Sink, stream bool) int64 {
 	// Send flows to the stream manager.
 	if stream {
 		r.flushToStreams()
-	} else {
-		r.streamingBucket().markReady()
 	}
 
 	// Move the head index to the next bucket.
 	r.headIndex = r.nextBucketIndex(r.headIndex)
 
-	// Capture the flows from the bucket before we clear it.
-	flows := set.New[*DiachronicFlow]()
-	if r.buckets[r.headIndex].Flows != nil {
-		for d := range r.buckets[r.headIndex].Flows.All() {
-			flows.Add(d)
-		}
+	// Clear the head bucket for the interval after the previous bucket. Taking its flow set, rather
+	// than copying it, leaves the flows to roll over below.
+	spare := r.spareFlows
+	if spare == nil {
+		// The first rollover has no spare set yet, so it makes one.
+		spare = set.New[*DiachronicFlow]()
 	}
-
-	// Clear data from the bucket that is now the head. The start time of the new bucket
-	// is the end time of the previous bucket.
-	r.buckets[r.headIndex].Reset(startTime, endTime)
+	flows := r.buckets[r.headIndex].resetTakingFlows(startTime, endTime, spare)
 
 	// No client will replay this far back, so the bucket that just aged out of the window
 	// can drop its dedup state.
@@ -353,6 +370,10 @@ func (r *BucketRing) rollover(sink Sink, stream bool) int64 {
 			delete(r.diachronics, d.Key)
 		}
 	}
+
+	// Keep the expired set, emptied, as the spare for the next rollover.
+	flows.Clear()
+	r.spareFlows = flows
 
 	// Emit flows to the sink.
 	if sink != nil {
@@ -405,24 +426,17 @@ func (r *BucketRing) AddFlow(f FlowFromNode) bool {
 		}
 	}
 
-	// A flow with no reporting node has nothing to scope a claim to, so callers that do not
-	// name one accumulate the way they always have.
-	if f.Node != "" && !bucket.claimEmission(emissionKey{
-		flowID: d.ID,
-		start:  flow.StartTime,
-		end:    flow.EndTime,
-		node:   r.nodeID(f.Node),
-	}) {
-		return true
+	// A flow with no reporting node keeps node ID 0, which the bucket never deduplicates, so
+	// callers that do not name one accumulate the way they always have.
+	var node uint32
+	if f.Node != "" {
+		node = r.nodeID(f.Node)
 	}
-
-	d.AddFlow(flow, bucket.StartTime, bucket.EndTime)
 
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		logrus.WithFields(bucket.Fields()).WithField("flowStart", flow.StartTime).WithField("head", r.headIndex).Debug("Adding flow to bucket")
 	}
-	bucket.AddFlow(flow)
-	return false
+	return bucket.AddFlow(d, flow, node)
 }
 
 // nodeID returns this node's identifier, assigning one if it is the first flow from it.
@@ -455,21 +469,51 @@ func dedupWindowBuckets(interval, numBuckets int) int {
 	return numBuckets - 1
 }
 
-// FlowSet returns the set of flows that exist across buckets within the given time range.
-func (r *BucketRing) FlowSet(startGt, startLt int64) set.Set[*DiachronicFlow] {
-	// TODO: Right now, this iterates all the buckets. We can make a minor optimization here
-	// by calculating the buckets to iterate based on the time range.
-	flows := set.New[*DiachronicFlow]()
+// Flows yields every flow with data in [startGt, startLt) exactly once, plus a size hint. It may
+// also yield flows with none, so callers check each one. A flow sits in every bucket it has a
+// window in, so reading the range's buckets costs a step per flow per bucket, while reading the
+// ring's flow map costs a step per flow, including flows outside the range.
+func (r *BucketRing) Flows(startGt, startLt int64) (iter.Seq[*DiachronicFlow], int) {
+	var inRange []*AggregationBucket
+	numEntries, largestBucketLen := 0, 0
 	for _, b := range r.buckets {
 		if (startGt == 0 || b.StartTime >= startGt) &&
 			(startLt == 0 || b.StartTime <= startLt) {
+			inRange = append(inRange, b)
+			numEntries += b.Flows.Len()
+			largestBucketLen = max(largestBucketLen, b.Flows.Len())
+		}
+	}
 
+	// A wide range holds each flow in many buckets, so the map is cheaper. Without this branch a
+	// full-ring List in BenchmarkMainLoopQuery takes two to eight times as long. Narrow ranges need
+	// the buckets.
+	if numEntries >= 2*len(r.diachronics) {
+		return maps.Values(r.diachronics), len(r.diachronics)
+	}
+
+	// The largest bucket is a lower bound on the flows yielded, unlike the entry total, which counts
+	// a flow once per bucket.
+	return flowsOnce(inRange, largestBucketLen), largestBucketLen
+}
+
+// flowsOnce yields each flow in the buckets once, remembering the flows it has yielded in a set
+// sized for sizeHint of them.
+func flowsOnce(buckets []*AggregationBucket, sizeHint int) iter.Seq[*DiachronicFlow] {
+	return func(yield func(*DiachronicFlow) bool) {
+		seen := make(map[*DiachronicFlow]struct{}, sizeHint)
+		for _, b := range buckets {
 			for d := range b.Flows.All() {
-				flows.Add(d)
+				if _, ok := seen[d]; ok {
+					continue
+				}
+				seen[d] = struct{}{}
+				if !yield(d) {
+					return
+				}
 			}
 		}
 	}
-	return flows
 }
 
 // BeginningOfHistory returns the start time of the oldest bucket in the ring.
@@ -674,6 +718,8 @@ func (r *BucketRing) maybeBuildFlowCollection(startIndex, endIndex int) *FlowCol
 	return flows
 }
 
+// Statistics returns the policy statistics for the request's time range, one result per policy
+// or policy rule, sorted by policy and then direction.
 func (r *BucketRing) Statistics(req *proto.StatisticsRequest) ([]*proto.StatisticsResult, error) {
 	results := map[StatisticsKey]*proto.StatisticsResult{}
 
@@ -684,79 +730,110 @@ func (r *BucketRing) Statistics(req *proto.StatisticsRequest) ([]*proto.Statisti
 		}
 
 		for k, v := range stats {
-			if _, ok := results[k]; !ok {
-				// Initialize a new result object for this hit.
-				results[k] = &proto.StatisticsResult{
+			// Look the result up once per key, initializing it the first time a bucket has the key.
+			res, ok := results[k]
+			if !ok {
+				res = &proto.StatisticsResult{
 					Policy:    types.PolicyHitToProto(k.ToHit()),
 					Direction: k.RuleDirection(),
 					GroupBy:   req.GroupBy,
 					Type:      req.Type,
 				}
+				results[k] = res
 			}
 
+			// A time series request gets one point per bucket; otherwise each series is one total.
 			if req.TimeSeries {
 				// Add the statistics to the result object as a new entry.
-				results[k].AllowedIn = append(results[k].AllowedIn, v.AllowedIn)
-				results[k].DeniedIn = append(results[k].DeniedIn, v.DeniedIn)
-				results[k].AllowedOut = append(results[k].AllowedOut, v.AllowedOut)
-				results[k].DeniedOut = append(results[k].DeniedOut, v.DeniedOut)
-				results[k].PassedIn = append(results[k].PassedIn, v.PassedIn)
-				results[k].PassedOut = append(results[k].PassedOut, v.PassedOut)
+				res.AllowedIn = append(res.AllowedIn, v.AllowedIn)
+				res.DeniedIn = append(res.DeniedIn, v.DeniedIn)
+				res.AllowedOut = append(res.AllowedOut, v.AllowedOut)
+				res.DeniedOut = append(res.DeniedOut, v.DeniedOut)
+				res.PassedIn = append(res.PassedIn, v.PassedIn)
+				res.PassedOut = append(res.PassedOut, v.PassedOut)
 
 				// X axis is the start time of the bucket that the statistics are for.
-				results[k].X = append(results[k].X, b.StartTime)
-			} else {
-				if len(results[k].AllowedIn) == 0 {
-					// Initialize the result object for this hit.
-					results[k].AllowedIn = append(results[k].AllowedIn, 0)
-					results[k].DeniedIn = append(results[k].DeniedIn, 0)
-					results[k].AllowedOut = append(results[k].AllowedOut, 0)
-					results[k].DeniedOut = append(results[k].DeniedOut, 0)
-					results[k].PassedIn = append(results[k].PassedIn, 0)
-					results[k].PassedOut = append(results[k].PassedOut, 0)
-				}
-
-				// Aggregate across the time range.
-				results[k].AllowedIn[0] += v.AllowedIn
-				results[k].DeniedIn[0] += v.DeniedIn
-				results[k].AllowedOut[0] += v.AllowedOut
-				results[k].DeniedOut[0] += v.DeniedOut
-				results[k].PassedIn[0] += v.PassedIn
-				results[k].PassedOut[0] += v.PassedOut
+				res.X = append(res.X, b.StartTime)
+				continue
 			}
+
+			// Check whether this is the first bucket with this key. If so, start each total at zero.
+			if len(res.AllowedIn) == 0 {
+				res.AllowedIn = []int64{0}
+				res.DeniedIn = []int64{0}
+				res.AllowedOut = []int64{0}
+				res.DeniedOut = []int64{0}
+				res.PassedIn = []int64{0}
+				res.PassedOut = []int64{0}
+			}
+
+			// Add this bucket's counts to the totals across the time range.
+			res.AllowedIn[0] += v.AllowedIn
+			res.DeniedIn[0] += v.DeniedIn
+			res.AllowedOut[0] += v.AllowedOut
+			res.DeniedOut[0] += v.DeniedOut
+			res.PassedIn[0] += v.PassedIn
+			res.PassedOut[0] += v.PassedOut
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	return sortStatisticsResults(results), nil
+}
 
-	// Convert the map to a list, and sort it for determinism.
-	var resultsList []*proto.StatisticsResult
-	for _, v := range results {
-		resultsList = append(resultsList, v)
+// statisticsSortKey is a statistics result with the strings it sorts by, rendered once per result
+// instead of on every comparison.
+type statisticsSortKey struct {
+	result *proto.StatisticsResult
+
+	// text is the policy hit in protobuf text form, which is equal only for the same hit.
+	text string
+
+	// name is the policy hit's key string, the order results sort in. It is empty, and nameErr
+	// set, for a hit that cannot be rendered as one.
+	name    string
+	nameErr error
+}
+
+// sortStatisticsResults returns the results sorted for determinism: by policy hit (via its key
+// string), then by direction, which is a key field only on the Statistics API for rule grouping.
+func sortStatisticsResults(results map[StatisticsKey]*proto.StatisticsResult) []*proto.StatisticsResult {
+	// With no policy statistics in the range, return a nil list rather than an empty one.
+	if len(results) == 0 {
+		return nil
 	}
-	sort.Slice(resultsList, func(i, j int) bool {
-		// Sort policy hits by its key fields (via the string representation), and then by direction (which is
-		// a key field only on the Statistics API for rule grouping).
-		p1Str := resultsList[i].Policy.String()
-		p2Str := resultsList[j].Policy.String()
-		if p1Str == p2Str {
-			return resultsList[i].Direction < resultsList[j].Direction
-		}
-		s1, err := resultsList[i].Policy.ToString()
+
+	// Render each result's sort strings once, logging a policy hit that has no key string.
+	keys := make([]statisticsSortKey, 0, len(results))
+	for _, res := range results {
+		name, err := res.Policy.ToString()
 		if err != nil {
 			logrus.WithError(err).Error("Invalid policy hit, statistics sorting may be off")
+		}
+		keys = append(keys, statisticsSortKey{result: res, text: res.Policy.String(), name: name, nameErr: err})
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := &keys[i], &keys[j]
+
+		// Rule grouping gives the same policy hit one result per direction, ordered by direction.
+		if a.text == b.text {
+			return a.result.Direction < b.result.Direction
+		}
+
+		// A hit with no key string has no place in the order, so it compares as unordered.
+		if a.nameErr != nil || b.nameErr != nil {
 			return false
 		}
-		s2, err := resultsList[j].Policy.ToString()
-		if err != nil {
-			logrus.WithError(err).Error("Invalid policy hit, statistics sorting may be off")
-			return false
-		}
-		return s1 < s2
+		return a.name < b.name
 	})
-	return resultsList, nil
+
+	sorted := make([]*proto.StatisticsResult, len(keys))
+	for i := range keys {
+		sorted[i] = keys[i].result
+	}
+	return sorted
 }
 
 // flushToStreams sends the flows in the current streaming bucket to the stream receiver.
@@ -783,8 +860,7 @@ func (r *BucketRing) flushToStreams() {
 }
 
 func (r *BucketRing) streamBucket(b *AggregationBucket, s Receiver) {
-	b.markReady()
-	s.Receive(b, "")
+	s.Receive(newBucketInterval(b), "")
 }
 
 // streamingBucket returns the bucket currently slated to be sent to the stream manager.
@@ -848,12 +924,24 @@ func (r *BucketRing) NumFlows(start, end int64) int {
 	return count
 }
 
+// Backfill sends recv the buckets from start up to BackfillEndTime, tagged with the stream ID.
+// A start older than the ring backfills from its oldest bucket. A start at or after
+// BackfillEndTime has nothing to backfill, because the following rollovers stream those buckets
+// as they complete.
 func (r *BucketRing) Backfill(recv Receiver, id string, start int64) {
-	// Backfill the stream with any buckets that match its time range.
-	_ = r.iterBucketsTime(start, r.BackfillEndTime(), func(b *AggregationBucket) error {
-		recv.Receive(b, id)
+	start = max(start, r.BeginningOfHistory())
+	end := r.BackfillEndTime()
+	if start >= end {
+		// Otherwise iterBuckets would wrap the whole ring from start round to end.
+		return
+	}
+	err := r.iterBucketsTime(start, end, func(b *AggregationBucket) error {
+		recv.Receive(newBucketInterval(b), id)
 		return nil
 	})
+	if err != nil {
+		logrus.WithError(err).WithField("id", id).Warn("Failed to backfill stream")
+	}
 }
 
 // IterFlows iterates through all of the Flows in the given time range.

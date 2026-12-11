@@ -36,14 +36,14 @@ func calicoctlBinaryList() []string {
 	return binaries
 }
 
-var githubClient = sync.OnceValue(igithub.Client)
+var githubClient = sync.OnceValue(func() *github.Client { return igithub.Client(commandRunner) })
 
 func TestGitHubRelease(t *testing.T) {
 	t.Parallel()
 
 	checkVersion(t, releaseVersion)
 
-	release, resp, err := githubClient().Repositories.GetReleaseByTag(context.Background(), githubOrg, githubRepo, releaseVersion)
+	release, resp, err := githubClient().Repositories.GetReleaseByTag(context.Background(), githubRepo.Owner, githubRepo.Name, releaseVersion)
 	if err != nil {
 		t.Fatalf("failed to get release %s: %v", releaseVersion, err)
 	}
@@ -54,7 +54,6 @@ func TestGitHubRelease(t *testing.T) {
 	t.Run("check release assets", func(t *testing.T) {
 		expectedAssets := append(calicoctlBinaryList(),
 			metadataFileName,
-			"install-calico-windows.ps1",
 			fmt.Sprintf("calico-windows-%s.zip", releaseVersion),
 			fmt.Sprintf("release-%s.tgz", releaseVersion),
 			"SHA256SUMS",
@@ -84,7 +83,7 @@ func TestGitHubReleaseNotes(t *testing.T) {
 
 	checkVersion(t, releaseVersion)
 
-	_, _, resp, err := githubClient().Repositories.GetContents(context.Background(), githubOrg, githubRepo, fmt.Sprintf("%s/%s-release-notes.md", outputs.ReleaseNotesDir, releaseVersion), &github.RepositoryContentGetOptions{
+	_, _, resp, err := githubClient().Repositories.GetContents(context.Background(), githubRepo.Owner, githubRepo.Name, fmt.Sprintf("%s/%s-release-notes.md", outputs.ReleaseNotesDir, releaseVersion), &github.RepositoryContentGetOptions{
 		Ref: releaseVersion,
 	})
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -113,7 +112,7 @@ func TestGitHubMilestone(t *testing.T) {
 		{milestone: fmt.Sprintf("%s %s", defaults.ProductName, nextVer.String()), expectedStated: "open"},
 	} {
 		t.Run(tt.milestone, func(t *testing.T) {
-			milestones, resp, err := githubClient().Issues.ListMilestones(context.Background(), githubOrg, githubRepo, &github.MilestoneListOptions{
+			milestones, resp, err := githubClient().Issues.ListMilestones(context.Background(), githubRepo.Owner, githubRepo.Name, &github.MilestoneListOptions{
 				State:     tt.expectedStated,
 				Direction: "desc",
 				ListOptions: github.ListOptions{

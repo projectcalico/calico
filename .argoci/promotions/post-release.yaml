@@ -1,0 +1,23 @@
+version: condensed
+generateName: post-release-
+timeout: 1h
+
+defaults:
+  # A promotion inherits nothing from the CI workflow's defaults.
+  image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
+  jobSize: small
+  services:
+    - docker
+  secretBundles:
+    - name: oss-hashrelease-tester
+      keys:
+        - name: MARVIN_GITHUB_READ_TOKEN
+          as: GITHUB_TOKEN
+
+steps:
+  - name: post-release-checks
+    timeout: 30m
+    requests: {cpu: 1500m, memory: 4Gi}
+    when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH =~ '^release-v'"
+    commands: |
+      make postrelease-checks

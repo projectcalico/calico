@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 #
-# Copyright (c) 2014, 2015 Metaswitch Networks
 # Copyright (c) 2013 OpenStack Foundation
-# Copyright (c) 2018-2026 Tigera, Inc. All rights reserved.
+# Copyright (c) 2014-2026 Tigera, Inc. All rights reserved.
 # All Rights Reserved.
 #
 #    Licensed under the Apache License, Version 2.0 (the "License"); you may
@@ -63,7 +62,6 @@ from sqlalchemy import exc as sa_exc
 
 from networking_calico import datamodel_v1
 from networking_calico import datamodel_v2
-from networking_calico import datamodel_v3
 from networking_calico import etcdv3
 from networking_calico.common import config as calico_config
 from networking_calico.common import intern_string
@@ -74,7 +72,6 @@ from networking_calico.plugins.ml2.drivers.calico.election import Elector, elect
 from networking_calico.plugins.ml2.drivers.calico.endpoints import (
     WorkloadEndpointSyncer,
     _port_is_endpoint_port,
-    endpoint_name,
 )
 from networking_calico.plugins.ml2.drivers.calico.policy import PolicySyncer
 from networking_calico.plugins.ml2.drivers.calico.status import (
@@ -1061,17 +1058,10 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             if calico_status == datamodel_v1.ENDPOINT_STATUS_UP:
                 migrating_to = port.get("binding:profile", {}).get("migrating_to")
                 if migrating_to == hostname:
-                    dest_port = port.copy()
-                    dest_port["binding:host_id"] = migrating_to
-                    dest_wep_name = endpoint_name(dest_port)
-                    namespace = self.endpoint_syncer.namespace
-                    migration_uid = datamodel_v3.get_uid(
-                        "LiveMigration", namespace, dest_wep_name
-                    )
                     LOG.info(
                         "Live migration %s: destination port %s "
                         "active on %s, notifying Nova",
-                        migration_uid,
+                        self.endpoint_syncer.live_migration_uid(port, migrating_to),
                         port_id,
                         hostname,
                     )
@@ -1355,6 +1345,50 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                 unique.setdefault((slot_port.get("device_id"), host), (slot_port, host))
             return list(unique.values())
 
+        # The LiveMigration's UID correlates these logs with Felix's on the source and
+        # target nodes.  A LiveMigration is identified by its device_id and migration
+        # target, and exists when ``sync_lm`` would write it.
+        def _lm(slot_port, dest_host):
+            device_id = slot_port.get("device_id")
+            if self.endpoint_syncer._lm_desired_present(
+                slot_port, dest_host, device_id
+            ):
+                return (device_id, dest_host)
+            return None
+
+        old_lm = _lm(original, old_migrating_to)
+        new_lm = _lm(port, new_migrating_to)
+
+        # A migration completes when its LiveMigration goes away, and has succeeded if
+        # the port is then bound to the migration target.  The binding host can move
+        # there before ``migrating_to`` is cleared, so the source host is not always
+        # known here.  The completion is logged before the syncs, because ``sync_lm``
+        # deletes the LiveMigration whose UID the log needs, and because a sync that
+        # raises would otherwise lose it for good.
+        if old_lm is not None and new_lm != old_lm:
+            if new_host == old_migrating_to:
+                if old_host and old_host != new_host:
+                    lm_completion_log = (
+                        "succeeded, port %s migrated from %s to %s",
+                        old_host,
+                        new_host,
+                    )
+                else:
+                    lm_completion_log = ("succeeded, port %s now on %s", new_host)
+            elif not new_host:
+                lm_completion_log = ("failed, port %s unbound",)
+            elif new_host == old_host:
+                lm_completion_log = ("failed, port %s remains on %s", new_host)
+            else:
+                lm_completion_log = ("failed, port %s now on %s", new_host)
+            fmt, *args = lm_completion_log
+            LOG.info(
+                "Live migration %s: " + fmt,
+                self.endpoint_syncer.live_migration_uid(original, old_migrating_to),
+                port["id"],
+                *args,
+            )
+
         # LMs first, so that on a fresh migration Felix sees the LiveMigration before
         # the destination WEP.
         for slot_port, dest_host in _ordered_slots(
@@ -1366,6 +1400,16 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             [old_host, old_migrating_to], [new_migrating_to, new_host]
         ):
             self.endpoint_syncer.sync_wep(slot_port, host, plugin_context)
+
+        # A new LiveMigration's UID exists only once ``sync_lm`` has written it.
+        if new_lm is not None and new_lm != old_lm:
+            LOG.info(
+                "Live migration %s: pre-migrate port %s from %s to %s",
+                self.endpoint_syncer.live_migration_uid(port, new_migrating_to),
+                port["id"],
+                new_host,
+                new_migrating_to,
+            )
 
     def update_floatingip(self, plugin_context):
         """update_floatingip
@@ -1405,6 +1449,17 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
 
         plugin_context = context._plugin_context
         migrating_to = port.get("binding:profile", {}).get("migrating_to")
+
+        # Deleting the port completes any migration in progress, so log that before
+        # ``sync_lm`` deletes the LiveMigration whose UID the log needs.
+        if self.endpoint_syncer._lm_desired_present(
+            port, migrating_to, port.get("device_id")
+        ):
+            LOG.info(
+                "Live migration %s: port %s deleted during migration, cleaning up",
+                self.endpoint_syncer.live_migration_uid(port, migrating_to),
+                port["id"],
+            )
 
         # If a live migration was in progress, sync the LiveMigration and dest WEP at
         # the migration target (both will be CAS-deleted, since the port no longer

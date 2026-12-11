@@ -268,6 +268,10 @@ for architecture in `CLAUDE.md`.
   lists per-topic sub-designs under [`felix/design/`](../felix/design/)
   with an "applies to" glob each. A PR touching multiple globs
   must load every matching sub-design.
+- Cross-component subsystems live under `design/<topic>/` at the
+  repo root (e.g. [`design/ipam/`](../design/ipam/),
+  [`design/syncer/`](../design/syncer/)), with discoverability
+  pointer stubs in consumer subdirectories.
 - [`.github/instructions/*.instructions.md`](instructions/) are
   thin path-scoped pointers to `DESIGN.md` files plus meta-rules
   (the update rule, the `@copilot` invocation pattern). They do
@@ -320,6 +324,10 @@ Per-area sub-designs carry the area-specific test conventions on top of this gen
 The eBPF dataplane design is split across the `bpf-*.md` files under [`felix/design/`](../felix/design/), with [`bpf-overview.md`](../felix/design/bpf-overview.md) as the always-pulled umbrella (packet-path mental model, fast-path cost rule, cross-cutting review rules) and topic-specific sub-designs covering each area of the dataplane. See [`felix/DESIGN.md`](../felix/DESIGN.md) for the authoritative table mapping code paths to sub-design files.
 
 Path-specific reviewer rules live in [`.github/instructions/bpf.instructions.md`](instructions/bpf.instructions.md) — a single thin pointer that scopes to all BPF paths and directs the agent to load the matching sub-design(s) from [`felix/DESIGN.md`](../felix/DESIGN.md)'s topic table, with `bpf-overview.md` as the always-read companion. The doc-update rule above applies. For BPF, the changes that usually earn a doc edit are a new sub-program, CT flag, mark bit, map or map field, or a change to the packet path or forwarding decision — candidates for the test above, not triggers on their own.
+
+## Calico API Review
+
+On clusters using the `projectcalico.org/v3` CRDs directly, the Go validator in `libcalico-go/lib/validator/v3` only runs for the policy kinds (via the `calico-webhooks` admission webhook); every other kind gets only the CRD schema. [`.github/instructions/calico-api.instructions.md`](instructions/calico-api.instructions.md) scopes to the API types, validator and webhook, and lists the validation every selector and name field needs.
 
 ## Helm Chart Review
 

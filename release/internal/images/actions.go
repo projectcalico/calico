@@ -25,10 +25,12 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/archives"
+	"github.com/projectcalico/calico/release/internal/env"
+	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
+	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 )
 
 func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) error {
@@ -38,65 +40,102 @@ func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 	}
 
 	units := s.units(s.env())
-	s.Logger().WithField("images", len(units)).Info("Building container images")
-	if err := s.runUnits(units); err != nil {
+	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Building container images")
+	if _, err := s.runUnits(units); err != nil {
 		return err
 	}
 	s.Logger().Info("Finished building container images")
+	if s.pruneCache {
+		if _, err := s.docker([]string{"builder", "prune", "--all", "--force"}); err != nil {
+			s.Logger().WithError(err).Warn("Failed to prune the build cache")
+		}
+	}
 	return nil
 }
 
-// Archive writes each image to its own tar under tarDir.
-func Archive(repoRoot, version string, imageDirs []string, opts ...ArchiveOption) archives.Contributor {
-	return archiver{
-		RepoRoot: repoRoot,
-		Version:  version,
-		Variants: NarrowVariants(StandardVariants(PublishVariants), imageDirs),
-		Options:  opts,
+// Built skips Windows images: their tars are named by git describe, which a
+// later tag changes.
+func Built(repoRoot, version string, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, repoRoot, version, StandardVariants(variants), opts)
+	if err != nil {
+		return err
 	}
+	_, err = steps.Go(s.units(s.env()), s.unitBuilt)
+	return err
+}
+
+func (s settings) unitBuilt(u unit) (bool, error) {
+	names, err := s.imageNames(u)
+	if err != nil {
+		return false, err
+	}
+	tags, err := s.unitTags(u)
+	if err != nil {
+		return false, err
+	}
+	if len(s.Arches) > 0 && !slices.Contains(tags, tags[0]+"-amd64") {
+		// Only an amd64 build gets the bare version tag, which unitTags lists first.
+		tags = tags[1:]
+	}
+	var missing []string
+	for _, reg := range s.Registries {
+		for _, name := range names {
+			for _, tag := range tags {
+				ref := fmt.Sprintf("%s/%s:%s", reg, name, tag)
+				if _, err := s.docker([]string{"image", "inspect", "--format", "{{.Id}}", ref}); err != nil {
+					missing = append(missing, ref)
+				}
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return false, s.Errorf("%w", &MissingError{Images: missing})
+	}
+	return true, nil
+}
+
+// Archive returns a contributor per image directory, so the release archive
+// can drop one directory's tars before saving the next. It validates when
+// called, so a bad version fails before any build rather than at staging.
+func Archive(repoRoot, version string, imageDirs []string, opts ...ArchiveOption) ([]archives.Contributor, error) {
+	s, err := newSettings(archiveStep, repoRoot, version, NarrowVariants(StandardVariants(PublishVariants), imageDirs), opts)
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Registries) == 0 {
+		return nil, s.Errorf("no registry to archive images from")
+	}
+	units := s.units(s.env())
+	out := make([]archives.Contributor, 0, len(units))
+	for _, u := range units {
+		out = append(out, archiver{s: s, u: u})
+	}
+	return out, nil
 }
 
 var _ archives.Contributor = archiver{}
 
 type archiver struct {
-	RepoRoot string
-	Version  string
-	Variants []Variant
-	Options  []ArchiveOption
+	s settings
+	u unit
 }
 
 func (a archiver) Name() string {
-	return "images"
+	return filepath.Join("images", a.u.dir)
 }
 
 func (a archiver) Contribute(dir string) error {
-	s, err := newSettings(archiveStep, a.RepoRoot, a.Version, a.Variants, a.Options)
-	if err != nil {
-		return err
-	}
+	s := a.s
 	if dir == "" {
 		return s.Errorf("no directory to write images to")
 	}
 	dest := filepath.Join(dir, "images")
-	if len(s.Registries) == 0 {
-		return s.Errorf("no registry to archive images from")
-	}
-	units := s.units(s.env())
-	s.Logger().WithField("images", len(units)).Info("Archiving container images")
-	if err := os.MkdirAll(dest, os.ModePerm); err != nil {
+	if err := os.MkdirAll(dest, fsutil.DirPerms); err != nil {
 		return fmt.Errorf("creating images dir %s: %w", dest, err)
 	}
-
 	// Images come from the first registry: an archive holds one copy, whichever
 	// registry it is pulled from.
-	reg := s.Registries[0]
-	if _, err := steps.Go(units, func(u unit) (unitDone, error) {
-		return unitDone{}, saveUnit(s, u, reg, dest)
-	}); err != nil {
-		return err
-	}
-	s.Logger().Info("Finished archiving container images")
-	return nil
+	return saveUnit(s, a.u, s.Registries[0], dest)
 }
 
 func saveUnit(s settings, u unit, reg, dest string) error {
@@ -114,34 +153,34 @@ func saveUnit(s settings, u unit, reg, dest string) error {
 }
 
 var publishEnv = func(s settings) []string {
-	env := append(s.env(),
-		utils.EnvTrue(utils.EnvRelease),
-		utils.Env(utils.EnvReleaseTag, s.Version),
+	vars := append(s.env(),
+		env.True(env.Release),
+		env.Var(env.ReleaseTag, s.Version),
 	)
 	if s.confirm {
-		env = append(env, utils.EnvTrue(utils.EnvConfirm))
+		vars = append(vars, env.True(env.Confirm))
 	} else {
-		env = append(env, utils.EnvTrue(utils.EnvDryRun))
+		vars = append(vars, env.True(env.DryRun))
 	}
 	if s.retag != nil {
 		// Retagging inverts DEV_REGISTRIES: it becomes the source, so the
 		// destination has to be named separately.
-		env = append(env,
-			utils.EnvTrue(utils.EnvImageOnly),
-			utils.Env(utils.EnvDevTag, s.retag.tag),
-			utils.Env(utils.EnvDevRegistries, s.retag.registry),
-			utils.Env(utils.EnvReleaseRegistries, strings.Join(s.Registries, " ")),
+		vars = append(vars,
+			env.True(env.ImageOnly),
+			env.Var(env.DevTag, s.retag.tag),
+			env.Var(env.DevRegistries, s.retag.registry),
+			env.Var(env.ReleaseRegistries, strings.Join(s.Registries, " ")),
 		)
 		if s.retag.skipDev {
-			env = append(env, utils.EnvTrue(utils.EnvSkipDevImageRetag))
+			vars = append(vars, env.True(env.SkipDevImageRetag))
 		}
 	}
-	return env
+	return vars
 }
 
 // confirm latches the push: without it the make targets run as a dry run, so it
 // is an argument rather than an option a caller can forget.
-func Publish(repoRoot, version string, variants []Variant, confirm bool, resolve registry.DigestResolver, opts ...PublishOption) error {
+func Publish(repoRoot, version string, variants []Variant, recordsDir string, confirm bool, resolve registry.DigestResolver, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, repoRoot, version, variants, opts)
 	if err != nil {
 		return err
@@ -154,10 +193,19 @@ func Publish(repoRoot, version string, variants []Variant, confirm bool, resolve
 	}
 	s.resolve = resolve
 	s.confirm = confirm
+	// A dry run reaches no registry, so anything it recorded would claim images
+	// exist when they do not.
 	if !confirm {
-		// A dry run reaches no registry, so anything it recorded would claim
-		// images exist when they do not.
 		s.refs = nil
+	} else if err := s.useRecordsDir(recordsDir, PublishStep); err != nil {
+		return err
+	}
+	// An earlier run of this release records what it published, so a resume
+	// skips the units already done.
+	if recordsDir != "" {
+		if s.recordedRefs, err = outputs.ReadRefs(recordsDir, PublishStep); err != nil {
+			return s.Errorf("read published image refs: %w", err)
+		}
 	}
 
 	unscanned, depErr := s.runDependencies()
@@ -173,12 +221,12 @@ func Publish(repoRoot, version string, variants []Variant, confirm bool, resolve
 		sendImagesToISS(s, unscanned)
 		return nil
 	}
-	s.Logger().WithField("images", len(units)).Info("Publishing container images")
-	publishErr := s.runUnits(units)
+	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Publishing container images")
+	finished, publishErr := s.runUnits(units)
 
 	// Record before reporting a failure: a partial publish is exactly the run
 	// whose record decides what a resume still has to do.
-	if err := record(s, units); err != nil {
+	if err := record(s, finished); err != nil {
 		return errors.Join(depErr, publishErr, err)
 	}
 	if err := errors.Join(depErr, publishErr); err != nil {
@@ -190,9 +238,60 @@ func Publish(repoRoot, version string, variants []Variant, confirm bool, resolve
 	return nil
 }
 
+// Published is read-only: it checks the registries against what Publish
+// recorded, so a tag pushed by another run does not count.
+func Published(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, repoRoot, version, variants, opts)
+	if err != nil {
+		return err
+	}
+	return s.recorded(PublishStep, recordsDir, resolve, s.units(publishEnv(s)))
+}
+
+func (s settings) recorded(step, recordsDir string, resolve registry.DigestResolver, units []unit) error {
+	if len(s.Registries) == 0 {
+		return s.Errorf("no registries to check")
+	}
+	if resolve == nil {
+		return s.Errorf("no digest resolver given")
+	}
+	s.resolve = resolve
+	var err error
+	if s.recordedRefs, err = outputs.ReadRefs(recordsDir, step); err != nil {
+		return s.Errorf("read recorded image refs: %w", err)
+	}
+	done, err := steps.Go(units, s.unitStateAgainst(registry.DigestsByRepo(s.recordedRefs)))
+	if err != nil {
+		return s.Errorf("%w", err)
+	}
+	var missing []string
+	for i, u := range units {
+		if !done[i] {
+			missing = append(missing, u.variant+"/"+u.dir)
+		}
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not recorded: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// A wrapping step's own recorder wins: it records under that step's name.
+func (s *settings) useRecordsDir(recordsDir, step string) error {
+	if s.refs != nil || recordsDir == "" {
+		return nil
+	}
+	refs, err := outputs.NewRefsWriter(recordsDir, step)
+	if err != nil {
+		return s.Errorf("%w", err)
+	}
+	s.refs = refs
+	return nil
+}
+
 // Resolve records already published images a release uses.
 // A missing image fails only once the rest are recorded.
-func Resolve(repoRoot, version string, variants []Variant, resolve registry.DigestResolver, opts ...ResolveOption) error {
+func Resolve(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...ResolveOption) error {
 	s, err := newSettings(ResolveStep, repoRoot, version, variants, opts)
 	if err != nil {
 		return err
@@ -205,10 +304,14 @@ func Resolve(repoRoot, version string, variants []Variant, resolve registry.Dige
 	}
 
 	s.resolve = resolve
+	// A resolve reaches the registry, so it records what it finds.
+	if err := s.useRecordsDir(recordsDir, ResolveStep); err != nil {
+		return err
+	}
 
 	unscanned, depErr := s.runDependencies()
 	units := s.units(s.env())
-	s.Logger().WithField("images", len(units)).Info("Resolving container images")
+	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Resolving container images")
 	got, lookupErr := steps.GoLimit(units, lookupLimit, s.lookup)
 
 	errs := []error{depErr}
@@ -236,6 +339,21 @@ func Resolve(repoRoot, version string, variants []Variant, resolve registry.Dige
 
 	sendImagesToISS(s, unscanned)
 	return nil
+}
+
+// Resolved is read-only. Like Resolve, it needs only the first registry's
+// release tag.
+func Resolved(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...ResolveOption) error {
+	s, err := newSettings(ResolveStep, repoRoot, version, variants, opts)
+	if err != nil {
+		return err
+	}
+	units := s.units(s.env())
+	if len(s.Registries) > 0 {
+		s.Registries = s.Registries[:1]
+	}
+	s.Arches = nil
+	return s.recorded(ResolveStep, recordsDir, resolve, units)
 }
 
 func (s settings) runDependencies() (unscanned []string, err error) {
@@ -319,10 +437,10 @@ func (s settings) unitStateAgainst(recorded registry.RecordedDigests) func(unit)
 // pending drops the units an earlier run already published, so a release
 // interrupted partway resumes on what is left.
 func pending(s settings, units []unit) ([]unit, error) {
-	if s.resume == nil {
+	if len(s.recordedRefs) == 0 {
 		return units, nil
 	}
-	recorded := registry.DigestsByRepo(s.resume.published)
+	recorded := registry.DigestsByRepo(s.recordedRefs)
 	done, err := steps.Go(units, s.unitStateAgainst(recorded))
 	if err != nil {
 		return nil, err

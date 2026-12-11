@@ -15,17 +15,20 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/sirupsen/logrus"
+	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/utils"
 	"github.com/projectcalico/calico/release/internal/version"
 	"github.com/projectcalico/calico/release/internal/yamledit"
 )
@@ -54,13 +57,20 @@ func Build(m Manifests, generate, ocpBundle bool, opts ...BuildOption) error {
 	return s.buildOCPBundle()
 }
 
+func Built(root, outputDir string, ocpBundle bool) error {
+	errs := []error{Archive(root).Present()}
+	if ocpBundle {
+		errs = append(errs, fsutil.FilePresent(BundlePath(outputDir)))
+	}
+	return errors.Join(errs...)
+}
+
 func (s settings) generate() (cleanup func() error, err error) {
 	cleanup = s.reset
 
 	s.Logger().WithField("version", s.Version).Info("Generating manifests")
-	env := append(os.Environ(), Env(s.Manifests)...)
-	if out, err := s.Run("make", []string{"-C", s.RepoRoot, generateTarget}, env, s.LogPath(generateTarget)); err != nil {
-		s.Logger().Error(out)
+	env := Env(s.Manifests)
+	if _, err := s.Make().Run([]string{generateTarget}, command.WithEnv(env...), command.WithLogFile(s.LogPath(generateTarget))); err != nil {
 		return cleanup, s.Errorf("generating manifests: %w", err)
 	}
 	if !s.collect {
@@ -72,54 +82,47 @@ func (s settings) generate() (cleanup func() error, err error) {
 // Logged rather than returned: the caller's own error is the one worth having.
 func (s settings) reset() error {
 	args := append([]string{"checkout"}, generatedTrees...)
-	if out, err := s.Run("git", args, nil, ""); err != nil {
-		s.Logger().Error(out)
+	if _, err := command.Git(s.Runner()).In(s.RepoRoot).Run(args...); err != nil {
 		return fmt.Errorf("resetting manifests: %v", err)
 	}
 	return nil
 }
 
+// Clearing dest first drops what an earlier run collected but generation no
+// longer makes.
 func (s settings) collectInto(dest string) error {
-	if err := os.MkdirAll(dest, utils.DirPerms); err != nil {
+	if err := os.RemoveAll(dest); err != nil {
+		return s.Errorf("clearing %s: %w", dest, err)
+	}
+	if err := os.MkdirAll(dest, fsutil.DirPerms); err != nil {
 		return s.Errorf("creating %s: %w", dest, err)
 	}
-	// Trailing separators stop rsync nesting the directory inside itself.
-	args := rsyncArgs()
-	args = append(args, Dir(s.RepoRoot)+"/", dest+"/")
-	if out, err := s.Run("rsync", args, nil, s.LogPath("rsync")); err != nil {
-		s.Logger().Error(out)
+	src := Dir(s.RepoRoot)
+	files, err := fsutil.ListFiles(src, shipped...)
+	if err != nil {
+		return s.Errorf("listing manifests in %s: %w", src, err)
+	}
+	if err := fsutil.LinkOrCopyFiles(src, dest, files); err != nil {
 		return s.Errorf("copying manifests to %s: %w", dest, err)
 	}
-	s.Logger().WithField("dir", dest).Info("Collected manifests")
+	s.Logger().WithField("dir", dest).WithField("files", len(files)).Info("Collected manifests")
 	return nil
-}
-
-func rsyncArgs() []string {
-	args := []string{"-av", "--delete"}
-	for _, name := range excluded {
-		args = append(args, "--exclude="+name)
-	}
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		args = append(args, "--verbose", "--progress")
-	}
-	return args
 }
 
 // The make target writes the bundle outside the manifests tree, so it needs
 // collecting separately.
 func (s settings) buildOCPBundle() error {
 	s.Logger().Info("Building OCP bundle")
-	env := append(os.Environ(), Env(s.Manifests)...)
+	env := Env(s.Manifests)
 
-	if out, err := s.Run("make", []string{"-C", s.RepoRoot, ocpBundleTarget}, env, s.LogPath(ocpBundleTarget)); err != nil {
-		s.Logger().Error(out)
+	if _, err := s.Make().Run([]string{ocpBundleTarget}, command.WithEnv(env...), command.WithLogFile(s.LogPath(ocpBundleTarget))); err != nil {
 		return s.Errorf("building OCP bundle: %w", err)
 	}
-	if err := os.MkdirAll(s.OutputDir, utils.DirPerms); err != nil {
+	if err := os.MkdirAll(s.OutputDir, fsutil.DirPerms); err != nil {
 		return s.Errorf("creating %s: %w", s.OutputDir, err)
 	}
 	src := filepath.Join(s.RepoRoot, ocpBundleTarget)
-	if err := utils.LinkOrCopyFile(src, BundlePath(s.OutputDir)); err != nil {
+	if err := fsutil.LinkOrCopyFile(src, BundlePath(s.OutputDir)); err != nil {
 		return s.Errorf("collecting OCP bundle: %w", err)
 	}
 	return nil
@@ -168,8 +171,8 @@ func AssertVersions(m Manifests, opts ...AssertOption) error {
 const imageKey = "image"
 
 func isImage(ref, image string) bool {
-	name, _, _ := strings.Cut(ref, ":")
-	return name == image || strings.HasSuffix(name, "/"+image)
+	repo, _, _ := strings.Cut(ref, ":")
+	return repo == image || strings.HasSuffix(repo, "/"+image)
 }
 
 func (s settings) assertImage(file, img string) error {
@@ -208,8 +211,9 @@ func applyTo(opt any, s *settings) error {
 	}
 }
 
+// Images are matched by name alone, since a release rewrites their registry and org.
 var (
-	productImage     = "calico/calico"
+	productImage     = "calico"
 	productManifest  = "ocp/02-tigera-operator.yaml"
 	operatorManifest = "tigera-operator.yaml"
 )
@@ -233,16 +237,17 @@ func versionFromManifest(repoRoot, manifest, imgMatch string) (version.Version, 
 		return version.Version{}, fmt.Errorf("read %s image from manifest %s: %w", imgMatch, manifest, err)
 	}
 	for _, i := range imgs {
-		if strings.Contains(i, imgMatch) {
-			splits := strings.SplitAfter(i, ":")
-			ver := splits[len(splits)-1]
-			// On the default branch the image is tagged "master", which is not a
-			// valid semver; treat it as the v0.0.0 dev version.
-			if ver == defaults.Branch {
-				ver = "v0.0.0"
-			}
-			return version.New(ver)
+		tag, err := name.NewTag(i)
+		if err != nil || path.Base(tag.RepositoryStr()) != imgMatch {
+			continue
 		}
+		ver := tag.TagStr()
+		// On the default branch the image is tagged "master", which is not a
+		// valid semver; treat it as the v0.0.0 dev version.
+		if ver == defaults.Branch {
+			ver = "v0.0.0"
+		}
+		return version.New(ver)
 	}
 	return version.Version{}, fmt.Errorf("no images matching %s in manifest %s", imgMatch, manifest)
 }

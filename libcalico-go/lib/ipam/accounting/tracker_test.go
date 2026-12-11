@@ -198,15 +198,18 @@ func TestBlockAddedAfterReservationsCountsOverlap(t *testing.T) {
 
 const extraReservedClass reservedClass = "extra"
 
+// classesFunc adapts a function to reservedClasses.
+type classesFunc func(*v3.IPPool) reservedClass
+
+func (f classesFunc) classOf(p *v3.IPPool) reservedClass { return f(p) }
+
 func newClassedTracker() *Tracker {
-	tr := NewTracker()
-	tr.classOf = func(p *v3.IPPool) reservedClass {
+	return newTracker(classesFunc(func(p *v3.IPPool) reservedClass {
 		if p.Spec.DisableBGPExport {
 			return extraReservedClass
 		}
 		return defaultReservedClass
-	}
-	return tr
+	}))
 }
 
 func setExtraReserved(tr *Tracker, cidrs ...string) {
@@ -219,8 +222,7 @@ func setExtraReserved(tr *Tracker, cidrs ...string) {
 
 func TestClassWithoutExtraReservedCountsDefaultSet(t *testing.T) {
 	RegisterTestingT(t)
-	tr := NewTracker()
-	tr.classOf = func(*v3.IPPool) reservedClass { return "unlisted" }
+	tr := newTracker(classesFunc(func(*v3.IPPool) reservedClass { return "unlisted" }))
 	setExtraReserved(tr, "10.0.0.1/32")
 	tr.AddPools(pool("p", "10.0.0.0/24", 26))
 	tr.AddReservations(reservation("r", "10.0.0.10"))
@@ -400,6 +402,30 @@ func TestPoolChangeReattributesBlocks(t *testing.T) {
 
 	tr.RemovePool("outer")
 	Expect(tr.NoPoolBlocks()).To(ConsistOf(block))
+}
+
+func TestDisablingAPoolMovesItsBlockToAnEnabledOne(t *testing.T) {
+	RegisterTestingT(t)
+	block := testBlock("10.0.0.0/26", "host:node-a")
+	allocatePod(block, 1, "node-a")
+
+	tr := NewTracker()
+	tr.AddPools(pool("outer", "10.0.0.0/16", 26), pool("inner", "10.0.0.0/24", 26))
+	tr.AddBlocks(block)
+
+	// Both are enabled, so the narrower pool holds the block.
+	Expect(mustSummarize(tr, "inner").InUse).To(Equal(1))
+	Expect(mustSummarize(tr, "outer").InUse).To(Equal(0))
+
+	// Disabled, the inner pool can't allocate from the block, so the outer pool takes it.
+	tr.AddPools(disabledPool(pool("inner", "10.0.0.0/24", 26)))
+	Expect(mustSummarize(tr, "inner").InUse).To(Equal(0))
+	Expect(mustSummarize(tr, "outer").InUse).To(Equal(1))
+
+	// Enabled again, the inner pool takes it back.
+	tr.AddPools(pool("inner", "10.0.0.0/24", 26))
+	Expect(mustSummarize(tr, "inner").InUse).To(Equal(1))
+	Expect(mustSummarize(tr, "outer").InUse).To(Equal(0))
 }
 
 func TestNoPoolBlocksInAddressOrder(t *testing.T) {

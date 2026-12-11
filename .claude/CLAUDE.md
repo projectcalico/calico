@@ -155,6 +155,9 @@ the source alone.
   IPAM). Pointer stubs may sit in consumer subdirectories, but the canonical
   content lives here.
 - `<component>/CLAUDE.md` — operational guidance only. Not architecture.
+- [`.github/instructions/*.instructions.md`](../.github/instructions/) —
+  path-scoped review rules, shared with Copilot. When reviewing, apply every
+  file whose `applyTo` globs match the changed paths.
 
 Complex components split their design across a directory with an "applies to"
 glob per topic — Felix uses [`felix/DESIGN.md`](../felix/DESIGN.md) as an index
@@ -221,6 +224,8 @@ Per-area sub-designs carry area-specific test conventions on top of this rule
 **ALWAYS** use the PR template (`.github/PULL_REQUEST_TEMPLATE.md`). The only mandatory section is the **Release Note** — fill it in with a one-line summary of the user-facing impact of the change. Take a broad view of "user-facing": bug fixes, new features, performance improvements, and behavioral changes all qualify. If there is genuinely no user-facing impact, write "None".
 
 Every PR needs one docs label (`docs-pr-required`, `docs-completed`, or `docs-not-required`) and one release note label (`release-note-required` or `release-note-not-required`). Optional: `cherry-pick-candidate` (bug fix backports), `needs-operator-pr` (requires operator change).
+
+To skip a backport, comment `/skip-backport release-vX.YY` as the PR author (see the `cherry-pick-release` skill).
 
 ## AI-assisted contribution policy
 

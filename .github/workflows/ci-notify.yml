@@ -1,5 +1,6 @@
 # DMs a PR's author on Slack when its CI finishes, from ArgoCI's or Semaphore's
-# `status`. Bot PRs with an owned label go to their assignees.
+# `status`. Bot PRs with an owned label go to their assignees. ArgoCI runs
+# path-triggered e2e workflows beside `calico`, so the DM waits for all of them.
 #
 # An approval DM exists too, but only on the manual `workflow_dispatch` path.
 # It cannot be driven by `pull_request_review`: that event is
@@ -49,8 +50,9 @@ on:
         type: choice
         options: [success, failure, error, approved]
 
-# Semaphore posts each pipeline's result several times; ArgoCI posts each once.
-# Only Semaphore statuses are deduped, by an atomic git ref per (pipeline, state).
+# Semaphore posts each pipeline's result several times. ArgoCI posts each
+# workflow's once, but two workflows can finish together. Both are deduped by an
+# atomic git ref per (pipeline or ArgoCI result set, state).
 
 permissions:
   pull-requests: read
@@ -60,19 +62,20 @@ permissions:
 
 jobs:
   notify:
-    # Fire once when the aggregate ArgoCI or Semaphore status reaches a
-    # terminal state. Skip 'pending' — that's CI starting/running, not finishing.
-    # Approvals arrive only as a manual workflow_dispatch (state comes from
-    # the input either way).
+    # Fire when an ArgoCI workflow or the Semaphore pipeline reaches a terminal
+    # state. A "/basic" context is the basic-ci tier gate, not a result.
+    # Approvals arrive only as a manual workflow_dispatch.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      ((github.event.context == 'continuous-integration/calico' ||
+      (((startsWith(github.event.context, 'continuous-integration/') &&
+         !endsWith(github.event.context, '/basic')) ||
         github.event.context == 'ci/semaphoreci/pr: Calico') &&
        (github.event.state == 'success' ||
         github.event.state == 'failure' ||
         github.event.state == 'error'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # ArgoCI's triage comment can take ~5 minutes; see the poll below.
+    timeout-minutes: 8
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -178,9 +181,39 @@ jobs:
           sparse-checkout: .github/workflows/scripts
           path: src
 
+      # The last ArgoCI workflow to finish sends the DM, with the worst result.
+      - name: Wait for every ArgoCI workflow
+        id: outcome
+        if: >-
+          steps.gate.outputs.skip != 'true' &&
+          steps.resolve.outputs.skip != 'true' &&
+          startsWith(env.CONTEXT, 'continuous-integration/')
+        run: |
+          if ! gh api "repos/$REPO/commits/$SHA/status?per_page=100" > status.json ||
+             ! bash src/.github/workflows/scripts/ci-notify-outcome.sh status.json > outcome.json; then
+            echo "::warning::could not read the commit's ArgoCI statuses — skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OUTCOME=$(jq -r .state outcome.json)
+          if [[ "$OUTCOME" == pending ]]; then
+            echo "::notice::another ArgoCI workflow is still running — its finish sends the DM"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Both are from a fixed set ([a-z] state, hex key), so safe to pass on.
+          echo "STATE=$OUTCOME" >> "$GITHUB_ENV"
+          echo "key=$(jq -r .key outcome.json)" >> "$GITHUB_OUTPUT"
+          # Triage comments after `calico` finishes, which may precede this event.
+          echo "calico_at=$(jq -r '[.statuses[] | select(.context == "continuous-integration/calico")
+            | .updated_at][0] // empty' status.json)" >> "$GITHUB_OUTPUT"
+
       - name: Look up recipients' Slack IDs
         id: lookup
-        if: steps.gate.outputs.skip != 'true' && steps.resolve.outputs.skip != 'true'
+        if: >-
+          steps.gate.outputs.skip != 'true' &&
+          steps.resolve.outputs.skip != 'true' &&
+          steps.outcome.outputs.skip != 'true'
         run: |
           # Logins stay in pr.json, never in a workflow expression.
           if ! IDS=$(bash src/.github/workflows/scripts/ci-notify-recipients.sh pr.json); then
@@ -227,15 +260,18 @@ jobs:
       # status events race to create the same ref and exactly one wins —
       # no concurrency group or serialization required. A non-"already
       # exists" failure fails OPEN (proceeds to send) rather than silently
-      # swallowing a real notification on an API hiccup. Semaphore statuses
-      # only: a manual dispatch is meant to send unconditionally.
+      # swallowing a real notification on an API hiccup. Status events only:
+      # a manual dispatch is meant to send unconditionally.
       - name: Claim dedup marker (atomic)
         id: claim
         if: >-
           steps.gate.outputs.skip != 'true' &&
           steps.resolve.outputs.skip != 'true' &&
+          steps.outcome.outputs.skip != 'true' &&
           steps.lookup.outputs.skip != 'true' &&
-          env.CONTEXT == 'ci/semaphoreci/pr: Calico'
+          env.CONTEXT != ''
+        env:
+          ARGO_KEY: ${{ steps.outcome.outputs.key }}
         run: |
           # The marker name carries everything dedup and pruning need: the
           # claim date, then the (pipeline, state) this DM is for. Duplicates
@@ -244,8 +280,11 @@ jobs:
           # age in the name.
           # A rerun is a new pipeline, so it gets its own DM. An unparsable URL
           # falls back to the commit.
+          # ArgoCI's key hashes every workflow's result, so a rerun changes it.
           PIPELINE=$SHA
-          if [[ "$TARGET_URL" =~ pipeline_id=([0-9a-f-]{36}) ]]; then
+          if [[ -n "$ARGO_KEY" ]]; then
+            PIPELINE=$ARGO_KEY
+          elif [[ "$TARGET_URL" =~ pipeline_id=([0-9a-f-]{36}) ]]; then
             PIPELINE=${BASH_REMATCH[1]}
           fi
           REF="refs/ci-notify/$(date -u +%Y%m%d)-${PIPELINE}-${STATE}"
@@ -278,22 +317,23 @@ jobs:
       # its LLM backend responds, so the comment usually isn't there yet.
       # Poll briefly for it so the DM can deep-link to the analysis. A pass
       # and an approval never get a triage comment, so the poll is skipped
-      # on every state but failure/error. sem-ai-triage comments on Semaphore
-      # failures only.
+      # on every state but failure/error. sem-ai-triage comments on ArgoCI and
+      # Semaphore failures alike.
       - name: Wait for sem-ai-triage comment
         id: triage
         if: >-
           steps.gate.outputs.skip != 'true' &&
           steps.resolve.outputs.skip != 'true' &&
+          steps.outcome.outputs.skip != 'true' &&
           steps.lookup.outputs.skip != 'true' &&
           steps.claim.outputs.claimed != 'false' &&
-          env.CONTEXT == 'ci/semaphoreci/pr: Calico' &&
+          env.CONTEXT != '' &&
           (env.STATE == 'failure' || env.STATE == 'error')
         env:
           PR: ${{ steps.resolve.outputs.pr }}
           # When CI finished, per GitHub (status events only; empty on a
           # manual workflow_dispatch). Used as the freshness reference below.
-          EVENT_CREATED_AT: ${{ github.event.created_at }}
+          EVENT_CREATED_AT: ${{ steps.outcome.outputs.calico_at || github.event.created_at }}
         run: |
           MARKER="<!-- sem-ai-ci-triage -->"
           COMMENT_URL=""
@@ -320,12 +360,13 @@ jobs:
           # ~1 page instead of walking every comment 12 times — avoids the
           # API churn/rate-limit risk of an unbounded --paginate in a loop.
           SINCE=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          # ~120s budget (12 x 10s). Triage typically comments well within
-          # this; if not, we just omit the analysis link from the DM.
+          # Semaphore's triage comments within ~120s; argo-triage reads a whole run, so ArgoCI waits ~5 min.
+          POLLS=12
+          [[ "$CONTEXT" == continuous-integration/* ]] && POLLS=30
           # Filter flat and take the last line rather than indexing into an
           # array: --paginate applies --jq per page, so [-1] would emit one URL
           # per page and a busy PR would yield a multi-line value.
-          for _ in $(seq 1 12); do
+          for _ in $(seq 1 "$POLLS"); do
             COMMENT_URL=$(gh api "repos/$REPO/issues/$PR/comments?since=$SINCE&per_page=100" --paginate \
               --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$MARKER\")) $FRESH) | .html_url" \
               | tail -n1)
@@ -340,6 +381,7 @@ jobs:
         if: >-
           steps.gate.outputs.skip != 'true' &&
           steps.resolve.outputs.skip != 'true' &&
+          steps.outcome.outputs.skip != 'true' &&
           steps.lookup.outputs.skip != 'true' &&
           steps.claim.outputs.claimed != 'false'
         env:
@@ -369,6 +411,11 @@ jobs:
               *)       EMOJI=":grey_question:"     WORD="$STATE" ;;
             esac
             TEXT="$EMOJI CI $WORD on your <$URL|PR #$PR>: $TITLE"
+            # Workflow names come from outcome.json via jq, like the title.
+            FAILED=$(jq -r '.failed | join(", ")' outcome.json 2>/dev/null || true)
+            if [[ -n "$FAILED" ]]; then
+              TEXT="$TEXT"$'\n'"Not passed: $FAILED"
+            fi
             # Point at the sem-ai triage analysis on the PR (which itself
             # links the run) when triage actually posted one — the poll only
             # runs on failure/error, and triage skips on backend hiccups, so

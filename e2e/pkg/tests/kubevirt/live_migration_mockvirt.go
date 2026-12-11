@@ -31,6 +31,8 @@ import (
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/bgp"
@@ -46,9 +48,9 @@ import (
 // local_pref) using a local BIRD container on the Docker network.
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("KubeVirt"),
-	describe.RequiresMockVirt(),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.KubeVirt),
+	describe.Requires(capability.KubeVirt),
+	describe.Requires(capability.MockVirt),
 	"KubeVirt live migration (MockVirt)",
 	func() {
 		f := utils.NewDefaultFramework("calico-kubevirt-mockvirt")
@@ -57,7 +59,7 @@ var _ = describe.CalicoDescribe(
 
 		BeforeEach(func() {
 			if !isMockVirtDeployed(f) {
-				framework.Failf("MockVirt is not deployed in this cluster, so the lane should exclude the RequiresMockVirt label")
+				framework.Failf("MockVirt is not deployed in this cluster, so the lane must not provide MockVirt")
 			}
 			// Double migration needs 3 workers: source, first target, second target.
 			utils.RequireNodeCount(f, 3)

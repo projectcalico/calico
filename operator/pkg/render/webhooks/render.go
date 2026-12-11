@@ -155,8 +155,8 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 				// blocking all matching API requests.
 				Type: appsv1.RollingUpdateDeploymentStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDeployment{
-					MaxSurge:       ptr.To(intstr.FromInt(1)),
-					MaxUnavailable: ptr.To(intstr.FromInt(0)),
+					MaxSurge:       ptr.To(intstr.FromInt32(1)),
+					MaxUnavailable: ptr.To(intstr.FromInt32(0)),
 				},
 			},
 			Template: corev1.PodTemplateSpec{
@@ -374,8 +374,8 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 				FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
 			},
 			{
-				// This webhook blocks user writes to ClusterInformation, which is a read-only resource managed by
-				// Calico system components. This mirrors the write protection provided by the aggregated API server.
+				// This webhook blocks user writes to ClusterInformation, which Calico system components manage. Users
+				// may only flip spec.datastoreReady, which calicoctl uses to lock the datastore, subject to RBAC.
 				Name: "cluster-info.api.projectcalico.org",
 				Rules: []admissionregistrationv1.RuleWithOperations{
 					{

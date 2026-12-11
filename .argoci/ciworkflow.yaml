@@ -17,6 +17,25 @@ notifications:
 # Generated from the Go import graph; every `dependsOn:` name resolves here.
 dependencies: .argoci/depstree.yaml
 
+# Hands go-cache's build and module caches to the go-build steps. Shared: each
+# name is one writer's disk, mounted read-only by its readers, so a name must
+# never gain a second writer, a retry, or a `when`.
+cache:
+  strategy: shared
+  # The other caches hold binaries and image tars, a few GiB at most, and every
+  # run mounts a dozen or more of them.
+  size: 4Gi
+  sizes:
+    # A cold build is about 17G. go-cache prunes what its build didn't use, so a
+    # persisted cache stays about one build.
+    go: 64Gi
+  storageClass: premium-rwo
+  # A PR's next run starts go-cache from what its last one built, or its first
+  # from its branch's, which this workflow's merge runs keep. Go's caches are
+  # content-addressed, so what is stale goes unused rather than wrong.
+  persist: [go]
+  persistBranches: true
+
 # A promotion runs at the source run's commit, so an old build republishes
 # itself rather than master.
 promotions:
@@ -24,6 +43,9 @@ promotions:
     workflowFile: .argoci/promotions/push-images.yaml
     description: Republish one component's images at this commit
     requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
     parameters:
       - name: COMPONENT
         description: Which component's images to push
@@ -39,20 +61,72 @@ promotions:
           - istio
           - envoy
 
-  # Runs by itself on merge; the button is for packaging a branch or PR.
+  # Runs by itself on merge; the button allows reruns.
   - name: openstack-packages
     workflowFile: .argoci/publish/openstack-packages.yaml
     description: Build and publish the OpenStack packages for this ref
     requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
+    ref:
+      pr: false
 
   - name: hashrelease
     workflowFile: .argoci/promotions/hashrelease.yaml
     description: Build and publish a hashrelease from this build
     requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
+    parameters:
+      - name: BUILD_CONTAINER_IMAGES
+        description: >-
+          Build container images.
+          If false, the images for this commit must already be pushed, by the push-images
+          promotion.
+        default: "false"
+        options: ["true", "false"]
+      - name: ARCHIVE_IMAGES
+        description: >-
+          Add the images to the release tarball.
+          If true, BUILD_CONTAINER_IMAGES must also be true.
+        default: "false"
+        options: ["true", "false"]
+      - name: PUBLISH_IMAGES
+        description: >-
+          Push the images to the registries.
+          If true, BUILD_CONTAINER_IMAGES must also be true.
+        default: "false"
+        options: ["true", "false"]
 
   - name: publish-release
     workflowFile: .argoci/promotions/publish-release.yaml
     description: Publish an official release from this build
+    promoters:
+      google:
+        groups: ["engineering-release"]
+    ref:
+      pr: false
+      branch: ^build-v
+
+  - name: create-release-branch
+    workflowFile: .argoci/promotions/cut-branch.yaml
+    description: Cut the next release branch from this build
+    promoters:
+      google:
+        groups: ["engineering-release"]
+    ref:
+      pr: false
+      branch: ^master$
+
+  - name: post-release
+    workflowFile: .argoci/promotions/post-release.yaml
+    description: Check the release this branch last published
+    requires: none
+    ref:
+      pr: false
+      branch: ^release-v
 
 # The Makefiles expect the tree at its GOPATH location inside the build image.
 #
@@ -60,8 +134,13 @@ promotions:
 # uses the public one — falling back to the source repositories on any error,
 # since go does not retry a download that breaks mid-stream.
 globalPrologue: |
-  mkdir -p /go/src/github.com/projectcalico
-  ln -sfn "${CI_HOME}/${CI_GIT_DIR}" /go/src/github.com/projectcalico/calico
+  # A go-build step is checked out there already; linking it onto itself would
+  # leave a stray link inside the tree. A VM's user can't write there, and
+  # vm-go-cache bind-mounts the checkout instead.
+  if [ "${CI_HOME}/${CI_GIT_DIR}" != /go/src/github.com/projectcalico/calico ] &&
+     mkdir -p /go/src/github.com/projectcalico 2>/dev/null; then
+    ln -sfn "${CI_HOME}/${CI_GIT_DIR}" /go/src/github.com/projectcalico/calico
+  fi
   export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
   # Anonymous Docker Hub pulls are rate limited. The daemon is up by now on any
   # step that has one. A VM step never gets the credentials: the bundle is loaded
@@ -77,28 +156,24 @@ globalPrologue: |
   # host, so what is restored is what the build reads.
   export LOCAL_GO_PKG_CACHE="${CI_HOME}/${CI_GIT_DIR}/.go-pkg-cache"
   export GOCACHE="${LOCAL_GO_PKG_CACHE}"
-  # Keyed on the target branch, so a PR builds on what its branch last built. A
-  # miss just builds cold.
+  # A step that builds in docker can't read go-cache's disk, so it restores the
+  # copy go-cache-store makes of it, as the disk lays it out: build/ renamed to
+  # the build cache, mod/ landing as the module cache. Keyed on the target
+  # branch, so a PR builds on what its branch last built. A miss just builds cold.
   #
   # Modules are cached relative to GOPATH because $HOME differs between pods and
   # VMs, and it must be the directory the docker builds mount modules from.
   GO_MOD_ROOT="${GOPATH:-${HOME}/go}"
   export GO_MOD_ROOT="${GO_MOD_ROOT%%:*}"
   if [ -n "${BUILD_CACHE_GROUP:-}" ]; then
-    mkdir -p "${GO_MOD_ROOT}"
-    ( cd "${CI_HOME}/${CI_GIT_DIR}" && artifact cache restore "go-build-${CI_GIT_BRANCH}-${BUILD_CACHE_GROUP}" ) & build=$!
-    ( cd "${GO_MOD_ROOT}" && artifact cache restore "go-mod-${CI_GIT_BRANCH}-${BUILD_CACHE_GROUP}" ) & mods=$!
+    # Next to the build cache, so the rename doesn't cross filesystems.
+    __restore="${CI_HOME}/${CI_GIT_DIR}/.go-cache-restore"
+    mkdir -p "${__restore}" "${GO_MOD_ROOT}/pkg"
+    ( cd "${__restore}" && artifact cache restore "go-cache-build-${CI_GIT_BRANCH}" &&
+      rm -rf "${LOCAL_GO_PKG_CACHE}" && mv build "${LOCAL_GO_PKG_CACHE}" ) & build=$!
+    ( cd "${GO_MOD_ROOT}/pkg" && artifact cache restore "go-cache-mod-${CI_GIT_BRANCH}" ) & mods=$!
     wait "$build" "$mods" || true
-  fi
-
-# Only a passing branch build is worth handing to the next run; a PR's cache
-# would only ever be read by that PR.
-globalEpilogue: |
-  if [ "${STORE_BUILD_CACHE:-}" = true ] && [ "${CI_STEP_EXIT_CODE:-1}" = 0 ] &&
-     [ "${CI_POD_STOPPED:-false}" != true ] && [ "${CI_GIT_REF_TYPE}" != PR ] && [ "${CI_GIT_REF_TYPE}" != TAG ]; then
-    ( cd "${CI_HOME}/${CI_GIT_DIR}" && artifact cache store "go-build-${CI_GIT_BRANCH}-${BUILD_CACHE_GROUP}" .go-pkg-cache ) & build=$!
-    ( cd "${GO_MOD_ROOT}" && artifact cache store "go-mod-${CI_GIT_BRANCH}-${BUILD_CACHE_GROUP}" pkg/mod ) & mods=$!
-    wait "$build" "$mods" || true
+    rm -rf "${__restore}"
   fi
 
 defaults:
@@ -129,6 +204,11 @@ defaults:
     - goproxy
   secretBundles:
     - docker-hub
+
+  # Every step is in the `basic-ci` tier new PRs start on. A step that needs VMs
+  # or a cluster opts out with `tiers: []` in its module; `tiers: []` on an
+  # include below is a no-op, since include tiers only add.
+  tiers: [basic]
 
 includes:
   # Each check inside carries its own gate.
@@ -230,6 +310,15 @@ includes:
       dependsOn: [cmd]
       in: ['^\.argoci/modules/20-cmd-calico\.yaml$']
 
+  - path: .argoci/modules/20-e2e-openstack.yaml
+    changes:
+      in:
+        - ^networking-calico/e2e/
+        - ^\.argoci/modules/20-e2e-openstack\.yaml$
+      exclude:
+        - (^|/)\.gitignore$
+        - (^|/)README\.md$
+
   - path: .argoci/modules/20-e2e-ut.yaml
     changes:
       dependsOn: [e2e]
@@ -264,10 +353,10 @@ includes:
       dependsOn: [test-tools/mocknode]
       in: ['^\.argoci/modules/60-mock-node\.yaml$']
 
-  - path: .argoci/modules/90-release.yaml
+  - path: .argoci/modules/90-release-tool.yaml
     changes:
       dependsOn: [release]
-      in: ['^\.argoci/modules/90-release\.yaml$']
+      in: ['^\.argoci/modules/90-release-tool\.yaml$']
 
   # Literal paths: the generated `third_party` entry would fire all four on a
   # change to any one.
@@ -381,6 +470,7 @@ includes:
       in:
         - ^whisker/
         - ^\.semaphore/vms/
+        - ^hack/cmd/vm-runner/
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/modules/20-node-kind\.yaml$
 
@@ -408,16 +498,32 @@ includes:
         - (^|/)README\.md$
         - (^|/)LICENSE$
 
-  # The FV lanes run Typha alongside Felix, and the fleet scripts drive them all.
+  # The FV lanes run Typha alongside Felix, both from the calico image, and the
+  # fleet scripts drive them all.  The FV cache keys hash what this matches, and
+  # felix-fv-memo fails if it misses part of the FV build.
   - path: .argoci/modules/20-felix.yaml
     changes:
       dependsOn: [felix, typha]
       in:
+        - ^cmd/calico/
+        - ^docker/calico/
+        - ^node/pkg/node/[^/]*\.go$
+        # Imported by the FV tests, which the generated component leaves out.
+        - ^libcalico-go/lib/testutils/[^/]*\.go$
         - ^\.semaphore/vms/
+        - ^\.semaphore/collect-artifacts$
+        - ^\.semaphore/scripts/load-felix-prereqs\.sh$
+        - ^\.argoci/scripts/load-cached-images$
+        - ^\.argoci/scripts/vm-go-cache$
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
+        - ^\.argoci/scripts/felix-fv-plan$
+        - ^hack/cmd/felix-fv-memo/
+        - ^hack/cmd/vm-runner/
         - ^process/testing/aso/
         - ^process/testing/util/
         - ^process/testing/winfv-felix/
+        # Windows FV installs the images this stages.
+        - ^\.argoci/scripts/stage-windows-image$
         - ^\.argoci/modules/20-felix\.yaml$
 
   - path: .argoci/modules/40-openstack.yaml
@@ -428,6 +534,10 @@ includes:
         - ^lib\.Makefile$
         - ^\.argoci/modules/40-openstack\.yaml$
 
+      # The OpenStack e2e suite, which 20-e2e-openstack.yaml builds.
+      exclude:
+        - ^networking-calico/e2e/
+
   - path: .argoci/modules/20-kube-controllers.yaml
     changes:
       dependsOn: [kube-controllers]
@@ -436,12 +546,12 @@ includes:
   - path: .argoci/modules/20-typha.yaml
     changes:
       dependsOn: [typha]
-      in: ['^\.argoci/modules/20-typha\.yaml$']
+      in: ['^\.argoci/modules/20-typha\.yaml$', '^\.argoci/scripts/(vm-go-cache|load-cached-images)$']
 
   - path: .argoci/modules/20-cni-plugin.yaml
     changes:
       dependsOn: [cni-plugin]
-      in: ['^\.argoci/modules/20-cni-plugin\.yaml$']
+      in: ['^\.argoci/modules/20-cni-plugin\.yaml$', '^\.argoci/scripts/(vm-go-cache|load-cached-images)$']
 
   # The FV drivers are shell and PowerShell rather than Go, so the generated
   # component does not reach them and they are listed here.
@@ -481,6 +591,8 @@ includes:
       in:
         - ^whisker/
         - ^\.argoci/modules/20-e2e\.yaml$
+        - ^\.argoci/scripts/sandcat/
+        - ^\.argoci/scripts/(vm-go-cache|load-cached-images)$
 
   - path: .argoci/modules/20-manifest-install.yaml
     changes:
@@ -494,6 +606,7 @@ includes:
         - ^operator/pkg/controller/migration/
         - ^Makefile$
         - ^\.argoci/modules/20-manifest-install\.yaml$
+        - ^\.argoci/scripts/(vm-go-cache|load-cached-images)$
 
   - path: .argoci/modules/20-kubevirt-live-migration.yaml
     changes:
@@ -501,3 +614,4 @@ includes:
       in:
         - ^e2e/pkg/
         - ^\.argoci/modules/20-kubevirt-live-migration\.yaml$
+        - ^\.argoci/scripts/(vm-go-cache|load-cached-images)$

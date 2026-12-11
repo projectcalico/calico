@@ -19,8 +19,11 @@ import (
 	"fmt"
 
 	"github.com/projectcalico/calico/release/internal/branch"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
+	"github.com/projectcalico/calico/release/internal/operator"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/version"
 )
@@ -44,6 +47,9 @@ func WithRepoRoot(root string) Option {
 func IsHashRelease() Option {
 	return func(r *CalicoManager) error {
 		r.isHashRelease = true
+		r.githubRelease = false
+		r.gitRef = false
+		r.releaseNotes = true
 		return nil
 	}
 }
@@ -73,9 +79,11 @@ func WithVersion(ver string) Option {
 	}
 }
 
-func WithOperator(enabled bool) Option {
+// WithOperator builds or publishes the operator in the step after the plan's
+// checks. A nil Do leaves the operator off.
+func WithOperator(o operator.Driver) Option {
 	return func(r *CalicoManager) error {
-		r.operator = enabled
+		r.operator = o
 		return nil
 	}
 }
@@ -140,13 +148,6 @@ func WithHelmIndex(enabled bool) Option {
 func WithHelmCharts(enabled bool) Option {
 	return func(r *CalicoManager) error {
 		r.helmCharts = enabled
-		return nil
-	}
-}
-
-func WithDryRun(enabled bool) Option {
-	return func(r *CalicoManager) error {
-		r.dryRun = enabled
 		return nil
 	}
 }
@@ -229,23 +230,9 @@ func WithArchitectures(architectures []string) Option {
 	}
 }
 
-func WithGithubOrg(org string) Option {
+func WithRepo(org, name, remote string) Option {
 	return func(r *CalicoManager) error {
-		r.githubOrg = org
-		return nil
-	}
-}
-
-func WithRepoRemote(remote string) Option {
-	return func(o *CalicoManager) error {
-		o.remote = remote
-		return nil
-	}
-}
-
-func WithRepoName(name string) Option {
-	return func(o *CalicoManager) error {
-		o.repo = name
+		r.repo = github.Repo{Owner: org, Name: name, Remote: remote}
 		return nil
 	}
 }
@@ -290,6 +277,13 @@ func WithImageScanning(scanning bool, cfg imagescanner.Config) Option {
 	}
 }
 
+func WithReleaseImages(list func() ([]string, error)) Option {
+	return func(r *CalicoManager) error {
+		r.releaseImages = list
+		return nil
+	}
+}
+
 func WithComponents(components map[string]registry.Component) Option {
 	return func(r *CalicoManager) error {
 		r.components = components
@@ -300,6 +294,13 @@ func WithComponents(components map[string]registry.Component) Option {
 func WithArchiveImages(archive bool) Option {
 	return func(r *CalicoManager) error {
 		r.archiveImages = archive
+		return nil
+	}
+}
+
+func WithCI(ci bool) Option {
+	return func(r *CalicoManager) error {
+		r.ci = ci
 		return nil
 	}
 }
@@ -379,5 +380,12 @@ func WithRetagImages(fromRegistry, fromTag string) Option {
 		r.fromRegistry = fromRegistry
 		r.fromTag = fromTag
 		return err
+	}
+}
+
+func WithPlanOptions(opts plan.Options) Option {
+	return func(r *CalicoManager) error {
+		r.planOptions = opts
+		return nil
 	}
 }

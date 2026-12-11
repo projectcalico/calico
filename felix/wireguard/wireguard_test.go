@@ -79,13 +79,13 @@ var (
 	ipnet_4    = cidr_4.ToIPNet()
 	// ipnet_5    = cidr_5.ToIPNet()
 	// ipnet_6    = cidr_6.ToIPNet()
-	routekey_cidr_local = fmt.Sprintf("%d-%s-0", tableIndex, cidr_local)
-	// routekey_1 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_1)
-	// routekey_2 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_2)
-	// routekey_3 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_3)
-	routekey_4 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_4)
-	// routekey_5 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_5)
-	routekey_6 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_6)
+	routekey_cidr_local = routeKey(cidr_local)
+	// routekey_1 = routeKey(cidr_1)
+	// routekey_2 = routeKey(cidr_2)
+	// routekey_3 = routeKey(cidr_3)
+	routekey_4 = routeKey(cidr_4)
+	// routekey_5 = routeKey(cidr_5)
+	routekey_6 = routeKey(cidr_6)
 
 	ipv6_int1 = ip.FromString("2001:db8::192:168:0:0")
 	ipv6_int2 = ip.FromString("2001:db8::192:168:10:0")
@@ -110,14 +110,19 @@ var (
 	ipnetV6_4    = cidrV6_4.ToIPNet()
 	// ipnetV6_5    = cidrV6_5.ToIPNet()
 	// ipnetV6_6    = cidrV6_6.ToIPNet()
-	routekey_cidrV6_local = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_local)
-	// routekeyV6_1 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_1)
-	// routekeyV6_2 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_2)
-	// routekeyV6_3 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_3)
-	routekeyV6_4 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_4)
-	// routekeyV6_5 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_5)
-	routekeyV6_6 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_6)
+	routekey_cidrV6_local = routeKey(cidrV6_local)
+	// routekeyV6_1 = routeKey(cidrV6_1)
+	// routekeyV6_2 = routeKey(cidrV6_2)
+	// routekeyV6_3 = routeKey(cidrV6_3)
+	routekeyV6_4 = routeKey(cidrV6_4)
+	// routekeyV6_5 = routeKey(cidr_5)
+	routekeyV6_6 = routeKey(cidrV6_6)
 )
+
+func routeKey(cidr ip.CIDR) string {
+	dst := cidr.ToIPNet()
+	return mocknetlink.KeyForRoute(&netlink.Route{Table: tableIndex, Dst: &dst})
+}
 
 func mustGeneratePrivateKey() wgtypes.Key {
 	key, err := wgtypes.GeneratePrivateKey()
@@ -469,6 +474,66 @@ func describeEnableTests(enableV4, enableV6 bool) {
 				}
 			})
 
+			It("should report the new ifindex when the deleted device is recreated", func() {
+				if !enableV4 {
+					return
+				}
+				var reported []string
+				wg.SetOnIfindex(func(device string, ifindex int) {
+					reported = append(reported, fmt.Sprintf("%s %d", device, ifindex))
+				})
+				oldIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
+
+				Expect(wgDataplane.LinkDel(wgDataplane.NameToLink[ifaceName])).To(Succeed())
+				wg.QueueResync()
+				// The recreated device is not oper up yet.
+				Expect(wg.Apply()).To(Equal(ErrWaitingForLink))
+
+				newIfindex := wgDataplane.NameToLink[ifaceName].LinkAttrs.Index
+				Expect(newIfindex).NotTo(Equal(oldIfindex))
+				Expect(reported).To(Equal([]string{fmt.Sprintf("%s %d", ifaceName, newIfindex)}))
+			})
+
+			expectRecreatedOnDelete := func(wg *Wireguard, dp *mocknetlink.MockNetlinkDataplane, ifaceName string) {
+				oldIfindex := dp.NameToLink[ifaceName].LinkAttrs.Index
+				adds := dp.NumLinkAddCalls
+
+				Expect(dp.LinkDel(dp.NameToLink[ifaceName])).To(Succeed())
+				wg.OnIfaceStateChanged(ifaceName, oldIfindex, ifacemonitor.StateNotPresent)
+				// The recreated device is not oper up yet.
+				Expect(wg.Apply()).To(Equal(ErrWaitingForLink))
+				Expect(dp.NumLinkAddCalls).To(Equal(adds + 1))
+				Expect(dp.NameToLink).To(HaveKey(ifaceName))
+
+				newIfindex := dp.NameToLink[ifaceName].LinkAttrs.Index
+				dp.SetIface(ifaceName, true, true)
+				wg.OnIfaceStateChanged(ifaceName, newIfindex, ifacemonitor.StateUp)
+				Expect(wg.Apply()).To(Succeed())
+				Expect(dp.NameToLink[ifaceName].WireguardPrivateKey).NotTo(Equal(zeroKey), "the new device is configured")
+			}
+
+			It("should recreate the device as soon as it is reported deleted", func() {
+				if enableV4 {
+					expectRecreatedOnDelete(wg, wgDataplane, ifaceName)
+				}
+				if enableV6 {
+					expectRecreatedOnDelete(wgV6, wgDataplaneV6, ifaceNameV6)
+				}
+			})
+
+			It("should not report the ifindex again while the device is unchanged", func() {
+				if !enableV4 {
+					return
+				}
+				var reported []string
+				wg.SetOnIfindex(func(device string, ifindex int) {
+					reported = append(reported, fmt.Sprintf("%s %d", device, ifindex))
+				})
+				wg.QueueResync()
+				Expect(wg.Apply()).To(Succeed())
+				Expect(reported).To(BeEmpty())
+			})
+
 			It("should create wireguard client and create private key", func() {
 				if enableV4 {
 					Expect(wgDataplane.NumLinkAddCalls).To(Equal(1))
@@ -522,6 +587,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 					incorrectRule.Priority = rulePriority + 10
 					incorrectRule.Table = tableIndex
 					incorrectRule.Mark = firewallMark + 10
+					incorrectRule.Mask = ptr.To(uint32(0xffffffff))
 					incorrectRule.Invert = false
 					err := rrDataplane.RuleAdd(incorrectRule)
 					Expect(err).ToNot(HaveOccurred())
@@ -540,6 +606,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 					incorrectRuleV6.Priority = rulePriority + 10
 					incorrectRuleV6.Table = tableIndex
 					incorrectRuleV6.Mark = firewallMark + 10
+					incorrectRuleV6.Mask = ptr.To(uint32(0xffffffff))
 					incorrectRuleV6.Invert = false
 					err := rrDataplaneV6.RuleAdd(incorrectRuleV6)
 					Expect(err).ToNot(HaveOccurred())
@@ -1388,9 +1455,9 @@ func describeEnableTests(enableV4, enableV6 bool) {
 							if enableV4 {
 								// Update the mock routing table dataplane so that it knows about the wireguard interface.
 								rtDataplane.NameToLink[ifaceName] = link
-								routekey_1 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_1)
-								routekey_2 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_2)
-								routekey_3 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_3)
+								routekey_1 = routeKey(cidr_1)
+								routekey_2 = routeKey(cidr_2)
+								routekey_3 = routeKey(cidr_3)
 
 								wg.RouteUpdate(hostname, cidr_local)
 								wg.RouteUpdate(peer1, cidr_1)
@@ -1403,9 +1470,9 @@ func describeEnableTests(enableV4, enableV6 bool) {
 							if enableV6 {
 								// Update the mock routing table dataplane so that it knows about the wireguard interface.
 								rtDataplaneV6.NameToLink[ifaceNameV6] = linkV6
-								routekeyV6_1 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_1)
-								routekeyV6_2 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_2)
-								routekeyV6_3 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_3)
+								routekeyV6_1 = routeKey(cidrV6_1)
+								routekeyV6_2 = routeKey(cidrV6_2)
+								routekeyV6_3 = routeKey(cidrV6_3)
 
 								wgV6.RouteUpdate(hostname, cidrV6_local)
 								wgV6.RouteUpdate(peer1, cidrV6_1)
@@ -1518,7 +1585,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 									Dst:       &ipnetV6_1,
 									Type:      syscall.RTN_UNICAST,
 									Protocol:  FelixRouteProtocol,
-									Scope:     netlink.SCOPE_LINK,
+									Scope:     netlink.SCOPE_UNIVERSE,
 									Table:     tableIndex,
 									Priority:  1024,
 								}))
@@ -1528,7 +1595,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 									Dst:       &ipnetV6_2,
 									Type:      syscall.RTN_UNICAST,
 									Protocol:  FelixRouteProtocol,
-									Scope:     netlink.SCOPE_LINK,
+									Scope:     netlink.SCOPE_UNIVERSE,
 									Table:     tableIndex,
 									Priority:  1024,
 								}))
@@ -1538,7 +1605,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 									Dst:       &ipnetV6_3,
 									Type:      syscall.RTN_UNICAST,
 									Protocol:  FelixRouteProtocol,
-									Scope:     netlink.SCOPE_LINK,
+									Scope:     netlink.SCOPE_UNIVERSE,
 									Table:     tableIndex,
 									Priority:  1024,
 								}))
@@ -2145,7 +2212,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 									Dst:       &ipnetV6_3,
 									Type:      syscall.RTN_UNICAST,
 									Protocol:  FelixRouteProtocol,
-									Scope:     netlink.SCOPE_LINK,
+									Scope:     netlink.SCOPE_UNIVERSE,
 									Table:     tableIndex,
 									Priority:  1024,
 								}))
@@ -2332,7 +2399,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 									Dst:       &ipnetV6_3,
 									Type:      syscall.RTN_UNICAST,
 									Protocol:  FelixRouteProtocol,
-									Scope:     netlink.SCOPE_LINK,
+									Scope:     netlink.SCOPE_UNIVERSE,
 									Table:     tableIndex,
 									Priority:  1024,
 								}))
@@ -2515,7 +2582,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 
 							It("should reprogram the route to peer3 only", func() {
 								if enableV4 {
-									routekey_4 := fmt.Sprintf("%d-%s-0", tableIndex, cidr_4)
+									routekey_4 := routeKey(cidr_4)
 									Expect(rtDataplane.UpdatedRouteKeys).To(HaveLen(1))
 									Expect(rtDataplane.DeletedRouteKeys).To(HaveLen(0))
 									Expect(rtDataplane.UpdatedRouteKeys).To(HaveKey(routekey_4))
@@ -2530,7 +2597,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 									}))
 								}
 								if enableV6 {
-									routekeyV6_4 := fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_4)
+									routekeyV6_4 := routeKey(cidrV6_4)
 									Expect(rtDataplaneV6.UpdatedRouteKeys).To(HaveLen(1))
 									Expect(rtDataplaneV6.DeletedRouteKeys).To(HaveLen(0))
 									Expect(rtDataplaneV6.UpdatedRouteKeys).To(HaveKey(routekeyV6_4))
@@ -2540,7 +2607,7 @@ func describeEnableTests(enableV4, enableV6 bool) {
 										Dst:       &ipnetV6_4,
 										Type:      syscall.RTN_UNICAST,
 										Protocol:  FelixRouteProtocol,
-										Scope:     netlink.SCOPE_LINK,
+										Scope:     netlink.SCOPE_UNIVERSE,
 										Table:     tableIndex,
 										Priority:  1024,
 									}))
@@ -2763,9 +2830,9 @@ func describeEnableTests(enableV4, enableV6 bool) {
 					// We expect the link to exist.
 					link = wgDataplane.NameToLink[ifaceName]
 					Expect(link).ToNot(BeNil())
-					routekey_1 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_1)
-					routekey_2 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_2)
-					routekey_3 = fmt.Sprintf("%d-%s-0", tableIndex, cidr_3)
+					routekey_1 = routeKey(cidr_1)
+					routekey_2 = routeKey(cidr_2)
+					routekey_3 = routeKey(cidr_3)
 
 					// Set the interface to be up
 					wgDataplane.SetIface(ifaceName, true, true)
@@ -2819,9 +2886,9 @@ func describeEnableTests(enableV4, enableV6 bool) {
 					// We expect the link to exist.
 					linkV6 = wgDataplaneV6.NameToLink[ifaceNameV6]
 					Expect(linkV6).ToNot(BeNil())
-					routekeyV6_1 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_1)
-					routekeyV6_2 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_2)
-					routekeyV6_3 = fmt.Sprintf("%d-%s-1024", tableIndex, cidrV6_3)
+					routekeyV6_1 = routeKey(cidrV6_1)
+					routekeyV6_2 = routeKey(cidrV6_2)
+					routekeyV6_3 = routeKey(cidrV6_3)
 
 					// Set the interface to be up
 					wgDataplaneV6.SetIface(ifaceNameV6, true, true)
@@ -3533,6 +3600,7 @@ var _ = Describe("Wireguard (disabled)", func() {
 						Family: 2,
 						Table:  tableIndex,
 						Mark:   firewallMark,
+						Mask:   ptr.To(uint32(0xffffffff)),
 						Invert: true,
 					},
 					{
@@ -3582,6 +3650,7 @@ var _ = Describe("Wireguard (disabled)", func() {
 						Family: 10,
 						Table:  tableIndex,
 						Mark:   firewallMark,
+						Mask:   ptr.To(uint32(0xffffffff)),
 						Invert: true,
 					},
 					{
