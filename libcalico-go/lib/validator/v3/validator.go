@@ -182,6 +182,7 @@ func init() {
 	// checks, cross-field logic handled in Go, or fields on internal
 	// sub-structs shared with non-CRD types).
 	registerFieldValidator("interface", validateInterface)
+	registerFieldValidator("oneofci", validateOneOfCaseInsensitive)
 	registerFieldValidator("bgpFilterInterface", validateBGPFilterInterface)
 	registerFieldValidator("bgpFilterPrefixLengthV4", validateBGPFilterPrefixLengthV4)
 	registerFieldValidator("bgpFilterPrefixLengthV6", validateBGPFilterPrefixLengthV6)
@@ -281,6 +282,18 @@ func registerFieldValidator(key string, fn validator.Func) {
 
 func registerStructValidator(validator *validator.Validate, fn validator.StructLevelFunc, t ...any) {
 	validator.RegisterStructValidation(fn, t...)
+}
+
+// validateOneOfCaseInsensitive is "oneof" for fields whose CRD pattern, and
+// Felix, accept any case.
+func validateOneOfCaseInsensitive(fl validator.FieldLevel) bool {
+	value := fl.Field().String()
+	for _, allowed := range strings.Fields(fl.Param()) {
+		if strings.EqualFold(value, allowed) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateInterface(fl validator.FieldLevel) bool {
