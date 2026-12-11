@@ -131,10 +131,8 @@ steps:
         diskSize: 200GB
         provisionedIops: 10000
         provisionedThroughput: 200
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
-      project: tigera-cc-dev
       # The secrets; the step's and each lane's own env goes across by itself.
       env:
         - SANDCAT_GEMINI_KEY
