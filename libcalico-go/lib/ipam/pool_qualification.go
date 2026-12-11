@@ -49,6 +49,7 @@ const (
 	rejectAssignmentMode    rejectReason = "assignment mode is not Automatic"
 	rejectNodeSelector      rejectReason = "node selector does not match"
 	rejectNamespaceSelector rejectReason = "namespace selector does not match"
+	rejectInvalidSelector   rejectReason = "node or namespace selector does not parse"
 	rejectUse               rejectReason = "allowed uses do not match"
 	rejectNotRequested      rejectReason = "not one of the requested pools"
 )
@@ -400,7 +401,12 @@ func (c PoolClaim) checkSelection(pool *v3.IPPool) (rejectReason, error) {
 		return rejectAssignmentMode, nil
 	}
 
+	// A selector that does not parse rejects only its own pool, so one bad pool cannot stop pods using the others.
 	nodeMatches, err := c.selectors.SelectsNode(pool)
+	if errors.Is(err, errInvalidSelector) {
+		log.WithError(err).WithField("pool", pool.Name).Error("Ignoring IP pool whose nodeSelector does not parse")
+		return rejectInvalidSelector, nil
+	}
 	if err != nil {
 		log.WithError(err).WithField("pool", pool).Error("failed to determine if node matches pool")
 		return "", err
@@ -410,6 +416,10 @@ func (c PoolClaim) checkSelection(pool *v3.IPPool) (rejectReason, error) {
 	}
 
 	namespaceMatches, err := c.selectors.SelectsNamespace(pool)
+	if errors.Is(err, errInvalidSelector) {
+		log.WithError(err).WithField("pool", pool.Name).Error("Ignoring IP pool whose namespaceSelector does not parse")
+		return rejectInvalidSelector, nil
+	}
 	if err != nil {
 		log.WithError(err).WithField("pool", pool).Error("failed to determine if namespace matches pool")
 		return "", err
