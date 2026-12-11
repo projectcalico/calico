@@ -10,6 +10,8 @@ defaults:
   env:
     - name: GOOGLE_APPLICATION_CREDENTIALS
       value: /root/secrets/gcp-sa.json
+    - name: BUILDX_NO_DEFAULT_ATTESTATIONS
+      value: "1"
 
 includes:
   - path: .argoci/modules/promotions/hashrelease.yaml
@@ -19,6 +21,7 @@ includes:
         keys:
           - name: QUAY_USER
           - name: QUAY_TOKEN
+          - name: QUAY_API_TOKEN
           - name: DOCKER_USER
           - name: DOCKER_TOKEN
       - name: oss-hashrelease-publisher
