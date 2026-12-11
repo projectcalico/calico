@@ -1627,6 +1627,7 @@ components:
       - ^api/admission/[^/]*\.yaml$
       - ^api/admission/aws-vpc-annotations/[^/]*\.yaml$
       - ^api/admission/cni-annotations/[^/]*\.yaml$
+      - ^api/admission/network-ready-taint/
       - ^api/config/crd/[^/]*\.go$
       - ^api/config/crd/[^/]*\.yaml$
       - ^api/pkg/apis/projectcalico/v3/[^/]*\.go$
