@@ -6,8 +6,12 @@ include ../metadata.mk
 
 export BUILDKIT_PROGRESS=plain
 
-# The test environment, for both the container and a native run.
+# The test environment, for both the container and a native run.  Each OpenStack
+# release is tested with the Python that its main platform uses: Ubuntu 22.04
+# for Caracal and 24.04 for Gazpacho.  Other targets use TEST_PYTHON_VERSION.
 TEST_PYTHON_VERSION := 3.10
+TEST_PYTHON_VERSION_caracal := 3.10
+TEST_PYTHON_VERSION_gazpacho := 3.12
 TEST_TOX_VERSION := 3.28.0
 TEST_ETCD_VERSION := v3.6.0
 
@@ -54,31 +58,42 @@ else
 TEST_CODE_DIR := /code
 
 build-test-container:
-	docker build --quiet -t networking-calico-test \
+	docker build --quiet -t networking-calico-test:py$(TEST_PYTHON_VERSION) \
 		--build-arg PYTHON_VERSION=$(TEST_PYTHON_VERSION) \
 		--build-arg TOX_VERSION=$(TEST_TOX_VERSION) \
 		--build-arg ETCD_VERSION=$(TEST_ETCD_VERSION) .
 
-RUN_TEST_CONTAINER = docker run -i --user `id -u`:`id -g` -v `pwd`:/code -w /code -e HOME=/code -e PIP_CONSTRAINT --rm networking-calico-test
+RUN_TEST_CONTAINER = docker run -i --user `id -u`:`id -g` -v `pwd`:/code -w /code -e HOME=/code -e PIP_CONSTRAINT --rm networking-calico-test:py$(TEST_PYTHON_VERSION)
 endif
 
+# tox-<release> and tox-fv-<release> test against an OpenStack release's
+# upper-constraints and Python, with a tox work directory for each release.  tox
+# doesn't rebuild an environment when the constraints change, so otherwise one
+# release would reuse the environment that another one had built.
+TOX_WORKDIR_ARG = $(if $(TOX_WORKDIR),--workdir $(TOX_WORKDIR))
+RELEASE_TEST_ARGS = PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt \
+	TOX_WORKDIR=.tox/$* TEST_PYTHON_VERSION=$(TEST_PYTHON_VERSION_$*)
+
 tox: build-test-container
-	$(RUN_TEST_CONTAINER) tox -e py310
+	$(RUN_TEST_CONTAINER) tox $(TOX_WORKDIR_ARG) -e py$(subst .,,$(TEST_PYTHON_VERSION))
 
 tox-%: upper-constraints-%.txt
-	$(MAKE) tox PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt
+	$(MAKE) tox $(RELEASE_TEST_ARGS)
 
 # Functional-verification tests.  Separate target because they spawn a
 # real etcd subprocess and use eventlet's cooperative I/O, so they can't
 # run alongside the standard unit-test discovery (see tox.ini's [testenv:fv]).
 tox-fv: build-test-container
-	$(RUN_TEST_CONTAINER) tox -e fv
+	$(RUN_TEST_CONTAINER) tox $(TOX_WORKDIR_ARG) -e fv
 
 tox-fv-%: upper-constraints-%.txt
-	$(MAKE) tox-fv PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt
+	$(MAKE) tox-fv $(RELEASE_TEST_ARGS)
 
 upper-constraints-caracal.txt:
 	../hack/fetch-file https://raw.githubusercontent.com/openstack/requirements/refs/heads/$$(./infer-openstack-branch.sh caracal requirements)/upper-constraints.txt $@
+
+upper-constraints-gazpacho.txt:
+	../hack/fetch-file https://raw.githubusercontent.com/openstack/requirements/refs/heads/$$(./infer-openstack-branch.sh gazpacho requirements)/upper-constraints.txt $@
 
 fmtpy: build-test-container
 	$(RUN_TEST_CONTAINER) tox -e black

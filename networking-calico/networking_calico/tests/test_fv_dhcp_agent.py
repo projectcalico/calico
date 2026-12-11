@@ -244,6 +244,11 @@ class TestFVDhcpAgent(unittest.TestCase):
 
         self.agent = CalicoDhcpAgent()
 
+        # Stop the network cache's cleanup loop at the end, as DhcpAgent.stop() would.
+        # From Neutron 2026.1 it runs in a real, non-daemon thread, which would
+        # otherwise keep the test process from exiting.
+        self.addCleanup(self.agent.cache.cleanup_loop.stop)
+
         # Divert all driver calls to the fake dnsmasq fleet.
         self.fake_fleet = FakeDnsmasqFleet()
         self.agent.call_driver = self.fake_fleet.call_driver
