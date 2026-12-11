@@ -18,6 +18,8 @@ defaults:
   env:
     - name: DEV_REGISTRIES
       value: quay.io/calico docker.io/calico
+    - name: BUILDX_NO_DEFAULT_ATTESTATIONS
+      value: "1"
 
 steps:
   - name: push-images

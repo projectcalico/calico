@@ -10,6 +10,8 @@ defaults:
   env:
     - name: GOOGLE_APPLICATION_CREDENTIALS
       value: /root/secrets/gcp-sa.json
+    - name: BUILDX_NO_DEFAULT_ATTESTATIONS
+      value: "1"
 
 includes:
   - path: .argoci/modules/promotions/hashrelease.yaml
