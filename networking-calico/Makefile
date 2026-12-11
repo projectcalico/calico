@@ -62,23 +62,32 @@ build-test-container:
 RUN_TEST_CONTAINER = docker run -i --user `id -u`:`id -g` -v `pwd`:/code -w /code -e HOME=/code -e PIP_CONSTRAINT --rm networking-calico-test
 endif
 
+# tox-<release> and tox-fv-<release> test against an OpenStack release's
+# upper-constraints, with a tox work directory for each release.  tox doesn't
+# rebuild an environment when the constraints change, so otherwise one release
+# would reuse the environment that another one had built.
+TOX_WORKDIR_ARG = $(if $(TOX_WORKDIR),--workdir $(TOX_WORKDIR))
+
 tox: build-test-container
-	$(RUN_TEST_CONTAINER) tox -e py310
+	$(RUN_TEST_CONTAINER) tox $(TOX_WORKDIR_ARG) -e py310
 
 tox-%: upper-constraints-%.txt
-	$(MAKE) tox PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt
+	$(MAKE) tox PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt TOX_WORKDIR=.tox/$*
 
 # Functional-verification tests.  Separate target because they spawn a
 # real etcd subprocess and use eventlet's cooperative I/O, so they can't
 # run alongside the standard unit-test discovery (see tox.ini's [testenv:fv]).
 tox-fv: build-test-container
-	$(RUN_TEST_CONTAINER) tox -e fv
+	$(RUN_TEST_CONTAINER) tox $(TOX_WORKDIR_ARG) -e fv
 
 tox-fv-%: upper-constraints-%.txt
-	$(MAKE) tox-fv PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt
+	$(MAKE) tox-fv PIP_CONSTRAINT=$(TEST_CODE_DIR)/upper-constraints-$*.txt TOX_WORKDIR=.tox/$*
 
 upper-constraints-caracal.txt:
 	../hack/fetch-file https://raw.githubusercontent.com/openstack/requirements/refs/heads/$$(./infer-openstack-branch.sh caracal requirements)/upper-constraints.txt $@
+
+upper-constraints-gazpacho.txt:
+	../hack/fetch-file https://raw.githubusercontent.com/openstack/requirements/refs/heads/$$(./infer-openstack-branch.sh gazpacho requirements)/upper-constraints.txt $@
 
 fmtpy: build-test-container
 	$(RUN_TEST_CONTAINER) tox -e black
