@@ -792,3 +792,78 @@ func TestICMPRelatedStaleNATForwardIsInvalid(t *testing.T) {
 	Expect(ct).NotTo(HaveKey(fwdKey))
 	Expect(ct).To(HaveKey(revKey))
 }
+
+// An ICMP error whose inner flow BPF doesn't know is left to Linux conntrack, which knows
+// flows that predate BPF; iptables drops it otherwise, whatever the policy.
+func TestICMPRelatedMissFromHEPFallsThrough(t *testing.T) {
+	RegisterTestingT(t)
+	defer resetBPFMaps()
+
+	bpfIfaceName = "ICMPMissH"
+	defer func() { bpfIfaceName = "" }()
+
+	hostIP = dstIP
+	defer func() { hostIP = node1ip }()
+	Expect(rtMap.Update(routes.NewKey(ip.CIDRFromNetIP(hostIP).(ip.V4CIDR)).AsBytes(),
+		routes.NewValueWithIfIndex(routes.FlagsLocalHost, 1).AsBytes())).NotTo(HaveOccurred())
+
+	inner := *ipv4Default
+	inner.SrcIP = hostIP
+	inner.DstIP = srcIP
+	inner.Protocol = layers.IPProtocolUDP
+	icmpFragNeeded := makeICMPErrorFrom(net.IPv4(5, 5, 5, 5).To4(), &inner,
+		&layers.UDP{SrcPort: 5555, DstPort: 6666}, 3 /* unreach */, 4 /* frag needed */)
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_host_ep", &denyAllRulesHost, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(icmpFragNeeded)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_UNSPEC))
+	})
+	expectMark(tcdefs.MarkSeenFallThrough)
+
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(BeEmpty())
+}
+
+func TestICMPv6RelatedMissFromHEPFallsThrough(t *testing.T) {
+	RegisterTestingT(t)
+	defer resetBPFMaps()
+
+	bpfIfaceName = "ICMP6MissH"
+	defer func() { bpfIfaceName = "" }()
+
+	// resetBPFMaps leaves the v6 maps alone.
+	resetCTMapV6(ctMapV6)
+	defer resetCTMapV6(ctMapV6)
+	defer resetMap(rtMapV6)
+
+	hostIP = dstIPv6
+	defer func() { hostIP = node1ip }()
+	Expect(rtMapV6.Update(routes.NewKeyV6(ip.CIDRFromNetIP(hostIP).(ip.V6CIDR)).AsBytes(),
+		routes.NewValueV6WithIfIndex(routes.FlagsLocalHost, 1).AsBytes())).NotTo(HaveOccurred())
+
+	inner := &layers.IPv6{
+		Version:    6,
+		HopLimit:   64,
+		SrcIP:      hostIP,
+		DstIP:      srcIPv6,
+		NextHeader: layers.IPProtocolUDP,
+		Length:     8,
+	}
+	icmpTooBig := makeICMPv6ErrorFrom(net.ParseIP("abcd::5"), inner,
+		&layers.UDP{SrcPort: 5555, DstPort: 6666}, layers.ICMPv6TypePacketTooBig, 0)
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_host_ep", &denyAllRulesHost, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(icmpTooBig)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_UNSPEC))
+	}, withIPv6())
+	expectMark(tcdefs.MarkSeenFallThrough)
+
+	ct, err := conntrack.LoadMapMemV6(ctMapV6)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(BeEmpty())
+}
