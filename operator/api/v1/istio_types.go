@@ -207,12 +207,13 @@ type IstioSpec struct {
 	// +optional
 	WaypointLogging *LogCollectionStatusType `json:"waypointLogging,omitempty"`
 	// DSCPMark define the value of the DSCP mark done by Felix and recognised by Istio CNI for Transparent
-	// NetworkPolicies.
+	// NetworkPolicies. It is a number from 1 to 63, or a DSCP name: EF, AF11 to AF43, or CS1 to CS6. Zero and
+	// its names DF and CS0 are not allowed, because unmarked traffic carries that value.
 	// +optional
 	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:validation:Type=integer
 	// +kubebuilder:validation:XIntOrString
-	// +kubebuilder:validation:Pattern=`^.*`
+	// +kubebuilder:validation:MaxLength=4
+	// +kubebuilder:validation:XValidation:rule=`type(self) == int ? (self >= 1 && self <= 63) : self.matches("^(?i)(EF|AF[1-4][1-3]|CS[1-6])$")`,message="dscpMark must be a number from 1 to 63, or a DSCP name: EF, AF11 to AF43, or CS1 to CS6"
 	// +kubebuilder:default=23
 	DSCPMark *numorstring.DSCP `json:"dscpMark,omitempty"`
 	// CertificateAuthority selects the certificate authority istiod signs workload
