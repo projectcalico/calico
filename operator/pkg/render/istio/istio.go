@@ -426,6 +426,12 @@ func (c *IstioComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obj
 // validate, so istiod keeps the hash it has: a changed hash would roll it onto
 // a CA that does not work, or one the operator does not manage.
 func (c *IstioComponent) cacertsHash() string {
+	if c.cfg.LocalCA != nil && c.cacertsWithheld() {
+		// istiod reloads a changed cacerts only about a minute after the write,
+		// so a template that already carried the rendered hash would let
+		// ztunnel restart onto the old bundle once the Secret is released.
+		return rmeta.SecretsAnnotationHash(c.cfg.CurrentCACerts)
+	}
 	if c.cfg.LocalCA != nil {
 		return rmeta.SecretsAnnotationHash(c.cacertsSecret())
 	}
@@ -600,9 +606,7 @@ func (c *IstioComponent) TrustRollHold() string {
 		}
 		return ""
 	}
-	if c.cfg.CurrentCACerts != nil && !c.cacertsApplied() && (live.Istiod == nil || IstiodRolledOut(live.Istiod, c.cacertsSecret())) {
-		// istiod has nothing left to roll onto, yet the Secret was not
-		// written, which lasts when the operator is told to ignore that Secret.
+	if c.cacertsWithheld() {
 		return fmt.Sprintf("The ztunnel restart that applies changed Istio trust anchors waits for Secret %s/%s to hold them; the operator does not write a Secret it is told to ignore",
 			IstioNamespace, CACertsSecretName)
 	}

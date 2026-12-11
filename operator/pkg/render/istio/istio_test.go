@@ -808,7 +808,7 @@ var _ = Describe("Istio Component Rendering", func() {
 				return istiod, ztunnelOf(objs), objs
 			}
 
-			It("holds the hash while the cacerts in the cluster does not hold the rendered bundle", func() {
+			It("holds the hash while an ignored cacerts in the cluster does not hold the rendered bundle", func() {
 				_, ztunnel, before := settledIstiodAndZTunnel()
 				stale := cacertsOf(before)
 				running := ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
@@ -817,9 +817,11 @@ var _ = Describe("Istio Component Rendering", func() {
 				istiod, _, _ := settledIstiodAndZTunnel()
 				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
 				cfg.CurrentCACerts = stale
+				cfg.CACertsIgnored = true
 				Expect(ztunnelHash()).To(Equal(running), "istiod's template has the hash, the Secret was never written")
 				Expect(trustHold()).To(ContainSubstring("waits for Secret"))
 
+				cfg.CACertsIgnored = false
 				cfg.CurrentCACerts = cacertsOf(renderObjects())
 				cfg.Live.ZTunnel = ztunnel
 				Expect(ztunnelHash()).NotTo(Equal(running))
@@ -919,13 +921,27 @@ var _ = Describe("Istio Component Rendering", func() {
 				objs := renderObjects()
 				created := ztunnelOf(objs)
 				Expect(trustHold()).To(ContainSubstring("the operator does not write a Secret it is told to ignore"))
+				Expect(istiodHashOf(objs)).To(Equal(rmeta.SecretsAnnotationHash(cfg.CurrentCACerts)), "istiod starts on the Secret in the cluster")
 
+				By("writing the Secret once it is released, which istiod reloads too late for a ztunnel that restarts at once")
+				started, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(started.Spec.Replicas, 1)
+				rolledOut := appsv1.DeploymentStatus{ObservedGeneration: started.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				started.Status = rolledOut
 				cfg.CACertsIgnored = false
 				cfg.CurrentCACerts = cacertsOf(objs)
+				cfg.Live = &istio.LiveWorkloads{Istiod: started, ZTunnel: created}
+				objs = renderObjects()
+				Expect(istiodHashOf(objs)).To(Equal(rmeta.SecretsAnnotationHash(cfg.CurrentCACerts)))
+				Expect(istiodHashOf(objs)).NotTo(Equal(started.Spec.Template.Annotations[istio.CACertsHashAnnotation]), "istiod restarts onto the written Secret")
+				Expect(ztunnelOf(objs).Spec.Template.Annotations).To(Equal(created.Spec.Template.Annotations))
+				Expect(trustHold()).To(ContainSubstring("waits for Deployment"))
+
 				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
 				Expect(err).NotTo(HaveOccurred())
-				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
-				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				istiod.Status = rolledOut
+				cfg.CurrentCACerts = cacertsOf(objs)
 				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: created}
 				Expect(ztunnelHash()).NotTo(Equal(created.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]))
 				Expect(trustHold()).To(BeEmpty())
