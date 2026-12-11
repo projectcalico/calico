@@ -154,6 +154,7 @@ components:
       - ^libcalico-go/lib/names/[^/]*\.go$
       - ^libcalico-go/lib/namespace/[^/]*\.go$
       - ^libcalico-go/lib/net/[^/]*\.go$
+      - ^libcalico-go/lib/nodestatus/[^/]*\.go$
       - ^libcalico-go/lib/options/[^/]*\.go$
       - ^libcalico-go/lib/packedmap/[^/]*\.go$
       - ^libcalico-go/lib/prometheus/[^/]*\.go$
@@ -576,6 +577,7 @@ components:
       - ^libcalico-go/lib/namespace/[^/]*\.go$
       - ^libcalico-go/lib/net/[^/]*\.go$
       - ^libcalico-go/lib/netlinkutils/[^/]*\.go$
+      - ^libcalico-go/lib/nodestatus/[^/]*\.go$
       - ^libcalico-go/lib/options/[^/]*\.go$
       - ^libcalico-go/lib/packedmap/[^/]*\.go$
       - ^libcalico-go/lib/prometheus/[^/]*\.go$
@@ -986,6 +988,7 @@ components:
       - ^libcalico-go/lib/namespace/[^/]*\.go$
       - ^libcalico-go/lib/net/[^/]*\.go$
       - ^libcalico-go/lib/netlinkutils/[^/]*\.go$
+      - ^libcalico-go/lib/nodestatus/[^/]*\.go$
       - ^libcalico-go/lib/options/[^/]*\.go$
       - ^libcalico-go/lib/packedmap/[^/]*\.go$
       - ^libcalico-go/lib/prometheus/[^/]*\.go$
@@ -1302,6 +1305,7 @@ components:
       - ^libcalico-go/lib/names/[^/]*\.go$
       - ^libcalico-go/lib/namespace/[^/]*\.go$
       - ^libcalico-go/lib/net/[^/]*\.go$
+      - ^libcalico-go/lib/nodestatus/[^/]*\.go$
       - ^libcalico-go/lib/options/[^/]*\.go$
       - ^libcalico-go/lib/packedmap/[^/]*\.go$
       - ^libcalico-go/lib/prometheus/[^/]*\.go$
@@ -1572,6 +1576,7 @@ components:
       - ^libcalico-go/lib/namespace/[^/]*\.go$
       - ^libcalico-go/lib/net/[^/]*\.go$
       - ^libcalico-go/lib/netlinkutils/[^/]*\.go$
+      - ^libcalico-go/lib/nodestatus/[^/]*\.go$
       - ^libcalico-go/lib/options/[^/]*\.go$
       - ^libcalico-go/lib/packedmap/[^/]*\.go$
       - ^libcalico-go/lib/prometheus/[^/]*\.go$
