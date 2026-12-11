@@ -1577,7 +1577,7 @@ number with at least 8 bits set, none of which clash with any other mark bits in
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IptablesMarkMask` |
-| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 2 bits set, example: <code>0xffff0000</code> |
+| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 5 bits set, example: <code>0xffff0000</code> |
 | Default value (above encoding) | `0xffff0000` |
 | `FelixConfiguration` field | `iptablesMarkMask` (YAML) `IptablesMarkMask` (Go API) |
 | `FelixConfiguration` schema | `integer` |
@@ -1723,7 +1723,7 @@ number with at least 8 bits set, none of which clash with any other mark bits in
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NftablesMarkMask` |
-| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 2 bits set, example: <code>0xffff0000</code> |
+| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 5 bits set, example: <code>0xffff0000</code> |
 | Default value (above encoding) | `0xffff0000` |
 | `FelixConfiguration` field | `nftablesMarkMask` (YAML) `NftablesMarkMask` (Go API) |
 | `FelixConfiguration` schema | `integer` |

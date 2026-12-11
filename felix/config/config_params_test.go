@@ -396,6 +396,8 @@ var _ = DescribeTable("Config parsing",
 
 	Entry("MaxIpsetSize", "MaxIpsetSize", "12345", int(12345)),
 	Entry("IptablesMarkMask", "IptablesMarkMask", "0xf0f0", uint32(0xf0f0)),
+	Entry("IptablesMarkMask 5 bits", "IptablesMarkMask", "0x1f", uint32(0x1f)),
+	Entry("IptablesMarkMask 4 bits", "IptablesMarkMask", "0xf", uint32(0xffff0000), true),
 
 	Entry("HealthEnabled", "HealthEnabled", "true", true),
 	Entry("HealthHost", "HealthHost", "127.0.0.1", "127.0.0.1"),
