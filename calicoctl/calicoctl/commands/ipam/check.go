@@ -372,14 +372,56 @@ func (c *IPAMChecker) CheckIPAM(ctx context.Context) error {
 		fmt.Printf("Found %d IPs that are allocated in IPAM but not actually in use.\n", len(allocatedButNotInUseIPs))
 	}
 
+	var inUseInCooldownIPs []string
+	{
+		// An address in cooldown has been released, so IPAM can hand it to a new owner while the old one still uses it.
+		fmt.Printf("Scanning for IPs that are in cooldown but still in use...\n")
+		for _, ip := range slices.Sorted(maps.Keys(c.allocations)) {
+			// Look for an allocation of this IP that is cooling down while something still references it.
+			idx := slices.IndexFunc(c.allocations[ip], func(a *Allocation) bool { return a.CoolingDown && a.InUse })
+			if idx < 0 {
+				// Nothing is using this IP while it cools, so it is not a problem.
+				continue
+			}
+
+			// Name the IP and the resources still using it, if we were asked to show problem IPs.
+			if c.showProblemIPs {
+				fmt.Printf("  %s is in cooldown but still in use by %s.\n", ip, strings.Join(c.allocations[ip][idx].Owners, ", "))
+			}
+			inUseInCooldownIPs = append(inUseInCooldownIPs, ip)
+		}
+		numProblems += len(inUseInCooldownIPs)
+		fmt.Printf("Found %d IPs that are in cooldown but still in use.\n", len(inUseInCooldownIPs))
+	}
+
+	var multipleOwnerIPs []string
+	{
+		// Two owners on one address means one of them is getting the other's traffic.
+		fmt.Printf("Scanning for IPs in use by more than one owner...\n")
+		refsByIP := c.refsByIP()
+		for _, ip := range slices.Sorted(maps.Keys(refsByIP)) {
+			// Collapse the references to this IP into separate owners.
+			owners := distinctOwners(refsByIP[ip])
+			if len(owners) < 2 {
+				// A single owner is the normal case.
+				continue
+			}
+
+			// Name the IP and its owners, if we were asked to show problem IPs.
+			if c.showProblemIPs {
+				fmt.Printf("  %s has multiple owners: %s.\n", ip, strings.Join(owners, ", "))
+			}
+			multipleOwnerIPs = append(multipleOwnerIPs, ip)
+		}
+		numProblems += len(multipleOwnerIPs)
+		fmt.Printf("Found %d IPs that are in use by more than one owner.\n", len(multipleOwnerIPs))
+	}
+
 	var inUseButNotAllocatedIPs []string
 	var nonCalicoIPs []string
 	{
 		fmt.Printf("Scanning for IPs that are in use by a workload or node but not allocated in IPAM...\n")
 		for ip, addressRefs := range c.refsByIP() {
-			if c.showProblemIPs && len(addressRefs) > 1 {
-				fmt.Printf("  %s has multiple owners.\n", ip)
-			}
 			if _, ok := c.allocations[ip]; !ok {
 				// The IP is being used, but is not allocated within Calico IPAM!
 
@@ -615,17 +657,47 @@ func (c *IPAMChecker) leakedIPs(poolNames []string) set.Set[string] {
 	return leaked
 }
 
-// markInUse marks each of ip's allocations in use or not. The tracker judges the ones it saw, and whether anything
-// references the address decides the rest.
+// markInUse marks each of ip's allocations in use or not. An address in cooldown is in use while anything references
+// it. The tracker judges the other allocations it saw, and whether anything references the address decides the rest.
 func (c *IPAMChecker) markInUse(ip string, allocs []*Allocation, leaked set.Set[string]) {
 	referenced := len(c.tracker.Refs(net.ParseIP(ip))) > 0
 	for _, a := range allocs {
-		if a.tracked() {
-			a.InUse = !a.CoolingDown && !leaked.Contains(ip)
-		} else {
-			a.InUse = !a.CoolingDown && referenced
+		switch {
+		case a.CoolingDown:
+			// The tracker never calls a cooling address leaked, so only a live reference can say it is in use.
+			a.InUse = referenced
+		case a.tracked():
+			// The tracker saw this allocation, so its leak verdict decides.
+			a.InUse = !leaked.Contains(ip)
+		default:
+			// The tracker never saw this allocation, so a live reference is the only evidence it is in use.
+			a.InUse = referenced
 		}
 	}
+}
+
+// distinctOwners names the separate resources using an address, sorted. A VirtualMachine and the workload endpoints
+// in its namespace are one owner, because its virt-launcher pods share its address, both sides of a live migration
+// included. A resource naming the address in two fields is also one owner.
+func distinctOwners(refs []accounting.AddressRef) []string {
+	// Note the namespace of each VM, since its virt-launcher pods live there.
+	vmNamespaces := set.New[string]()
+	for _, r := range refs {
+		if r.Referrer.Kind == accounting.ReferrerVirtualMachine {
+			vmNamespaces.Add(r.Referrer.Namespace)
+		}
+	}
+
+	// Collect each referrer once, leaving out workload endpoints that belong to a VM.
+	owners := set.New[string]()
+	for _, r := range refs {
+		// The VM's own pods are covered by the VM's reference.
+		if r.Referrer.Kind == accounting.ReferrerWorkload && vmNamespaces.Contains(r.Referrer.Namespace) {
+			continue
+		}
+		owners.Add(r.Referrer.String())
+	}
+	return slices.Sorted(owners.All())
 }
 
 // recordOwners fills in each allocation's report owners: whatever references the address, or the rule that keeps an unreferenced one in use.
