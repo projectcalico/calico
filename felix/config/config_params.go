@@ -176,13 +176,13 @@ type Config struct {
 	// Wireguard configuration
 	WireguardEnabled               bool          `config:"bool;false"`
 	WireguardEnabledV6             bool          `config:"bool;false"`
-	WireguardListeningPort         int           `config:"int;51820"`
-	WireguardListeningPortV6       int           `config:"int;51821"`
-	WireguardRoutingRulePriority   int           `config:"int;99"`
+	WireguardListeningPort         int           `config:"int(1:65535);51820"`
+	WireguardListeningPortV6       int           `config:"int(1:65535);51821"`
+	WireguardRoutingRulePriority   int           `config:"int(1:32765);99"`
 	WireguardInterfaceName         string        `config:"iface-param;wireguard.cali;non-zero"`
 	WireguardInterfaceNameV6       string        `config:"iface-param;wg-v6.cali;non-zero"`
-	WireguardMTU                   int           `config:"int;0"`
-	WireguardMTUV6                 int           `config:"int;0"`
+	WireguardMTU                   int           `config:"int(0:0,68:65535);0"`
+	WireguardMTUV6                 int           `config:"int(0:0,1280:65535);0"`
 	WireguardHostEncryptionEnabled bool          `config:"bool;false"`
 	WireguardPersistentKeepAlive   time.Duration `config:"seconds(0:65535);0"`
 	WireguardThreadingEnabled      bool          `config:"bool;false"`
@@ -216,16 +216,16 @@ type Config struct {
 	BPFKubeProxyHealthzPort            int               `config:"int;10256"`
 	BPFExtToServiceConnmark            int               `config:"int;0"`
 	BPFPSNATPorts                      numorstring.Port  `config:"portrange;20000:29999"`
-	BPFMapSizeNATFrontend              int               `config:"int;65536;non-zero"`
-	BPFMapSizeNATBackend               int               `config:"int;262144;non-zero"`
-	BPFMapSizeNATAffinity              int               `config:"int;65536;non-zero"`
-	BPFMapSizeRoute                    int               `config:"int;262144;non-zero"`
-	BPFMapSizeConntrack                int               `config:"int;512000;non-zero"`
-	BPFMapSizePerCPUConntrack          int               `config:"int;0"`
+	BPFMapSizeNATFrontend              int               `config:"int(1:4294967295);65536;non-zero"`
+	BPFMapSizeNATBackend               int               `config:"int(1:4294967295);262144;non-zero"`
+	BPFMapSizeNATAffinity              int               `config:"int(1:4294967295);65536;non-zero"`
+	BPFMapSizeRoute                    int               `config:"int(1:4294967295);262144;non-zero"`
+	BPFMapSizeConntrack                int               `config:"int(1:4294967295);512000;non-zero"`
+	BPFMapSizePerCPUConntrack          int               `config:"int(0:4294967295);0"`
 	BPFMapSizeConntrackScaling         string            `config:"oneof(Disabled,DoubleIfFull);DoubleIfFull;non-zero"`
-	BPFMapSizeConntrackCleanupQueue    int               `config:"int;100000;non-zero"`
-	BPFMapSizeIPSets                   int               `config:"int;1048576;non-zero"`
-	BPFMapSizeIfState                  int               `config:"int;1000;non-zero"`
+	BPFMapSizeConntrackCleanupQueue    int               `config:"int(1:4294967295);100000;non-zero"`
+	BPFMapSizeIPSets                   int               `config:"int(1:4294967295);1048576;non-zero"`
+	BPFMapSizeIfState                  int               `config:"int(1:4294967295);1000;non-zero"`
 	BPFHostConntrackBypass             bool              `config:"bool;false"`
 	BPFIPFragmentReassemblyEnabled     bool              `config:"bool;true"`
 	BPFEnforceRPF                      string            `config:"oneof(Disabled,Strict,Loose);Loose;non-zero"`
@@ -235,7 +235,7 @@ type Config struct {
 	BPFExcludeCIDRsFromNAT             []string          `config:"cidr-list;;"`
 	BPFRedirectToPeer                  string            `config:"oneof(Disabled,Enabled,L2Only);Enabled;non-zero"`
 	BPFAttachType                      string            `config:"oneof(Netkit,TCX,TC);Netkit;non-zero"`
-	BPFExportBufferSizeMB              int               `config:"int;1;non-zero"`
+	BPFExportBufferSizeMB              int               `config:"int(1:);1;non-zero"`
 	BPFProfiling                       string            `config:"oneof(Disabled,Enabled);Disabled;non-zero"`
 
 	// Istio config fields
@@ -314,7 +314,7 @@ type Config struct {
 	InterfaceRefreshInterval           time.Duration     `config:"seconds(1s:,zero-disables);90"`
 	DeviceRouteSourceAddress           net.IP            `config:"ipv4;"`
 	DeviceRouteSourceAddressIPv6       net.IP            `config:"ipv6;"`
-	DeviceRouteProtocol                int               `config:"int;3"`
+	DeviceRouteProtocol                int               `config:"int(0:255);3"`
 	RemoveExternalRoutes               bool              `config:"bool;true"`
 	ProgramClusterRoutes               string            `config:"oneof(Enabled,Disabled,EnabledIPIPOnly,EnabledNoEncapOnly);EnabledIPIPOnly"`
 	IPForwarding                       string            `config:"oneof(Enabled,Disabled);Enabled"`
@@ -324,7 +324,7 @@ type Config struct {
 	FeatureDetectOverride              map[string]string `config:"keyvaluelist;;"`
 	FeatureGates                       map[string]string `config:"keyvaluelist;;"`
 	IpsetsRefreshInterval              time.Duration     `config:"seconds(1s:,zero-disables);90"`
-	MaxIpsetSize                       int               `config:"int;1048576;non-zero"`
+	MaxIpsetSize                       int               `config:"int(1:4294967295);1048576;non-zero"`
 	XDPRefreshInterval                 time.Duration     `config:"seconds(1s:,zero-disables);90"`
 
 	PolicySyncPathPrefix string `config:"file;;"`
@@ -346,7 +346,7 @@ type Config struct {
 	IptablesFilterDenyAction       string `config:"oneof(DROP,REJECT);DROP;non-zero,die-on-fail"`
 	LogPrefix                      string `config:"string;calico-packet"`
 	LogActionRateLimit             string `config:"log-rate;"`
-	LogActionRateLimitBurst        int    `config:"int(0,9999);5"`
+	LogActionRateLimitBurst        int    `config:"int(0:9999);5"`
 	LogConnectionTransitions       string `config:"oneof(Disabled,FirstResponseAfterLog);Disabled"`
 	LogConnectionTransitionsPrefix string `config:"log-prefix;calico-response"`
 
@@ -362,12 +362,12 @@ type Config struct {
 
 	// Optional: VXLAN encap is now determined by the existing IP pools (Encapsulation struct)
 	VXLANEnabled         *bool  `config:"*bool;"`
-	VXLANPort            int    `config:"int;4789"`
+	VXLANPort            int    `config:"int(1:65535);4789"`
 	VXLANSrcPortMin      int    `config:"int(0:65535);0"`
 	VXLANSrcPortMax      int    `config:"int(0:65535);0"`
-	VXLANVNI             int    `config:"int;4096"`
-	VXLANMTU             int    `config:"int;0"`
-	VXLANMTUV6           int    `config:"int;0"`
+	VXLANVNI             int    `config:"int(0:16777215);4096"`
+	VXLANMTU             int    `config:"int(0:0,68:65535);0"`
+	VXLANMTUV6           int    `config:"int(0:0,1280:65535);0"`
 	IPv4VXLANTunnelAddr  net.IP `config:"ipv4;"`
 	IPv6VXLANTunnelAddr  net.IP `config:"ipv6;"`
 	VXLANTunnelMACAddr   string `config:"string;"`
@@ -375,7 +375,7 @@ type Config struct {
 
 	// Optional: IPIP encap is now determined by the existing IP pools (Encapsulation struct)
 	IpInIpEnabled    *bool  `config:"*bool;"`
-	IpInIpMtu        int    `config:"int;0"`
+	IpInIpMtu        int    `config:"int(0:0,68:65535);0"`
 	IpInIpTunnelAddr net.IP `config:"ipv4;"`
 
 	// Feature enablement.  Can be either "Enabled" or "Disabled".  Note, this governs the
@@ -410,7 +410,7 @@ type Config struct {
 	WorkloadSourceSpoofing string `config:"oneof(Disabled,Any);Disabled"`
 
 	ReportingIntervalSecs time.Duration `config:"seconds(1s:,zero-disables);30"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
-	ReportingTTLSecs      time.Duration `config:"seconds;90"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	ReportingTTLSecs      time.Duration `config:"seconds;90"`                    //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	EndpointReportingEnabled   bool          `config:"bool;false"`
 	EndpointReportingDelaySecs time.Duration `config:"seconds(100ms:);1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
@@ -460,7 +460,7 @@ type Config struct {
 	NATOutgoingExclusions string             `config:"oneof(IPPoolsOnly,IPPoolsAndHostIPs);IPPoolsOnly"`
 
 	UsageReportingEnabled          bool          `config:"bool;true"`
-	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`   //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`        //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	UsageReportingIntervalSecs     time.Duration `config:"seconds(1h:);86400"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	ClusterGUID                    string        `config:"string;baddecaf"`
 	ClusterType                    string        `config:"string;"`

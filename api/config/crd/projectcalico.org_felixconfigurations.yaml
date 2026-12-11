@@ -260,6 +260,7 @@ spec:
                   description: |-
                     BPFExportBufferSizeMB in BPF mode, controls the buffer size used for sending BPF events to felix.
                     [Default: 1]
+                  minimum: 1
                   type: integer
                 bpfExtToServiceConnmark:
                   description: |-
@@ -411,11 +412,14 @@ spec:
                   description: |-
                     BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
                     an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfMapSizeConntrackCleanupQueue:
                   description: |-
                     BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
                     for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
+                  maximum: 4294967295
                   minimum: 1
                   type: integer
                 bpfMapSizeConntrackScaling:
@@ -431,28 +435,38 @@ spec:
                     BPFMapSizeIPSets sets the size for ipsets map.  The IP sets map must be large enough to hold an entry
                     for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
                     such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfMapSizeIfState:
                   description: |-
                     BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
                     for each device (host + workloads) on a host.
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfMapSizeNATAffinity:
                   description: |-
                     BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
                     enable that feature.
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfMapSizeNATBackend:
                   description: |-
                     BPFMapSizeNATBackend sets the size for NAT back end map.
                     This is the total number of endpoints. This is mostly
                     more than the size of the number of services.
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfMapSizeNATFrontend:
                   description: |-
                     BPFMapSizeNATFrontend sets the size for NAT front end map.
                     FrontendMap should be large enough to hold an entry for each nodeport,
                     external IP and each port in each service.
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfMapSizePerCpuConntrack:
                   description: |-
@@ -460,12 +474,16 @@ spec:
                     non-zero value, overrides BPFMapSizeConntrack with `BPFMapSizePerCPUConntrack * (Number of CPUs)`.
                     This map must be large enough to hold an entry for each active connection.  Warning: changing the size of the
                     conntrack map can cause disruption.
+                  maximum: 4294967295
+                  minimum: 0
                   type: integer
                 bpfMapSizeRoute:
                   description: |-
                     BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
                     to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
                     tunnel IPs).
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 bpfOverlayHostSourceIP:
                   description: |-
@@ -608,6 +626,8 @@ spec:
                   description: |-
                     DeviceRouteProtocol controls the protocol to set on routes programmed by Felix. The protocol is an 8-bit label
                     used to identify the owner of the route.
+                  maximum: 255
+                  minimum: 0
                   type: integer
                 deviceRouteSourceAddress:
                   description: |-
@@ -840,6 +860,8 @@ spec:
                   description:
                     "HealthPort is the TCP port that the health server should
                     bind to. [Default: 9099]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 healthTimeoutOverrides:
                   description: |-
@@ -906,7 +928,13 @@ spec:
                   description: |-
                     IPIPMTU controls the MTU to set on the IPIP tunnel device.  Optional as Felix auto-detects the MTU based on the
                     MTU of the host's interfaces. [Default: 0 (auto-detect)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 68
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 68
                 ipsetsRefreshInterval:
                   description: |-
                     IpsetsRefreshInterval controls the period at which Felix re-checks all IP sets to look for discrepancies.
@@ -1207,6 +1235,8 @@ spec:
                   description: |-
                     MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
                     if using the nftables backend.
+                  maximum: 4294967295
+                  minimum: 1
                   type: integer
                 metadataAddr:
                   description: |-
@@ -1220,6 +1250,8 @@ spec:
                     MetadataPort is the port of the metadata server. This, combined with global.MetadataAddr (if
                     not 'None'), is used to set up a NAT rule, from 169.254.169.254:80 to MetadataAddr:MetadataPort.
                     In most cases this should not need to be changed [Default: 8775].
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 mtuIfacePattern:
                   description: |-
@@ -1448,6 +1480,8 @@ spec:
                   description:
                     "PrometheusMetricsPort is the TCP port that the Prometheus
                     metrics server should bind to. [Default: 9091]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 prometheusProcessMetricsEnabled:
                   description: |-
@@ -1610,16 +1644,30 @@ spec:
                   description: |-
                     VXLANMTU is the MTU to set on the IPv4 VXLAN tunnel device.  Optional as Felix auto-detects the MTU based on the
                     MTU of the host's interfaces. [Default: 0 (auto-detect)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 68
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 68
                 vxlanMTUV6:
                   description: |-
                     VXLANMTUV6 is the MTU to set on the IPv6 VXLAN tunnel device. Optional as Felix auto-detects the MTU based on the
                     MTU of the host's interfaces. [Default: 0 (auto-detect)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 1280
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1280
                 vxlanPort:
                   description:
                     "VXLANPort is the UDP port number to use for VXLAN traffic.
                     [Default: 4789]"
+                  maximum: 65535
+                  minimum: 1
                   type: integer
                 vxlanSrcPortMax:
                   description: |-
@@ -1642,6 +1690,8 @@ spec:
                   description: |-
                     VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
                     in use on your system. [Default: 4096]
+                  maximum: 16777215
+                  minimum: 0
                   type: integer
                 windowsManageFirewallRules:
                   description:
@@ -1706,12 +1756,24 @@ spec:
                   description:
                     "WireguardMTU controls the MTU on the IPv4 Wireguard
                     interface. See Configuring MTU [Default: 1440]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 68
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 68
                 wireguardMTUV6:
                   description:
                     "WireguardMTUV6 controls the MTU on the IPv6 Wireguard
                     interface. See Configuring MTU [Default: 1420]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 1280
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1280
                 wireguardRoutingRulePriority:
                   description:
                     "WireguardRoutingRulePriority controls the priority value
@@ -1751,6 +1813,18 @@ spec:
                       rule: duration(self) >= duration('0s')
               type: object
               x-kubernetes-validations:
+                - message:
+                    vxlanSrcPortMin and vxlanSrcPortMax must both be set or both
+                    be unset
+                  reason: FieldValueInvalid
+                  rule:
+                    (has(self.vxlanSrcPortMin) && self.vxlanSrcPortMin != 0) == (has(self.vxlanSrcPortMax)
+                    && self.vxlanSrcPortMax != 0)
+                - message: vxlanSrcPortMin must be less than vxlanSrcPortMax
+                  reason: FieldValueInvalid
+                  rule:
+                    "!has(self.vxlanSrcPortMin) || !has(self.vxlanSrcPortMax) || self.vxlanSrcPortMin
+                    == 0 || self.vxlanSrcPortMin < self.vxlanSrcPortMax"
                 - message: routeTableRange and routeTableRanges cannot both be set
                   reason: FieldValueForbidden
                   rule: "!has(self.routeTableRange) || !has(self.routeTableRanges)"
