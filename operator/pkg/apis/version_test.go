@@ -39,13 +39,14 @@ func mapResourceList() *metav1.APIResourceList {
 
 // emptyDynamicClient returns a dynamic fake with no DatastoreMigration CRs, so the migration check
 // finds nothing and useV3CRDs falls through to API discovery.
-func emptyDynamicClient() *dynamicfake.FakeDynamicClient {
+func emptyDynamicClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
 			datastoremigration.GroupVersionV1.WithResource(datastoremigration.Resource):      "DatastoreMigrationList",
 			datastoremigration.GroupVersionV1beta1.WithResource(datastoremigration.Resource): "DatastoreMigrationList",
 		},
+		objs...,
 	)
 }
 
@@ -118,7 +119,7 @@ func TestCheckDatastoreMigrationFallsBackToLegacyGVR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkDatastoreMigration() error = %v", err)
 	}
-	if !migrated {
+	if !migrated.converged {
 		t.Errorf("checkDatastoreMigration() = false, want true (should fall back to the legacy v1beta1 resource)")
 	}
 }
@@ -131,8 +132,8 @@ func TestCheckDatastoreMigrationWithoutCRD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkDatastoreMigration() error = %v", err)
 	}
-	if migrated {
-		t.Errorf("checkDatastoreMigration() = true, want false")
+	if migrated.converged || migrated.exists {
+		t.Errorf("checkDatastoreMigration() = %+v, want nothing found", migrated)
 	}
 }
 
@@ -189,5 +190,113 @@ func TestIsMutatingAdmissionPolicyServed(t *testing.T) {
 				t.Errorf("isMutatingAdmissionPolicyServed() = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func apiServiceObject(aggregated bool) *unstructured.Unstructured {
+	spec := map[string]interface{}{"group": "projectcalico.org", "version": "v3"}
+	if aggregated {
+		spec["service"] = map[string]interface{}{"namespace": "calico-system", "name": "calico-api"}
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apiregistration.k8s.io/v1",
+		"kind":       "APIService",
+		"metadata":   map[string]interface{}{"name": "v3.projectcalico.org"},
+		"spec":       spec,
+	}}
+}
+
+func v3CRDObject() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apiextensions.k8s.io/v1",
+		"kind":       "CustomResourceDefinition",
+		"metadata":   map[string]interface{}{"name": v3CRDName},
+	}}
+}
+
+func migrationObject(phase string, terminating bool) *unstructured.Unstructured {
+	meta := map[string]interface{}{"name": "v1-to-v3"}
+	if terminating {
+		meta["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+	}
+	obj := map[string]interface{}{
+		"apiVersion": datastoremigration.GroupVersionV1.String(),
+		"kind":       datastoremigration.Kind,
+		"metadata":   meta,
+	}
+	if phase != "" {
+		obj["status"] = map[string]interface{}{"phase": phase}
+	}
+	return &unstructured.Unstructured{Object: obj}
+}
+
+// When both API groups are served, the mode is chosen from the running cluster: a Local
+// APIService with v3 CRDs and no DatastoreMigration CR is native v3, and everything else stays v1.
+func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
+	groups := []*metav1.APIResourceList{
+		{GroupVersion: "crd.projectcalico.org/v1"},
+		{GroupVersion: "projectcalico.org/v3"},
+		mapResourceList(),
+		{
+			GroupVersion: datastoremigration.GroupVersionV1.String(),
+			APIResources: []metav1.APIResource{{Name: datastoremigration.Resource, Kind: datastoremigration.Kind}},
+		},
+	}
+	noMAP := groups[:2]
+
+	cases := []struct {
+		name      string
+		resources []*metav1.APIResourceList
+		objs      []runtime.Object
+		want      bool
+		wantErr   bool
+	}{
+		{"native v3 handed the v1 CRDs goes v3", groups, []runtime.Object{apiServiceObject(false), v3CRDObject()}, true, false},
+		{"native v3 handed the v1 CRDs without MAP errors", noMAP, []runtime.Object{apiServiceObject(false), v3CRDObject()}, false, true},
+		{"v1 with an aggregated APIService stays v1", groups, []runtime.Object{apiServiceObject(true), v3CRDObject()}, false, false},
+		{"v1 mid-migration with v3 CRDs applied stays v1", groups, []runtime.Object{apiServiceObject(true), v3CRDObject(), migrationObject(datastoremigration.PhaseMigrating, false)}, false, false},
+		{"aborted migration left the APIService Local, CR terminating, stays v1", groups, []runtime.Object{apiServiceObject(false), v3CRDObject(), migrationObject(datastoremigration.PhaseMigrating, true)}, false, false},
+		{"aborted migration left the APIService Local, CR migrating, stays v1", groups, []runtime.Object{apiServiceObject(false), v3CRDObject(), migrationObject(datastoremigration.PhaseMigrating, false)}, false, false},
+		{"Local APIService with a pending CR stays v1", groups, []runtime.Object{apiServiceObject(false), v3CRDObject(), migrationObject(datastoremigration.PhasePending, false)}, false, false},
+		{"converged CR goes v3 even with an aggregated APIService", groups, []runtime.Object{apiServiceObject(true), v3CRDObject(), migrationObject(datastoremigration.PhaseConverged, false)}, true, false},
+		{"missing APIService stays v1", groups, []runtime.Object{v3CRDObject()}, false, false},
+		{"Local APIService without the v3 CRD stays v1", groups, []runtime.Object{apiServiceObject(false)}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CALICO_API_GROUP", "")
+			c := fake.NewClientset()
+			c.Resources = tc.resources
+			got, err := useV3CRDs(c.Discovery(), emptyDynamicClient(tc.objs...))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("useV3CRDs() err = %v, wantErr %t", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("useV3CRDs() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// A failed APIService read leaves the evidence ambiguous, so both-groups clusters stay v1.
+func TestUseV3CRDsStaysV1WhenAPIServiceLookupFails(t *testing.T) {
+	t.Setenv("CALICO_API_GROUP", "")
+	c := fake.NewClientset()
+	c.Resources = []*metav1.APIResourceList{
+		{GroupVersion: "crd.projectcalico.org/v1"},
+		{GroupVersion: "projectcalico.org/v3"},
+		mapResourceList(),
+	}
+	dyn := emptyDynamicClient(apiServiceObject(false), v3CRDObject())
+	dyn.PrependReactor("get", "apiservices", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection refused")
+	})
+
+	got, err := useV3CRDs(c.Discovery(), dyn)
+	if err != nil {
+		t.Fatalf("useV3CRDs() err = %v", err)
+	}
+	if got {
+		t.Error("useV3CRDs() = true, want v1 when the APIService can't be read")
 	}
 }
