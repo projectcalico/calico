@@ -177,52 +177,39 @@ const expectedRouteDump = `10.65.0.0/16: remote in-pool nat-out
 10.65.0.2/32: local workload in-pool nat-out idx -
 10.65.0.3/32: local workload in-pool nat-out idx -
 10.65.1.0/26: remote workload in-pool nat-out nh FELIX_1
-10.65.2.0/26: remote workload in-pool nat-out nh FELIX_2
 111.222.0.1/32: local host
 111.222.1.1/32: remote host
-111.222.2.1/32: remote host
 FELIX_0/32: local host idx -
-FELIX_1/32: remote host
-FELIX_2/32: remote host`
+FELIX_1/32: remote host`
 
 const expectedRouteDumpV6 = `111:222::1/128: local host
 111:222::1:1/128: remote host
-111:222::2:1/128: remote host
 FELIX_0/128: local host idx -
 FELIX_1/128: remote host
-FELIX_2/128: remote host
 dead:beef::/64: remote in-pool nat-out
 dead:beef::1:0/122: remote workload in-pool nat-out nh FELIX_1
 dead:beef::2/128: local workload in-pool nat-out idx -
-dead:beef::2:0/122: remote workload in-pool nat-out nh FELIX_2
 dead:beef::3/128: local workload in-pool nat-out idx -`
 
 const expectedRouteDumpV6DSR = `111:222::1/128: local host
 111:222::1:1/128: remote host
-111:222::2:1/128: remote host
 FELIX_0/128: local host idx -
 FELIX_1/128: remote host
-FELIX_2/128: remote host
 beaf::/64: remote no-dsr
 dead:beef::/64: remote in-pool nat-out
 dead:beef::1:0/122: remote workload in-pool nat-out nh FELIX_1
 dead:beef::2/128: local workload in-pool nat-out idx -
-dead:beef::2:0/122: remote workload in-pool nat-out nh FELIX_2
 dead:beef::3/128: local workload in-pool nat-out idx -`
 
 const expectedRouteDumpWithTunnelAddr = `10.65.0.0/16: remote in-pool nat-out
 10.65.0.2/32: local workload in-pool nat-out idx -
 10.65.0.3/32: local workload in-pool nat-out idx -
 10.65.1.0/26: remote workload in-pool nat-out tunneled nh FELIX_1
-10.65.2.0/26: remote workload in-pool nat-out tunneled nh FELIX_2
 111.222.0.1/32: local host
 111.222.1.1/32: remote host
-111.222.2.1/32: remote host
 FELIX_0/32: local host idx -
 FELIX_1/32: remote host
-FELIX_1_TNL/32: remote host in-pool nat-out tunneled
-FELIX_2/32: remote host
-FELIX_2_TNL/32: remote host in-pool nat-out tunneled`
+FELIX_1_TNL/32: remote host in-pool nat-out tunneled`
 
 // expectedRouteDumpWithWireguardTunnelAddr includes a local tunnel route for the
 // WireGuard interface IP. Unlike IPIP/VXLAN (where BPF handles encap directly and
@@ -232,60 +219,45 @@ const expectedRouteDumpWithWireguardTunnelAddr = `10.65.0.0/16: remote in-pool n
 10.65.0.2/32: local workload in-pool nat-out idx -
 10.65.0.3/32: local workload in-pool nat-out idx -
 10.65.1.0/26: remote workload in-pool nat-out tunneled nh FELIX_1
-10.65.2.0/26: remote workload in-pool nat-out tunneled nh FELIX_2
 111.222.0.1/32: local host
 111.222.1.1/32: remote host
-111.222.2.1/32: remote host
 FELIX_0/32: local host idx -
 FELIX_0_TNL/32: local host
 FELIX_1/32: remote host
-FELIX_1_TNL/32: remote host in-pool nat-out tunneled
-FELIX_2/32: remote host
-FELIX_2_TNL/32: remote host in-pool nat-out tunneled`
+FELIX_1_TNL/32: remote host in-pool nat-out tunneled`
 
 const expectedRouteDumpDSR = `10.65.0.0/16: remote in-pool nat-out
 10.65.0.2/32: local workload in-pool nat-out idx -
 10.65.0.3/32: local workload in-pool nat-out idx -
 10.65.1.0/26: remote workload in-pool nat-out nh FELIX_1
-10.65.2.0/26: remote workload in-pool nat-out nh FELIX_2
 111.222.0.1/32: local host
 111.222.1.1/32: remote host
-111.222.2.1/32: remote host
 245.245.0.0/16: remote no-dsr
 FELIX_0/32: local host idx -
-FELIX_1/32: remote host
-FELIX_2/32: remote host`
+FELIX_1/32: remote host`
 
 const expectedRouteDumpWithTunnelAddrDSR = `10.65.0.0/16: remote in-pool nat-out
 10.65.0.2/32: local workload in-pool nat-out idx -
 10.65.0.3/32: local workload in-pool nat-out idx -
 10.65.1.0/26: remote workload in-pool nat-out tunneled nh FELIX_1
-10.65.2.0/26: remote workload in-pool nat-out tunneled nh FELIX_2
 111.222.0.1/32: local host
 111.222.1.1/32: remote host
-111.222.2.1/32: remote host
 245.245.0.0/16: remote no-dsr
 FELIX_0/32: local host idx -
 FELIX_1/32: remote host
-FELIX_1_TNL/32: remote host in-pool nat-out tunneled
-FELIX_2/32: remote host
-FELIX_2_TNL/32: remote host in-pool nat-out tunneled`
+FELIX_1_TNL/32: remote host in-pool nat-out tunneled`
 
 const expectedRouteDumpWithWireguardTunnelAddrDSR = `10.65.0.0/16: remote in-pool nat-out
 10.65.0.2/32: local workload in-pool nat-out idx -
 10.65.0.3/32: local workload in-pool nat-out idx -
 10.65.1.0/26: remote workload in-pool nat-out tunneled nh FELIX_1
-10.65.2.0/26: remote workload in-pool nat-out tunneled nh FELIX_2
 111.222.0.1/32: local host
 111.222.1.1/32: remote host
-111.222.2.1/32: remote host
 245.245.0.0/16: remote no-dsr
 FELIX_0/32: local host idx -
 FELIX_0_TNL/32: local host
 FELIX_1/32: remote host
-FELIX_1_TNL/32: remote host in-pool nat-out tunneled
-FELIX_2/32: remote host
-FELIX_2_TNL/32: remote host in-pool nat-out tunneled`
+FELIX_1_TNL/32: remote host in-pool nat-out tunneled`
 
 func BPFMode() bool {
 	return os.Getenv("FELIX_FV_ENABLE_BPF") == "true"
@@ -1371,13 +1343,34 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			}
 		})
 
-		const numNodes = 3
 		var (
-			w     [numNodes][2]*workload.Workload
-			hostW [numNodes]*workload.Workload
+			w     [][2]*workload.Workload
+			hostW []*workload.Workload
 		)
 
-		setupCluster := func() {
+		clusterIP := "10.101.0.10"
+		extIP := "10.1.2.3"
+		excludeSvcIP := "10.101.0.222"
+		loIP := "5.6.5.6"
+
+		if testOpts.ipv6 {
+			clusterIP = "dead:beef::abcd:0:0:10"
+			extIP = "dead:beef::abcd:1:2:3"
+			excludeSvcIP = "dead:beef::abcd:0:0:222"
+			loIP = "dead:beef::abcd:0:5656:5656"
+		}
+
+		npPort := uint16(30333)
+		testSvcExtIP0 := "10.123.0.0"
+		testSvcExtIP1 := "10.123.0.1"
+		if testOpts.ipv6 {
+			testSvcExtIP0 = net.ParseIP("dead:beef::123:0:0:0").String()
+			testSvcExtIP1 = net.ParseIP("dead:beef::123:0:0:1").String()
+		}
+
+		setupCluster := func(numNodes int) {
+			w = make([][2]*workload.Workload, numNodes)
+			hostW = make([]*workload.Workload, numNodes)
 			tc, calicoClient = infrastructure.StartNNodeTopology(numNodes, options, infra)
 
 			addWorkload := func(run bool, ii, wi, port int, labels map[string]string) *workload.Workload {
@@ -1458,22 +1451,47 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			}
 		}
 
-		Describe(fmt.Sprintf("with a %d node cluster", numNodes), func() {
-			BeforeEach(func() {
-				setupCluster()
-			})
-
-			clusterIP := "10.101.0.10"
-			extIP := "10.1.2.3"
-			excludeSvcIP := "10.101.0.222"
-			loIP := "5.6.5.6"
-
-			if testOpts.ipv6 {
-				clusterIP = "dead:beef::abcd:0:0:10"
-				extIP = "dead:beef::abcd:1:2:3"
-				excludeSvcIP = "dead:beef::abcd:0:0:222"
-				loIP = "dead:beef::abcd:0:5656:5656"
+		createPolicyAllowRegular := func() *api.GlobalNetworkPolicy {
+			pol := api.NewGlobalNetworkPolicy()
+			pol.Namespace = "fv"
+			pol.Name = "policy-1"
+			pol.Spec.Ingress = []api.Rule{
+				{
+					Action: "Allow",
+					Source: api.EntityRule{
+						Selector: "workload=='regular'",
+					},
+				},
 			}
+			pol.Spec.Egress = []api.Rule{
+				{
+					Action: "Allow",
+					Source: api.EntityRule{
+						Selector: "workload=='regular'",
+					},
+				},
+			}
+			pol.Spec.Selector = "workload=='regular'"
+			return createPolicy(pol)
+		}
+
+		nodePortTestService := func(extLocal, intLocal bool) *v1.Service {
+			svc := k8sService("test-service", clusterIP, w[0][0], 80, 8055, int32(npPort), testOpts.protocol)
+			svc.Spec.ExternalIPs = []string{testSvcExtIP0, testSvcExtIP1}
+			if extLocal {
+				svc.Spec.ExternalTrafficPolicy = v1.ServiceExternalTrafficPolicyTypeLocal
+			}
+			if intLocal {
+				internalLocal := v1.ServiceInternalTrafficPolicyLocal
+				svc.Spec.InternalTrafficPolicy = &internalLocal
+			}
+			return svc
+		}
+
+		Describe("with a 2 node cluster", func() {
+			BeforeEach(func() {
+				setupCluster(2)
+			})
 
 			if testOpts.protocol == "udp" && testOpts.udpUnConnected {
 				It("should have no connectivity to a pod before it is added to the datamodel", func() {
@@ -1548,7 +1566,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			_ = !testOpts.ipv6 && It("should have correct routes", func() {
 				tunnelAddr := ""
 				tunnelAddrFelix1 := ""
-				tunnelAddrFelix2 := ""
 				isWireguard := false
 				expectedRoutes := expectedRouteDump
 				if testOpts.dsr {
@@ -1559,11 +1576,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					case tc.Felixes[0].ExpectedVXLANV6TunnelAddr != "":
 						tunnelAddr = tc.Felixes[0].ExpectedVXLANV6TunnelAddr
 						tunnelAddrFelix1 = tc.Felixes[1].ExpectedVXLANV6TunnelAddr
-						tunnelAddrFelix2 = tc.Felixes[2].ExpectedVXLANV6TunnelAddr
 					case tc.Felixes[0].ExpectedWireguardV6TunnelAddr != "":
 						tunnelAddr = tc.Felixes[0].ExpectedWireguardV6TunnelAddr
 						tunnelAddrFelix1 = tc.Felixes[1].ExpectedWireguardV6TunnelAddr
-						tunnelAddrFelix2 = tc.Felixes[2].ExpectedWireguardV6TunnelAddr
 						isWireguard = true
 					}
 					expectedRoutes = expectedRouteDumpV6
@@ -1575,15 +1590,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					case tc.Felixes[0].ExpectedIPIPTunnelAddr != "":
 						tunnelAddr = tc.Felixes[0].ExpectedIPIPTunnelAddr
 						tunnelAddrFelix1 = tc.Felixes[1].ExpectedIPIPTunnelAddr
-						tunnelAddrFelix2 = tc.Felixes[2].ExpectedIPIPTunnelAddr
 					case tc.Felixes[0].ExpectedVXLANTunnelAddr != "":
 						tunnelAddr = tc.Felixes[0].ExpectedVXLANTunnelAddr
 						tunnelAddrFelix1 = tc.Felixes[1].ExpectedVXLANTunnelAddr
-						tunnelAddrFelix2 = tc.Felixes[2].ExpectedVXLANTunnelAddr
 					case tc.Felixes[0].ExpectedWireguardTunnelAddr != "":
 						tunnelAddr = tc.Felixes[0].ExpectedWireguardTunnelAddr
 						tunnelAddrFelix1 = tc.Felixes[1].ExpectedWireguardTunnelAddr
-						tunnelAddrFelix2 = tc.Felixes[2].ExpectedWireguardTunnelAddr
 						isWireguard = true
 					}
 				}
@@ -1627,7 +1639,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						}
 						l = strings.ReplaceAll(l, felixIP(0), "FELIX_0")
 						l = strings.ReplaceAll(l, felixIP(1), "FELIX_1")
-						l = strings.ReplaceAll(l, felixIP(2), "FELIX_2")
 						l = idxRE.ReplaceAllLiteralString(l, "idx -")
 						if tunnelAddr != "" {
 							if testOpts.ipv6 {
@@ -1641,13 +1652,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								l = strings.ReplaceAll(l, tunnelAddrFelix1+"/128", "FELIX_1_TNL/128")
 							} else {
 								l = strings.ReplaceAll(l, tunnelAddrFelix1+"/32", "FELIX_1_TNL/32")
-							}
-						}
-						if tunnelAddrFelix2 != "" {
-							if testOpts.ipv6 {
-								l = strings.ReplaceAll(l, tunnelAddrFelix2+"/128", "FELIX_2_TNL/128")
-							} else {
-								l = strings.ReplaceAll(l, tunnelAddrFelix2+"/32", "FELIX_2_TNL/32")
 							}
 						}
 						filteredLines = append(filteredLines, l)
@@ -1687,31 +1691,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				)
 
 				BeforeEach(func() {
-					pol = api.NewGlobalNetworkPolicy()
-					pol.Namespace = "fv"
-					pol.Name = "policy-1"
-					pol.Spec.Ingress = []api.Rule{
-						{
-							Action: "Allow",
-							Source: api.EntityRule{
-								Selector: "workload=='regular'",
-							},
-						},
-					}
-					pol.Spec.Egress = []api.Rule{
-						{
-							Action: "Allow",
-							Source: api.EntityRule{
-								Selector: "workload=='regular'",
-							},
-						},
-					}
-					pol.Spec.Selector = "workload=='regular'"
-
-					pol = createPolicy(pol)
-
+					pol = createPolicyAllowRegular()
 					k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
-					_ = k8sClient
 				})
 
 				Context("with both applyOnForward=true/false", func() {
@@ -2343,319 +2324,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						cc.ResetExpectations()
 					})
 				}
-
-				Describe("Test advertised IP's with maglev enabled", func() {
-					if testOpts.connTimeEnabled {
-						// FIXME externalClient also does conntime balancing
-						return
-					}
-
-					var (
-						testSvc          *v1.Service
-						testSvcNamespace string
-						port             uint16
-						proto            uint8
-					)
-					if numNodes < 3 {
-						panic("need 3 nodes")
-					}
-
-					tgtPort := 8055
-					externalIP := extIP
-					testSvcName := "test-maglev-service"
-
-					familyInt := 4
-					if family == "ipv6" {
-						familyInt = 6
-					}
-
-					felixWithMaglevBackend := 0
-					initialIngressFelix := 1
-					failoverIngressFelix := 2
-
-					newConntrackKey := func(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, family string) conntrack.KeyInterface {
-						var key conntrack.KeyInterface
-						// cmp := bytes.Compare(srcIP, dstIP)
-						// srcLTDst := cmp < 0 || (cmp == 0 && srcPort < dstPort)
-
-						ipA, ipB := srcIP, dstIP
-						portA, portB := uint16(srcPort), dstPort
-						// if !srcLTDst {
-						// 	ipB, ipA = srcIP, dstIP
-						// 	portB, portA = uint16(srcPort), port
-						// }
-						switch family {
-						case "ipv4":
-							key = conntrack.NewKey(proto, ipA, portA, ipB, portB)
-						case "ipv6":
-							key = conntrack.NewKeyV6(proto, ipA, portA, ipB, portB)
-						}
-						return key
-					}
-					checkConntrackExists := func(f *infrastructure.Felix, ctK conntrack.KeyInterface) (conntrack.ValueInterface, bool) {
-						ctMap := dumpCTMapsAny(familyInt, f)
-						log.Infof("Dumping CT map for felix %s, searching for key: %s", f.Name, ctK.String())
-
-						for k, v := range ctMap {
-							log.Infof("key: %s\n\tval: %s", k.String(), v.String())
-						}
-						v, ok := ctMap[ctK]
-						return v, ok
-					}
-					checkConntrackExistsAnyDirection := func(f *infrastructure.Felix, ipA net.IP, portA uint16, ipB net.IP, portB uint16, family string) (conntrack.ValueInterface, bool) {
-						keyAB := newConntrackKey(ipA, portA, ipB, portB, family)
-						keyBA := newConntrackKey(ipB, portB, ipA, portA, family)
-
-						val, exists := checkConntrackExists(f, keyAB)
-						if !exists {
-							val, exists = checkConntrackExists(f, keyBA)
-						}
-
-						return val, exists
-					}
-					maglevMapAnySearch := func(val nat.BackendValueInterface, family string, felix *infrastructure.Felix) nat.BackendValueInterface {
-						Expect(family).To(Or(Equal("ipv4"), Equal("ipv6")))
-
-						switch family {
-						case "ipv4":
-							vType := nat.BackendValue{}
-							Expect(val).To(BeAssignableToTypeOf(vType))
-							kvs := dumpMaglevMap(felix)
-							valParsed, _ := val.(nat.BackendValue)
-
-							for _, v := range kvs {
-								if v.Addr().Equal(valParsed.Addr()) && v.Port() == valParsed.Port() {
-									return v
-								}
-							}
-
-						case "ipv6":
-							vType := nat.BackendValueV6{}
-							Expect(val).To(BeAssignableToTypeOf(vType))
-							kvs := dumpMaglevMapV6(felix)
-							valParsed, _ := val.(nat.BackendValueV6)
-
-							for _, v := range kvs {
-								if v.Addr().Equal(valParsed.Addr()) && v.Port() == valParsed.Port() {
-									return v
-								}
-							}
-						}
-						return nil
-					}
-					maglevMapAnySearchFunc := func(val nat.BackendValueInterface, family string, felix *infrastructure.Felix) func() nat.BackendValueInterface {
-						return func() nat.BackendValueInterface {
-							return maglevMapAnySearch(val, family, felix)
-						}
-					}
-
-					probeMaglevConntrackMetric := func(metricName string, felixes ...*infrastructure.Felix) []int {
-						counts := make([]int, 0)
-						for _, f := range felixes {
-							ctCount, err := f.PromMetric(metricName).Int()
-							if err != nil {
-								log.WithError(err).WithField("felix", f.Name).Warn("Error while probing Felix metric. Skipping this felix")
-								continue
-							}
-							counts = append(counts, ctCount)
-						}
-						return counts
-					}
-
-					BeforeEach(func() {
-						switch testOpts.protocol {
-						case "udp":
-							proto = 17
-						case "tcp":
-							proto = 6
-						case "sctp":
-							proto = 132
-						default:
-							log.WithField("protocol", testOpts.protocol).Panic("unknown test protocol")
-						}
-						log.WithFields(log.Fields{"number": proto, "name": testOpts.protocol}).Info("parsed protocol")
-
-						pTCP := numorstring.ProtocolFromString("tcp")
-						promPinhole := api.Rule{
-							Action:   "Allow",
-							Protocol: &pTCP,
-							Destination: api.EntityRule{
-								Ports: []numorstring.Port{
-									{MinPort: 9091, MaxPort: 9091},
-								},
-								Nets: []string{},
-							},
-						}
-
-						// Create policy allowing ingress from external client
-						allowIngressFromExtClient := api.NewGlobalNetworkPolicy()
-						allowIngressFromExtClient.Namespace = "fv"
-						allowIngressFromExtClient.Name = "policy-ext-client"
-						allowIngressFromExtClient.Spec.Ingress = []api.Rule{
-							promPinhole,
-							{
-								Action: "Allow",
-								Source: api.EntityRule{
-									Nets: []string{
-										containerIP(externalClient) + "/" + ipMask(),
-									},
-								},
-							},
-						}
-
-						allowIngressFromExtClientSelector := "all()"
-						allowIngressFromExtClient.Spec.Selector = allowIngressFromExtClientSelector
-						allowIngressFromExtClient = createPolicy(allowIngressFromExtClient)
-
-						// Create service with maglev annotation
-						testSvc = k8sServiceWithExtIP(testSvcName, clusterIP, w[felixWithMaglevBackend][0], 80, tgtPort, 0,
-							testOpts.protocol, []string{externalIP})
-						testSvc.Annotations = map[string]string{
-							"lb.projectcalico.org/external-traffic-strategy": "maglev",
-						}
-
-						testSvcNamespace = testSvc.Namespace
-						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
-						Expect(err).NotTo(HaveOccurred())
-
-						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
-							"Service endpoint didn't get created. Is controller-manager happy?")
-						Expect(k8sGetEpsForService(k8sClient, testSvc)[0].Endpoints[0].Addresses).Should(HaveLen(1),
-							"Service endpoint didn't have the expected number of addresses.")
-
-						Expect(testSvc.Spec.ExternalIPs).To(HaveLen(1))
-						Expect(testSvc.Spec.ExternalIPs[0]).To(Equal(externalIP))
-						Expect(testSvc.Spec.Ports).To(HaveLen(1))
-						port = uint16(testSvc.Spec.Ports[0].Port)
-
-						conntrackFlushWorkloadEntries(tc.Felixes)
-
-						eps := k8sGetEpsForService(k8sClient, testSvc)
-						Expect(eps).NotTo(HaveLen(0), "Expected endpoints for the service")
-						Expect(eps[0].Endpoints).NotTo(HaveLen(0), "Endpointslice had no endpoints")
-						Expect(eps[0].Endpoints[0].Addresses).NotTo(BeEmpty(), "No addresses in endpointslice item")
-						Expect(net.ParseIP(eps[0].Endpoints[0].Addresses[0])).NotTo(BeNil(), "Endpoint address was not parseable as an IP")
-
-						var testMaglevMapVal nat.BackendValueInterface
-						switch family {
-						case "ipv4":
-							testMaglevMapVal = nat.NewNATBackendValue(net.ParseIP(eps[0].Endpoints[0].Addresses[0]), uint16(tgtPort))
-						case "ipv6":
-							testMaglevMapVal = nat.NewNATBackendValueV6(net.ParseIP(eps[0].Endpoints[0].Addresses[0]), uint16(tgtPort))
-						default:
-							log.Panicf("Unexpected IP family %s", family)
-						}
-
-						log.Info("Waiting for Maglev map to converge...")
-						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[0]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[0]). Looked for backend: %v", testMaglevMapVal)
-						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[1]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[1]). Looked for backend: %v", testMaglevMapVal)
-						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[2]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[2]). Looked for backend: %v", testMaglevMapVal)
-
-						Expect(maglevMapAnySearch(testMaglevMapVal, family, tc.Felixes[1]).Addr().String()).Should(Equal(w[0][0].IP))
-
-						// Configure routes on external client and Felix nodes.
-						// Use Felix[1] as a middlebox initially.
-						ipRoute := []string{"ip"}
-						if testOpts.ipv6 {
-							ipRoute = append(ipRoute, "-6")
-						}
-
-						cmdCleanRt := append(ipRoute, "route", "del", clusterIP)
-						_ = externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
-						cmdCleanRt = append(ipRoute, "route", "del", externalIP)
-						_ = externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
-
-						cmdCIP := append(ipRoute, "route", "add", clusterIP, "via", felixIP(initialIngressFelix))
-						externalClient.Exec(cmdCIP...)
-						cmdEIP := append(ipRoute, "route", "add", externalIP, "via", felixIP(initialIngressFelix))
-						externalClient.Exec(cmdEIP...)
-					})
-
-					It("should have connectivity from external client to maglev backend via cluster IP and external IP", func() {
-						probeMaglevLocalConntrackMetricFunc := func(felixes ...*infrastructure.Felix) func() []int {
-							return func() []int {
-								return probeMaglevConntrackMetric(fmt.Sprintf("felix_bpf_conntrack_maglev_entries_total{destination=\"local\",ip_family=\"%d\"}", familyInt), felixes...)
-							}
-						}
-						probeMaglevRemoteConntrackMetricFunc := func(felixes ...*infrastructure.Felix) func() []int {
-							return func() []int {
-								return probeMaglevConntrackMetric(fmt.Sprintf("felix_bpf_conntrack_maglev_entries_total{destination=\"remote\",ip_family=\"%d\"}", familyInt), felixes...)
-							}
-						}
-
-						Eventually(probeMaglevLocalConntrackMetricFunc(tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev local-conntrack metric to start at 0 for all Felixes")
-						Eventually(probeMaglevRemoteConntrackMetricFunc(tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev remote-conntrack metric to start at 0 for all Felixes")
-
-						cc.ExpectSome(externalClient, TargetIP(clusterIP), port)
-						cc.ExpectSome(externalClient, TargetIP(externalIP), port)
-						cc.CheckConnectivity()
-
-						// There is a 10-second interval between iterations of Felix's conntrack scanner (where we export the maglev conntrack metrics).
-						// This means we must be very pessimistic about timeouts when searching for the prom values we're after.
-						Eventually(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[initialIngressFelix]), "12s", "1s").Should(Equal([]int{2}), "Expected maglev-ingress felix to increment the remote-conntracks metric")
-						Eventually(probeMaglevLocalConntrackMetricFunc(tc.Felixes[felixWithMaglevBackend]), "12s", "1s").Should(Equal([]int{2}), "Expected felix with maglev backend to increment the local-conntracks metric")
-						Consistently(probeMaglevLocalConntrackMetricFunc(tc.Felixes[initialIngressFelix])).Should(Equal([]int{0}), "Expected ingress-felix to only have remote maglev conntracks, but saw metric for local maglev conntracks go up")
-						Consistently(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[felixWithMaglevBackend])).Should(Equal([]int{0}), "Expected backing felix to only have local maglev conntracks, but saw metric for remote maglev conntracks go up")
-						Consistently(probeMaglevLocalConntrackMetricFunc(tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's local maglev prom metrics went up")
-						Consistently(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's remote maglev prom metrics went up")
-					})
-
-					testFailover := func(serviceIP string) {
-						By("making a connection over a loadbalancer and then switching off routing to it")
-						pc := &PersistentConnection{
-							Runtime:              externalClient,
-							RuntimeName:          externalClient.Name,
-							IP:                   serviceIP,
-							Port:                 int(port),
-							SourcePort:           50000,
-							Protocol:             testOpts.protocol,
-							MonitorConnectivity:  true,
-							ProbeLoopFileTimeout: 15 * time.Second,
-						}
-						err := pc.Start()
-						Expect(err).NotTo(HaveOccurred())
-						defer pc.Stop()
-
-						Eventually(pc.PongCount, "5s", "100ms").Should(BeNumerically(">", 0), "Connection failed")
-
-						backingPodIPAddr := net.ParseIP(w[0][0].IP)
-						clientIPAddr := net.ParseIP(containerIP(externalClient))
-
-						ctVal, ctExists := checkConntrackExistsAnyDirection(tc.Felixes[1], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
-						Expect(ctExists).To(BeTrue(), "No conntrack (src->dst / dst->src) existed for the connection on Felix[1]")
-						Expect(ctVal.OrigIP().String()).To(Equal(serviceIP), "Unexpected OrigIP on loadbalancer Felix service connection")
-
-						ctVal, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
-						Expect(ctExists).To(BeFalse(), "Conntrack existed for the connection on Felix[2] before Felix[2] should have handled the connection: %v", ctVal)
-
-						// Traffic is flowing over LB 1. Change ExtClient's serviceIP route to go via LB 2.
-						ipRoute := []string{"ip"}
-						if testOpts.ipv6 {
-							ipRoute = append(ipRoute, "-6")
-						}
-						ipRouteReplace := append(ipRoute, "route", "replace", serviceIP, "via", felixIP(2))
-						externalClient.Exec(ipRouteReplace...)
-
-						lastPongCount := pc.PongCount()
-
-						checkCTExistsFn := func() bool {
-							_, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
-							return ctExists
-						}
-						Eventually(checkCTExistsFn, "10s").Should(BeTrue(), "Conntrack didn't exist on Felix[2] for failover traffic. Did the failover actually occur?")
-
-						// Check the backing node updated conntrack tun_ip to the new loadbalancer node.
-						ctVal, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[0], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
-						Expect(ctExists).To(BeTrue(), "Conntrack didn't exist on backing Felix[0].")
-						Expect(ctVal.Data().TunIP.String()).To(Equal(felixIP(2)), "Backing node did not update its conntrack tun_ip to the new loadbalancer IP")
-
-						// Connection should persist after the changeover.
-						Eventually(pc.PongCount, "5s", "100ms").Should(BeNumerically(">", lastPongCount), "Connection is no longer ponging after route failover")
-					}
-
-					It("should maintain connections to a cluster IP across loadbalancer failover using maglev", func() { testFailover(clusterIP) })
-					It("should maintain connections to an external IP across loadbalancer failover using maglev", func() { testFailover(externalIP) })
-				})
 
 				Describe("Test Load balancer service with external IP", func() {
 					if testOpts.connTimeEnabled {
@@ -4085,8 +3753,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					})
 				})
 
-				npPort := uint16(30333)
-
 				nodePortsTest := func(extLocal, intLocal bool) {
 					var (
 						testSvc          *v1.Service
@@ -4095,26 +3761,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						family           int
 					)
 
-					testSvcName := "test-service"
-					testSvcExtIP0 := "10.123.0.0"
-					testSvcExtIP1 := "10.123.0.1"
-					if testOpts.ipv6 {
-						testSvcExtIP0 = net.ParseIP("dead:beef::123:0:0:0").String()
-						testSvcExtIP1 = net.ParseIP("dead:beef::123:0:0:1").String()
-					}
-
 					BeforeEach(func() {
 						k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
-						testSvc = k8sService(testSvcName, clusterIP,
-							w[0][0], 80, 8055, int32(npPort), testOpts.protocol)
-						testSvc.Spec.ExternalIPs = []string{testSvcExtIP0, testSvcExtIP1}
-						if extLocal {
-							testSvc.Spec.ExternalTrafficPolicy = v1.ServiceExternalTrafficPolicyTypeLocal
-						}
-						if intLocal {
-							internalLocal := v1.ServiceInternalTrafficPolicyLocal
-							testSvc.Spec.InternalTrafficPolicy = &internalLocal
-						}
+						testSvc = nodePortTestService(extLocal, intLocal)
 						testSvcNamespace = testSvc.Namespace
 						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
@@ -4178,29 +3827,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								ipOK := []string{
 									"255.255.255.255", "10.101.0.1", "dead:beef::abcd:0:0:1", /* API server */
 									testSvc.Spec.ClusterIP, testSvcExtIP0, testSvcExtIP1,
-									felixIP(0), felixIP(1), felixIP(2),
 								}
-
-								if testOpts.tunnel == "ipip" {
-									ipOK = append(ipOK, tc.Felixes[0].ExpectedIPIPTunnelAddr,
-										tc.Felixes[1].ExpectedIPIPTunnelAddr, tc.Felixes[2].ExpectedIPIPTunnelAddr)
-								}
-								if testOpts.tunnel == "vxlan" {
-									if testOpts.ipv6 {
-										ipOK = append(ipOK, tc.Felixes[0].ExpectedVXLANV6TunnelAddr,
-											tc.Felixes[1].ExpectedVXLANV6TunnelAddr, tc.Felixes[2].ExpectedVXLANV6TunnelAddr)
-									} else {
-										ipOK = append(ipOK, tc.Felixes[0].ExpectedVXLANTunnelAddr,
-											tc.Felixes[1].ExpectedVXLANTunnelAddr, tc.Felixes[2].ExpectedVXLANTunnelAddr)
-									}
-								}
-								if testOpts.tunnel == "wireguard" {
-									if testOpts.ipv6 {
-										ipOK = append(ipOK, tc.Felixes[0].ExpectedWireguardV6TunnelAddr,
-											tc.Felixes[1].ExpectedWireguardV6TunnelAddr, tc.Felixes[2].ExpectedWireguardV6TunnelAddr)
-									} else {
-										ipOK = append(ipOK, tc.Felixes[0].ExpectedWireguardTunnelAddr,
-											tc.Felixes[1].ExpectedWireguardTunnelAddr, tc.Felixes[2].ExpectedWireguardTunnelAddr)
+								for i, f := range tc.Felixes {
+									ipOK = append(ipOK, felixIP(i))
+									switch testOpts.tunnel {
+									case "ipip":
+										ipOK = append(ipOK, f.ExpectedIPIPTunnelAddr)
+									case "vxlan":
+										if testOpts.ipv6 {
+											ipOK = append(ipOK, f.ExpectedVXLANV6TunnelAddr)
+										} else {
+											ipOK = append(ipOK, f.ExpectedVXLANTunnelAddr)
+										}
+									case "wireguard":
+										if testOpts.ipv6 {
+											ipOK = append(ipOK, f.ExpectedWireguardV6TunnelAddr)
+										} else {
+											ipOK = append(ipOK, f.ExpectedWireguardTunnelAddr)
+										}
 									}
 								}
 
@@ -4589,13 +4233,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							cc.CheckConnectivity()
 						})
 					} else {
-						It("should have connectivity from a workload via a nodeport on another node to workload 0", func() {
-							ip := felixIP(1)
-
-							cc.ExpectSome(w[2][1], TargetIP(ip), npPort)
-							cc.CheckConnectivity()
-						})
-
 						It("workload should have connectivity to self via local/remote node", func() {
 							w00Expects := []ExpectationOption{ExpectWithPorts(npPort)}
 							hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
@@ -5564,6 +5201,359 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			})
 		})
 
+		// Specs that need a third node: a second load balancer, or a client
+		// off the nodeport and backend nodes.
+		Describe("with a 3 node cluster", func() {
+			BeforeEach(func() {
+				setupCluster(3)
+			})
+
+			Context("with a policy allowing ingress to w[0][0] from all regular workloads", func() {
+				var k8sClient *kubernetes.Clientset
+
+				BeforeEach(func() {
+					createPolicyAllowRegular()
+					k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+				})
+
+				Describe("Test advertised IP's with maglev enabled", func() {
+					if testOpts.connTimeEnabled {
+						// FIXME externalClient also does conntime balancing
+						return
+					}
+
+					var (
+						testSvc          *v1.Service
+						testSvcNamespace string
+						port             uint16
+						proto            uint8
+					)
+					tgtPort := 8055
+					externalIP := extIP
+					testSvcName := "test-maglev-service"
+
+					familyInt := 4
+					if family == "ipv6" {
+						familyInt = 6
+					}
+
+					felixWithMaglevBackend := 0
+					initialIngressFelix := 1
+					failoverIngressFelix := 2
+
+					newConntrackKey := func(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, family string) conntrack.KeyInterface {
+						var key conntrack.KeyInterface
+						// cmp := bytes.Compare(srcIP, dstIP)
+						// srcLTDst := cmp < 0 || (cmp == 0 && srcPort < dstPort)
+
+						ipA, ipB := srcIP, dstIP
+						portA, portB := uint16(srcPort), dstPort
+						// if !srcLTDst {
+						// 	ipB, ipA = srcIP, dstIP
+						// 	portB, portA = uint16(srcPort), port
+						// }
+						switch family {
+						case "ipv4":
+							key = conntrack.NewKey(proto, ipA, portA, ipB, portB)
+						case "ipv6":
+							key = conntrack.NewKeyV6(proto, ipA, portA, ipB, portB)
+						}
+						return key
+					}
+					checkConntrackExists := func(f *infrastructure.Felix, ctK conntrack.KeyInterface) (conntrack.ValueInterface, bool) {
+						ctMap := dumpCTMapsAny(familyInt, f)
+						log.Infof("Dumping CT map for felix %s, searching for key: %s", f.Name, ctK.String())
+
+						for k, v := range ctMap {
+							log.Infof("key: %s\n\tval: %s", k.String(), v.String())
+						}
+						v, ok := ctMap[ctK]
+						return v, ok
+					}
+					checkConntrackExistsAnyDirection := func(f *infrastructure.Felix, ipA net.IP, portA uint16, ipB net.IP, portB uint16, family string) (conntrack.ValueInterface, bool) {
+						keyAB := newConntrackKey(ipA, portA, ipB, portB, family)
+						keyBA := newConntrackKey(ipB, portB, ipA, portA, family)
+
+						val, exists := checkConntrackExists(f, keyAB)
+						if !exists {
+							val, exists = checkConntrackExists(f, keyBA)
+						}
+
+						return val, exists
+					}
+					maglevMapAnySearch := func(val nat.BackendValueInterface, family string, felix *infrastructure.Felix) nat.BackendValueInterface {
+						Expect(family).To(Or(Equal("ipv4"), Equal("ipv6")))
+
+						switch family {
+						case "ipv4":
+							vType := nat.BackendValue{}
+							Expect(val).To(BeAssignableToTypeOf(vType))
+							kvs := dumpMaglevMap(felix)
+							valParsed, _ := val.(nat.BackendValue)
+
+							for _, v := range kvs {
+								if v.Addr().Equal(valParsed.Addr()) && v.Port() == valParsed.Port() {
+									return v
+								}
+							}
+
+						case "ipv6":
+							vType := nat.BackendValueV6{}
+							Expect(val).To(BeAssignableToTypeOf(vType))
+							kvs := dumpMaglevMapV6(felix)
+							valParsed, _ := val.(nat.BackendValueV6)
+
+							for _, v := range kvs {
+								if v.Addr().Equal(valParsed.Addr()) && v.Port() == valParsed.Port() {
+									return v
+								}
+							}
+						}
+						return nil
+					}
+					maglevMapAnySearchFunc := func(val nat.BackendValueInterface, family string, felix *infrastructure.Felix) func() nat.BackendValueInterface {
+						return func() nat.BackendValueInterface {
+							return maglevMapAnySearch(val, family, felix)
+						}
+					}
+
+					probeMaglevConntrackMetric := func(metricName string, felixes ...*infrastructure.Felix) []int {
+						counts := make([]int, 0)
+						for _, f := range felixes {
+							ctCount, err := f.PromMetric(metricName).Int()
+							if err != nil {
+								log.WithError(err).WithField("felix", f.Name).Warn("Error while probing Felix metric. Skipping this felix")
+								continue
+							}
+							counts = append(counts, ctCount)
+						}
+						return counts
+					}
+
+					BeforeEach(func() {
+						switch testOpts.protocol {
+						case "udp":
+							proto = 17
+						case "tcp":
+							proto = 6
+						case "sctp":
+							proto = 132
+						default:
+							log.WithField("protocol", testOpts.protocol).Panic("unknown test protocol")
+						}
+						log.WithFields(log.Fields{"number": proto, "name": testOpts.protocol}).Info("parsed protocol")
+
+						pTCP := numorstring.ProtocolFromString("tcp")
+						promPinhole := api.Rule{
+							Action:   "Allow",
+							Protocol: &pTCP,
+							Destination: api.EntityRule{
+								Ports: []numorstring.Port{
+									{MinPort: 9091, MaxPort: 9091},
+								},
+								Nets: []string{},
+							},
+						}
+
+						// Create policy allowing ingress from external client
+						allowIngressFromExtClient := api.NewGlobalNetworkPolicy()
+						allowIngressFromExtClient.Namespace = "fv"
+						allowIngressFromExtClient.Name = "policy-ext-client"
+						allowIngressFromExtClient.Spec.Ingress = []api.Rule{
+							promPinhole,
+							{
+								Action: "Allow",
+								Source: api.EntityRule{
+									Nets: []string{
+										containerIP(externalClient) + "/" + ipMask(),
+									},
+								},
+							},
+						}
+
+						allowIngressFromExtClientSelector := "all()"
+						allowIngressFromExtClient.Spec.Selector = allowIngressFromExtClientSelector
+						allowIngressFromExtClient = createPolicy(allowIngressFromExtClient)
+
+						// Create service with maglev annotation
+						testSvc = k8sServiceWithExtIP(testSvcName, clusterIP, w[felixWithMaglevBackend][0], 80, tgtPort, 0,
+							testOpts.protocol, []string{externalIP})
+						testSvc.Annotations = map[string]string{
+							"lb.projectcalico.org/external-traffic-strategy": "maglev",
+						}
+
+						testSvcNamespace = testSvc.Namespace
+						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+						Expect(err).NotTo(HaveOccurred())
+
+						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+							"Service endpoint didn't get created. Is controller-manager happy?")
+						Expect(k8sGetEpsForService(k8sClient, testSvc)[0].Endpoints[0].Addresses).Should(HaveLen(1),
+							"Service endpoint didn't have the expected number of addresses.")
+
+						Expect(testSvc.Spec.ExternalIPs).To(HaveLen(1))
+						Expect(testSvc.Spec.ExternalIPs[0]).To(Equal(externalIP))
+						Expect(testSvc.Spec.Ports).To(HaveLen(1))
+						port = uint16(testSvc.Spec.Ports[0].Port)
+
+						conntrackFlushWorkloadEntries(tc.Felixes)
+
+						eps := k8sGetEpsForService(k8sClient, testSvc)
+						Expect(eps).NotTo(HaveLen(0), "Expected endpoints for the service")
+						Expect(eps[0].Endpoints).NotTo(HaveLen(0), "Endpointslice had no endpoints")
+						Expect(eps[0].Endpoints[0].Addresses).NotTo(BeEmpty(), "No addresses in endpointslice item")
+						Expect(net.ParseIP(eps[0].Endpoints[0].Addresses[0])).NotTo(BeNil(), "Endpoint address was not parseable as an IP")
+
+						var testMaglevMapVal nat.BackendValueInterface
+						switch family {
+						case "ipv4":
+							testMaglevMapVal = nat.NewNATBackendValue(net.ParseIP(eps[0].Endpoints[0].Addresses[0]), uint16(tgtPort))
+						case "ipv6":
+							testMaglevMapVal = nat.NewNATBackendValueV6(net.ParseIP(eps[0].Endpoints[0].Addresses[0]), uint16(tgtPort))
+						default:
+							log.Panicf("Unexpected IP family %s", family)
+						}
+
+						log.Info("Waiting for Maglev map to converge...")
+						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[0]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[0]). Looked for backend: %v", testMaglevMapVal)
+						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[1]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[1]). Looked for backend: %v", testMaglevMapVal)
+						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[2]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[2]). Looked for backend: %v", testMaglevMapVal)
+
+						Expect(maglevMapAnySearch(testMaglevMapVal, family, tc.Felixes[1]).Addr().String()).Should(Equal(w[0][0].IP))
+
+						// Configure routes on external client and Felix nodes.
+						// Use Felix[1] as a middlebox initially.
+						ipRoute := []string{"ip"}
+						if testOpts.ipv6 {
+							ipRoute = append(ipRoute, "-6")
+						}
+
+						cmdCleanRt := append(ipRoute, "route", "del", clusterIP)
+						_ = externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
+						cmdCleanRt = append(ipRoute, "route", "del", externalIP)
+						_ = externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
+
+						cmdCIP := append(ipRoute, "route", "add", clusterIP, "via", felixIP(initialIngressFelix))
+						externalClient.Exec(cmdCIP...)
+						cmdEIP := append(ipRoute, "route", "add", externalIP, "via", felixIP(initialIngressFelix))
+						externalClient.Exec(cmdEIP...)
+					})
+
+					It("should have connectivity from external client to maglev backend via cluster IP and external IP", func() {
+						probeMaglevLocalConntrackMetricFunc := func(felixes ...*infrastructure.Felix) func() []int {
+							return func() []int {
+								return probeMaglevConntrackMetric(fmt.Sprintf("felix_bpf_conntrack_maglev_entries_total{destination=\"local\",ip_family=\"%d\"}", familyInt), felixes...)
+							}
+						}
+						probeMaglevRemoteConntrackMetricFunc := func(felixes ...*infrastructure.Felix) func() []int {
+							return func() []int {
+								return probeMaglevConntrackMetric(fmt.Sprintf("felix_bpf_conntrack_maglev_entries_total{destination=\"remote\",ip_family=\"%d\"}", familyInt), felixes...)
+							}
+						}
+
+						Eventually(probeMaglevLocalConntrackMetricFunc(tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev local-conntrack metric to start at 0 for all Felixes")
+						Eventually(probeMaglevRemoteConntrackMetricFunc(tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev remote-conntrack metric to start at 0 for all Felixes")
+
+						cc.ExpectSome(externalClient, TargetIP(clusterIP), port)
+						cc.ExpectSome(externalClient, TargetIP(externalIP), port)
+						cc.CheckConnectivity()
+
+						// There is a 10-second interval between iterations of Felix's conntrack scanner (where we export the maglev conntrack metrics).
+						// This means we must be very pessimistic about timeouts when searching for the prom values we're after.
+						Eventually(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[initialIngressFelix]), "12s", "1s").Should(Equal([]int{2}), "Expected maglev-ingress felix to increment the remote-conntracks metric")
+						Eventually(probeMaglevLocalConntrackMetricFunc(tc.Felixes[felixWithMaglevBackend]), "12s", "1s").Should(Equal([]int{2}), "Expected felix with maglev backend to increment the local-conntracks metric")
+						Consistently(probeMaglevLocalConntrackMetricFunc(tc.Felixes[initialIngressFelix])).Should(Equal([]int{0}), "Expected ingress-felix to only have remote maglev conntracks, but saw metric for local maglev conntracks go up")
+						Consistently(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[felixWithMaglevBackend])).Should(Equal([]int{0}), "Expected backing felix to only have local maglev conntracks, but saw metric for remote maglev conntracks go up")
+						Consistently(probeMaglevLocalConntrackMetricFunc(tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's local maglev prom metrics went up")
+						Consistently(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's remote maglev prom metrics went up")
+					})
+
+					testFailover := func(serviceIP string) {
+						By("making a connection over a loadbalancer and then switching off routing to it")
+						pc := &PersistentConnection{
+							Runtime:              externalClient,
+							RuntimeName:          externalClient.Name,
+							IP:                   serviceIP,
+							Port:                 int(port),
+							SourcePort:           50000,
+							Protocol:             testOpts.protocol,
+							MonitorConnectivity:  true,
+							ProbeLoopFileTimeout: 15 * time.Second,
+						}
+						err := pc.Start()
+						Expect(err).NotTo(HaveOccurred())
+						defer pc.Stop()
+
+						Eventually(pc.PongCount, "5s", "100ms").Should(BeNumerically(">", 0), "Connection failed")
+
+						backingPodIPAddr := net.ParseIP(w[0][0].IP)
+						clientIPAddr := net.ParseIP(containerIP(externalClient))
+
+						ctVal, ctExists := checkConntrackExistsAnyDirection(tc.Felixes[1], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+						Expect(ctExists).To(BeTrue(), "No conntrack (src->dst / dst->src) existed for the connection on Felix[1]")
+						Expect(ctVal.OrigIP().String()).To(Equal(serviceIP), "Unexpected OrigIP on loadbalancer Felix service connection")
+
+						ctVal, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+						Expect(ctExists).To(BeFalse(), "Conntrack existed for the connection on Felix[2] before Felix[2] should have handled the connection: %v", ctVal)
+
+						// Traffic is flowing over LB 1. Change ExtClient's serviceIP route to go via LB 2.
+						ipRoute := []string{"ip"}
+						if testOpts.ipv6 {
+							ipRoute = append(ipRoute, "-6")
+						}
+						ipRouteReplace := append(ipRoute, "route", "replace", serviceIP, "via", felixIP(2))
+						externalClient.Exec(ipRouteReplace...)
+
+						lastPongCount := pc.PongCount()
+
+						checkCTExistsFn := func() bool {
+							_, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+							return ctExists
+						}
+						Eventually(checkCTExistsFn, "10s").Should(BeTrue(), "Conntrack didn't exist on Felix[2] for failover traffic. Did the failover actually occur?")
+
+						// Check the backing node updated conntrack tun_ip to the new loadbalancer node.
+						ctVal, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[0], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+						Expect(ctExists).To(BeTrue(), "Conntrack didn't exist on backing Felix[0].")
+						Expect(ctVal.Data().TunIP.String()).To(Equal(felixIP(2)), "Backing node did not update its conntrack tun_ip to the new loadbalancer IP")
+
+						// Connection should persist after the changeover.
+						Eventually(pc.PongCount, "5s", "100ms").Should(BeNumerically(">", lastPongCount), "Connection is no longer ponging after route failover")
+					}
+
+					It("should maintain connections to a cluster IP across loadbalancer failover using maglev", func() { testFailover(clusterIP) })
+					It("should maintain connections to an external IP across loadbalancer failover using maglev", func() { testFailover(externalIP) })
+				})
+
+				nodePortViaThirdNode := func(extLocal bool) {
+					BeforeEach(func() {
+						testSvc := nodePortTestService(extLocal, false)
+						_, err := k8sClient.CoreV1().Services(testSvc.Namespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+						Expect(err).NotTo(HaveOccurred())
+						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+							"Service endpoints didn't get created? Is controller-manager happy?")
+					})
+
+					It("should have connectivity from a workload via a nodeport on another node to workload 0", func() {
+						cc.ExpectSome(w[2][1], TargetIP(felixIP(1)), npPort)
+						cc.CheckConnectivity()
+					})
+				}
+
+				Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort)), func() {
+					nodePortViaThirdNode(false)
+				})
+
+				// FIXME connect time shares the same NAT table and it is a lottery which one it gets
+				if !testOpts.connTimeEnabled {
+					Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort))+
+						" ExternalTrafficPolicy=local", func() {
+						nodePortViaThirdNode(true)
+					})
+				}
+			})
+		})
+
 		_ = testOpts.tunnel != "vxlan" && Describe("with BPF disabled to begin with", func() {
 			var pc *PersistentConnection
 
@@ -5575,7 +5565,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				// connections survive the switch. The HostAddress path is covered by the main
 				// matrix, and explicit legacy-mode connectivity by bpf_overlay_ip_test.go.
 				options.ExtraEnvVars["FELIX_BPFOverlayHostSourceIP"] = "TunnelAddress"
-				setupCluster()
+				setupCluster(2)
 
 				// Default to Allow...
 				pol := api.NewGlobalNetworkPolicy()
@@ -5853,7 +5843,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				options.UseIPPools = false
 				options.SimulateBIRDRoutes = true
 				options.ExtraEnvVars["FELIX_ROUTESOURCE"] = "WorkloadIPs"
-				setupCluster()
+				setupCluster(2)
 			})
 
 			Describe("CNI installs NAT outgoing iptable rules", func() {
@@ -5917,7 +5907,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 		Context("With host interface not managed by calico", func() {
 			BeforeEach(func() {
-				setupCluster()
+				setupCluster(2)
 				poolName := infrastructure.DefaultIPPoolName
 				if testOpts.ipv6 {
 					poolName = infrastructure.DefaultIPv6PoolName
@@ -6002,7 +5992,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 		Context("With BPFEnforceRPF=Strict", func() {
 			BeforeEach(func() {
 				options.ExtraEnvVars["FELIX_BPFEnforceRPF"] = "Strict"
-				setupCluster()
+				setupCluster(2)
 			})
 
 			// Test doesn't use services so ignore the runs with those turned on.
