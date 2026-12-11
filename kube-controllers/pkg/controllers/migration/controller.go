@@ -583,7 +583,7 @@ func (m *migrationController) handlePending(logCtx *logrus.Entry, dm *migrationv
 	// Pre-check conflicts: detect v3 resources that differ from their v1 source
 	// before starting migration. This avoids migrating into a datastore that
 	// needs manual reconciliation first.
-	conflicts, err := DetectConflicts(m.ctx, m.migrators)
+	conflicts, err := DetectConflicts(m.ctx, m.migrators, string(dm.UID))
 	if err != nil {
 		return fmt.Errorf("pre-checking conflicts: %w", err)
 	}
@@ -883,7 +883,7 @@ func (m *migrationController) handleMigrating(logCtx *logrus.Entry, dm *migratio
 func (m *migrationController) handleWaiting(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	logCtx.Info("Re-checking conflicts")
 
-	remaining, err := DetectConflicts(m.ctx, m.migrators)
+	remaining, err := DetectConflicts(m.ctx, m.migrators, string(dm.UID))
 	if err != nil {
 		return fmt.Errorf("re-checking conflicts: %w", err)
 	}

@@ -214,8 +214,9 @@ func MigrateResourceType(ctx context.Context, m migrators.ResourceMigrator, migr
 }
 
 // DetectConflicts checks all migrators for v1 resources that have a corresponding
-// v3 resource with a different spec. It returns a ConflictInfo for each mismatch.
-func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator) ([]ConflictInfo, error) {
+// v3 resource with a different spec, ignoring v3 resources the given migration
+// created itself. It returns a ConflictInfo for each mismatch.
+func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator, migrationID string) ([]ConflictInfo, error) {
 	var allConflicts []ConflictInfo
 	for _, m := range ms {
 		v1Objects, err := m.ListV1(ctx)
@@ -225,6 +226,10 @@ func DetectConflicts(ctx context.Context, ms []migrators.ResourceMigrator) ([]Co
 		for _, obj := range v1Objects {
 			existing, err := m.GetV3(ctx, obj.GetName(), obj.GetNamespace())
 			if err != nil || existing == nil {
+				continue
+			}
+			// Copies this migration made earlier may have been defaulted by v3.
+			if createdByMigration(existing, migrationID) {
 				continue
 			}
 			if !m.SpecsEqual(obj, existing) {
@@ -260,6 +265,16 @@ func migrateOneResource(ctx context.Context, m migrators.ResourceMigrator, item 
 	}
 
 	if existing != nil {
+		// An earlier attempt of this migration created it. The v3 API may have
+		// defaulted fields since, so a spec difference is not a real conflict.
+		if createdByMigration(existing, migrationID) {
+			item.logCtx.Debug("v3 resource was created by this migration, skipping")
+			r := migrationWorkResult{skipped: true, v1UID: item.v1UID, v3UID: existing.GetUID()}
+			if hasCalicoOwnerRefs(existing) {
+				r.v3Obj = existing
+			}
+			return r
+		}
 		if m.SpecsEqual(v3Obj, existing) {
 			item.logCtx.Debug("v3 resource already exists with matching spec, skipping")
 			r := migrationWorkResult{skipped: true, v1UID: item.v1UID, v3UID: existing.GetUID()}
@@ -398,4 +413,10 @@ func RemapOwnerReferences(
 
 	logCtx.WithField("remapped", remapped).Info("Completed OwnerReference remapping")
 	return nil
+}
+
+// createdByMigration reports whether obj carries the stamp of the migration with
+// the given UID. An empty UID never matches, so unstamped objects stay unclaimed.
+func createdByMigration(obj client.Object, migrationID string) bool {
+	return migrationID != "" && obj.GetAnnotations()[migratedByAnnotation] == migrationID
 }

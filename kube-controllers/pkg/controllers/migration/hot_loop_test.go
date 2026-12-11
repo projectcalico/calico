@@ -227,3 +227,53 @@ func TestTransientCreateErrorIsNotTerminal(t *testing.T) {
 	g.Expect(m.rtClient.Get(context.Background(), types.NamespacedName{Name: defaultMigrationName}, dm)).To(Succeed())
 	g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseMigrating))
 }
+
+// TestOwnCopiesAreNotConflicts verifies that a v3 object this migration created
+// on an earlier attempt is not reported as a conflict when the v3 API has since
+// defaulted its spec, while an object from anywhere else still is.
+func TestOwnCopiesAreNotConflicts(t *testing.T) {
+	v1Tier := &apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "security"}}
+	existing := func(stamp string) *apiv3.Tier {
+		tier := &apiv3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "security"}}
+		if stamp != "" {
+			tier.Annotations = map[string]string{migratedByAnnotation: stamp}
+		}
+		return tier
+	}
+
+	t.Run("created by this migration", func(t *testing.T) {
+		g := NewWithT(t)
+		mig := &scriptedTierMigrator{v1Tiers: []rtclient.Object{v1Tier}, existingV3: existing("mine"), specsEqual: false}
+
+		result, err := MigrateResourceType(context.Background(), mig, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.Conflicts).To(BeEmpty())
+		g.Expect(result.Skipped).To(Equal(1))
+
+		conflicts, err := DetectConflicts(context.Background(), []migrators.ResourceMigrator{mig}, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conflicts).To(BeEmpty())
+	})
+
+	t.Run("created by someone else", func(t *testing.T) {
+		g := NewWithT(t)
+		mig := &scriptedTierMigrator{v1Tiers: []rtclient.Object{v1Tier}, existingV3: existing("theirs"), specsEqual: false}
+
+		result, err := MigrateResourceType(context.Background(), mig, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.Conflicts).To(HaveLen(1))
+
+		conflicts, err := DetectConflicts(context.Background(), []migrators.ResourceMigrator{mig}, "mine")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conflicts).To(HaveLen(1))
+	})
+
+	t.Run("unstamped object is never claimed by an empty migration ID", func(t *testing.T) {
+		g := NewWithT(t)
+		mig := &scriptedTierMigrator{v1Tiers: []rtclient.Object{v1Tier}, existingV3: existing(""), specsEqual: false}
+
+		conflicts, err := DetectConflicts(context.Background(), []migrators.ResourceMigrator{mig}, "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conflicts).To(HaveLen(1))
+	})
+}
