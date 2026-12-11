@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Tigera, Inc. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package conntrack_test
+
+import (
+	"net"
+	"testing"
+	"time"
+
+	"github.com/projectcalico/calico/felix/bpf/conntrack"
+	"github.com/projectcalico/calico/felix/bpf/conntrack/cleanupv1"
+	v4 "github.com/projectcalico/calico/felix/bpf/conntrack/v4"
+	"github.com/projectcalico/calico/felix/bpf/mock"
+	"github.com/projectcalico/calico/felix/bpf/qos"
+)
+
+var (
+	scanTestPodIP    = net.ParseIP("10.65.0.2").To4()
+	scanTestRemoteIP = net.ParseIP("10.65.1.2").To4()
+	scanTestSvcIP    = net.ParseIP("10.96.0.10").To4()
+)
+
+// TestConnLimitScannerSkipsEntryQueuedForBPFCleaner checks the recount leaves
+// out an entry the cleaner purges, so it does not take back the freed slot.
+func TestConnLimitScannerSkipsEntryQueuedForBPFCleaner(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	f.addConn(40000)
+	purged := f.addConn(40001)
+
+	f.scan(mock.NewMockBPFCleaner(f.ctMap, f.ctCleanupMap), deleteKeyScanner{purged})
+
+	if f.ctMap.ContainsKey(purged.AsBytes()) {
+		t.Fatal("BPF cleaner did not purge the entry the scanner deleted")
+	}
+	if n := f.currentCount(); n != 1 {
+		t.Errorf("current_count = %d after purging one of two connections, want 1", n)
+	}
+}
+
+// TestConnLimitScannerSkipsNATEntriesQueuedForBPFCleaner gives the NAT pair
+// distinct last_seen values so the scanner pairs them before queuing.
+func TestConnLimitScannerSkipsNATEntriesQueuedForBPFCleaner(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	f.addConn(40000)
+	revKey := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40001, scanTestPodIP, 8055)
+	fwdKey := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40001, scanTestSvcIP, 80)
+	f.put(revKey, conntrack.NewValueNATReverse(7, 0, established(true), established(false), nil, scanTestSvcIP, 80))
+	f.put(fwdKey, conntrack.NewValueNATForward(5, 0, revKey))
+
+	f.scan(mock.NewMockBPFCleaner(f.ctMap, f.ctCleanupMap), deleteKeyScanner{revKey, fwdKey})
+
+	if f.ctMap.ContainsKey(revKey.AsBytes()) || f.ctMap.ContainsKey(fwdKey.AsBytes()) {
+		t.Fatal("BPF cleaner did not purge the NAT pair the scanner deleted")
+	}
+	if n := f.currentCount(); n != 1 {
+		t.Errorf("current_count = %d after purging the service connection, want 1", n)
+	}
+}
+
+// TestConnLimitScannerCountsQueuedEntryTheCleanerKeeps covers an entry that
+// traffic revives between queuing and the cleaner run.
+func TestConnLimitScannerCountsQueuedEntryTheCleanerKeeps(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	f.addConn(40000)
+	revived := f.addConn(40001)
+
+	f.scan(revivingCleaner{}, deleteKeyScanner{revived})
+
+	if n := f.currentCount(); n != 2 {
+		t.Errorf("current_count = %d with both connections still in the CT map, want 2", n)
+	}
+}
+
+// TestConnLimitScannerCountsQueuedEntriesWhenCleanerFails checks a failed
+// cleaner run releases no slot.
+func TestConnLimitScannerCountsQueuedEntriesWhenCleanerFails(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	a := f.addConn(40000)
+	b := f.addConn(40001)
+
+	f.scan(&failingCleaner{}, deleteKeyScanner{a, b})
+
+	if n := f.currentCount(); n != 2 {
+		t.Errorf("current_count = %d with both connections still in the CT map, want 2", n)
+	}
+}
+
+// TestScannerFlagsRSTOnEntryQueuedForBPFCleaner checks workload removal still
+// sees a queued entry. It flags RSTs in one scan only.
+func TestScannerFlagsRSTOnEntryQueuedForBPFCleaner(t *testing.T) {
+	ctMap := mock.NewMockMap(conntrack.MapParams)
+	ctCleanupMap := mock.NewMockMap(cleanupv1.MapParams)
+	k := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40000, scanTestPodIP, 8055)
+	v := conntrack.NewValueNormal(0, 0, established(true), established(false))
+	if err := ctMap.Update(k.AsBytes(), v.AsBytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	ipCh := make(chan string, 1)
+	wrs := conntrack.NewWorkloadRemoveScannerTCP(ipCh)
+	defer wrs.Stop()
+	ipCh <- scanTestPodIP.String()
+	deadline := time.Now().Add(5 * time.Second)
+	for wrs.NumIPsPending() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("workload removal never reached the scanner")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	s := conntrack.NewScanner(ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
+		nil, "Disabled", ctCleanupMap, 4, revivingCleaner{},
+		deleteKeyScanner{k}, wrs)
+	s.Scan()
+
+	raw, err := ctMap.Get(k.AsBytes())
+	if err != nil {
+		t.Fatalf("revived entry is gone: %v", err)
+	}
+	if conntrack.ValueFromBytes(raw).Flags()&v4.FlagSendRST == 0 {
+		t.Error("revived entry to a removed workload is not flagged for RST")
+	}
+}
+
+const scanTestPodIfIndex = 9
+
+type connLimitScanFixture struct {
+	t            *testing.T
+	ctMap        *mock.Map
+	ctCleanupMap *mock.Map
+	qosMap       *mock.Map
+	qosKey       []byte
+}
+
+// newConnLimitScanFixture limits ingress to the pod, starting from a stale
+// count so every test proves the recount wrote it.
+func newConnLimitScanFixture(t *testing.T) *connLimitScanFixture {
+	f := &connLimitScanFixture{
+		t:            t,
+		ctMap:        mock.NewMockMap(conntrack.MapParams),
+		ctCleanupMap: mock.NewMockMap(cleanupv1.MapParams),
+		qosMap:       mock.NewMockMap(qos.ConnMapParams),
+		qosKey:       qos.NewKey(scanTestPodIfIndex, 1, qos.IPFamilyV4).AsBytes(),
+	}
+	if err := f.qosMap.Update(f.qosKey, qos.NewConnValue(4, 3).AsBytes()); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *connLimitScanFixture) scan(cleaner conntrack.Cleaner, before conntrack.EntryScanner) {
+	connLimit := conntrack.NewConnLimitScanner(f.qosMap, func() map[string]conntrack.ConnLimitPodInfo {
+		return map[string]conntrack.ConnLimitPodInfo{
+			string(scanTestPodIP): {IfIndex: scanTestPodIfIndex, HasIngressLimit: true},
+		}
+	}, qos.IPFamilyV4)
+	conntrack.NewScanner(f.ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
+		nil, "Disabled", f.ctCleanupMap, 4, cleaner, before, connLimit).Scan()
+}
+
+func (f *connLimitScanFixture) addConn(remotePort uint16) conntrack.Key {
+	k := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, remotePort, scanTestPodIP, 8055)
+	f.put(k, conntrack.NewValueNormal(0, 0, established(true), established(false)))
+	return k
+}
+
+func (f *connLimitScanFixture) put(k conntrack.Key, v conntrack.Value) {
+	if err := f.ctMap.Update(k.AsBytes(), v.AsBytes()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *connLimitScanFixture) currentCount() uint32 {
+	v, err := f.qosMap.Get(f.qosKey)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return qos.ConnValueFromBytes(v).CurrentCount()
+}
+
+func established(opener bool) conntrack.Leg {
+	return conntrack.Leg{SynSeen: true, AckSeen: true, Opener: opener}
+}
+
+// deleteKeyScanner deletes the given keys. Like the liveness scanner, it hands
+// a NAT forward entry its reverse entry's last_seen.
+type deleteKeyScanner []conntrack.Key
+
+func (d deleteKeyScanner) Check(k conntrack.KeyInterface, v conntrack.ValueInterface, get conntrack.EntryGet) (conntrack.ScanVerdict, int64) {
+	for _, key := range d {
+		if string(k.AsBytes()) != string(key.AsBytes()) {
+			continue
+		}
+		if v.Type() == conntrack.TypeNATForward {
+			if rev, err := get(v.ReverseNATKey()); err == nil {
+				return conntrack.ScanVerdictDelete, rev.LastSeen()
+			}
+		}
+		return conntrack.ScanVerdictDelete, v.LastSeen()
+	}
+	return conntrack.ScanVerdictOK, v.LastSeen()
+}
+
+// revivingCleaner keeps every queued entry, as the real cleaner does once
+// traffic has bumped last_seen.
+type revivingCleaner struct{}
+
+func (revivingCleaner) Run(...conntrack.RunOpt) (*conntrack.CleanupContext, error) {
+	return &conntrack.CleanupContext{}, nil
+}
+
+func (revivingCleaner) Close() error { return nil }

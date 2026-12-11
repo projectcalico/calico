@@ -1065,8 +1065,6 @@ var _ = infrastructure.DatastoreDescribe(
 							Eventually(getBPFCurrentCount(1, 1, "egress"), connLimitCountSettle, "1s").Should(Equal(uint32(numConnections)))
 						}
 
-						// See the same-node ingress test for why this is
-						// CanConnectTo and not StartPersistentConnectionMayFail.
 						By("Confirming the limit refuses another connection")
 						Eventually(func() bool {
 							return w[1].CanConnectTo(w[0].IP, "8055", "tcp").HasConnectivity()
@@ -1951,8 +1949,6 @@ var _ = infrastructure.DatastoreDescribe(
 						By("Waiting for ingress counter to reach the limit")
 						Eventually(getBPFCurrentCount(0, 0, "ingress"), connLimitCountSettle, "1s").Should(Equal(uint32(numConnections)))
 
-						// StartPersistentConnectionMayFail would leak its
-						// process here: Start() drops the runCmd on the error path.
 						By("Attempting one more connection, expecting failure")
 						Eventually(func() bool {
 							return w[2].CanConnectTo(w[0].IP, "8055", "tcp").HasConnectivity()
@@ -2014,8 +2010,6 @@ var _ = infrastructure.DatastoreDescribe(
 						By("Waiting for egress counter to reach the limit")
 						Eventually(getBPFCurrentCount(0, 2, "egress"), connLimitCountSettle, "1s").Should(Equal(uint32(numConnections)))
 
-						// See ingress test for why this uses CanConnectTo
-						// rather than StartPersistentConnectionMayFail.
 						By("Attempting one more connection, expecting failure")
 						Eventually(func() bool {
 							return w[2].CanConnectTo(w[0].IP, "8055", "tcp").HasConnectivity()

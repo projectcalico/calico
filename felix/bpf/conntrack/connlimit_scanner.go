@@ -83,6 +83,8 @@ type ConnLimitScanner struct {
 	family      uint16
 	iterCount   int
 	skipThisRun bool
+	queued      []KeyInterface
+	get         EntryGet
 }
 
 // NewConnLimitScanner creates a new ConnLimitScanner. family must be either
@@ -113,23 +115,41 @@ func (s *ConnLimitScanner) IterationStart() {
 	}
 	s.podInfo = s.getPodInfo()
 	s.counts = make(map[connlimitKey]uint32)
+	s.queued = s.queued[:0]
 }
 
 // Check satisfies EntryScanner. For each active TCP CT entry, it counts the
 // connection against the appropriate interface+direction based on the pod IP
 // and opener bit.
 func (s *ConnLimitScanner) Check(ctKey KeyInterface, ctVal ValueInterface, get EntryGet) (ScanVerdict, int64) {
-	if s.skipThisRun {
+	if s.skipThisRun || len(s.podInfo) == 0 {
 		return ScanVerdictOK, 0
 	}
-	if len(s.podInfo) == 0 {
-		return ScanVerdictOK, 0
+	s.count(ctKey, ctVal)
+	return ScanVerdictOK, 0
+}
+
+// CheckQueued defers an entry queued for the BPF cleaner to IterationEnd,
+// since the cleaner may yet keep it.
+func (s *ConnLimitScanner) CheckQueued(ctKey KeyInterface, get EntryGet) {
+	if s.skipThisRun || len(s.podInfo) == 0 || ctKey.Proto() != 6 {
+		return
 	}
+	_, aLimited := s.podInfo[ipToString(ctKey.AddrA())]
+	_, bLimited := s.podInfo[ipToString(ctKey.AddrB())]
+	if !aLimited && !bLimited {
+		return
+	}
+	s.queued = append(s.queued, ctKey)
+	s.get = get
+}
+
+func (s *ConnLimitScanner) count(ctKey KeyInterface, ctVal ValueInterface) {
 	if ctKey.Proto() != 6 { // TCP only
-		return ScanVerdictOK, 0
+		return
 	}
 	if ctVal.Type() == TypeNATForward {
-		return ScanVerdictOK, 0
+		return
 	}
 
 	data := ctVal.Data()
@@ -138,7 +158,7 @@ func (s *ConnLimitScanner) Check(ctKey KeyInterface, ctVal ValueInterface, get E
 	// Only DSR takes one FIN as the whole close, because the return leg
 	// never reaches this hook (CORE-13478 Failure.6).
 	if (ctVal.IsForwardDSR() && data.FINsSeenDSR()) || data.FINsSeen() {
-		return ScanVerdictOK, 0
+		return
 	}
 
 	// No RST state is skipped: a pod emits RSTs at will and would hide its
@@ -146,7 +166,7 @@ func (s *ConnLimitScanner) Check(ctKey KeyInterface, ctVal ValueInterface, get E
 
 	// Only count fully established connections.
 	if !data.Established() {
-		return ScanVerdictOK, 0
+		return
 	}
 
 	addrA := ctKey.AddrA()
@@ -158,7 +178,7 @@ func (s *ConnLimitScanner) Check(ctKey KeyInterface, ctVal ValueInterface, get E
 	podB, podBIsLimited := s.podInfo[ipB]
 
 	if !podAIsLimited && !podBIsLimited {
-		return ScanVerdictOK, 0
+		return
 	}
 
 	aIsOpener := data.A2B.Opener
@@ -182,8 +202,6 @@ func (s *ConnLimitScanner) Check(ctKey KeyInterface, ctVal ValueInterface, get E
 			s.counts[connlimitKey{ifindex: podB.IfIndex, direction: 1}]++
 		}
 	}
-
-	return ScanVerdictOK, 0
 }
 
 // IterationEnd satisfies EntryScannerSynced. Collects per-entry updates for
@@ -196,6 +214,16 @@ func (s *ConnLimitScanner) IterationEnd() {
 	if len(s.podInfo) == 0 {
 		return
 	}
+
+	// Scan defers this until after its last BPF cleaner run.
+	for _, k := range s.queued {
+		if v, err := s.get(k); err == nil {
+			s.count(k, v)
+		} else if !maps.IsNotExists(err) {
+			log.WithError(err).WithField("key", k).Warn("ConnLimitScanner: failed to re-read an entry queued for cleanup; leaving it uncounted.")
+		}
+	}
+	s.queued = s.queued[:0]
 
 	log.WithField("counts", s.counts).WithField("numPods", len(s.podInfo)).Debug("ConnLimitScanner: recount done")
 
