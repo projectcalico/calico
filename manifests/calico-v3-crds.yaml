@@ -15264,6 +15264,12 @@ rules:
       - clusterinformations
     verbs:
       - get
+  # The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+  - apiGroups: ["projectcalico.org", "crd.projectcalico.org"]
+    resources:
+      - felixconfigurations
+    verbs:
+      - get
   # The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
   - apiGroups: ["kubevirt.io"]
     resources:
