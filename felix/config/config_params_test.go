@@ -393,6 +393,8 @@ var _ = DescribeTable("Config parsing",
 		"yes", true),
 	Entry("EndpointReportingDelaySecs", "EndpointReportingDelaySecs",
 		"10", 10*time.Second),
+	Entry("EndpointReportingDelaySecs above max", "EndpointReportingDelaySecs",
+		"7200", time.Hour),
 
 	Entry("MaxIpsetSize", "MaxIpsetSize", "12345", int(12345)),
 	Entry("IptablesMarkMask", "IptablesMarkMask", "0xf0f0", uint32(0xf0f0)),

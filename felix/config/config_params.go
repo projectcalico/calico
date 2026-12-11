@@ -413,7 +413,7 @@ type Config struct {
 	ReportingTTLSecs      time.Duration `config:"seconds;90"`                    //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	EndpointReportingEnabled   bool          `config:"bool;false"`
-	EndpointReportingDelaySecs time.Duration `config:"seconds(100ms:);1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	EndpointReportingDelaySecs time.Duration `config:"seconds(100ms:1h);1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	// EndpointStatusPathPrefix is the path to the directory
 	// where endpoint status will be written. Endpoint status
@@ -1272,8 +1272,6 @@ func loadParams() {
 	}
 }
 
-// mustParseOptionalInt returns defaultVal if the given value is empty, otherwise parses the value as an int.
-// Panics if the value is not a valid int.
 // maxDurationParam is effectively "forever" but leaves headroom for consumers
 // that scale an interval, such as interval*9/10 to add jitter.
 const maxDurationParam = 10 * 365 * 24 * time.Hour
@@ -1307,6 +1305,8 @@ func mustParseDurationParam(fieldName string, unit time.Duration, kindParams str
 	return p
 }
 
+// mustParseDurationBound parses a bound of a duration param's range, panicking
+// if it is malformed.
 func mustParseDurationBound(fieldName, s string) time.Duration {
 	if secs, err := strconv.ParseFloat(s, 64); err == nil {
 		return time.Duration(secs * float64(time.Second))
@@ -1318,6 +1318,8 @@ func mustParseDurationBound(fieldName, s string) time.Duration {
 	return d
 }
 
+// mustParseOptionalInt returns defaultVal if the given value is empty, otherwise parses the value as an int.
+// Panics if the value is not a valid int.
 func mustParseOptionalInt(rawValue string, defaultVal int, fieldName string) int {
 	rawValue = strings.TrimSpace(rawValue)
 	if rawValue == "" {

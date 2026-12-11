@@ -257,7 +257,8 @@ type DurationParam struct {
 	ZeroDisables bool
 }
 
-func (p *DurationParam) Parse(raw string) (result any, err error) {
+// Parse converts raw into a duration, clamping positive values to [Min, Max].
+func (p *DurationParam) Parse(raw string) (any, error) {
 	units, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(units) {
 		return nil, p.parseFailed(raw, "invalid float")
@@ -286,6 +287,7 @@ func (p *DurationParam) Parse(raw string) (result any, err error) {
 	return clamped, nil
 }
 
+// SchemaDescription describes the accepted values for the generated docs.
 func (p *DurationParam) SchemaDescription() string {
 	unit := "Seconds"
 	if p.Unit == time.Millisecond {
