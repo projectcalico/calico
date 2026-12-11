@@ -201,6 +201,8 @@ const (
 )
 
 // FelixConfigurationSpec contains the values of the Felix configuration.
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0) == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0) == self.?vxlanSrcPortMax.orValue(0)) || ((self.?vxlanSrcPortMin.orValue(0) == 0) == (self.?vxlanSrcPortMax.orValue(0) == 0))",message="vxlanSrcPortMin and vxlanSrcPortMax must both be set or both be unset",reason=FieldValueInvalid,optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0) == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0) == self.?vxlanSrcPortMax.orValue(0)) || self.?vxlanSrcPortMin.orValue(0) == 0 || self.?vxlanSrcPortMax.orValue(0) == 0 || self.vxlanSrcPortMin < self.vxlanSrcPortMax",message="vxlanSrcPortMin must be less than vxlanSrcPortMax",reason=FieldValueInvalid,optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.routeTableRange) || !has(self.routeTableRanges)",message="routeTableRange and routeTableRanges cannot both be set",reason=FieldValueForbidden
 // +kubebuilder:validation:XValidation:rule="!has(self.natOutgoingAddress) || size(self.natOutgoingAddress) == 0 || (isIP(self.natOutgoingAddress) && ip(self.natOutgoingAddress).family() == 4)",message="natOutgoingAddress must be a valid IPv4 address",reason=FieldValueInvalid
 // +kubebuilder:validation:XValidation:rule="!has(self.deviceRouteSourceAddress) || size(self.deviceRouteSourceAddress) == 0 || (isIP(self.deviceRouteSourceAddress) && ip(self.deviceRouteSourceAddress).family() == 4)",message="deviceRouteSourceAddress must be a valid IPv4 address",reason=FieldValueInvalid
@@ -298,6 +300,8 @@ type FelixConfigurationSpec struct {
 
 	// MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
 	// if using the nftables backend.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	MaxIpsetSize *int `json:"maxIpsetSize,omitempty"`
 
 	// IptablesBackend controls which backend of iptables will be used. The default is `Auto`.
@@ -330,6 +334,8 @@ type FelixConfigurationSpec struct {
 	// MetadataPort is the port of the metadata server. This, combined with global.MetadataAddr (if
 	// not 'None'), is used to set up a NAT rule, from 169.254.169.254:80 to MetadataAddr:MetadataPort.
 	// In most cases this should not need to be changed [Default: 8775].
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	MetadataPort *int `json:"metadataPort,omitempty"`
 
 	// OpenstackRegion is the name of the region that a particular Felix belongs to. In a multi-region
@@ -471,6 +477,9 @@ type FelixConfigurationSpec struct {
 
 	// IPIPMTU controls the MTU to set on the IPIP tunnel device.  Optional as Felix auto-detects the MTU based on the
 	// MTU of the host's interfaces. [Default: 0 (auto-detect)]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 68",message="must be 0 (auto-detect) or at least 68",reason=FieldValueInvalid
 	IPIPMTU *int `json:"ipipMTU,omitempty" confignamev1:"IpInIpMtu"`
 
 	// VXLANEnabled overrides whether Felix should create the VXLAN tunnel device for IPv4 VXLAN networking.
@@ -479,13 +488,21 @@ type FelixConfigurationSpec struct {
 
 	// VXLANMTU is the MTU to set on the IPv4 VXLAN tunnel device.  Optional as Felix auto-detects the MTU based on the
 	// MTU of the host's interfaces. [Default: 0 (auto-detect)]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 68",message="must be 0 (auto-detect) or at least 68",reason=FieldValueInvalid
 	VXLANMTU *int `json:"vxlanMTU,omitempty"`
 
 	// VXLANMTUV6 is the MTU to set on the IPv6 VXLAN tunnel device. Optional as Felix auto-detects the MTU based on the
 	// MTU of the host's interfaces. [Default: 0 (auto-detect)]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 1280",message="must be 0 (auto-detect) or at least 1280",reason=FieldValueInvalid
 	VXLANMTUV6 *int `json:"vxlanMTUV6,omitempty"`
 
 	// VXLANPort is the UDP port number to use for VXLAN traffic. [Default: 4789]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	VXLANPort *int `json:"vxlanPort,omitempty"`
 
 	// VXLANSrcPortMin is the lower bound (inclusive) of the UDP source port range used by Felix for outgoing
@@ -507,6 +524,8 @@ type FelixConfigurationSpec struct {
 
 	// VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
 	// in use on your system. [Default: 4096]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=16777215
 	VXLANVNI *int `json:"vxlanVNI,omitempty"`
 
 	// AllowVXLANPacketsFromWorkloads controls whether Felix will add a rule to drop VXLAN encapsulated traffic
@@ -564,6 +583,8 @@ type FelixConfigurationSpec struct {
 	// HealthHost is the host that the health server should bind to. [Default: localhost]
 	HealthHost *string `json:"healthHost,omitempty"`
 	// HealthPort is the TCP port that the health server should bind to. [Default: 9099]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	HealthPort *int `json:"healthPort,omitempty"`
 
 	// HealthTimeoutOverrides allows the internal watchdog timeouts of individual subcomponents to be
@@ -580,6 +601,8 @@ type FelixConfigurationSpec struct {
 	PrometheusMetricsHost string `json:"prometheusMetricsHost,omitempty" validate:"omitempty,prometheusHost"`
 
 	// PrometheusMetricsPort is the TCP port that the Prometheus metrics server should bind to. [Default: 9091]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	PrometheusMetricsPort *int `json:"prometheusMetricsPort,omitempty"`
 
 	// PrometheusGoMetricsEnabled disables Go runtime metrics collection, which the Prometheus client does by default, when
@@ -683,6 +706,8 @@ type FelixConfigurationSpec struct {
 
 	// DeviceRouteProtocol controls the protocol to set on routes programmed by Felix. The protocol is an 8-bit label
 	// used to identify the owner of the route.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=255
 	DeviceRouteProtocol *int `json:"deviceRouteProtocol,omitempty"`
 
 	// RemoveExternalRoutes Controls whether Felix will remove unexpected routes to workload interfaces. Felix will
@@ -1007,30 +1032,42 @@ type FelixConfigurationSpec struct {
 	// BPFMapSizeNATFrontend sets the size for NAT front end map.
 	// FrontendMap should be large enough to hold an entry for each nodeport,
 	// external IP and each port in each service.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATFrontend *int `json:"bpfMapSizeNATFrontend,omitempty"`
 
 	// BPFMapSizeNATBackend sets the size for NAT back end map.
 	// This is the total number of endpoints. This is mostly
 	// more than the size of the number of services.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATBackend *int `json:"bpfMapSizeNATBackend,omitempty"`
 
 	// BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
 	// enable that feature.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATAffinity *int `json:"bpfMapSizeNATAffinity,omitempty"`
 
 	// BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
 	// to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
 	// tunnel IPs).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeRoute *int `json:"bpfMapSizeRoute,omitempty"`
 
 	// BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
 	// an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeConntrack *int `json:"bpfMapSizeConntrack,omitempty"`
 
 	// BPFMapSizePerCPUConntrack determines the size of conntrack map based on the number of CPUs. If set to a
 	// non-zero value, overrides BPFMapSizeConntrack with `BPFMapSizePerCPUConntrack * (Number of CPUs)`.
 	// This map must be large enough to hold an entry for each active connection.  Warning: changing the size of the
 	// conntrack map can cause disruption.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizePerCPUConntrack *int `json:"bpfMapSizePerCpuConntrack,omitempty"`
 
 	// BPFMapSizeConntrackScaling controls whether and how we scale the conntrack map size depending
@@ -1043,15 +1080,20 @@ type FelixConfigurationSpec struct {
 	// BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
 	// for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeConntrackCleanupQueue *int `json:"bpfMapSizeConntrackCleanupQueue,omitempty"  validate:"omitempty,gte=1"`
 
 	// BPFMapSizeIPSets sets the size for ipsets map.  The IP sets map must be large enough to hold an entry
 	// for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
 	// such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeIPSets *int `json:"bpfMapSizeIPSets,omitempty"`
 
 	// BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
 	// for each device (host + workloads) on a host.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeIfState *int `json:"bpfMapSizeIfState,omitempty"`
 
 	// BPFHostConntrackBypass Controls whether to bypass Linux conntrack in BPF mode for
@@ -1095,6 +1137,7 @@ type FelixConfigurationSpec struct {
 
 	// BPFExportBufferSizeMB in BPF mode, controls the buffer size used for sending BPF events to felix.
 	// [Default: 1]
+	// +kubebuilder:validation:Minimum=1
 	BPFExportBufferSizeMB *int `json:"bpfExportBufferSizeMB,omitempty" validate:"omitempty"`
 
 	// IstioAmbientMode configures Felix to work together with Tigera's Istio distribution.
@@ -1250,9 +1293,15 @@ type FelixConfigurationSpec struct {
 	WireguardInterfaceNameV6 string `json:"wireguardInterfaceNameV6,omitempty" validate:"omitempty,interface"`
 
 	// WireguardMTU controls the MTU on the IPv4 Wireguard interface. See Configuring MTU [Default: 1440]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 68",message="must be 0 (auto-detect) or at least 68",reason=FieldValueInvalid
 	WireguardMTU *int `json:"wireguardMTU,omitempty"`
 
 	// WireguardMTUV6 controls the MTU on the IPv6 Wireguard interface. See Configuring MTU [Default: 1420]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 1280",message="must be 0 (auto-detect) or at least 1280",reason=FieldValueInvalid
 	WireguardMTUV6 *int `json:"wireguardMTUV6,omitempty"`
 
 	// WireguardHostEncryptionEnabled controls whether Wireguard host-to-host encryption is enabled. [Default: false]
@@ -1274,12 +1323,12 @@ type FelixConfigurationSpec struct {
 	// Unless set to "Disabled", in which case such routing loops continue to be allowed.
 	// [Default: Drop]
 	// +kubebuilder:validation:Pattern=`^(?i)(Drop|Reject|Disabled)?$`
-	ServiceLoopPrevention string `json:"serviceLoopPrevention,omitempty" validate:"omitempty,oneof=Drop Reject Disabled"`
+	ServiceLoopPrevention string `json:"serviceLoopPrevention,omitempty" validate:"omitempty,oneofci=Drop Reject Disabled"`
 
 	// WorkloadSourceSpoofing controls whether pods can use the allowedSourcePrefixes annotation to send traffic with a source IP
 	// address that is not theirs. This is disabled by default. When set to "Any", pods can request any prefix.
 	// +kubebuilder:validation:Pattern=`^(?i)(Disabled|Any)?$`
-	WorkloadSourceSpoofing string `json:"workloadSourceSpoofing,omitempty" validate:"omitempty,oneof=Disabled Any"`
+	WorkloadSourceSpoofing string `json:"workloadSourceSpoofing,omitempty" validate:"omitempty,oneofci=Disabled Any"`
 
 	// MTUIfacePattern is a regular expression that controls which interfaces Felix should scan in order
 	// to calculate the host's MTU.
