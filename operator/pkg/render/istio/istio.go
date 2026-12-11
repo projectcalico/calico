@@ -390,12 +390,19 @@ func (c *IstioComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obj
 		}
 		template.Annotations[CACertsHashAnnotation] = hash
 	}
-	if hash := c.ztunnelTrustHash(); hash != "" {
+	_, hash, rolls := c.ztunnelTrustRoll()
+	if hash != "" {
 		template := &res.ZTunnelDaemonSet.Spec.Template
 		if template.Annotations == nil {
 			template.Annotations = map[string]string{}
 		}
 		template.Annotations[ZTunnelTrustHashAnnotation] = hash
+	}
+	if rolls > 0 {
+		if res.ZTunnelDaemonSet.Annotations == nil {
+			res.ZTunnelDaemonSet.Annotations = map[string]string{}
+		}
+		res.ZTunnelDaemonSet.Annotations[ZTunnelTrustRollCountAnnotation] = strconv.Itoa(rolls)
 	}
 	if c.cfg.LocalCA != nil {
 		objs = append(objs, c.cacertsWithTrustRoll())
@@ -460,7 +467,10 @@ func (t trustRoll) annotate(annotations map[string]string) {
 	}
 }
 
-// ztunnelTrustHash is the hash of the roots ztunnel trusts beside the signers'.
+// ztunnelTrustRoll returns the state to record on cacerts, the hash to render,
+// and the count of settled rolls that hash stands for, which ztunnel records.
+//
+// The hash is of the roots ztunnel trusts beside the signers'.
 // A ztunnel learns roots only with a fresh workload certificate, so without a
 // roll a root added or withdrawn waits up to a certificate TTL to take effect.
 // A signer transition waits out that refresh by design, so the signers' roots
@@ -468,58 +478,58 @@ func (t trustRoll) annotate(annotations map[string]string) {
 // its extra roots still moves the hash, which costs one roll that changes
 // nothing. The hash moves only once istiod serves the bundle: a ztunnel that
 // restarts earlier gets the old one and keeps it until its next refresh.
-func (c *IstioComponent) ztunnelTrustHash() string {
-	_, hash := c.ztunnelTrustRoll()
-	return hash
-}
-
-// ztunnelTrustRoll returns the state to record and the hash to render.
 //
 // A change that is undone while istiod rolls ends on the roots it started
 // with, yet a ztunnel that refreshed its certificate in between holds the
 // roots of the bundle in flight. So a change that waits for istiod is recorded,
 // and settling it moves the hash even when the roots are the same again.
-func (c *IstioComponent) ztunnelTrustRoll() (trustRoll, string) {
+func (c *IstioComponent) ztunnelTrustRoll() (trustRoll, string, int) {
 	state := readTrustRoll(c.cfg.CurrentCACerts)
 	live := c.cfg.Live
 	running := live != nil && live.ZTunnel != nil
 	var current string
+	var rolled int
 	if running {
 		current = live.ZTunnel.Spec.Template.Annotations[ZTunnelTrustHashAnnotation]
+		rolled, _ = strconv.Atoi(live.ZTunnel.Annotations[ZTunnelTrustRollCountAnnotation])
+	}
+	// cacerts is written before ztunnel, so a count below ztunnel's comes from
+	// a cacerts that was deleted and counts again, or from a read that predates
+	// the last settled roll. Settling that one again would restart ztunnel twice
+	// for one change.
+	behind := state.count < rolled
+	if behind {
+		state.count = rolled
 	}
 	if c.cfg.LocalCA == nil {
-		return state, current
+		return state, current, rolled
 	}
 	switch {
 	case live == nil || (c.cacertsApplied() && IstiodRolledOut(live.Istiod, c.cacertsSecret())):
 		if state.pending && c.cfg.CACertsIgnored && running {
 			// The settled state is never written, so every pass would settle
 			// again, each time onto a hash ztunnel does not run with.
-			return state, current
+			return state, current, rolled
 		}
-		if state.pending {
-			state = trustRoll{count: state.count + 1}
-			// A cacerts that was deleted starts counting again, so the next
-			// count may give the hash ztunnel already runs with.
-			for running && c.servedZTunnelTrustHash(state.count) == current {
-				state.count++
-			}
+		if state.pending && !behind {
+			state.count++
 		}
-		return state, c.servedZTunnelTrustHash(state.count)
+		state.pending = false
+		return state, c.servedZTunnelTrustHash(state.count), state.count
 	case running:
 		// A cacerts that is gone took its record along, so whether a change was
 		// in flight is unknown and one is assumed.
 		if c.cfg.CurrentCACerts == nil || c.servedZTunnelTrustHash(state.count) != current {
 			state.pending = true
 		}
-		return state, current
+		return state, current, rolled
 	case live.Istiod == nil && !c.cacertsWithheld():
 		// A new istiod starts on the new bundle.
-		return state, c.servedZTunnelTrustHash(state.count)
+		return state, c.servedZTunnelTrustHash(state.count), state.count
 	}
 	// A ztunnel created now gets the old bundle, so it must roll again once
 	// istiod serves the new one, even when no root is left beside the signer's.
-	return state, ztunnelTrustPending
+	return state, ztunnelTrustPending, state.count
 }
 
 // cacertsApplied reports whether the cacerts in the cluster holds the rendered
@@ -579,7 +589,7 @@ func (c *IstioComponent) TrustRollHold() string {
 		return ""
 	}
 	live := c.cfg.Live
-	state, rendered := c.ztunnelTrustRoll()
+	state, rendered, _ := c.ztunnelTrustRoll()
 	if !state.pending && rendered == c.servedZTunnelTrustHash(state.count) {
 		// The operator does not update an ignored ztunnel, so it keeps the
 		// roots it has however long the user holds on to it.
@@ -615,7 +625,7 @@ func (c *IstioComponent) TrustRollHold() string {
 // alone.
 func (c *IstioComponent) cacertsWithTrustRoll() *corev1.Secret {
 	secret := c.cacertsSecret()
-	state, _ := c.ztunnelTrustRoll()
+	state, _, _ := c.ztunnelTrustRoll()
 	state.annotate(secret.Annotations)
 	return secret
 }

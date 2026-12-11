@@ -767,6 +767,38 @@ var _ = Describe("Istio Component Rendering", func() {
 				Expect(cfg.CurrentCACerts.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollCountAnnotation, "2"))
 			})
 
+			It("does not roll ztunnel again when it reads a cacerts from before the roll settled", func() {
+				objs := renderObjects()
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnelOf(objs)}
+				cfg.CurrentCACerts = nil
+				pending := cacertsOf(renderObjects())
+				Expect(pending.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollPendingAnnotation, "true"))
+
+				cfg.CurrentCACerts = pending
+				objs = renderObjects()
+				rolled := ztunnelOf(objs)
+				Expect(rolled.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollCountAnnotation, "1"))
+				settled := cacertsOf(objs)
+
+				cfg.Live.ZTunnel = rolled
+				objs = renderObjects()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations).To(Equal(rolled.Spec.Template.Annotations))
+				Expect(cacertsOf(objs).Annotations).To(Equal(settled.Annotations))
+
+				By("losing cacerts after the roll, which is a change that may be in flight")
+				cfg.CurrentCACerts = nil
+				recreated := cacertsOf(renderObjects())
+				Expect(recreated.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollCountAnnotation, "1"))
+				cfg.CurrentCACerts = recreated
+				objs = renderObjects()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations).NotTo(Equal(rolled.Spec.Template.Annotations))
+				Expect(ztunnelOf(objs).Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollCountAnnotation, "2"))
+			})
+
 			settledIstiodAndZTunnel := func() (*appsv1.Deployment, *appsv1.DaemonSet, []client.Object) {
 				objs := renderObjects()
 				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)

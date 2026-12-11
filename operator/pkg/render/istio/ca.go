@@ -78,7 +78,9 @@ const (
 	ZTunnelTrustHashAnnotation = "hash.operator.tigera.io/istio-trust-anchors"
 	// ZTunnelTrustRollPendingAnnotation on cacerts marks a change to those roots
 	// that waits for istiod, and ZTunnelTrustRollCountAnnotation counts the
-	// ones that settled, so the record survives an operator restart.
+	// ones that settled, so the record survives an operator restart. The ztunnel
+	// DaemonSet carries the count its hash stands for, which shows a cacerts
+	// that is behind it.
 	ZTunnelTrustRollPendingAnnotation = "operator.tigera.io/istio-ztunnel-trust-roll-pending"
 	ZTunnelTrustRollCountAnnotation   = "operator.tigera.io/istio-ztunnel-trust-roll-count"
 
