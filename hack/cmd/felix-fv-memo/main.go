@@ -73,6 +73,8 @@ var memoExclusions = map[class][]string{
 		`^felix/bpf-gpl/(include|ut)/`,
 		`^felix/bpf-gpl/[^/]*\.[ch]$`,
 		`^felix/bpf-gpl/(calculate-flags|check-headers|list-objs|list-ut-objs)$`,
+		// The BPF UT runners; only the BPF lanes' with-ut riders run them.
+		`^felix/bpf/ut/(kernels/|run-ut-bpf$)`,
 	}),
 	classBPF: commonExclusions,
 }
@@ -211,8 +213,8 @@ type lane struct {
 	class class
 }
 
-// readLanes returns the felix-fv matrix entries, identified by their
-// FELIX_TEST_GROUP.
+// readLanes returns the matrix entries of felix-fv and of every felix-fv-*
+// step, identified by their FELIX_TEST_GROUP.
 func readLanes(modulePath string) ([]lane, error) {
 	raw, err := os.ReadFile(modulePath)
 	if err != nil {
@@ -237,7 +239,7 @@ func readLanes(modulePath string) ([]lane, error) {
 	var lanes []lane
 	seen := map[string]bool{}
 	for _, step := range module.Steps {
-		if step.Name != "felix-fv" {
+		if step.Name != "felix-fv" && !strings.HasPrefix(step.Name, "felix-fv-") {
 			continue
 		}
 		for _, entry := range step.Matrix {

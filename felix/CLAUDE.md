@@ -54,6 +54,13 @@ make FOCUS="TestNATPodPodXNode" ut-bpf  # Example: cross-node NAT tests
 make FOCUS="TestPrecompiledBinariesAreLoadable" ut-bpf
 ```
 
+To run the BPF unit tests on other kernels, in one QEMU VM per kernel (needs `/dev/kvm`), see [`bpf/ut/kernels/README.md`](./bpf/ut/kernels/README.md):
+
+```bash
+make ut-bpf-kernels KERNELS=6.6,6.12 SUITE=load   # verifier gate on two kernels
+make ut-bpf-kernels SUITE=full PARALLEL=4         # all of ut-bpf on every listed kernel
+```
+
 BPF functional tests run the standard FV suite with the BPF dataplane enabled:
 
 ```bash
