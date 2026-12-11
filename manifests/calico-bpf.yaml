@@ -15024,6 +15024,38 @@ subjects:
     kind: User
     name: system:kube-controller-manager
 ---
+# Source: calico/templates/calico-kube-controllers-rbac.yaml
+# The node controller reads calico-node's networking backend from calico-config before it marks a
+# node's network unavailable, so it doesn't mark nodes where another CNI provides networking.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: calico-kube-controllers
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources:
+      - configmaps
+    resourceNames:
+      - calico-config
+    verbs:
+      - get
+---
+# Source: calico/templates/calico-kube-controllers-rbac.yaml
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: calico-kube-controllers
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: calico-kube-controllers
+subjects:
+  - kind: ServiceAccount
+    name: calico-kube-controllers
+    namespace: kube-system
+---
 # Source: calico/templates/calico-node.yaml
 # This manifest installs the calico-node container, as well
 # as the CNI plugins and network config on
