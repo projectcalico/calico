@@ -17,6 +17,7 @@ package istio_test
 import (
 	"crypto/x509"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -594,6 +595,323 @@ var _ = Describe("Istio Component Rendering", func() {
 		It("renders no hash annotation without any cacerts", func() {
 			cfg.LocalCA = nil
 			Expect(istiodHashOf(renderObjects())).To(BeEmpty())
+		})
+
+		Context("ztunnel trust roll", func() {
+			ztunnelOf := func(objs []client.Object) *appsv1.DaemonSet {
+				ds, err := rtest.GetResourceOfType[*appsv1.DaemonSet](objs, istio.IstioZTunnelDaemonSetName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				return ds
+			}
+			ztunnelHash := func() string {
+				return ztunnelOf(renderObjects()).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+			}
+
+			trustHold := func() string {
+				_, component, err := istio.Istio(cfg)
+				Expect(err).ShouldNot(HaveOccurred())
+				return component.TrustRollHold()
+			}
+
+			It("leaves ztunnel alone while it trusts only the signer", func() {
+				Expect(ztunnelHash()).To(BeEmpty())
+				Expect(trustHold()).To(BeEmpty())
+			})
+
+			It("rolls ztunnel when the roots beside the signer's change, and not for their order", func() {
+				a, b := newTestCert("a", nil, true), newTestCert("b", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				hash := ztunnelHash()
+				Expect(hash).NotTo(BeEmpty())
+
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert, b.cert}
+				withB := ztunnelHash()
+				Expect(withB).NotTo(Equal(hash))
+				cfg.AdditionalRoots = []*x509.Certificate{b.cert, a.cert}
+				Expect(ztunnelHash()).To(Equal(withB))
+
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				ca.ExtraRoots = []*x509.Certificate{b.cert}
+				Expect(ztunnelHash()).To(Equal(withB))
+			})
+
+			It("does not roll ztunnel for a trust anchor that is a signer's root", func() {
+				cfg.AdditionalRoots = slices.Clone(ca.Roots)
+				Expect(ztunnelHash()).To(BeEmpty())
+
+				a := newTestCert("a", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				hash := ztunnelHash()
+				cfg.AdditionalRoots = append([]*x509.Certificate{a.cert}, ca.Roots...)
+				Expect(ztunnelHash()).To(Equal(hash))
+
+				next, err := istio.GenerateCA("cluster.local")
+				Expect(err).NotTo(HaveOccurred())
+				cfg.Transition = &istio.SignerTransition{
+					Phase:    istio.TransitionSwitchSigner,
+					Retiring: ca.Roots,
+					Incoming: next.Roots,
+				}
+				cfg.LocalCA = next
+				Expect(ztunnelHash()).To(Equal(hash))
+			})
+
+			It("does not roll ztunnel for a signer change", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				hash := ztunnelHash()
+
+				next, err := istio.GenerateCA("cluster.local")
+				Expect(err).NotTo(HaveOccurred())
+				cfg.Transition = &istio.SignerTransition{
+					Phase:    istio.TransitionSwitchSigner,
+					Retiring: ca.Roots,
+					Incoming: next.Roots,
+				}
+				cfg.LocalCA = next
+				Expect(ztunnelHash()).To(Equal(hash))
+			})
+
+			It("moves the hash only once istiod serves the bundle", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				objs := renderObjects()
+				cfg.CurrentCACerts = cacertsOf(objs)
+				want := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				ztunnel := ztunnelOf(objs).DeepCopy()
+				ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+
+				Expect(ztunnelHash()).To(Equal("running"))
+				Expect(trustHold()).To(ContainSubstring("to serve them: 0 of 1 replicas updated"))
+
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				Expect(ztunnelHash()).To(Equal(want))
+				Expect(trustHold()).To(BeEmpty())
+			})
+
+			It("holds the hash while an istiod the operator ignores does not serve the bundle", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				objs := renderObjects()
+				cfg.CurrentCACerts = cacertsOf(objs)
+				want := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				ignored := istiod.DeepCopy()
+				ignored.Spec.Template.Annotations[istio.CACertsHashAnnotation] = "old"
+				ztunnel := ztunnelOf(objs).DeepCopy()
+				ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+				cfg.Live = &istio.LiveWorkloads{Istiod: ignored, ZTunnel: ztunnel, IstiodIgnored: true}
+
+				Expect(ztunnelHash()).To(Equal("running"))
+				Expect(trustHold()).To(ContainSubstring("the operator is told to ignore that Deployment"))
+
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+				Expect(ztunnelHash()).To(Equal(want))
+			})
+
+			It("rolls ztunnel for a root that was added and withdrawn again while istiod rolled", func() {
+				b := newTestCert("b", nil, true)
+				objs := renderObjects()
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				settled := appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				istiod.Status = settled
+				ztunnel := ztunnelOf(objs)
+				before := ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+				cfg.CurrentCACerts = cacertsOf(objs)
+				render := func() {
+					objs = renderObjects()
+					cfg.CurrentCACerts = cacertsOf(objs)
+				}
+
+				cfg.AdditionalRoots = []*x509.Certificate{b.cert}
+				render()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).To(Equal(before))
+				Expect(cfg.CurrentCACerts.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollPendingAnnotation, "true"))
+
+				cfg.AdditionalRoots = nil
+				istiod.Status = appsv1.DeploymentStatus{}
+				render()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).To(Equal(before))
+				Expect(cfg.CurrentCACerts.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollPendingAnnotation, "true"))
+				Expect(trustHold()).NotTo(BeEmpty())
+
+				istiod.Status = settled
+				render()
+				rolled := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				Expect(rolled).NotTo(Equal(before))
+				Expect(cfg.CurrentCACerts.Annotations).NotTo(HaveKey(istio.ZTunnelTrustRollPendingAnnotation))
+				Expect(cfg.CurrentCACerts.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollCountAnnotation, "1"))
+
+				cfg.Live.ZTunnel = ztunnelOf(objs)
+				render()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).To(Equal(rolled), "a settled roll does not repeat")
+				Expect(trustHold()).To(BeEmpty())
+
+				By("losing the count with a cacerts that was deleted, then repeating the change")
+				delete(cfg.CurrentCACerts.Annotations, istio.ZTunnelTrustRollCountAnnotation)
+				cfg.AdditionalRoots = []*x509.Certificate{b.cert}
+				render()
+				cfg.AdditionalRoots = nil
+				istiod.Status = appsv1.DeploymentStatus{}
+				render()
+				istiod.Status = settled
+				render()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).NotTo(Equal(rolled))
+				Expect(cfg.CurrentCACerts.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollCountAnnotation, "2"))
+			})
+
+			settledIstiodAndZTunnel := func() (*appsv1.Deployment, *appsv1.DaemonSet, []client.Object) {
+				objs := renderObjects()
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				return istiod, ztunnelOf(objs), objs
+			}
+
+			It("holds the hash while the cacerts in the cluster does not hold the rendered bundle", func() {
+				_, ztunnel, before := settledIstiodAndZTunnel()
+				stale := cacertsOf(before)
+				running := ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				istiod, _, _ := settledIstiodAndZTunnel()
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+				cfg.CurrentCACerts = stale
+				Expect(ztunnelHash()).To(Equal(running), "istiod's template has the hash, the Secret was never written")
+				Expect(trustHold()).To(ContainSubstring("waits for Secret"))
+
+				cfg.CurrentCACerts = cacertsOf(renderObjects())
+				cfg.Live.ZTunnel = ztunnel
+				Expect(ztunnelHash()).NotTo(Equal(running))
+			})
+
+			It("rolls ztunnel after a cacerts that was deleted is rendered again", func() {
+				istiod, ztunnel, _ := settledIstiodAndZTunnel()
+				running := ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+
+				cfg.CurrentCACerts = nil
+				objs := renderObjects()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).To(Equal(running))
+				Expect(cacertsOf(objs).Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollPendingAnnotation, "true"))
+
+				cfg.CurrentCACerts = cacertsOf(objs)
+				objs = renderObjects()
+				Expect(ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).NotTo(Equal(running))
+				Expect(cacertsOf(objs).Annotations).NotTo(HaveKey(istio.ZTunnelTrustRollPendingAnnotation))
+			})
+
+			It("holds a pending roll while the operator is told to ignore cacerts", func() {
+				istiod, ztunnel, _ := settledIstiodAndZTunnel()
+				running := ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnel}
+				cfg.CurrentCACerts = nil
+				pending := cacertsOf(renderObjects())
+				Expect(pending.Annotations).To(HaveKeyWithValue(istio.ZTunnelTrustRollPendingAnnotation, "true"))
+
+				cfg.CurrentCACerts = pending
+				cfg.CACertsIgnored = true
+				for range 5 {
+					applied := ztunnelOf(renderObjects())
+					Expect(applied.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]).To(Equal(running))
+					cfg.Live.ZTunnel = applied
+				}
+				Expect(trustHold()).To(ContainSubstring("cannot record the restart"))
+
+				cfg.CACertsIgnored = false
+				Expect(ztunnelHash()).NotTo(Equal(running))
+				Expect(trustHold()).To(BeEmpty())
+			})
+
+			It("reports a ztunnel the operator ignores that runs without the served roots", func() {
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				objs := renderObjects()
+				cfg.CurrentCACerts = cacertsOf(objs)
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				stale := ztunnelOf(objs).DeepCopy()
+				stale.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: stale, ZTunnelIgnored: true}
+				Expect(trustHold()).To(ContainSubstring("ztunnel does not restart to apply changed Istio trust anchors"))
+
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: stale}
+				Expect(trustHold()).To(BeEmpty(), "the operator rolls a ztunnel it manages")
+
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: ztunnelOf(objs), ZTunnelIgnored: true}
+				Expect(trustHold()).To(BeEmpty(), "an ignored ztunnel that has the roots needs nothing")
+			})
+
+			It("gives a ztunnel created while istiod rolls out a hash that rolls it again once istiod serves the bundle", func() {
+				a := newTestCert("a", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				objs := renderObjects()
+				cfg.CurrentCACerts = cacertsOf(objs)
+				want := ztunnelOf(objs).Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod}
+
+				pending := ztunnelHash()
+				Expect(pending).NotTo(BeEmpty())
+				Expect(pending).NotTo(Equal(want))
+				Expect(trustHold()).NotTo(BeEmpty())
+				cfg.AdditionalRoots = nil
+				Expect(ztunnelHash()).To(Equal(pending), "removing the last root still needs a roll")
+
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				Expect(ztunnelHash()).To(Equal(want))
+
+				cfg.Live = &istio.LiveWorkloads{}
+				Expect(ztunnelHash()).To(Equal(want), "a new istiod starts on the new bundle")
+			})
+
+			It("rolls a ztunnel created beside a new istiod that started on an ignored cacerts without the new roots", func() {
+				cfg.CurrentCACerts = cacertsOf(renderObjects())
+				cfg.AdditionalRoots = []*x509.Certificate{newTestCert("a", nil, true).cert}
+				cfg.CACertsIgnored = true
+				cfg.Live = &istio.LiveWorkloads{}
+
+				objs := renderObjects()
+				created := ztunnelOf(objs)
+				Expect(trustHold()).To(ContainSubstring("the operator does not write a Secret it is told to ignore"))
+
+				cfg.CACertsIgnored = false
+				cfg.CurrentCACerts = cacertsOf(objs)
+				istiod, err := rtest.GetResourceOfType[*appsv1.Deployment](objs, istio.IstioIstiodDeploymentName, istio.IstioNamespace)
+				Expect(err).NotTo(HaveOccurred())
+				replicas := ptr.Deref(istiod.Spec.Replicas, 1)
+				istiod.Status = appsv1.DeploymentStatus{ObservedGeneration: istiod.Generation, Replicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas}
+				cfg.Live = &istio.LiveWorkloads{Istiod: istiod, ZTunnel: created}
+				Expect(ztunnelHash()).NotTo(Equal(created.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]))
+				Expect(trustHold()).To(BeEmpty())
+			})
+
+			It("keeps the running hash without a local CA", func() {
+				ztunnel := ztunnelOf(renderObjects()).DeepCopy()
+				if ztunnel.Spec.Template.Annotations == nil {
+					ztunnel.Spec.Template.Annotations = map[string]string{}
+				}
+				ztunnel.Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation] = "running"
+				cfg.LocalCA = nil
+				Expect(ztunnelHash()).To(BeEmpty())
+
+				cfg.Live = &istio.LiveWorkloads{ZTunnel: ztunnel}
+				Expect(ztunnelHash()).To(Equal("running"))
+				Expect(trustHold()).To(BeEmpty())
+			})
 		})
 
 		Describe("IstiodRolledOut", func() {
