@@ -425,12 +425,18 @@ set -e
 # checked.)
 LOG=$(mktemp)
 trap 'rm -f "${LOG}"' EXIT
-sudo journalctl -u devstack@q-svc --no-pager > "${LOG}"
+# From OpenStack 2026.1 there is no neutron-server: its API, RPC workers and
+# periodic workers, which run Calico's own workers, are three services.
+UNITS=(devstack@q-svc)
+if [ "$(systemctl show --property LoadState --value devstack@q-svc)" != loaded ]; then
+  UNITS=(devstack@neutron-api devstack@neutron-rpc-server devstack@neutron-periodic-workers)
+fi
+sudo journalctl $(printf -- '-u %s ' "${UNITS[@]}") --no-pager > "${LOG}"
 # Defence-in-depth against a journalctl that exits 0 but emits nothing
 # (e.g. unit not found on a future devstack version): treat that as a
 # check failure rather than an implicit PASS.
 if [ ! -s "${LOG}" ]; then
-  echo "FAIL: q-svc journal capture produced no output"
+  echo "FAIL: Neutron server journal capture (${UNITS[*]}) produced no output"
   exit 1
 fi
 
