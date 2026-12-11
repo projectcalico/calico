@@ -149,6 +149,8 @@ spec:
   mutations:
     - patchType: "JSONPatch"
       jsonPatch:
+        # JSON Patch can only append to an array that exists, so a node registered with no taints
+        # needs the whole list added instead.
         expression: |
           has(object.spec.taints) ?
             [JSONPatch{op: "add", path: "/spec/taints/-", value: {"key": "node.projectcalico.org/network-not-ready", "effect": "NoSchedule"}}] :
