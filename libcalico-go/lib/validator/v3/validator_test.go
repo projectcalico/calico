@@ -4068,6 +4068,9 @@ func init() {
 		Entry("should accept ServiceLoopPrevention Reject", api.FelixConfigurationSpec{ServiceLoopPrevention: "Reject"}, true),
 		Entry("should accept ServiceLoopPrevention Disabled", api.FelixConfigurationSpec{ServiceLoopPrevention: "Disabled"}, true),
 		Entry("should reject ServiceLoopPrevention Wibbly", api.FelixConfigurationSpec{ServiceLoopPrevention: "Wibbly"}, false),
+		Entry("should accept lower-case ServiceLoopPrevention drop", api.FelixConfigurationSpec{ServiceLoopPrevention: "drop"}, true),
+		Entry("should accept lower-case WorkloadSourceSpoofing any", api.FelixConfigurationSpec{WorkloadSourceSpoofing: "any"}, true),
+		Entry("should reject WorkloadSourceSpoofing Wibbly", api.FelixConfigurationSpec{WorkloadSourceSpoofing: "Wibbly"}, false),
 
 		Entry("should accept WindowsManageFirewallRules value Disabled", api.FelixConfigurationSpec{WindowsManageFirewallRules: &windowsManageFirewallRulesDisabled}, true),
 		Entry("should accept WindowsManageFirewallRules value Enabled", api.FelixConfigurationSpec{WindowsManageFirewallRules: &windowsManageFirewallRulesEnabled}, true),

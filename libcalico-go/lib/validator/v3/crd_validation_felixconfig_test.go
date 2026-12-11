@@ -106,3 +106,40 @@ func checkFelixConfigSpecValidation(t *testing.T, spec map[string]any, errSubstr
 		t.Errorf("expected error containing %q, got: %v", errSubstr, err)
 	}
 }
+
+func TestCRDValidation_FelixConfiguration_Integers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		spec      map[string]any
+		errSubstr string
+	}{
+		{name: "metadataPort max", spec: map[string]any{"metadataPort": int64(65535)}},
+		{name: "metadataPort too big", spec: map[string]any{"metadataPort": int64(70000)}, errSubstr: "less than or equal to 65535"},
+		{name: "healthPort negative", spec: map[string]any{"healthPort": int64(-1)}, errSubstr: "greater than or equal to 0"},
+		{name: "vxlanPort zero", spec: map[string]any{"vxlanPort": int64(0)}, errSubstr: "greater than or equal to 1"},
+		{name: "vxlanVNI max", spec: map[string]any{"vxlanVNI": int64(16777215)}},
+		{name: "vxlanVNI too big", spec: map[string]any{"vxlanVNI": int64(16777216)}, errSubstr: "less than or equal to 16777215"},
+		{name: "deviceRouteProtocol too big", spec: map[string]any{"deviceRouteProtocol": int64(256)}, errSubstr: "less than or equal to 255"},
+		{name: "maxIpsetSize zero", spec: map[string]any{"maxIpsetSize": int64(0)}, errSubstr: "greater than or equal to 1"},
+		{name: "bpfMapSizeRoute too big", spec: map[string]any{"bpfMapSizeRoute": int64(1) << 32}, errSubstr: "less than or equal to 4294967295"},
+		{name: "bpfExportBufferSizeMB zero", spec: map[string]any{"bpfExportBufferSizeMB": int64(0)}, errSubstr: "greater than or equal to 1"},
+
+		{name: "vxlanMTU auto", spec: map[string]any{"vxlanMTU": int64(0)}},
+		{name: "vxlanMTU 68", spec: map[string]any{"vxlanMTU": int64(68)}},
+		{name: "vxlanMTU too small", spec: map[string]any{"vxlanMTU": int64(67)}, errSubstr: "must be 0 (auto-detect) or at least 68"},
+		{name: "wireguardMTUV6 too small", spec: map[string]any{"wireguardMTUV6": int64(1279)}, errSubstr: "must be 0 (auto-detect) or at least 1280"},
+
+		{name: "vxlanSrcPort range", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(2000)}},
+		{name: "vxlanSrcPort both zero", spec: map[string]any{"vxlanSrcPortMin": int64(0), "vxlanSrcPortMax": int64(0)}},
+		{name: "vxlanSrcPortMin only", spec: map[string]any{"vxlanSrcPortMin": int64(1000)}, errSubstr: "must both be set or both be unset"},
+		{name: "vxlanSrcPortMax only", spec: map[string]any{"vxlanSrcPortMax": int64(1000)}, errSubstr: "must both be set or both be unset"},
+		{name: "vxlanSrcPort inverted", spec: map[string]any{"vxlanSrcPortMin": int64(2000), "vxlanSrcPortMax": int64(1000)}, errSubstr: "must be less than vxlanSrcPortMax"},
+		{name: "vxlanSrcPort equal", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(1000)}, errSubstr: "must be less than vxlanSrcPortMax"},
+
+		{name: "serviceLoopPrevention lower case", spec: map[string]any{"serviceLoopPrevention": "drop"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFelixConfigSpecValidation(t, tc.spec, tc.errSubstr)
+		})
+	}
+}
