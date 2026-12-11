@@ -1313,6 +1313,42 @@ values do, is deprecated as of v3.33 and will be removed in v3.35.
 | `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>, <code>"EnabledIPIPOnly"</code>, <code>"EnabledNoEncapOnly"</code>. |
 | Default value (YAML) | `EnabledIPIPOnly` |
 
+### `RemoteHostOverlayRoutesEnabled` (config file) / `remoteHostOverlayRoutesEnabled` (YAML)
+
+Sends traffic from workloads in VXLAN IP pools to the IPs of other
+Calico nodes through the VXLAN tunnel instead of over the underlay. Felix programs a route for each
+remote node's IP via that node's VXLAN tunnel address in a separate routing table, selected by a routing
+rule for traffic from the VXLAN IP pools only. Nodes that are reached without encapsulation (VXLAN mode
+CrossSubnet, same subnet) are not affected. Masquerading is unchanged: traffic that natOutgoing
+masquerades gets the source node's tunnel address; traffic it does not (see NATOutgoingExclusions)
+keeps the workload's IP. This lets workloads reach host-networked services on other nodes where the
+underlay drops unencapsulated workload traffic (e.g. cloud source/destination checks). Not supported
+by the eBPF dataplane.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_RemoteHostOverlayRoutesEnabled` |
+| Encoding (env var/config file) | Boolean: <code>true</code>, <code>1</code>, <code>yes</code>, <code>y</code>, <code>t</code> accepted as True; <code>false</code>, <code>0</code>, <code>no</code>, <code>n</code>, <code>f</code> accepted (case insensitively) as False. |
+| Default value (above encoding) | `false` |
+| `FelixConfiguration` field | `remoteHostOverlayRoutesEnabled` (YAML) `RemoteHostOverlayRoutesEnabled` (Go API) |
+| `FelixConfiguration` schema | Boolean. |
+| Default value (YAML) | `false` |
+
+### `RemoteHostOverlayRoutesPeerSelector` (config file) / `remoteHostOverlayRoutesPeerSelector` (YAML)
+
+Limits RemoteHostOverlayRoutesEnabled to the remote nodes whose labels
+match this selector, e.g. when only some nodes' tunnel addresses are reachable from the nodes this
+configuration applies to.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_RemoteHostOverlayRoutesPeerSelector` |
+| Encoding (env var/config file) | String |
+| Default value (above encoding) | `all()` |
+| `FelixConfiguration` field | `remoteHostOverlayRoutesPeerSelector` (YAML) `RemoteHostOverlayRoutesPeerSelector` (Go API) |
+| `FelixConfiguration` schema | String. |
+| Default value (YAML) | `all()` |
+
 ### `RemoveExternalRoutes` (config file) / `removeExternalRoutes` (YAML)
 
 Controls whether Felix will remove unexpected routes to workload interfaces. Felix will
