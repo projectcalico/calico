@@ -7,9 +7,18 @@
 {{- $apiVersion = "admissionregistration.k8s.io/v1alpha1" -}}
 {{- end }}
 {{- if .Values.useV3CRDs }}
+{{- $taintFailurePolicy := .Values.networkReadyTaint.failurePolicy }}
+{{- if not (has $taintFailurePolicy (list "Fail" "Ignore")) }}
+{{- fail (printf "networkReadyTaint.failurePolicy must be Fail or Ignore, not %q" $taintFailurePolicy) }}
+{{- end }}
 {{ range $path, $_ := .Files.Glob "admission/*.yaml" }}
+{{- $doc := $.Files.Get $path | replace "admissionregistration.k8s.io/v1beta1" $apiVersion }}
+{{- /* The network-ready taint policy ships with Fail; the value can switch it to Ignore. */}}
+{{- if eq (base $path) "nodetaint.mutatingadmissionpolicy.yaml" }}
+{{- $doc = replace "failurePolicy: Fail" (printf "failurePolicy: %s" $taintFailurePolicy) $doc }}
+{{- end }}
 ---
-{{ $.Files.Get $path | replace "admissionregistration.k8s.io/v1beta1" $apiVersion }}
+{{ $doc }}
 {{- end }}
 {{- end }}
 {{- /* On etcd the CNI plugin keeps workload endpoints in etcd, not in these pod annotations. */}}

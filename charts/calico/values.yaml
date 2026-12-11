@@ -24,6 +24,12 @@ flannelMigration:
 # Some defaults used in the templates.
 useV3CRDs: false
 includeCRDs: true
+
+# The admission policy that taints new nodes until Calico networking is ready, installed with the v3 CRDs.
+networkReadyTaint:
+  # Fail refuses a node when the policy can't evaluate, so no node joins untainted. Ignore registers the
+  # node untainted instead.
+  failurePolicy: Fail
 imagePullPolicy: IfNotPresent
 mtu: "1440"
 ipam: "calico-ipam"

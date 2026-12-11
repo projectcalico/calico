@@ -143,7 +143,8 @@ spec:
     - name: taint-absent
       expression: "!has(object.spec.taints) || !object.spec.taints.exists(t, t.key == 'node.projectcalico.org/network-not-ready')"
   # Refuse the node if the policy fails to evaluate, so no node joins untainted and takes workloads
-  # before Calico is ready.
+  # before Calico is ready. Manifest installs can switch it to Ignore with the calico chart's
+  # networkReadyTaint.failurePolicy value, which replaces this exact line.
   failurePolicy: Fail
   reinvocationPolicy: Never
   mutations:
