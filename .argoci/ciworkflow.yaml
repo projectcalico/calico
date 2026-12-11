@@ -24,7 +24,7 @@ cache:
   strategy: shared
   # The other caches hold binaries and image tars, a few GiB at most, and every
   # run mounts a dozen or more of them.
-  size: 8Gi
+  size: 4Gi
   sizes:
     # A cold build is about 17G. go-cache prunes what its build didn't use, so a
     # persisted cache stays about one build.
