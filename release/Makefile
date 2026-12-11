@@ -30,7 +30,7 @@ bin/release: $(shell find . -name "*.go" -or -name "*.gotmpl") internal/defaults
 ###############################################################################
 # Tests
 ###############################################################################
-GOTESTSUM          := $(if $(DOCKER_GO_BUILD),gotestsum,bin/gotestsum)
+GOTESTSUM          := go tool gotestsum
 # An empty DOCKER_GO_BUILD runs the tests on the host.
 # A worktree exports GIT_DIR, which would point every test's temp repo at the
 # real checkout.
@@ -47,17 +47,14 @@ FV_IMAGE_PACKAGES  := git-core gnupg2 make rpm rpm-build rpm-sign tar
 FV_IMAGE           := calico/release-fv:$(GO_BUILD_VER)
 FV_TOOLS           := git gpg make rpmkeys rpmbuild rpmsign tar
 
-bin/gotestsum:
-	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum
-
 .PHONY: ut
-ut: $(filter bin/%,$(GOTESTSUM))
+ut:
 	@mkdir -p report
 	@$(UT_RUN) --junitfile report/unit-tests.xml \
 		-- -coverprofile=report/coverage.out $(UNIT_TEST_PACKAGES)
 
 .PHONY: fv
-fv: fv/deps $(filter bin/%,$(GOTESTSUM))
+fv: fv/deps
 	@mkdir -p report
 	@$(FV_RUN) --junitfile report/fv-tests.xml \
 		-- -tags fv $(FV_TEST_PACKAGES)
@@ -116,12 +113,8 @@ hashrelease-build: bin/release
 hashrelease-publish: bin/release ../bin/helm
 	@bin/release hashrelease publish
 
-# Ensures gotestsum is in the bin dir relative to repo root
-../bin/gotestsum:
-	@$(MAKE) -C ../ bin/gotestsum
-
 # Reads the pin hashrelease-build wrote to tmp/, so a later CI step must restore it first.
-hashrelease-validate: bin/release ../bin/helm ../bin/gotestsum
+hashrelease-validate: bin/release ../bin/helm
 	@bin/release hashrelease validate
 
 hashrelease-svr-gc: bin/release

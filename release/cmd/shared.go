@@ -342,7 +342,8 @@ func runPostreleaseChecks(cfg *Config, p postreleaseChecks) error {
 func runPostreleaseTests(cfg *Config, args []string) error {
 	dir := filepath.Join(cfg.RepoRootDir, releaseDirName, "pkg", "postrelease")
 	logTestCmdSecure(dir, "gotestsum", args)
-	_, err := commandRunner.Run(filepath.Join(cfg.RepoRootDir, "bin", "gotestsum"), args, command.WithDir(dir), command.WithStream())
+	// dir is inside the root module, which is where `go tool` finds gotestsum.
+	_, err := commandRunner.Run("go", append([]string{"tool", "gotestsum"}, args...), command.WithDir(dir), command.WithStream())
 	return err
 }
 

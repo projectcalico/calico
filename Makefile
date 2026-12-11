@@ -743,5 +743,5 @@ endif
 ###############################################################################
 # Post-release validation
 ###############################################################################
-postrelease-checks release-validate: release/bin/release bin/helm bin/gotestsum
+postrelease-checks release-validate: release/bin/release bin/helm
 	@release/bin/release release validate
