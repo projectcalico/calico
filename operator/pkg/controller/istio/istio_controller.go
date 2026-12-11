@@ -236,6 +236,13 @@ func (r *ReconcileIstio) Reconcile(ctx context.Context, request reconcile.Reques
 	// whose CRDs the operator doesn't manage.
 	updateDefaults(instance)
 
+	// The CRD schema rejects these values. Validating here as well covers a cluster whose
+	// CRDs the operator doesn't manage, and a value stored before the schema validated it.
+	if err := validateIstio(instance); err != nil {
+		r.status.SetDegraded(operatorv1.ResourceValidationError, "Invalid Istio resource", err, reqLogger)
+		return reconcile.Result{}, nil
+	}
+
 	// Get the Installation, for k8s provider info.
 	installationSpec, err := utils.GetComputedInstallationSpec(ctx, r)
 	if err != nil {
@@ -534,6 +541,17 @@ func updateDefaults(istio *operatorv1.Istio) {
 	}
 }
 
+func validateIstio(istio *operatorv1.Istio) error {
+	if err := istio.Spec.DSCPMark.Validate(); err != nil {
+		return fmt.Errorf("spec.dscpMark %q is invalid: %w", istio.Spec.DSCPMark.String(), err)
+	}
+	// Unmarked traffic carries DSCP 0, so Istio CNI cannot tell it from traffic that Felix marked.
+	if istio.Spec.DSCPMark.ToUint8() == 0 {
+		return fmt.Errorf("spec.dscpMark %q is invalid: the mark must not be 0", istio.Spec.DSCPMark.String())
+	}
+	return nil
+}
+
 const clusterGUIDMaxLength = 233
 
 // clusterGUIDPattern is what Istio accepts for a cluster ID.
@@ -608,9 +626,12 @@ func (r *ReconcileIstio) configureIstioAmbientMode(fc *v3.FelixConfiguration, re
 func (r *ReconcileIstio) configureIstioDSCPMark(instance *operatorv1.Istio, fc *v3.FelixConfiguration, remove bool) (bool, error) {
 	var annotationDSCP *numorstring.DSCP
 	if fc.Annotations[istio.IstioOperatorAnnotationDSCP] != "" {
-		value, err := strconv.ParseUint(fc.Annotations[istio.IstioOperatorAnnotationDSCP], 10, 6)
+		// Parsed as 8 bits, not 6: an operator that did not validate the Istio resource could write
+		// a mark above 63 here, and that value must still be recognised as the operator's own so
+		// that a valid one can replace it.
+		value, err := strconv.ParseUint(fc.Annotations[istio.IstioOperatorAnnotationDSCP], 10, 8)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("felixconfig annotation %s is not a DSCP mark: %w", istio.IstioOperatorAnnotationDSCP, err)
 		}
 		dscp := numorstring.DSCPFromInt(uint8(value))
 		annotationDSCP = &dscp

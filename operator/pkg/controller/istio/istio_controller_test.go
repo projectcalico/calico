@@ -788,6 +788,84 @@ var _ = Describe("Istio controller tests", func() {
 			Expect(fc.Spec.IstioDSCPMark.ToUint8()).To(Equal(uint8(23)))
 		})
 
+		DescribeTable("rejects an invalid DSCPMark without writing it to FelixConfiguration",
+			func(mark numorstring.DSCP) {
+				current := &operatorv1.Istio{}
+				Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).NotTo(HaveOccurred())
+				current.Spec.DSCPMark = &mark
+				Expect(cli.Update(ctx, current)).NotTo(HaveOccurred())
+
+				r := &ReconcileIstio{
+					Client:   cli,
+					scheme:   scheme,
+					provider: operatorv1.ProviderNone,
+					status:   mockStatus,
+				}
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default"}})
+				Expect(err).NotTo(HaveOccurred())
+
+				mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operatorv1.ResourceValidationError, "Invalid Istio resource",
+					mock.MatchedBy(func(err string) bool { return strings.Contains(err, "spec.dscpMark") }), mock.Anything)
+
+				fc := &v3.FelixConfiguration{}
+				err = cli.Get(ctx, types.NamespacedName{Name: "default"}, fc)
+				if err == nil {
+					Expect(fc.Spec.IstioDSCPMark).To(BeNil())
+					Expect(fc.Annotations).NotTo(HaveKey(istio.IstioOperatorAnnotationDSCP))
+				} else {
+					Expect(errors.IsNotFound(err)).To(BeTrue())
+				}
+			},
+			Entry("a number above 63", numorstring.DSCPFromInt(64)),
+			Entry("an unknown name", numorstring.DSCPFromString("XX")),
+			Entry("zero", numorstring.DSCPFromInt(0)),
+			Entry("a name for zero", numorstring.DSCPFromString("CS0")),
+		)
+
+		It("replaces an out-of-range mark that an earlier operator wrote", func() {
+			stored := numorstring.DSCPFromInt(64)
+			fc := &v3.FelixConfiguration{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "default",
+					Annotations: map[string]string{istio.IstioOperatorAnnotationDSCP: "64"},
+				},
+				Spec: v3.FelixConfigurationSpec{IstioDSCPMark: &stored},
+			}
+			desired := numorstring.DSCPFromInt(46)
+			instance := &operatorv1.Istio{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec:       operatorv1.IstioSpec{DSCPMark: &desired},
+			}
+
+			r := &ReconcileIstio{}
+			changed, err := r.configureIstioDSCPMark(instance, fc, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(changed).To(BeTrue())
+			Expect(fc.Annotations).To(HaveKeyWithValue(istio.IstioOperatorAnnotationDSCP, "46"))
+			Expect(fc.Spec.IstioDSCPMark.ToUint8()).To(Equal(uint8(46)))
+		})
+
+		It("accepts a DSCP name", func() {
+			desired := numorstring.DSCPFromString("EF")
+			instance := &operatorv1.Istio{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec:       operatorv1.IstioSpec{DSCPMark: &desired},
+			}
+			Expect(validateIstio(instance)).To(Succeed())
+
+			fc := &v3.FelixConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+			r := &ReconcileIstio{}
+			changed, err := r.configureIstioDSCPMark(instance, fc, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(changed).To(BeTrue())
+			Expect(fc.Annotations).To(HaveKeyWithValue(istio.IstioOperatorAnnotationDSCP, "46"))
+			Expect(fc.Spec.IstioDSCPMark.ToUint8()).To(Equal(uint8(46)))
+
+			changed, err = r.configureIstioDSCPMark(instance, fc, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(changed).To(BeFalse())
+		})
+
 		It("should detect user modification of IstioDSCPMark in FelixConfiguration", func() {
 			// Create FelixConfiguration with mismatched annotation and spec
 			userModifiedDSCP := numorstring.DSCPFromInt(50)
