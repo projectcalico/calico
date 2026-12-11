@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -254,7 +256,9 @@ func (m *migrationController) RunWithContext(ctx context.Context) {
 			m.enqueue(obj)
 		},
 		UpdateFunc: func(oldObj, newObj any) {
-			m.enqueue(newObj)
+			if needsReconcile(oldObj, newObj) {
+				m.enqueue(newObj)
+			}
 		},
 		DeleteFunc: func(obj any) {
 			m.enqueue(obj)
@@ -302,6 +306,37 @@ func (m *migrationController) RunWithContext(ctx context.Context) {
 
 	for m.processNextWorkItem() {
 	}
+}
+
+// needsReconcile reports whether a DatastoreMigration update should wake the
+// reconcile loop. The controller's own progress and error writes only change
+// status fields, and waking on those would skip the queue's retry backoff.
+// A phase change still wakes it, since that is how one phase hands off to the next.
+func needsReconcile(oldObj, newObj any) bool {
+	oldCR, oldOK := oldObj.(*unstructured.Unstructured)
+	newCR, newOK := newObj.(*unstructured.Unstructured)
+	if !oldOK || !newOK {
+		return true
+	}
+
+	// A periodic resync replays the same object. Let it through, because it is
+	// what re-polls the phases that wait on state we don't watch.
+	if oldCR.GetResourceVersion() == newCR.GetResourceVersion() {
+		return true
+	}
+
+	// Spec edits, deletion (abort), finalizer and annotation changes all drive
+	// decisions in reconcile.
+	if oldCR.GetGeneration() != newCR.GetGeneration() ||
+		(oldCR.GetDeletionTimestamp() == nil) != (newCR.GetDeletionTimestamp() == nil) ||
+		!slices.Equal(oldCR.GetFinalizers(), newCR.GetFinalizers()) ||
+		!maps.Equal(oldCR.GetAnnotations(), newCR.GetAnnotations()) {
+		return true
+	}
+
+	oldPhase, _, _ := unstructured.NestedString(oldCR.Object, "status", "phase")
+	newPhase, _, _ := unstructured.NestedString(newCR.Object, "status", "phase")
+	return oldPhase != newPhase
 }
 
 func (m *migrationController) enqueue(obj any) {
@@ -416,8 +451,7 @@ func (m *migrationController) reconcile() error {
 		logCtx.Debug("Migration already complete")
 		return nil
 	case migrationv1.DatastoreMigrationPhaseFailed:
-		logCtx.Debug("Migration has failed, no further action")
-		return nil
+		return m.handleFailed(logCtx, dm)
 	default:
 		return fmt.Errorf("unknown migration phase: %s", dm.Status.Phase)
 	}
@@ -1057,7 +1091,63 @@ func (m *migrationController) nudgeTerminatingCRD(crdClient dynamic.ResourceInte
 // before migration completes.
 func (m *migrationController) handleAbort(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	logCtx.Info("Migration incomplete, aborting and restoring pre-migration state")
+	if err := m.rollBack(logCtx, dm); err != nil {
+		return err
+	}
+	return m.removeFinalizer(dm)
+}
 
+// handleFailed releases the datastore lock of a migration that gave up. Without
+// this the CR would sit in Failed with both datastores locked, and CNI would
+// refuse every new pod until someone deleted the CR. The finalizer stays, so
+// deleting the CR later runs the same rollback, which is safe to repeat.
+func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
+	if dm.DeletionTimestamp != nil || !m.rollBackPending(logCtx, dm) {
+		logCtx.Debug("Migration has failed, no further action")
+		return nil
+	}
+
+	logCtx.Warn("Migration failed, restoring pre-migration state so the datastore is usable again")
+	if err := m.rollBack(logCtx, dm); err != nil {
+		// Don't return the error: the generic retry path would overwrite the
+		// Failed message with it. Poll instead.
+		logCtx.WithError(err).Error("Failed to roll back after migration failure, will retry")
+		return requeueAfter(m.waitingPollInterval)
+	}
+	return nil
+}
+
+// rollBackPending reports whether a failed migration still holds the v1 lock or
+// still has the aggregated APIService unregistered.
+func (m *migrationController) rollBackPending(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) bool {
+	if !v1LockTaken(dm) {
+		return false
+	}
+
+	// A v1 ClusterInformation we can't read counts as nothing to unlock. The
+	// rollback itself tolerates it being missing.
+	key := model.ResourceKey{Kind: apiv3.KindClusterInformation, Name: clusterInfoName}
+	kvp, err := m.backendClient.Get(m.ctx, key, "")
+	if err == nil {
+		if ci, ok := kvp.Value.(*apiv3.ClusterInformation); ok && (ci.Spec.DatastoreReady == nil || !*ci.Spec.DatastoreReady) {
+			return true
+		}
+	} else {
+		logCtx.WithError(err).Debug("Could not read v1 ClusterInformation to check the lock")
+	}
+
+	// The APIService is restored after the v1 unlock, so a failure in between
+	// leaves it missing while v1 already reads as unlocked.
+	if dm.Annotations[savedAPIServiceAnnotation] == "" {
+		return false
+	}
+	apiSvc, err := m.apiregClient.APIServices().Get(m.ctx, apiServiceName, metav1.GetOptions{})
+	return kerrors.IsNotFound(err) || (err == nil && isAutomanagedAPIService(apiSvc))
+}
+
+// rollBack undoes what a migration did to the cluster, short of removing the
+// finalizer. Every step is safe to repeat.
+func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
 	// Step 1: Delete v3 resources created during migration. Only the Migrating
 	// phase creates them, so there is nothing to delete before it starts. This is
 	// best-effort, since they go inert once the APIService is restored.
@@ -1093,7 +1183,7 @@ func (m *migrationController) handleAbort(logCtx *logrus.Entry, dm *migrationv1.
 		return fmt.Errorf("restoring APIService: %w", err)
 	}
 
-	return m.removeFinalizer(dm)
+	return nil
 }
 
 // v1LockTaken reports whether this migration locked the v1 datastore, so abort

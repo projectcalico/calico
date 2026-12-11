@@ -315,9 +315,14 @@ func migrateOneResource(ctx context.Context, m migrators.ResourceMigrator, item 
 			}
 			return r
 		}
-		return migrationWorkResult{
-			err: fmt.Errorf("creating v3 %s/%s: %w", m.Kind(), v3Obj.GetName(), err),
+		createErr := fmt.Errorf("creating v3 %s/%s: %w", m.Kind(), v3Obj.GetName(), err)
+
+		// A validation rejection repeats on every attempt, so retrying only keeps
+		// the datastore locked. Fail the migration naming the object instead.
+		if kerrors.IsInvalid(err) || kerrors.IsBadRequest(err) {
+			createErr = asTerminal(createErr)
 		}
+		return migrationWorkResult{err: createErr}
 	}
 	item.logCtx.Debug("Successfully migrated resource")
 
