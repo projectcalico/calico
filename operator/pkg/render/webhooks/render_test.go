@@ -128,7 +128,28 @@ var _ = Describe("Webhooks rendering tests", func() {
 		Expect(vwc.Webhooks).To(ConsistOf(
 			HaveField("Name", "tiered-rbac.api.projectcalico.org"),
 			HaveField("Name", "cluster-info.api.projectcalico.org"),
+			HaveField("Name", "selectors.api.projectcalico.org"),
 		))
+	})
+
+	It("should validate IPPool and BGPPeer selectors at admission, failing open", func() {
+		component := webhooks.Component(cfg)
+		Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+		resources, _ := component.Objects()
+
+		vwc, err := rtest.GetResourceOfType[*admissionregistrationv1.ValidatingWebhookConfiguration](resources, "api.projectcalico.org", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(vwc.Webhooks).To(ContainElement(And(
+			HaveField("Name", "selectors.api.projectcalico.org"),
+			// Ignore so that bootstrapping the default IPPool never waits on the webhook pod.
+			HaveField("FailurePolicy", HaveValue(Equal(admissionregistrationv1.Ignore))),
+			HaveField("ClientConfig.Service.Path", HaveValue(Equal("/selectors"))),
+			// Delete is left out, so a pool with a bad selector can always be removed.
+			HaveField("Rules", ConsistOf(And(
+				HaveField("Operations", ConsistOf(admissionregistrationv1.Create, admissionregistrationv1.Update)),
+				HaveField("Rule.Resources", ConsistOf("ippools", "bgppeers")),
+			))),
+		)))
 	})
 
 	It("should not include UISettingsGroup rule for Calico", func() {

@@ -634,6 +634,7 @@ components:
       - ^typha/pkg/validator/v1/[^/]*\.go$
       - ^webhooks/pkg/clusterinfo/[^/]*\.go$
       - ^webhooks/pkg/rbac/[^/]*\.go$
+      - ^webhooks/pkg/selectors/[^/]*\.go$
       - ^webhooks/pkg/utils/[^/]*\.go$
       - ^webhooks/pkg/webhook/[^/]*\.go$
       - ^whisker-backend/cmd/whiskerbackend/[^/]*\.go$
