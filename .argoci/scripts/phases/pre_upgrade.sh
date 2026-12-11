@@ -13,11 +13,17 @@
 #   BZ_LOGS_DIR, CI_HOME, CI_GIT_DIR, REPORT_DIR, RELEASE_STREAM
 # Optional env:
 #   UPLEVEL_RELEASE_STREAM (the phase is skipped when unset)
+#   E2E_TEST_CONFIG (the phase is skipped unless it names
+#     suite/upgrade-scenarios.yaml)
 #
 # Sourced from body_standard.sh.
 
 if [[ -z "${UPLEVEL_RELEASE_STREAM:-}" || "${TEST_TYPE:-}" != "k8s-e2e" ]]; then
   echo "[INFO] pre_upgrade: skipping (no upgrade, or not an e2e lane)"
+# Upgrade lanes that don't name the suite would seed an empty selection,
+# which fails the seed run and leaves a red junit for nothing.
+elif ! [[ "${E2E_TEST_CONFIG:-}" =~ (^|[[:space:]/])suite/upgrade-scenarios\.yaml($|[[:space:]]) ]]; then
+  echo "[INFO] pre_upgrade: skipping (E2E_TEST_CONFIG doesn't name suite/upgrade-scenarios.yaml)"
 else
   for _var in BZ_LOGS_DIR CI_HOME CI_GIT_DIR REPORT_DIR RELEASE_STREAM; do
     if [[ -z "${!_var}" ]]; then echo "[ERROR] ${_var} is required but not set"; exit 1; fi

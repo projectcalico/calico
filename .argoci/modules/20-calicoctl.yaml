@@ -27,13 +27,11 @@ steps:
     reports: [calicoctl/report:test-results]
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-2, n2d-standard-2, n2-standard-2, c2d-standard-2]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
-      project: tigera-cc-dev
       source: |
         set -euo pipefail
         go_env=$(.argoci/scripts/vm-go-cache calicoctl-fv) || exit 1
