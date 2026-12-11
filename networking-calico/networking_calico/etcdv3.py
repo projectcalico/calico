@@ -28,8 +28,6 @@ from etcd3gw.lease import Lease
 from etcd3gw.utils import _encode
 from etcd3gw.utils import _increment_last_byte
 
-import eventlet
-
 from oslo_config import cfg
 
 from oslo_log import log
@@ -626,7 +624,7 @@ class Etcd3AuthClient(Etcd3Client):
                     break
                 if pending[0] == 0:
                     break
-                eventlet.sleep(0.05)
+                time.sleep(0.05)
 
             # Stop the reader and close the connection; then add the
             # end-of-stream sentinel behind any queued events.  This order
