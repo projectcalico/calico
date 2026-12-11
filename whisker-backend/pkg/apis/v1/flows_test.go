@@ -190,6 +190,51 @@ func TestListFlowsFilterHints_InvalidTypeGiven(t *testing.T) {
 	Expect(err).Should(HaveOccurred())
 }
 
+// paginationCase is one set of page query parameters and the error decoding them should produce, if any.
+type paginationCase struct {
+	description string
+	query       map[string][]string
+	wantErr     string
+}
+
+func TestPagination_RejectsInvalidWindows(t *testing.T) {
+	sc := setupTest(t)
+
+	tt := []paginationCase{
+		{description: "negative page", query: map[string][]string{"page": {"-1"}}, wantErr: "page must be at least 0, got -1"},
+		{description: "negative pageSize", query: map[string][]string{"pageSize": {"-5"}}, wantErr: "pageSize must be at least 0, got -5"},
+		{description: "page window overflows int64", query: map[string][]string{"page": {"4611686018427387904"}, "pageSize": {"2"}}, wantErr: "page window is too large"},
+		{description: "window end overflows when page is max", query: map[string][]string{"page": {"9223372036854775807"}, "pageSize": {"1"}}, wantErr: "page window is too large"},
+		{description: "largest page that fits", query: map[string][]string{"page": {"9223372036854775806"}, "pageSize": {"1"}}},
+		{description: "zero page is the first page", query: map[string][]string{"page": {"0"}, "pageSize": {"10"}}},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.description, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			// Both endpoints embed Pagination, so each must apply the same rule.
+			req := mustCreateGetRequest("GET", "/api/v1/flows", tc.query)
+			_, listErr := codec.DecodeAndValidateRequestParams[v1.ListFlowsParams](sc.apiCtx, sc.URLVars, req)
+
+			hintQuery := map[string][]string{"type": {"SourceName"}}
+			for k, v := range tc.query {
+				hintQuery[k] = v
+			}
+			hintReq := mustCreateGetRequest("GET", "/api/v1/flows/filter-hints", hintQuery)
+			_, hintErr := codec.DecodeAndValidateRequestParams[v1.FlowFilterHintsRequest](sc.apiCtx, sc.URLVars, hintReq)
+
+			if tc.wantErr == "" {
+				Expect(listErr).ShouldNot(HaveOccurred())
+				Expect(hintErr).ShouldNot(HaveOccurred())
+				return
+			}
+			Expect(listErr).Should(MatchError(ContainSubstring(tc.wantErr)))
+			Expect(hintErr).Should(MatchError(ContainSubstring(tc.wantErr)))
+		})
+	}
+}
+
 func TestFilters_DecodedFromRawString(t *testing.T) {
 	sc := setupTest(t)
 
