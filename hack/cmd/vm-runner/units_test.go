@@ -53,7 +53,7 @@ func TestPreemptLines(t *testing.T) {
 }
 
 func TestFelixJobs(t *testing.T) {
-	s := felixSettings{CalicoDir: "calico", FVFocus: "BPF", NFTables: "true", NoPrereqTarget: "fv-no-prereqs"}
+	s := felixSettings{CalicoDir: "calico", FVFocus: "BPF", FVSkip: "_BPF_", NFTables: "true", NoPrereqTarget: "fv-no-prereqs"}
 	jobs := felixJobs(s, 3, true, []string{"c4d-standard-4"}, "pr/123/lane")
 	if len(jobs) != 4 || jobs[0].ID != "ut" {
 		t.Fatalf("jobs %v, want ut first then 3 batches", jobs)
@@ -66,7 +66,7 @@ func TestFelixJobs(t *testing.T) {
 		t.Errorf("fv job %+v", fv)
 	}
 	script := fv.Command[2]
-	for _, want := range []string{"'FV_BATCHES_TO_RUN=2'", "'FV_NUM_BATCHES=3'", "'GINKGO_FOCUS=BPF'", "'FELIX_FV_NFTABLES=true'",
+	for _, want := range []string{"'FV_BATCHES_TO_RUN=2'", "'FV_NUM_BATCHES=3'", "'GINKGO_FOCUS=BPF'", "'GINKGO_SKIP=_BPF_'", "'FELIX_FV_NFTABLES=true'",
 		"rm -rf 'calico/felix/report'", "trap 'collect; exit 143' TERM", "rc=$?; trap - TERM; collect; exit $rc"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("command %q lacks %q", script, want)
