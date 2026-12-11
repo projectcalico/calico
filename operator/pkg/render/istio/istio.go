@@ -543,13 +543,33 @@ func (c *IstioComponent) cacertsWithheld() bool {
 // root beside the signers'.
 func (c *IstioComponent) servedZTunnelTrustHash(count int) string {
 	roots := ""
-	if len(c.cfg.LocalCA.ExtraRoots) > 0 || len(c.cfg.AdditionalRoots) > 0 {
-		roots = rmeta.AnnotationHash(ComposeRootBundle(c.cfg.LocalCA.ExtraRoots, c.cfg.AdditionalRoots))
+	if beside := c.rootsBesideSigners(); len(beside) > 0 {
+		roots = rmeta.AnnotationHash(ComposeRootBundle(beside))
 	}
 	if count == 0 {
 		return roots
 	}
 	return rmeta.AnnotationHash(roots + "/" + strconv.Itoa(count))
+}
+
+// rootsBesideSigners are the extra roots and trust anchors the signers do not
+// already put in the bundle. One list of trust anchors is often applied to
+// every cluster of a mesh and then names this cluster's own root, which the
+// bundle holds either way.
+func (c *IstioComponent) rootsBesideSigners() []*x509.Certificate {
+	signers := map[string]bool{}
+	for _, r := range c.ownRoots() {
+		signers[string(r.Raw)] = true
+	}
+	var beside []*x509.Certificate
+	for _, set := range [][]*x509.Certificate{c.cfg.LocalCA.ExtraRoots, c.cfg.AdditionalRoots} {
+		for _, r := range set {
+			if !signers[string(r.Raw)] {
+				beside = append(beside, r)
+			}
+		}
+	}
+	return beside
 }
 
 // TrustRollHold says why ztunnel does not yet restart for a changed set of

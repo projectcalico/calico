@@ -17,6 +17,7 @@ package istio_test
 import (
 	"crypto/x509"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -632,6 +633,27 @@ var _ = Describe("Istio Component Rendering", func() {
 				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
 				ca.ExtraRoots = []*x509.Certificate{b.cert}
 				Expect(ztunnelHash()).To(Equal(withB))
+			})
+
+			It("does not roll ztunnel for a trust anchor that is a signer's root", func() {
+				cfg.AdditionalRoots = slices.Clone(ca.Roots)
+				Expect(ztunnelHash()).To(BeEmpty())
+
+				a := newTestCert("a", nil, true)
+				cfg.AdditionalRoots = []*x509.Certificate{a.cert}
+				hash := ztunnelHash()
+				cfg.AdditionalRoots = append([]*x509.Certificate{a.cert}, ca.Roots...)
+				Expect(ztunnelHash()).To(Equal(hash))
+
+				next, err := istio.GenerateCA("cluster.local")
+				Expect(err).NotTo(HaveOccurred())
+				cfg.Transition = &istio.SignerTransition{
+					Phase:    istio.TransitionSwitchSigner,
+					Retiring: ca.Roots,
+					Incoming: next.Roots,
+				}
+				cfg.LocalCA = next
+				Expect(ztunnelHash()).To(Equal(hash))
 			})
 
 			It("does not roll ztunnel for a signer change", func() {
