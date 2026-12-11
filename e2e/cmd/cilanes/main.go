@@ -143,7 +143,7 @@ func runCheck(args []string) error {
 		return err
 	}
 
-	problems, err := cilanes.CheckLanes(cilanes.CheckInputs{RepoRoot: *repoRoot, Sets: sets, Audits: audits, Specs: specs})
+	problems, err := cilanes.CheckLanes(cilanes.CheckInputs{RepoRoot: *repoRoot, Audits: audits, Specs: specs})
 	if err != nil {
 		return err
 	}

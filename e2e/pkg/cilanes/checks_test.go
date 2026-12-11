@@ -42,9 +42,6 @@ var fixtureConfigs = map[string]string{
 		"  - group: EKS control plane cannot reach the pod network\n    patterns:\n      - 'DNS.for.services'\n",
 }
 
-// fixtureLaneConfig is the E2E_TEST_CONFIG of the fixture lane.
-const fixtureLaneConfig = "suite/bgp.yaml cluster/cni/calico.yaml cluster/routing/bgp.yaml cluster/platform/eks.yaml"
-
 // passingInputs writes the fixture config tree under a fresh repo root, and
 // returns check inputs for its one lane that pass every check.
 func passingInputs(t *testing.T) CheckInputs {
@@ -54,7 +51,6 @@ func passingInputs(t *testing.T) CheckInputs {
 	}
 	return CheckInputs{
 		RepoRoot: root,
-		Sets:     map[string]Lane{fixtureSet: {Source: ".argoci/cron/a.yaml", Name: "one", Config: fixtureLaneConfig, TestType: "k8s-e2e"}},
 		Audits:   map[string]Audit{fixtureSet: {Runs: []string{bgpSpec}}},
 		Specs: []DefinedSpec{
 			calicoSpec(bgpSpec),
@@ -93,63 +89,16 @@ func TestCheckLanesPassesAConsistentRepo(t *testing.T) {
 	Expect(checkProblems(passingInputs(t))).To(BeEmpty())
 }
 
-func TestCheckLanesFindsAMissingConfig(t *testing.T) {
+func TestCheckLanesFailsOnAConfigThatDoesNotLoad(t *testing.T) {
 	RegisterTestingT(t)
 
-	inputs := passingInputs(t)
-	lane := inputs.Sets[fixtureSet]
-	lane.Config += " cluster/dataplane/bpf.yaml"
-	inputs.Sets[fixtureSet] = lane
-
-	Expect(checkProblems(inputs)).To(ConsistOf(Problem{
-		Check:  rulePaths,
-		Detail: "e2e/config/cluster/dataplane/bpf.yaml does not exist",
-		Lanes:  []string{fixtureSet},
-	}))
-}
-
-func TestCheckLanesFindsAKindTheDirectoryForbids(t *testing.T) {
-	RegisterTestingT(t)
-
-	// A suite file under cluster/ fails to load. The file walk and the lane
-	// find the same error, reported once naming the lane, and not again as an
-	// unmet need of routing/bgp.yaml.
+	// A suite file under cluster/ fails to load. The repo config unit tests
+	// report why; check-lanes only refuses to guess.
 	inputs := passingInputs(t)
 	writeConfig(t, inputs.RepoRoot, "cluster/cni/calico.yaml", "kind: suite\ninclude:\n  - Covers:BGPPeer\n")
 
-	problems := checkProblems(inputs)
-	Expect(problems).To(HaveLen(1))
-	Expect(problems[0].Check).To(Equal(rulePaths))
-	Expect(problems[0].Detail).To(HavePrefix("e2e/config/cluster/cni/calico.yaml"))
-	Expect(problems[0].Lanes).To(Equal([]string{fixtureSet}))
-}
-
-func TestCheckLanesFindsAnUnmetNeed(t *testing.T) {
-	RegisterTestingT(t)
-
-	inputs := passingInputs(t)
-	lane := inputs.Sets[fixtureSet]
-	lane.Config = "suite/bgp.yaml cluster/routing/bgp.yaml cluster/platform/eks.yaml"
-	inputs.Sets[fixtureSet] = lane
-
-	Expect(checkProblems(inputs)).To(ConsistOf(Problem{
-		Check:  ruleNeeds,
-		Detail: "e2e/config/cluster/routing/bgp.yaml needs cluster/cni/calico.yaml, which the lane does not name",
-		Lanes:  []string{fixtureSet},
-	}))
-}
-
-func TestCheckLanesFindsAnUndefinedCapability(t *testing.T) {
-	RegisterTestingT(t)
-
-	// The fragment is checked although no lane names it.
-	inputs := passingInputs(t)
-	writeConfig(t, inputs.RepoRoot, "cluster/routing/bgp-mesh.yaml", "kind: cluster\nprovides:\n  - BGPMeshh\n")
-
-	Expect(checkProblems(inputs)).To(ConsistOf(Problem{
-		Check:  ruleProvides,
-		Detail: `e2e/config/cluster/routing/bgp-mesh.yaml provides "BGPMeshh", which e2e/pkg/capability does not define`,
-	}))
+	_, err := CheckLanes(inputs)
+	Expect(err).To(MatchError(ContainSubstring("cluster/cni/calico.yaml")))
 }
 
 func TestCheckLanesFindsAnUpstreamPatternHidingACalicoSpec(t *testing.T) {
