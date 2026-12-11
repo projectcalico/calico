@@ -1221,7 +1221,11 @@ func (m *migrationController) cleanupPartialV3Resources(logCtx *logrus.Entry, dm
 			}
 			if err := migrator.DeleteV3(m.ctx, obj); err != nil {
 				if !kerrors.IsNotFound(err) {
-					logCtx.WithError(err).WithFields(logrus.Fields{"kind": migrator.Kind(), "name": obj.GetName(), "namespace": obj.GetNamespace()}).Warn("Failed to delete v3 resource during rollback")
+					logCtx.WithError(err).WithFields(logrus.Fields{
+						"kind":      migrator.Kind(),
+						"name":      obj.GetName(),
+						"namespace": obj.GetNamespace(),
+					}).Warn("Failed to delete v3 resource during rollback")
 				}
 				continue
 			}
