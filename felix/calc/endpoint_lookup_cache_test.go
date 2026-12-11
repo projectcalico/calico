@@ -15,8 +15,12 @@
 package calc_test
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"net"
 	"regexp"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,6 +189,147 @@ var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 		Entry("Host Endpoint IPv4", hostEpWithNameKey, &hostEpWithName, hostEpWithName.ExpectedIPv4Addrs[0].IP),
 		Entry("Host Endpoint IPv6", hostEpWithNameKey, &hostEpWithName, hostEpWithName.ExpectedIPv6Addrs[0].IP),
 	)
+
+	It("should keep the IP mapping of a new endpoint that reuses the IP of an endpoint pending deletion", func() {
+		var addrB [16]byte
+		copy(addrB[:], remoteWlEp1.IPv4Nets[0].IP.To16())
+
+		By("adding an endpoint and then deleting it")
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: remoteWlEpKey1, Value: &remoteWlEp1},
+			UpdateType: api.UpdateTypeKVNew,
+		})
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: remoteWlEpKey1},
+			UpdateType: api.UpdateTypeKVDeleted,
+		})
+
+		By("adding a different endpoint with the same IP before the deletion delay expires")
+		newKey := model.WorkloadEndpointKey{Hostname: remoteHostname, OrchestratorID: "orch", WorkloadID: "wl2", EndpointID: "ep1"}
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: newKey, Value: &remoteWlEp1},
+			UpdateType: api.UpdateTypeKVNew,
+		})
+		ed, ok := ec.GetEndpoint(addrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(newKey))
+
+		By("checking the IP still maps to the new endpoint after the old endpoint is removed")
+		fakeClock.Step(testDeletionDelay * 2)
+		Expect(ec.GetEndpointKeys()).To(ConsistOf(newKey))
+		ed, ok = ec.GetEndpoint(addrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(newKey))
+	})
+
+	It("should keep the IP mapping of a new endpoint when the endpoint pending deletion comes back with a different IP", func() {
+		var reusedAddrB, movedAddrB [16]byte
+		copy(reusedAddrB[:], remoteWlEp1.IPv4Nets[0].IP.To16())
+		movedEp := remoteWlEp1
+		movedEp.IPv4Nets = []cnet.IPNet{mustParseNet("10.0.0.6/32")}
+		copy(movedAddrB[:], movedEp.IPv4Nets[0].IP.To16())
+
+		By("adding an endpoint and then deleting it")
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: remoteWlEpKey1, Value: &remoteWlEp1},
+			UpdateType: api.UpdateTypeKVNew,
+		})
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: remoteWlEpKey1},
+			UpdateType: api.UpdateTypeKVDeleted,
+		})
+
+		By("adding a different endpoint with the same IP before the deletion delay expires")
+		newKey := model.WorkloadEndpointKey{Hostname: remoteHostname, OrchestratorID: "orch", WorkloadID: "wl2", EndpointID: "ep1"}
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: newKey, Value: &remoteWlEp1},
+			UpdateType: api.UpdateTypeKVNew,
+		})
+
+		By("re-adding the deleted endpoint with a different IP before the deletion delay expires")
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: remoteWlEpKey1, Value: &movedEp},
+			UpdateType: api.UpdateTypeKVUpdated,
+		})
+
+		By("checking each IP maps to the endpoint that now holds it")
+		ed, ok := ec.GetEndpoint(reusedAddrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(newKey))
+		ed, ok = ec.GetEndpoint(movedAddrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(remoteWlEpKey1))
+
+		By("checking neither endpoint is removed once the deletion delay has passed")
+		fakeClock.Step(testDeletionDelay * 2)
+		Expect(ec.GetEndpointKeys()).To(ConsistOf(newKey, remoteWlEpKey1))
+		ed, ok = ec.GetEndpoint(reusedAddrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(newKey))
+	})
+
+	It("should keep the IP mapping of the other endpoint when one of two endpoints sharing an IP is removed", func() {
+		var addrB [16]byte
+		copy(addrB[:], remoteWlEp1.IPv4Nets[0].IP.To16())
+
+		By("adding two endpoints with the same IP")
+		otherKey := model.WorkloadEndpointKey{Hostname: remoteHostname, OrchestratorID: "orch", WorkloadID: "wl2", EndpointID: "ep1"}
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: remoteWlEpKey1, Value: &remoteWlEp1},
+			UpdateType: api.UpdateTypeKVNew,
+		})
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: otherKey, Value: &remoteWlEp1},
+			UpdateType: api.UpdateTypeKVNew,
+		})
+		ed, ok := ec.GetEndpoint(addrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(otherKey))
+
+		By("deleting the endpoint the IP resolves to and letting the deletion delay pass")
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: otherKey},
+			UpdateType: api.UpdateTypeKVDeleted,
+		})
+		fakeClock.Step(testDeletionDelay * 2)
+
+		By("checking the IP now maps to the remaining endpoint")
+		Expect(ec.GetEndpointKeys()).To(ConsistOf(remoteWlEpKey1))
+		ed, ok = ec.GetEndpoint(addrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(remoteWlEpKey1))
+	})
+
+	It("should keep returning the last observed endpoint when an earlier endpoint sharing its IP is removed", func() {
+		var addrB [16]byte
+		copy(addrB[:], remoteWlEp1.IPv4Nets[0].IP.To16())
+
+		By("adding three endpoints with the same IP")
+		keys := []model.WorkloadEndpointKey{
+			remoteWlEpKey1,
+			{Hostname: remoteHostname, OrchestratorID: "orch", WorkloadID: "wl2", EndpointID: "ep1"},
+			{Hostname: remoteHostname, OrchestratorID: "orch", WorkloadID: "wl3", EndpointID: "ep1"},
+		}
+		for _, k := range keys {
+			ec.OnUpdate(api.Update{
+				KVPair:     model.KVPair{Key: k, Value: &remoteWlEp1},
+				UpdateType: api.UpdateTypeKVNew,
+			})
+		}
+
+		By("deleting the first endpoint and letting the deletion delay pass")
+		ec.OnUpdate(api.Update{
+			KVPair:     model.KVPair{Key: keys[0]},
+			UpdateType: api.UpdateTypeKVDeleted,
+		})
+		fakeClock.Step(testDeletionDelay * 2)
+
+		By("checking the IP still resolves to the last endpoint added")
+		Expect(ec.GetEndpointKeys()).To(ConsistOf(keys[1], keys[2]))
+		ed, ok := ec.GetEndpoint(addrB)
+		Expect(ok).To(BeTrue())
+		Expect(ed.Key()).To(Equal(keys[2]))
+	})
 
 	It("should process local endpoints correctly with no staged policies and one tier per ingress and egress", func() {
 		By("adding a host endpoint with ingress policies in tier1 and egress policies in tier default")
@@ -431,6 +576,90 @@ var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 		Entry("ingress", true),
 		Entry("egress", false),
 	)
+})
+
+var _ = Describe("EndpointLookupsCache tests: concurrency", func() {
+	It("should keep IP mappings intact for readers while endpoints churn", func() {
+		// One writer, real deletion timers and concurrent readers, as in Felix.
+		// The UTs run with the race detector, so a reader that uses an IP's list
+		// outside epMutex fails here. The timers are real because a fake clock
+		// runs callbacks under its own lock, which deadlocks against epMutex
+		// when it is stepped from another goroutine.
+		ec := NewEndpointLookupsCache(WithDeletionDelay(time.Millisecond))
+
+		ips := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+		addrs := make([][16]byte, len(ips))
+		for i, ip := range ips {
+			copy(addrs[i][:], net.ParseIP(ip).To16())
+		}
+		keys := make([]model.WorkloadEndpointKey, 4)
+		for i := range keys {
+			keys[i] = model.WorkloadEndpointKey{Hostname: remoteHostname, OrchestratorID: "orch", WorkloadID: fmt.Sprintf("wl%d", i), EndpointID: "ep1"}
+		}
+
+		var nilLookups atomic.Int64
+		stop := make(chan struct{})
+		var readers sync.WaitGroup
+		for range 4 {
+			readers.Add(1)
+			go func() {
+				defer readers.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					for _, addr := range addrs {
+						ed, ok := ec.GetEndpoint(addr)
+						if !ok {
+							continue
+						}
+						if ed == nil {
+							nilLookups.Add(1)
+							continue
+						}
+						_ = ed.Key()
+						_ = ed.Labels()
+						_ = ec.IsEndpointDeleted(ed)
+					}
+					_ = ec.GetEndpointKeys()
+					_ = ec.GetAllEndpointData()
+					_ = ec.DumpEndpoints()
+				}
+			}()
+		}
+
+		By("adding, changing and deleting endpoints that share a few IPs")
+		rng := rand.New(rand.NewPCG(1, 2))
+		for range 2000 {
+			key := keys[rng.IntN(len(keys))]
+			if rng.IntN(3) == 0 {
+				ec.OnUpdate(api.Update{KVPair: model.KVPair{Key: key}, UpdateType: api.UpdateTypeKVDeleted})
+				continue
+			}
+			wep := &model.WorkloadEndpoint{}
+			for _, ip := range ips {
+				if rng.IntN(2) == 0 {
+					wep.IPv4Nets = append(wep.IPv4Nets, mustParseNet(ip+"/32"))
+				}
+			}
+			ec.OnUpdate(api.Update{KVPair: model.KVPair{Key: key, Value: wep}, UpdateType: api.UpdateTypeKVUpdated})
+		}
+		close(stop)
+		readers.Wait()
+		Expect(nilLookups.Load()).To(BeZero(), "a lookup returned a nil endpoint")
+
+		By("deleting every endpoint and checking nothing is left once the timers fire")
+		for _, key := range keys {
+			ec.OnUpdate(api.Update{KVPair: model.KVPair{Key: key}, UpdateType: api.UpdateTypeKVDeleted})
+		}
+		Eventually(ec.GetEndpointKeys, "5s", "10ms").Should(BeEmpty())
+		for _, addr := range addrs {
+			_, ok := ec.GetEndpoint(addr)
+			Expect(ok).To(BeFalse())
+		}
+	})
 })
 
 var _ = Describe("EndpointLookupCache tests: Node lookup", func() {

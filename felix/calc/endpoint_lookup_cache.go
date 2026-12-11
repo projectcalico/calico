@@ -18,6 +18,7 @@ import (
 	"iter"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -146,6 +147,7 @@ type EndpointLookupsCache struct {
 	// memory.
 	remoteEndpointData map[model.EndpointKey]*RemoteEndpointData
 
+	// Lists are edited in place: use one only under epMutex, and never keep it.
 	ipToEndpoints map[[16]byte][]endpointData
 
 	endpointDeletionTimers map[model.Key]clock.Timer
@@ -587,32 +589,22 @@ func (ec *EndpointLookupsCache) removeEndpoint(key model.EndpointKey) {
 	ec.reportEndpointCacheMetrics()
 }
 
-// removeEndpointDataIpMapping checks if  there is an existing
-//   - IP to WEP/HEP relation that is being tracked and removes it if there is one.
-//   - Endpoint to IP relation that is being tracked and removes it if there is one.
+// removeEndpointDataIpMapping removes the endpoint with the given key from the
+// endpoints mapped to the given IP.
 //
 // This method isn't safe to be used concurrently and the caller should acquire the
 // EndpointLookupsCache.epMutex before calling this method.
 func (ec *EndpointLookupsCache) removeEndpointDataIpMapping(key model.Key, ip [16]byte) {
-	// Remove existing IP to endpoint mapping.
-	existingEps, ok := ec.ipToEndpoints[ip]
-	if !ok || len(existingEps) == 1 {
-		// There are no entries or only a single endpoint corresponding
-		// to this IP address so it is safe to remove this mapping.
+	// The IP may already belong to an endpoint that reused it while this one
+	// was pending deletion; that endpoint's mapping must survive this removal.
+	eps := slices.DeleteFunc(ec.ipToEndpoints[ip], func(ep endpointData) bool {
+		return ep.Key() == key
+	})
+	if len(eps) == 0 {
 		delete(ec.ipToEndpoints, ip)
-	} else {
-		// If there is more than one endpoint, then keep the reverse ip
-		// to endpoint mapping but only remove the endpoint corresponding
-		// to this remove call.
-		newEps := make([]endpointData, 0, len(existingEps)-1)
-		for _, ep := range existingEps {
-			if ep.Key() == key {
-				continue
-			}
-			newEps = append(newEps, ep)
-		}
-		ec.ipToEndpoints[ip] = newEps
+		return
 	}
+	ec.ipToEndpoints[ip] = eps
 }
 
 // GetEndpoint returns an endpoint matching the given IP, if there is one.
