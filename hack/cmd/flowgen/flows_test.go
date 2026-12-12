@@ -119,6 +119,24 @@ func TestScaledFixtureHasAnotherFingerprint(t *testing.T) {
 	}
 }
 
+// A set rendered for pods in another namespace has another profile, and so another fingerprint:
+// flowgen accepts it only with the same -profile.
+func TestProfileIsPartOfTheFixture(t *testing.T) {
+	spec := policyscale.EgressAllowList()
+	spec.Profile = "kns.pending-policy"
+	fp := policyscale.Build(spec).Fingerprint()
+	if fp == egressFixture().Fingerprint() {
+		t.Fatalf("another profile kept fingerprint %s", fp)
+	}
+	args := []string{"-preset", "egress", "-fixture", fp, "-dry-run", "-duration", "1ms"}
+	if got := run(args, io.Discard, io.Discard); got != exitFixture {
+		t.Errorf("without -profile: exit %d, want %d", got, exitFixture)
+	}
+	if got := run(append(args, "-profile", spec.Profile), io.Discard, io.Discard); got != 0 {
+		t.Errorf("with -profile %s: exit %d, want 0", spec.Profile, got)
+	}
+}
+
 // Each flow keeps the protocol the fixture gave it unless one is forced, and the targets and the
 // spread addresses apply to the copy that is sent, never to the fixture's flow.
 func TestPreparer(t *testing.T) {

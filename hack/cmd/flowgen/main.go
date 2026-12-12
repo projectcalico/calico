@@ -62,9 +62,9 @@ const usageHeader = `Usage: flowgen [flags]
 Sends flows drawn from an app-policy/policyscale fixture at a cluster that has applied it. Two
 mistakes make a run measure nothing while it looks fine:
 
-  - The flows must come from the fixture the cluster applied: the same -preset, -seed and
-    POLICYSCALE_POLICIES, POLICYSCALE_RULES_PER_POLICY and POLICYSCALE_IPSETS environment as
-    the policyscale run that rendered it. Pass the fixture label of the applied objects as
+  - The flows must come from the fixture the cluster applied: the same -preset, -seed, -profile
+    and POLICYSCALE_POLICIES, POLICYSCALE_RULES_PER_POLICY and POLICYSCALE_IPSETS environment
+    as the policyscale run that rendered it. Pass the fixture label of the applied objects as
     -fixture, and flowgen refuses to run against another:
       kubectl get tiers.projectcalico.org -l policyscale.projectcalico.org/fixture \
         -o custom-columns=NAME:.metadata.name,FIXTURE:.metadata.labels.policyscale\.projectcalico\.org/fixture,OBJECTS:.metadata.annotations.policyscale\.projectcalico\.org/objects
@@ -95,6 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		preset       = fs.String("preset", "composite", "policy set the cluster has applied: baseline, egress, composite or shapes")
 		seed         = fs.Int64("seed", policyscale.DefaultSeed, "generator seed; must match the applied policy set")
 		flowSeed     = fs.Int64("flow-seed", 0, "seed of the flow sequence, so that pods or steps of one run send different flows from one fixture; default -seed")
+		profile      = fs.String("profile", policyscale.DefaultProfile, "namespace profile, kns.<namespace>, of the endpoints the policies select; must match the -profile the set was rendered with, since the fingerprint covers it")
 		fixture      = fs.String("fixture", "", "fingerprint of the applied policy set, from its objects' "+policyscale.FixtureLabel+" label; flowgen refuses to run if its own fixture differs")
 		rate         = fs.Int("rate", 1000, "new flows per second to open")
 		duration     = fs.Duration("duration", 30*time.Second, "how long to run; with -mode hold or listen, 0 runs until interrupted")
@@ -170,6 +171,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usageErr("%v", err)
 	}
+	spec.Profile = *profile
 	fx := policyscale.Build(spec)
 	fingerprint := fx.Fingerprint()
 	if err := checkFixture(*fixture, fingerprint); err != nil {
@@ -307,7 +309,7 @@ func checkFixture(want, got string) error {
 		return nil
 	}
 	return fmt.Errorf("the applied policy set has fixture %s but this run's is %s: "+
-		"use the -preset, -seed and POLICYSCALE_* environment the set was rendered with, or every flow misses every rule", want, got)
+		"use the -preset, -seed, -profile and POLICYSCALE_* environment the set was rendered with, or every flow misses every rule", want, got)
 }
 
 // parseProtocol returns the protocol -protocol forces on every flow, or 0 to use each flow's own.
