@@ -14,7 +14,7 @@
 
 # Alpine rather than the Calico base: a scale test execs into these pods through a shell, sets
 # POLICYSCALE_* with env, and a sink pod configures its routes with ip.
-FROM alpine:3.21
+FROM alpine:3.25
 
 ARG TARGETARCH
 
