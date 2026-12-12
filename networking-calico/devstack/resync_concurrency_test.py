@@ -323,10 +323,31 @@ def neutron_conf_unset(path, section, key):
     subprocess.run(["sudo", "crudini", "--del", path, section, key], check=False)
 
 
+def neutron_server_units():
+    """The systemd units that run the Neutron server under DevStack.
+
+    From OpenStack 2026.1 there is no neutron-server: its API, RPC workers and periodic
+    workers -- which run Calico's startup resync -- are three separate services.
+    """
+    state = subprocess.run(
+        ["systemctl", "show", "--property", "LoadState", "--value", "devstack@q-svc"],
+        capture_output=True,
+        text=True,
+    )
+    if state.stdout.strip() == "loaded":
+        return ["devstack@q-svc"]
+    return [
+        "devstack@neutron-api",
+        "devstack@neutron-rpc-server",
+        "devstack@neutron-periodic-workers",
+    ]
+
+
 def neutron_server_restart_and_wait(conn, deadline_secs=60):
-    """Restart neutron-server and poll until its API is responsive."""
-    LOG.info("Restarting neutron-server (systemctl restart devstack@q-svc)")
-    subprocess.check_call(["sudo", "systemctl", "restart", "devstack@q-svc"])
+    """Restart the Neutron server and poll until its API is responsive."""
+    units = neutron_server_units()
+    LOG.info("Restarting the Neutron server (systemctl restart %s)", " ".join(units))
+    subprocess.check_call(["sudo", "systemctl", "restart"] + units)
     t_end = time.monotonic() + deadline_secs
     while time.monotonic() < t_end:
         try:
@@ -342,7 +363,7 @@ def neutron_server_restart_and_wait(conn, deadline_secs=60):
 
 
 def wait_for_log_text_in_journal(text, since_dt, deadline_secs):
-    """Poll ``journalctl -u devstack@q-svc`` until ``text`` appears.
+    """Poll the Neutron server's journal until ``text`` appears.
 
     ``since_dt`` is a naive ``datetime.datetime`` in UTC; we format it as
     ``YYYY-MM-DD HH:MM:SS`` for ``journalctl --since``, which doesn't
@@ -354,14 +375,16 @@ def wait_for_log_text_in_journal(text, since_dt, deadline_secs):
     marker (timestamp too far back).
     """
     since_journal = since_dt.strftime("%Y-%m-%d %H:%M:%S")
+    unit_args = [arg for unit in neutron_server_units() for arg in ["-u", unit]]
     t_end = time.monotonic() + deadline_secs
     while time.monotonic() < t_end:
         tail = subprocess.run(
             [
                 "sudo",
                 "journalctl",
-                "-u",
-                "devstack@q-svc",
+            ]
+            + unit_args
+            + [
                 "--utc",
                 "--since",
                 since_journal,
