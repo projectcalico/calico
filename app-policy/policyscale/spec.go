@@ -75,7 +75,7 @@ type BaselineParams struct {
 	// holds the denied flow's addresses), so that it still misses when the engine skips the absent
 	// set. A rule whose set is present needs no such guard, and has none: Felix would fold it into
 	// the positive reference, leaving one set lookup per rule. Rules with no reference are guarded
-	// by a destination port no generated flow uses (BaselineGuardPort).
+	// by a destination port that denied flows never use (BaselineGuardPort).
 	IPSetRefFraction float64
 	// MissingIPSets is how many referenced sets to leave out of the store, reproducing the
 	// "IPSet not found" warning storm seen when the store is out of sync.

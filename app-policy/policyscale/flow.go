@@ -96,8 +96,10 @@ func (fx *Fixture) DeniedFlow(dir Direction) *Flow {
 
 // MatchingFlow returns a flow aimed at the rule at the given position of the walk in a direction:
 // one that satisfies that rule's criteria. An earlier rule with overlapping criteria may match it
-// first; Expect gives the actual verdict. A flow aimed at a rule that cannot match (an empty IP
-// set, or a rule whose position is out of range) is a denied flow.
+// first; Expect gives the actual verdict. In the baseline preset that is the common case: a flow
+// aimed at a rule with no IP set reference uses BaselineGuardPort, so the first such rule in the
+// walk matches it. A flow aimed at a rule that cannot match (an empty IP set, or a rule whose
+// position is out of range) is a denied flow.
 func (fx *Fixture) MatchingFlow(dir Direction, ordinal int) *Flow {
 	f := fx.DeniedFlow(dir)
 	_, r, ok := fx.ruleAt(dir, ordinal)
@@ -158,8 +160,10 @@ type FlowModel struct {
 	RecentWindow int
 }
 
-// Sampler produces flows following a FlowModel: matching flows are aimed uniformly at every depth
-// of the walk, so the verdict mix follows the rule mix.
+// Sampler produces flows following a FlowModel: each matching flow is aimed at a rule chosen
+// uniformly from the walk. In the baseline preset, a flow aimed at a rule with no IP set reference
+// stops at the first such rule (see MatchingFlow), so with the default spec most matching flows end
+// early in the walk and only the misses (MissFraction) walk all of it.
 type Sampler struct {
 	fx     *Fixture
 	rng    *rand.Rand

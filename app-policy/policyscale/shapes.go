@@ -305,7 +305,7 @@ func (b *shapeBuilder) shapes(dir Direction) []shape {
 	// protocolShape matches one protocol, by name or number, keyed on the peer.
 	protocolShape := func(name string, p *protocolModel, protocol, other int, ipVersion int) shape {
 		var differences []Difference
-		if n := strings.ToLower(p.name); n == "icmpv6" || n == "udplite" {
+		if strings.EqualFold(p.name, "udplite") {
 			differences = []Difference{ProtocolNamesOnBPF}
 		}
 		return shape{name: name, differences: differences, build: func(k *shapeKey) (*ruleModel, []ShapeFlow) {
@@ -345,10 +345,6 @@ func (b *shapeBuilder) shapes(dir Direction) []shape {
 		var differences []Difference
 		if (positive != nil && positive.hasCode) || (negated != nil && negated.hasCode) {
 			differences = []Difference{ICMPTypeAndCodeRules}
-		}
-		if fam == 6 {
-			// The rule names the protocol ICMPv6.
-			differences = append(differences, ProtocolNamesOnBPF)
 		}
 		return shape{name: name, differences: differences, build: func(k *shapeKey) (*ruleModel, []ShapeFlow) {
 			protoName := "ICMP"
