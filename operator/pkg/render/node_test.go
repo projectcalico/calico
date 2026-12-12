@@ -421,7 +421,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -618,7 +618,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -913,7 +913,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1051,7 +1051,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1324,7 +1324,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1459,7 +1459,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1553,7 +1553,7 @@ var _ = Describe("Node rendering tests", func() {
 					{Name: "var-log-calico", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/log/calico", Type: &dirOrCreate}}},
 					{Name: "cni-plugins-stage", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 					{Name: "policysync", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/run/nodeagent", Type: &dirOrCreate}}},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/etc/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/etc/kubernetes", Type: &dirMustExist}}},
 					{Name: "sys-fs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs", Type: &dirOrCreate}}},
 					{Name: "bpffs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/bpf", Type: &dirMustExist}}},
 					{Name: "nodeproc", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/proc"}}},
@@ -2022,9 +2022,9 @@ var _ = Describe("Node rendering tests", func() {
 				}
 			})
 
-			DescribeTable("should replace an installed FlexVolume driver in the provider's plugin dir if FlexVolumePath is None",
-				func(provider operatorv1.Provider, root, target string) {
-					defaultInstance.FlexVolumePath = "None"
+			DescribeTable("should remove a FlexVolume driver from the default and the configured plugin dirs",
+				func(provider operatorv1.Provider, flexVolumePath, defaultRoot, defaultDriverDir, customPluginDir string) {
+					defaultInstance.FlexVolumePath = flexVolumePath
 					defaultInstance.KubernetesProvider = provider
 					component := render.Node(&cfg)
 					Expect(component.ResolveImages(nil)).To(BeNil())
@@ -2034,22 +2034,47 @@ var _ = Describe("Node rendering tests", func() {
 					Expect(dsResource).ToNot(BeNil())
 					ds := dsResource.(*appsv1.DaemonSet)
 
+					// A driver directory itself must never be the hostPath: mounting it would create it.
+					dirMustExist := corev1.HostPathDirectory
+					expectedCommand := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall", "--target", defaultDriverDir, "--target", defaultDriverDir + "nodeagent~uds"}
+					expectedMounts := []corev1.VolumeMount{{MountPath: "/host/flexvol-driver-host", Name: "flexvol-driver-host"}}
+					expectedVolumes := []corev1.Volume{{
+						Name:         "flexvol-driver-host",
+						VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: defaultRoot, Type: &dirMustExist}},
+					}}
+					if customPluginDir != "" {
+						dirOrCreate := corev1.HostPathDirectoryOrCreate
+						expectedCommand = append(expectedCommand,
+							"--target", "/host/flexvol-driver-custom-host/nodeagent~uds",
+							"--target", "/host/flexvol-driver-custom-host/nodeagent~udsnodeagent~uds",
+						)
+						expectedMounts = append(expectedMounts, corev1.VolumeMount{MountPath: "/host/flexvol-driver-custom-host", Name: "flexvol-driver-custom-host"})
+						expectedVolumes = append(expectedVolumes, corev1.Volume{
+							Name:         "flexvol-driver-custom-host",
+							VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: customPluginDir, Type: &dirOrCreate}},
+						})
+					}
+
 					fv := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
 					Expect(fv).NotTo(BeNil())
-					Expect(fv.Command).To(Equal([]string{components.CalicoBinaryPath, "component", "flexvol", "install", "--if-present", "--target", target}))
-					Expect(fv.VolumeMounts).To(Equal([]corev1.VolumeMount{{MountPath: "/host/driver", Name: "flexvol-driver-host"}}))
-
-					dirMustExist := corev1.HostPathDirectory
-					Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(corev1.Volume{
-						Name:         "flexvol-driver-host",
-						VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: root, Type: &dirMustExist}},
-					}))
+					Expect(fv.Command).To(Equal(expectedCommand))
+					Expect(fv.VolumeMounts).To(Equal(expectedMounts))
+					for _, volume := range expectedVolumes {
+						Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(volume))
+					}
+					if customPluginDir == "" {
+						Expect(ds.Spec.Template.Spec.Volumes).NotTo(ContainElement(HaveField("Name", "flexvol-driver-custom-host")))
+					}
 				},
-				Entry("default", operatorv1.ProviderNone, "/usr", "/host/driver/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds/uds"),
-				Entry("OpenShift", operatorv1.ProviderOpenShift, "/etc/kubernetes", "/host/driver/kubelet-plugins/volume/exec/nodeagent~uds/uds"),
-				Entry("GKE", operatorv1.ProviderGKE, "/home/kubernetes", "/host/driver/flexvolume/nodeagent~uds/uds"),
-				Entry("AKS", operatorv1.ProviderAKS, "/etc/kubernetes", "/host/driver/volumeplugins/nodeagent~uds/uds"),
-				Entry("RKE2", operatorv1.ProviderRKE2, "/var/lib/kubelet", "/host/driver/volumeplugins/nodeagent~uds/uds"),
+				Entry("None, default provider", operatorv1.ProviderNone, "None", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", ""),
+				Entry("None, OpenShift", operatorv1.ProviderOpenShift, "None", "/etc/kubernetes", "/host/flexvol-driver-host/kubelet-plugins/volume/exec/nodeagent~uds", ""),
+				Entry("None, GKE", operatorv1.ProviderGKE, "None", "/home/kubernetes", "/host/flexvol-driver-host/flexvolume/nodeagent~uds", ""),
+				Entry("None, AKS", operatorv1.ProviderAKS, "None", "/etc/kubernetes", "/host/flexvol-driver-host/volumeplugins/nodeagent~uds", ""),
+				Entry("None, RKE2", operatorv1.ProviderRKE2, "None", "/var/lib/kubelet", "/host/flexvol-driver-host/volumeplugins/nodeagent~uds", ""),
+				Entry("provider default path", operatorv1.ProviderGKE, "/home/kubernetes/flexvolume/", "/home/kubernetes", "/host/flexvol-driver-host/flexvolume/nodeagent~uds", ""),
+				Entry("migrated default driver dir", operatorv1.ProviderNone, "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", ""),
+				Entry("custom path", operatorv1.ProviderNone, "/opt/custom/plugins/", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/opt/custom/plugins"),
+				Entry("migrated custom driver dir", operatorv1.ProviderNone, "/opt/custom/plugins/nodeagent~uds", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/opt/custom/plugins"),
 			)
 
 			It("should omit the cni-plugins init container when CNI.InstallMode is CalicoOnly", func() {
@@ -3342,7 +3367,7 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 	if instance.CertificateManagement != nil {
 		numInitContainers++
 	}
-	// FlexVolume adds an additional FlexVolume init container.
+	// The FlexVolume driver cleanup is always present.
 	numInitContainers++
 	Expect(ds.Spec.Template.Spec.InitContainers).To(HaveLen(numInitContainers))
 
@@ -3465,9 +3490,7 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 	flexvolContainer := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
 	Expect(flexvolContainer).NotTo(BeNil())
 	Expect(flexvolContainer.Image).To(Equal(fmt.Sprintf("quay.io/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)))
-	if instance.FlexVolumePath != "None" {
-		Expect(flexvolContainer.Command).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "install", "--target", "/host/driver/uds"}))
-	}
+	Expect(flexvolContainer.Command[:4]).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "uninstall"}))
 
 	Expect(*flexvolContainer.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
 	Expect(*flexvolContainer.SecurityContext.Privileged).To(BeTrue())

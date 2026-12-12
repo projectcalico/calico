@@ -150,9 +150,10 @@ type InstallationSpec struct {
 	// +optional
 	TyphaMetricsPort *int32 `json:"typhaMetricsPort,omitempty"`
 
-	// FlexVolumePath optionally specifies a custom path for FlexVolume. If not specified, FlexVolume will be
-	// enabled by default. If set to 'None', FlexVolume will not be installed, but a driver already installed in
-	// the default path is updated. The default is based on the kubernetesProvider.
+	// FlexVolumePath is deprecated. It is only used to remove the FlexVolume driver that earlier releases installed
+	// on each node; pods must use the csi.tigera.io CSI driver instead. The driver is always removed from the
+	// default path for the kubernetesProvider. If kubelet's FlexVolume plugin path has been customized, set that
+	// path here so that the driver is removed from there too. 'None' is the same as leaving this unset.
 	// +optional
 	FlexVolumePath string `json:"flexVolumePath,omitempty"`
 

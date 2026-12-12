@@ -612,8 +612,8 @@ components:
       - ^pkg/buildinfo/[^/]*\.go$
       - ^pkg/cmdwrapper/[^/]*\.go$
       - ^pod2daemon/binder/[^/]*\.go$
+      - ^pod2daemon/csidriver/creds/[^/]*\.go$
       - ^pod2daemon/csidriver/driver/[^/]*\.go$
-      - ^pod2daemon/flexvol/creds/[^/]*\.go$
       - ^pod2daemon/pkg/csi/[^/]*\.go$
       - ^pod2daemon/pkg/flexvol/[^/]*\.go$
       - ^typha/cmd/typha/[^/]*\.go$
@@ -1650,7 +1650,6 @@ components:
       - ^lib/std/log/[^/]*\.go$
       - ^lib\.Makefile$
       - ^metadata\.mk$
-      - ^pkg/buildinfo/[^/]*\.go$
       - ^pod2daemon/
     exclude:
       - ^(?:[^/]+/)*AUTHORS[^/]*$
@@ -1662,7 +1661,6 @@ components:
       - ^(?:[^/]+/)*[^/]*\.md$
       - ^(?:[^/]+/)*\.gitignore$
       - ^lib/(?:[^/]+/)*[^/]*_test\.go$
-      - ^pkg/(?:[^/]+/)*[^/]*_test\.go$
   release:
     in:
       - ^api/pkg/lib/numorstring/[^/]*\.go$
