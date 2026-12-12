@@ -36,7 +36,8 @@ const (
 	egressIPSetPrefix   = "policyscale-egress-"
 
 	// BaselineGuardPort is the destination port that guards baseline rules with no IP set
-	// reference. No generated flow uses it, so those rules never match.
+	// reference. Denied flows never use it. A flow aimed at one of these rules does, so the
+	// first of them in the walk matches it, not necessarily the rule it was aimed at.
 	BaselineGuardPort int32 = 65001
 
 	// EgressTailPort is outside the range egress rules draw their ports from, so only the target
