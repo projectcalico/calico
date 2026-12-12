@@ -117,8 +117,13 @@ local:api
 local:api/pkg/apis/projectcalico/v3
 local:api/pkg/defaults
 local:api/pkg/lib/numorstring
+local:app-policy/policyscale
+local:app-policy/policystore
+local:app-policy/types
 local:crypto/pkg/tls
 local:felix/ip
+local:felix/proto
+local:felix/types
 local:hack/cmd/calico-selector
 local:hack/cmd/coalesce-imports
 local:hack/cmd/deps
@@ -127,6 +132,7 @@ local:hack/cmd/format-crd-yaml
 local:hack/cmd/format-go-file
 local:hack/cmd/gomodder
 local:hack/cmd/ipam-hammer
+local:hack/cmd/policyscale
 local:hack/cmd/vm-runner
 local:hack/cmd/vm-runner/internal/cloud
 local:hack/cmd/vm-runner/internal/grace
