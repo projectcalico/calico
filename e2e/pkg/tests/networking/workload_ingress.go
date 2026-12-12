@@ -31,6 +31,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -79,6 +81,10 @@ type ingressScenario struct {
 	hostNetworked bool
 	// dest describes how the client connects: "clusterIP", "svcNodePort", "node1NodePort", or "node0NodePort".
 	dest string
+
+	// requires names what the cluster must have beyond the suite's own requirements.
+	requires []capability.Capability
+
 	// Per-dataplane expectations. xtablesExpect covers both iptables and
 	// nftables dataplanes, which have identical SNAT behavior.
 	bpfExpect     ingressExpectation
@@ -127,6 +133,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node1",
 		hostNetworked: true,
 		dest:          "clusterIP",
+		requires:      []capability.Capability{capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
 		xtablesExpect: noSNAT,
 		ipvsExpect:    snatWorkingPolicy, // IPVS SNATs to tunnel IP, CIDR policy matches it
@@ -160,6 +167,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node1",
 		hostNetworked: false,
 		dest:          "svcNodePort",
+		requires:      []capability.Capability{capability.NodePortAcrossNodes},
 		bpfExpect:     noSNAT,
 		xtablesExpect: snatNoWorkingPolicy,
 		ipvsExpect:    snatNoWorkingPolicy,
@@ -193,6 +201,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node1",
 		hostNetworked: true,
 		dest:          "node1NodePort",
+		requires:      []capability.Capability{capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
 		xtablesExpect: noSNAT,
 		ipvsExpect:    snatWorkingPolicy, // IPVS SNATs to tunnel IP, CIDR policy matches it
@@ -215,6 +224,7 @@ var ingressScenarioTable = []ingressScenario{
 		srcNode:       "node0",
 		hostNetworked: true,
 		dest:          "node1NodePort",
+		requires:      []capability.Capability{capability.NodePortAcrossNodes, capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
 		xtablesExpect: snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
 		ipvsExpect:    snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
@@ -248,8 +258,8 @@ var ingressScenarioTable = []ingressScenario{
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Datapath"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.Datapath),
+	describe.RunsAnywhere(),
 	"Workload Ingress Datapath",
 	func() {
 		// Topology used by this suite:
@@ -344,7 +354,7 @@ var _ = describe.CalicoDescribe(
 			for _, fam := range families {
 				ips = append(ips, nodeIPs[fam][i], tunnelIPs[fam][i])
 			}
-			return ingressHostCIDRs(ips)
+			return utils.HostCIDRs(ips)
 		}
 
 		// buildTarget returns the connection target for the given scenario, using the
@@ -511,7 +521,7 @@ var _ = describe.CalicoDescribe(
 
 			extNode := externalnode.MustNewClient()
 
-			extIPs := requireExternalNodeIPs(extNode, families)
+			extIPs := extNode.RequireAddresses(families...)
 			logrus.Infof("External node IPs: %v", extIPs)
 
 			// Deploy the server on svcNode.
@@ -573,7 +583,7 @@ var _ = describe.CalicoDescribe(
 			Eventually(tryConnectBlocked, 30*time.Second, 2*time.Second).Should(Succeed())
 			Consistently(tryConnectBlocked, 5*time.Second, 1*time.Second).Should(Succeed())
 
-			cidrs := ingressHostCIDRs(extIPs)
+			cidrs := utils.HostCIDRs(extIPs)
 			By(fmt.Sprintf("Installing allow-by-CIDR policy for external node IPs: %v", cidrs))
 			allowExt := ingressCreateAllowByCIDRPolicy(f, cidrs)
 			DeferCleanup(ingressDeletePolicy, f, allowExt.Namespace, allowExt.Name)
@@ -605,14 +615,14 @@ var _ = describe.CalicoDescribe(
 					runStandardIngressTest(s)
 				})
 			} else {
-				It(name, func() {
+				It(name, append(requirements(s.requires), func() {
 					runStandardIngressTest(s)
-				})
+				})...)
 			}
 		}
 
 		// External node scenarios run from a machine outside the cluster via SSH.
-		framework.Context("external node", describe.WithExternalNode(), func() {
+		framework.Context("external node", describe.Requires(capability.ExternalNode), func() {
 			for _, scenario := range ingressScenarioTable {
 				s := scenario // capture loop variable
 				if s.srcNode != "external" {
@@ -627,6 +637,15 @@ var _ = describe.CalicoDescribe(
 		})
 	},
 )
+
+// requirements turns a scenario's capabilities into the arguments It takes.
+func requirements(caps []capability.Capability) []any {
+	args := make([]any, 0, len(caps)+1)
+	for _, c := range caps {
+		args = append(args, describe.Requires(c))
+	}
+	return args
+}
 
 // ingressCreateDenyAllPolicy creates a NetworkPolicy that denies all ingress to
 // every pod in the test namespace.
@@ -712,38 +731,4 @@ func ingressDeletePolicy(f *framework.Framework, namespace, name string) {
 	if err != nil {
 		logrus.WithError(err).WithField("policy", name).Info("Failed to delete NetworkPolicy during cleanup")
 	}
-}
-
-// requireExternalNodeIPs fails up front when the external node lacks a family: without
-// a source address in it, every check in that family would fail and read as a
-// policy or dataplane bug.
-func requireExternalNodeIPs(ext *externalnode.Client, families []utils.IPFamily) []string {
-	var ips []string
-	for _, fam := range families {
-		got, err := ext.AddressesOf(fam)
-		if err != nil {
-			framework.Failf("could not read external node %s's %s addresses: %v", ext.SSHIP(), fam, err)
-		}
-		if len(got) == 0 {
-			framework.Failf("external node %s has no %s address, but the cluster's IP pools include %s", ext.SSHIP(), fam, fam)
-		}
-		ips = append(ips, got...)
-	}
-	return ips
-}
-
-// ingressHostCIDRs returns a single-address CIDR for each IP, deduplicating and
-// skipping empty or unparseable values.
-func ingressHostCIDRs(ips []string) []string {
-	seen := map[string]bool{}
-	var cidrs []string
-	for _, ip := range ips {
-		fam, ok := utils.FamilyOf(ip)
-		if !ok || seen[ip] {
-			continue
-		}
-		seen[ip] = true
-		cidrs = append(cidrs, fmt.Sprintf("%s/%d", ip, fam.HostBits()))
-	}
-	return cidrs
 }

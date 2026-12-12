@@ -125,12 +125,15 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-					calico.WithDryRun(c.Bool(localFlag.Name)),
 					// The operator carries the versions of the images it deploys in its binary, so a
 					// release rebuilds it rather than retagging the one a hashrelease published.
-					calico.WithOperator(operatorBuild(c, *o, operatorVariants(c), false, filepath.Join(cfg.LogsDir, o.ProductVersion))),
+					calico.WithOperator(operator.Driver{
+						Do:     operatorBuild(c, *o, operatorVariants(c), false, filepath.Join(cfg.LogsDir, o.ProductVersion)),
+						Verify: operatorVerifyBuild(c, *o, operatorVariants(c), filepath.Join(cfg.LogsDir, o.ProductVersion)),
+					}),
 					calico.WithPlanOptions(plan.Options{
 						Preview: c.Bool(planFlag.Name),
+						Local:   c.Bool(localFlag.Name),
 						Skip:    skipSet(c.StringSlice(skipFlagName)),
 					}),
 				}
@@ -177,7 +180,16 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-					calico.WithDryRun(c.Bool(localFlag.Name)),
+					calico.WithOperator(operator.Driver{
+						Preflight: operatorCanPublish(c, *o),
+						Do:        operatorPublish(c, *o, operatorVariants(c), false, outputs.RecordsDir(cfg.OutputDir, o.ProductVersion), filepath.Join(cfg.LogsDir, o.ProductVersion)),
+						Verify:    operatorVerifyPublish(c, *o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
+					}),
+					calico.WithPlanOptions(plan.Options{
+						Preview: c.Bool(planFlag.Name),
+						Local:   c.Bool(localFlag.Name),
+						Skip:    skipSet(c.StringSlice(skipFlagName)),
+					}),
 				}
 				if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
 					opts = append(opts, calico.WithImageRegistries(reg))
@@ -196,13 +208,6 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 				if v := c.String(s3BucketFlag.Name); v != "" {
 					opts = append(opts, calico.WithS3Bucket(v))
 				}
-				opts = append(opts,
-					calico.WithOperator(operatorPublish(c, *o, operatorVariants(c), false, outputs.RecordsDir(cfg.OutputDir, o.ProductVersion), filepath.Join(cfg.LogsDir, o.ProductVersion))),
-					calico.WithPlanOptions(plan.Options{
-						Preview: c.Bool(planFlag.Name),
-						Skip:    skipSet(c.StringSlice(skipFlagName)),
-					}),
-				)
 
 				r, err := calico.NewManager(opts...)
 				if err != nil {
@@ -219,7 +224,8 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 
 func releasePrepCommand(cfg *Config) *cli.Command {
 	flags := slices.Clone(productFlags)
-	flags = append(flags,
+	flags = append(
+		flags,
 		branchCheckFlag,
 		validationFlag,
 		localFlag,
@@ -259,7 +265,7 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 				calico.WithTmpDir(cfg.TmpDir),
 				calico.WithValidation(c.Bool(validationFlag.Name)),
 				calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-				calico.WithDryRun(c.Bool(localFlag.Name)),
+				calico.WithPlanOptions(plan.Options{Local: c.Bool(localFlag.Name)}),
 			}
 			r, err := calico.NewManager(opts...)
 			if err != nil {
@@ -301,16 +307,39 @@ func operatorBuild(c *cli.Command, o operator.Operator, variants []operator.Vari
 	}
 }
 
+func operatorVerifyBuild(c *cli.Command, o operator.Operator, variants []operator.Variant, logsDir string) func() error {
+	if !c.Bool(operatorFlagName) {
+		return nil
+	}
+	return func() error {
+		return operator.Built(o, variants, operatorBuildOptions(c, logsDir)...)
+	}
+}
+
+func operatorVerifyPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, recordsDir string) func() error {
+	if !c.Bool(operatorFlagName) {
+		return nil
+	}
+	return func() error {
+		return operator.Published(o, variants, recordsDir,
+			operator.WithArches(c.StringSlice(archFlag.Name)...),
+			operator.WithResolver(registryDigestResolver))
+	}
+}
+
+func operatorCanPublish(c *cli.Command, o operator.Operator) func() error {
+	if !c.Bool(operatorFlagName) || !c.Bool(validationFlag.Name) {
+		return nil
+	}
+	return func() error { return operator.CanPublish(o) }
+}
+
 func operatorPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, recordsDir, logsDir string) func() error {
 	if !c.Bool(operatorFlagName) {
 		return nil
 	}
 	return func() error {
-		opts, err := operatorPublishOptions(c, recordsDir, logsDir)
-		if err != nil {
-			return fmt.Errorf("operator publish options: %w", err)
-		}
-		return operator.Publish(o, variants, hashrelease, opts...)
+		return operator.Publish(o, variants, recordsDir, hashrelease, operatorPublishOptions(c, logsDir)...)
 	}
 }
 
@@ -318,7 +347,8 @@ func operatorPublish(c *cli.Command, o operator.Operator, variants []operator.Va
 func releasePublishFlags() []cli.Flag {
 	f := append(slices.Clone(productFlags), publishStepFlags(false)...)
 	f = append(f, operatorPublishCommandFlags...)
-	f = append(f,
+	f = append(
+		f,
 		registryFlag,
 		imageReleaseDirsFlag,
 		helmRegistryFlag,

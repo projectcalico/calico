@@ -146,6 +146,27 @@ func buildImages(r command.CommandRunner, dir string, vars []string) ([]string, 
 	return strings.Fields(out), nil
 }
 
+// Arches returns the arches in want that the Makefile in dir builds. A Makefile
+// that sets ARCHES itself overrides the ones a release asks for, but only when
+// vars pass ARCHES as env.
+func Arches(r command.CommandRunner, dir string, want, vars []string) ([]string, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	out, err := command.Make(r, dir).Print("valid-arches", command.WithEnv(vars...))
+	if err != nil {
+		return nil, fmt.Errorf("reading arches in %s: %w", dir, err)
+	}
+	built := strings.Fields(out)
+	var got []string
+	for _, arch := range want {
+		if slices.Contains(built, arch) {
+			got = append(got, arch)
+		}
+	}
+	return got, nil
+}
+
 // Variant is one kind of image and the directories that ship it.
 type Variant struct {
 	Name        string
@@ -266,8 +287,10 @@ type settings struct {
 	// resolve reports a published tag's digest. Defaults to the registry.
 	resolve registry.DigestResolver
 
-	// resume is the record an earlier run left, and how to check it.
-	resume *resume
+	// recordedRefs is what an earlier run published, which a resume skips.
+	recordedRefs []string
+
+	force bool
 }
 
 // A step's options. Option reaches every step; the per-step interfaces let a
@@ -431,15 +454,20 @@ func WithRecord(rec steps.RefRecorder) PublishResolveOption {
 	})
 }
 
-// WithResume skips the units an earlier run already published, judged against
-// the refs it recorded. force republishes a unit whose published digest is not
-// one of those refs; without it the difference is an error.
-func WithResume(published []string, force bool) PublishOption {
+// WithResume supplies a wrapping step's own record, which it reads under
+// its own step name.
+func WithResume(published []string) PublishOption {
 	return publishSetting(func(s *settings) error {
-		if len(published) == 0 {
-			return fmt.Errorf("no recorded refs to resume from")
-		}
-		s.resume = &resume{published: published, force: force}
+		s.recordedRefs = published
+		return nil
+	})
+}
+
+// WithForce republishes a unit whose published digest is not one the record
+// holds; without it that difference is an error.
+func WithForce(force bool) PublishOption {
+	return publishSetting(func(s *settings) error {
+		s.force = force
 		return nil
 	})
 }
@@ -448,12 +476,6 @@ type retag struct {
 	registry string
 	tag      string
 	skipDev  bool
-}
-
-// resume is what an earlier run recorded, and whether to override a mismatch.
-type resume struct {
-	published []string
-	force     bool
 }
 
 func (s settings) defaults() settings {
@@ -502,23 +524,23 @@ func (c Image) env() []string {
 	return vars
 }
 
-func (s settings) runUnits(units []unit) error {
-	_, err := steps.Go(units, s.runUnitOnly)
-	return err
+// runUnits returns the units that finished. A failed unit can leave some of
+// its tags pushed, so only a finished one may count as published.
+func (s settings) runUnits(units []unit) ([]unit, error) {
+	ok, err := steps.Go(units, func(u unit) (bool, error) {
+		if err := s.runUnit(u); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	var finished []unit
+	for i, u := range units {
+		if ok[i] {
+			finished = append(finished, u)
+		}
+	}
+	return finished, err
 }
-
-// runUnitOnly adapts runUnit to forEachUnit, which wants a result per unit.
-func (s settings) runUnitOnly(u unit) (unitDone, error) {
-	return unitDone{}, s.runUnit(u)
-}
-
-// forEachUnit runs fn over every unit at once: each shells out to make or
-// reaches a registry, so the work is I/O the machine can overlap. Results keep
-// the units' order. Every error is collected rather than only the first, which
-// is why this is not errgroup: one component failing must not hide the rest.
-
-// unitDone is the result of a unit that produces nothing to collect.
-type unitDone struct{}
 
 func (s settings) runUnit(u unit) error {
 	log := s.Logger().WithFields(logrus.Fields{"variant": u.variant, "component": u.dir, "target": u.target})
@@ -616,7 +638,7 @@ func (c Image) tagPrefix(u unit) (string, error) {
 // what landed, and a local read costs nothing. done is true when every ref the
 // unit publishes is recorded at the digest the registry currently serves.
 func unitState(s settings, u unit, recorded registry.RecordedDigests) (done bool, err error) {
-	if s.resume == nil {
+	if len(s.recordedRefs) == 0 {
 		return false, nil
 	}
 	names, err := s.imageNames(u)
@@ -648,7 +670,7 @@ func unitState(s settings, u unit, recorded registry.RecordedDigests) (done bool
 					return false, nil
 				}
 				if _, known := digests[got]; !known {
-					if !s.resume.force {
+					if !s.force {
 						return false, fmt.Errorf(
 							"%s is published at %s; this release recorded %s. "+
 								"Pass --force to republish over it",
@@ -763,8 +785,12 @@ func (c Image) unitTags(u unit) ([]string, error) {
 	if u.variant == WindowsVariant {
 		return []string{prefix + c.Version}, nil
 	}
+	arches, err := Arches(c.Runner(), filepath.Join(c.RepoRoot, u.dir), c.Arches, u.env)
+	if err != nil {
+		return nil, err
+	}
 	tags := []string{prefix + c.Version}
-	for _, arch := range c.Arches {
+	for _, arch := range arches {
 		tags = append(tags, fmt.Sprintf("%s%s-%s", prefix, c.Version, arch))
 	}
 	return tags, nil

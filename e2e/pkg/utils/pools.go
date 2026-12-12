@@ -23,11 +23,12 @@ import (
 	"time"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	corev1 "k8s.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PodNetwork is what the cluster's IP pools say about pod traffic: the IP
-// families pods get, and the tunnel device each family's traffic uses.
+// PodNetwork is the IP families pods get, and the tunnel device each family's
+// traffic uses (none when no IP pool sets one).
 type PodNetwork struct {
 	Families     []IPFamily
 	EncapDevices map[IPFamily]string
@@ -35,6 +36,8 @@ type PodNetwork struct {
 
 // ReadPodNetwork reads the IP pools once, so every answer comes from the same
 // pools: disabled, tunnel-only and manual-assignment pools count for neither.
+// A cluster with no pools whose IPAM isn't Calico's falls back to the addresses
+// of running pods.
 // Families come from the pools rather than node addresses because an IPv4-only
 // Calico cluster can run on dual-stack hosts, whose nodes report an IPv6
 // InternalIP Calico never uses.
@@ -44,6 +47,35 @@ func ReadPodNetwork(cli ctrlclient.Client) (PodNetwork, error) {
 	pools := &v3.IPPoolList{}
 	if err := cli.List(ctx, pools); err != nil {
 		return PodNetwork{}, fmt.Errorf("listing IPPools: %w", err)
+	}
+	// With no pools, another IPAM (e.g. Azure or VPC CNI) may hand out pod addresses,
+	// and then the pods are the only record of the families. Under Calico IPAM, or when
+	// nothing says which IPAM runs, missing pools are a broken cluster, not a shape.
+	if len(pools.Items) == 0 {
+		ipamCtx, ipamCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ipamCancel()
+		calico, known, source, err := CalicoIPAM(ipamCtx, cli)
+		if err != nil {
+			return PodNetwork{}, fmt.Errorf("no IPPools found, and checking which IPAM is in use failed: %w", err)
+		}
+		if calico {
+			return PodNetwork{}, fmt.Errorf("no IPPools found, but Calico IPAM is in use: %s", source)
+		}
+		if !known {
+			return PodNetwork{}, fmt.Errorf("no IPPools found, and can't tell whether Calico IPAM is in use: %s", source)
+		}
+		// A cluster-wide pod list can be slow, so it doesn't share the pool list's deadline.
+		podCtx, podCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer podCancel()
+		pods := &corev1.PodList{}
+		if err := cli.List(podCtx, pods); err != nil {
+			return PodNetwork{}, fmt.Errorf("no IPPools found; listing pods to find pod IP families: %w", err)
+		}
+		families, err := podFamilies(pods.Items)
+		if err != nil {
+			return PodNetwork{}, err
+		}
+		return PodNetwork{Families: families, EncapDevices: map[IPFamily]string{}}, nil
 	}
 	families, err := poolFamilies(pools.Items)
 	if err != nil {
@@ -70,12 +102,7 @@ func poolFamilies(pools []v3.IPPool) ([]IPFamily, error) {
 			have[IPv6] = true
 		}
 	}
-	var families []IPFamily
-	for _, f := range allIPFamilies {
-		if have[f] {
-			families = append(families, f)
-		}
-	}
+	families := orderedFamilies(have)
 	if len(families) == 0 {
 		if len(skipped) == 0 {
 			return nil, fmt.Errorf("no IPPools found")
@@ -83,6 +110,37 @@ func poolFamilies(pools []v3.IPPool) ([]IPFamily, error) {
 		return nil, fmt.Errorf("no IPPool assigns pod addresses automatically: %s", strings.Join(skipped, ", "))
 	}
 	return families, nil
+}
+
+// podFamilies skips host-networked pods, whose addresses are the node's and say
+// nothing about what the pod network hands out.
+func podFamilies(pods []corev1.Pod) ([]IPFamily, error) {
+	have := map[IPFamily]bool{}
+	for _, p := range pods {
+		if p.Spec.HostNetwork || p.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		for _, ip := range p.Status.PodIPs {
+			if fam, ok := FamilyOf(ip.IP); ok {
+				have[fam] = true
+			}
+		}
+	}
+	families := orderedFamilies(have)
+	if len(families) == 0 {
+		return nil, fmt.Errorf("no IPPools found, and no running pod-network pod has an IP to read the pod IP families from")
+	}
+	return families, nil
+}
+
+func orderedFamilies(have map[IPFamily]bool) []IPFamily {
+	var families []IPFamily
+	for _, f := range allIPFamilies {
+		if have[f] {
+			families = append(families, f)
+		}
+	}
+	return families
 }
 
 // poolSkipReason is "" for a pool that automatically gives pods addresses; the

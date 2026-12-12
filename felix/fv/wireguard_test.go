@@ -222,8 +222,20 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ WireGuard-Supported", []api
 				}
 			})
 
+			// Felix only reports ready once its first dataplane apply, which
+			// creates the Wireguard devices, is done. In BPF mode that apply
+			// also attaches programs to every interface first, which can take
+			// longer than the device checks allow.
+			waitForFelixesReady := func() {
+				for _, felix := range topologyContainers.Felixes {
+					felix.WaitForReady()
+				}
+			}
+
 			Context("with Wireguard enabled", func() {
 				BeforeEach(func() {
+					waitForFelixesReady()
+
 					// Check the Wireguard device exists.
 					Eventually(func() error {
 						for i, felix := range topologyContainers.Felixes {
@@ -628,6 +640,8 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ WireGuard-Supported", []api
 				}
 
 				BeforeEach(func() {
+					waitForFelixesReady()
+
 					// Tunnel readiness checks.
 					// Check the Wireguard device exists.
 					Eventually(func() error {
@@ -719,6 +733,49 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ WireGuard-Supported", []api
 				It("between pod to pod should be allowed and encrypted using wg tunnel", func() {
 					Eventually(checkConn, "10s", "100ms").ShouldNot(HaveOccurred())
 				})
+
+				_ = BPFMode() && wireguardEnabledV4 && !wireguardEnabledV6 &&
+					It("_BPF_ should keep an established flow when the WireGuard device is recreated", func() {
+						Eventually(checkConn, "10s", "100ms").ShouldNot(HaveOccurred())
+
+						// Without keepalives the server sends nothing on its own that could repair the client's leg.
+						const serverIP = "10.65.1.3"
+						infrastructure.AssignIP("wlv4-nka", serverIP, topologyContainers.Felixes[1].Hostname, client)
+						server := workload.Run(topologyContainers.Felixes[1], "wlv4-nka", "default", serverIP, defaultWorkloadPort, "tcp",
+							workload.WithMTU(wireguardMTUDefault), workload.WithoutTCPKeepAlive())
+						server.ConfigureInInfra(infra)
+
+						pc := wlsV4[0].StartPersistentConnection(server.IP, 8055, workload.PersistentConnectionOpts{
+							MonitorConnectivity: true,
+						})
+						defer pc.Stop()
+						expectPongs := func(timeout string) {
+							EventuallyWithOffset(1, pc.SinceLastPong, timeout, "100ms").Should(
+								BeNumerically("<", time.Second), "no pongs on the long-lived connection")
+						}
+						expectPongs("10s")
+
+						felix := topologyContainers.Felixes[0]
+						ifindex := func() string {
+							out, err := felix.ExecOutput("cat", "/sys/class/net/"+wireguardInterfaceNameDefault+"/ifindex")
+							if err != nil {
+								return ""
+							}
+							return strings.TrimSpace(out)
+						}
+						oldIfindex := ifindex()
+						Expect(oldIfindex).NotTo(BeEmpty())
+						repointed := felix.WatchStdoutFor(regexp.MustCompile(
+							`Repointed conntrack entries to the replaced tunnel device.*ipVersion=4.*legs=[1-9]`))
+
+						By("deleting the WireGuard device on the client's node; Felix recreates it with a new ifindex")
+						felix.Exec("ip", "link", "del", wireguardInterfaceNameDefault)
+						Eventually(ifindex, "10s", "200ms").ShouldNot(Or(BeEmpty(), Equal(oldIfindex)))
+
+						expectPongs("30s")
+						Expect(pc.IsConnectionReset()).To(BeFalse())
+						Eventually(repointed, "5s", "100ms").Should(BeClosed())
+					})
 
 				tests := []struct {
 					hep            string

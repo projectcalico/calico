@@ -280,3 +280,17 @@ func releaseNoteFilePathFromDir(dir, version string) string {
 func ReleaseNoteFilePath(repoRootDir, version string) string {
 	return releaseNoteFilePathFromDir(releaseNoteDirPath(repoRootDir), version)
 }
+
+// CheckReleaseNotes fails unless path is a non-empty file.
+func CheckReleaseNotes(path string) error {
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return fmt.Errorf("release notes file is invalid: %w", err)
+	case info.IsDir():
+		return fmt.Errorf("release notes file is invalid: %s is a directory", path)
+	case info.Size() == 0:
+		return fmt.Errorf("release notes file is invalid: %s is empty", path)
+	}
+	return nil
+}

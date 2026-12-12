@@ -262,13 +262,13 @@ spec:
                       properties:
                         key:
                           description:
-                            The key of the secret to select from.  Must be
-                            a valid secret key.
+                            key is the key of the secret to select from.  Must
+                            be a valid secret key.
                           type: string
                         name:
                           default: ""
                           description: |-
-                            Name of the referent.
+                            name of the referent.
                             This field is effectively required, but due to backwards compatibility is
                             allowed to be empty. Instances of this type with an empty value here are
                             almost certainly wrong.
@@ -276,8 +276,8 @@ spec:
                           type: string
                         optional:
                           description:
-                            Specify whether the Secret or its key must be
-                            defined
+                            optional specifies whether the Secret or its
+                            key must be defined
                           type: boolean
                       required:
                         - key
@@ -1501,13 +1501,13 @@ spec:
                       properties:
                         key:
                           description:
-                            The key of the secret to select from.  Must be
-                            a valid secret key.
+                            key is the key of the secret to select from.  Must
+                            be a valid secret key.
                           type: string
                         name:
                           default: ""
                           description: |-
-                            Name of the referent.
+                            name of the referent.
                             This field is effectively required, but due to backwards compatibility is
                             allowed to be empty. Instances of this type with an empty value here are
                             almost certainly wrong.
@@ -1515,8 +1515,8 @@ spec:
                           type: string
                         optional:
                           description:
-                            Specify whether the Secret or its key must be
-                            defined
+                            optional specifies whether the Secret or its
+                            key must be defined
                           type: boolean
                       required:
                         - key
@@ -1588,6 +1588,8 @@ spec:
                     TTLSecurity enables the generalized TTL security mechanism (GTSM) which protects against spoofed packets by
                     ignoring received packets with a smaller than expected TTL value. The provided value is the number of hops
                     (edges) between the peers.
+                  maximum: 255
+                  minimum: 0
                   type: integer
               type: object
               x-kubernetes-validations:
@@ -2780,6 +2782,8 @@ spec:
                       net:
                         type: string
                       port:
+                        maximum: 65535
+                        minimum: 1
                         type: integer
                       protocol:
                         type: string
@@ -2804,6 +2808,8 @@ spec:
                       net:
                         type: string
                       port:
+                        maximum: 65535
+                        minimum: 1
                         type: integer
                       protocol:
                         type: string
@@ -3022,6 +3028,7 @@ spec:
                   description: |-
                     IptablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
                     with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+                    REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
                   pattern: ^(?i)(Drop|Reject)?$
                   type: string
                 iptablesLockProbeInterval:
@@ -3342,6 +3349,7 @@ spec:
                   description: |-
                     NftablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default, Calico
                     blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+                    Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
                   pattern: ^(?i)(Drop|Reject)?$
                   type: string
                 nftablesFlowTableDataIfacePattern:
@@ -6099,6 +6107,7 @@ spec:
                         format: date-time
                         type: string
                       message:
+                        default: ""
                         description: |-
                           message is a human readable message indicating details about the transition.
                           This may be an empty string.
@@ -6137,7 +6146,6 @@ spec:
                         type: string
                     required:
                       - lastTransitionTime
-                      - message
                       - reason
                       - status
                       - type
@@ -12028,6 +12036,7 @@ spec:
                         format: date-time
                         type: string
                       message:
+                        default: ""
                         description: |-
                           message is a human readable message indicating details about the transition.
                           This may be an empty string.
@@ -12066,7 +12075,6 @@ spec:
                         type: string
                     required:
                       - lastTransitionTime
-                      - message
                       - reason
                       - status
                       - type
@@ -12128,7 +12136,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: https://github.com/kubernetes-sigs/network-policy-api/pull/347
-    policy.networking.k8s.io/bundle-version: v0.3.0
+    policy.networking.k8s.io/bundle-version: v0.3.1
     policy.networking.k8s.io/channel: standard
   name: clusternetworkpolicies.policy.networking.k8s.io
 spec:
@@ -12137,8 +12145,6 @@ spec:
     kind: ClusterNetworkPolicy
     listKind: ClusterNetworkPolicyList
     plural: clusternetworkpolicies
-    shortNames:
-      - cnp
     singular: clusternetworkpolicy
   scope: Cluster
   versions:
@@ -14636,6 +14642,7 @@ rules:
       - list
       - watch
       - create
+      - update
       - delete
   # Migration controller: read v1 resources and write v3 resources.
   - apiGroups: ["projectcalico.org"]

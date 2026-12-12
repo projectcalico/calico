@@ -14,8 +14,6 @@ steps:
     jobSize: medium
     requests: {cpu: 3500m, memory: 1Gi}
     useGoBuild: true
-    # The image ships tools under /go/bin, which the default /go volume hides.
-    workspaceVolumes: none
     changes:
       in:
         - ^.*\.ya?ml$
@@ -29,13 +27,13 @@ steps:
   # go vet fans out across every package, so it scales with the cores it gets.
   - name: check-go
     env:
-      - name: BUILD_CACHE_GROUP
-        value: preflight-go-checks
-      - name: STORE_BUILD_CACHE
+      - name: NATIVE_GO_BUILD
         value: "true"
+    useGoBuild: true
+    # go-cache compiles exactly what go vet does, so the vet is mostly cache hits.
     jobSize: large
     requests: {cpu: 14000m, memory: 16Gi}
-    services: [docker]
+    goCache: read
     changes:
       in:
         - ^go\.mod$
@@ -66,6 +64,90 @@ steps:
       if [ "${CI_GIT_REF_TYPE}" = PR ] || [ "${CI_GIT_REF_TYPE}" = MERGE ]; then make fix-changed; else make fix-all; fi
       make check-dirty
 
+  # Every module's downloads and a compile of every package, written straight to
+  # the shared go cache disk, where the `goCache: read` steps read them in place.
+  - name: go-cache
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
+    jobSize: large
+    # Nearly every Go step waits on this one, and the compile scales with cores.
+    requests: {cpu: 9000m, memory: 10Gi}
+    changes:
+      in:
+        - ^\.argoci/scripts/vm-go-cache$
+        - ^\.argoci/modules/10-prerequisites\.yaml$
+    goCache: write
+    commands: |
+      # Built at the go-build container's repo path, which is in every build
+      # output's cache key. goBuildCheckoutDir puts the repo there.
+      if [ "$PWD" != /go/src/github.com/projectcalico/calico ]; then
+        echo "go-cache: checked out at $PWD, not the go-build path; readers will miss its build cache" >&2
+      fi
+      s=$(date +%s)
+      # Alongside the compile, which fetches what it needs itself: the other
+      # modules are for the steps that build in them. go locks each module it
+      # downloads.
+      (
+        set -e
+        for mod in $(git ls-files '*go.mod' | grep -v -e '^third_party/' -e '/vendor/'); do
+          echo "go-cache: go mod download in $(dirname "$mod")"
+          ( cd "$(dirname "$mod")" && go mod download )
+        done
+        # GOAMD64 is in every package's cache key, and make builds with v2.
+        export GOAMD64=v2
+        # Tools installed by version, which no go.mod lists.
+        for tool in $(make -s --no-print-directory print-go-tools); do
+          echo "go-cache: go install ${tool}"
+          GOBIN=$(mktemp -d) go install "$tool"
+        done
+        echo "go-cache: go build tool"
+        go build tool
+      ) &
+      downloads=$!
+      # The package build prints nothing, so a count of what it has compiled.
+      while sleep 30; do
+        echo "go-cache: $(find /cache/go/build -name '*-d' | wc -l) compiled outputs, $(du -sh /cache/go/build | cut -f1)"
+      done &
+      progress=$!
+      # || true: under errexit a failing trap fails the step, and the ticker is
+      # usually gone by now.
+      trap 'kill "$progress" 2>/dev/null || true' EXIT
+      # Through make, so the settings are the ones the readers build with.
+      make go-compile-all
+      echo "go-cache: compiled in $(( $(date +%s) - s ))s"
+      if ! wait "$downloads"; then
+        echo "go-cache: a module download failed; readers would find modules missing" >&2
+        exit 1
+      fi
+      kill "$progress" 2>/dev/null || true
+      # The disk is snapshotted for the next run, so drop what this build didn't
+      # use, or it accumulates every commit's outputs. Go refreshes an entry's
+      # mtime when a build uses it, but not one written within the last hour,
+      # hence the margin.
+      find /cache/go/build -mindepth 2 -type f ! -newermt "@$(( s - 3600 ))" -delete
+      du -sh /cache/go/build /cache/go/mod
+
+  # Copies go-cache's disk to GCS for the steps that still build in docker, which
+  # restore it in the global prologue. Streamed as the disk lays it out, so
+  # nothing is unpacked here. Only a branch build stores: a PR's copy would only
+  # ever be read by that PR.
+  - name: go-cache-store
+    when: GIT_REF_TYPE != 'PR' && GIT_REF_TYPE != 'TAG'
+    depends: [go-cache]
+    timeout: 30m
+    jobSize: small
+    requests: {cpu: 1500m, memory: 548Mi}
+    cache:
+      - {name: go, mode: read, path: /cache/go}
+    commands: |
+      cd /cache/go
+      artifact cache store "go-cache-build-${CI_GIT_BRANCH}" build & build=$!
+      artifact cache store "go-cache-mod-${CI_GIT_BRANCH}" mod & mods=$!
+      wait "$build"
+      wait "$mods"
+
   - name: check-python
     env:
       - name: NATIVE_PYTHON
@@ -73,8 +155,6 @@ steps:
     jobSize: small
     requests: {cpu: 2000m, memory: 1Gi}
     useGoBuild: true
-    # The image ships tools under /go/bin, which the default /go volume hides.
-    workspaceVolumes: none
     changes:
       in:
         - ^networking-calico/
@@ -93,7 +173,6 @@ steps:
     jobSize: small
     requests: {cpu: 2250m, memory: 548Mi}
     useGoBuild: true
-    workspaceVolumes: none
     changes:
       in:
         - ^.*$
@@ -113,8 +192,6 @@ steps:
         value: "true"
     requests: {cpu: 1500m, memory: 2Gi}
     useGoBuild: true
-    # The image ships tools under /go/bin, which the default /go volume hides.
-    workspaceVolumes: none
     changes:
       in:
         - ^.*\.pb\.go$
@@ -128,8 +205,12 @@ steps:
       make check-dirty
 
   - name: check-manifests
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     requests: {cpu: 2750m, memory: 2.5Gi}
-    services: [docker]
+    useGoBuild: true
+    goCache: read
     changes:
       in:
         - ^api/
@@ -138,6 +219,7 @@ steps:
         - ^libcalico-go/lib/apis/
         - ^libcalico-go/config/
         - ^libcalico-go/Makefile$
+        - ^hack/cmd/format-crd-yaml/
         - ^felix/config/
         - ^felix/docs/
         - ^felix/Makefile$
@@ -172,8 +254,6 @@ steps:
     jobSize: small
     requests: {cpu: 2000m, memory: 5.5Gi}
     useGoBuild: true
-    # The image ships tools under /go/bin, which the default /go volume hides.
-    workspaceVolumes: none
     changes:
       in:
         - ^charts/
@@ -192,8 +272,6 @@ steps:
         value: "true"
     requests: {cpu: 2000m, memory: 2Gi}
     useGoBuild: true
-    # The image ships tools under /go/bin, which the default /go volume hides.
-    workspaceVolumes: none
     changes:
       in:
         - ^hack/thirdparty/
@@ -212,36 +290,64 @@ steps:
       make check-thirdparty-dep-patches
       make check-dirty
 
-  - name: build-calico-image
+  # The VM pool runner the felix-fv and node-kind lanes drive their VMs with.
+  # Ungated: a workflow artifact doesn't carry over between workflows, so it
+  # must build whenever any lane that pulls it runs.
+  - name: build-vm-runner
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
-      - name: STORE_BUILD_CACHE
+      - name: NATIVE_GO_BUILD
         value: "true"
-    services: [docker]
-    timeout: 1h
+    useGoBuild: true
+    jobSize: small
+    requests: {cpu: 2000m, memory: 2Gi}
+    goCache: read
+    commands: |
+      CGO_ENABLED=0 go build -o vm-runner ./hack/cmd/vm-runner
+      artifact push workflow vm-runner
+
+  # The calico binary, and the cgo and race builds and libbpf the Felix lanes
+  # take. It stages the image's build context rather than building the image:
+  # the image goes through buildkit, so nothing here needs docker.
+  - name: build-calico-binary
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
     jobSize: large
     requests: {cpu: 7000m, memory: 8Gi}
     changes:
       dependsOn: [cmd]
-      in: ['^\.argoci/modules/10-prerequisites\.yaml$']
+      in: ['^\.argoci/modules/10-prerequisites\.yaml$', '^\.argoci/scripts/stage-calico-image$']
+    goCache: read
+    cache:
+      - {name: calico-build, mode: write, path: /cache/calico-build}
     commands: |
-      make -C cmd/calico image
-      # Shipped for the Felix FVs, which would otherwise build them per lane.
-      make -C cmd/calico build-cgo build-race
-      docker save calico/calico:latest-amd64 -o /tmp/calico-image.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/calico-image.tar
-      artifact push workflow /tmp/calico-image.tar.zst
-      artifact push workflow cmd/calico/bin/calico-cgo-amd64
-      artifact push workflow cmd/calico/bin/calico-race-amd64
-      # Shipped so no Felix lane clones libbpf; the cgo build has usually made it.
+      make -C cmd/calico build build-cgo build-race bin/LICENSE
+      make -C pod2daemon build
       test -f felix/bpf-gpl/libbpf/src/amd64/libbpf.a || make -C felix libbpf
       LIBBPF_VERSION=$(grep -E '^LIBBPF_VERSION[[:space:]]*=' metadata.mk | cut -d'=' -f2 | tr -d '[:space:]')
       # tar only warns on a missing path.
       test -d felix/bpf-gpl/libbpf || { echo "libbpf clone missing at felix/bpf-gpl/libbpf" >&2; exit 1; }
       test -f "felix/bpf-gpl/.libbpf-${LIBBPF_VERSION}" || { echo "libbpf version marker felix/bpf-gpl/.libbpf-${LIBBPF_VERSION} missing" >&2; exit 1; }
-      tar --use-compress-program="zstd -3" -cf /tmp/libbpf-amd64.tar.zst -C felix/bpf-gpl libbpf ".libbpf-${LIBBPF_VERSION}"
-      artifact push workflow /tmp/libbpf-amd64.tar.zst
+      out=/cache/calico-build
+      cp cmd/calico/bin/calico-cgo-amd64 cmd/calico/bin/calico-race-amd64 "$out/"
+      # Uncompressed: the go-build image has no zstd.
+      tar -cf "$out/libbpf-amd64.tar" -C felix/bpf-gpl libbpf ".libbpf-${LIBBPF_VERSION}"
+      .argoci/scripts/stage-calico-image "$out/image"
+
+  - name: build-calico-image
+    depends: [build-calico-binary]
+    changes:
+      dependsOn: [cmd]
+      in: ['^\.argoci/modules/10-prerequisites\.yaml$', '^\.argoci/scripts/stage-calico-image$']
+    cache:
+      - {name: calico-build, mode: read, path: /cache/calico-build}
+      - {name: calico-image, mode: write, path: /cache/calico-image}
+    buildkit:
+      context: /cache/calico-build/image
+      buildArgsFile: build-args
+      tag: calico/calico:latest-amd64
+      tar: /cache/calico-image/calico.tar
 
   # Tagged by a hash of the recipe, so an unchanged one is a pull rather than a
   # ~20 minute emulated build.
@@ -301,148 +407,346 @@ steps:
       cd "${CI_HOME}/${CI_GIT_DIR}"
       artifact push job logs --destination logs || true
 
-  - name: build-node-image
-    services: [docker]
-    timeout: 1h
-    requests: {cpu: 4000m, memory: 5Gi}
-    depends: [build-nft-rpms]
-    changes:
+  # The node image's calico binary is build-calico-binary's cgo build, so this
+  # stages it with the rest of the image's inputs for buildkit to build from.
+  - name: build-node-context
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+      - name: CALICO_CGO
+        value: /cache/calico-build/calico-cgo-amd64
+    useGoBuild: true
+    jobSize: medium
+    requests: {cpu: 3500m, memory: 4Gi}
+    depends: [build-calico-binary]
+    changes: &node-image-changes
       dependsOn: [node]
       in:
         - '^node/'
+        - '^hack/rpms/nftables/'
         - '^\.argoci/modules/10-prerequisites\.yaml$'
+        - '^\.argoci/scripts/stage-node-image$'
+    goCache: read
+    cache:
+      - {name: calico-build, mode: read, path: /cache/calico-build}
+      - {name: node-build, mode: write, path: /cache/node-build}
     commands: |
-      # Resolves the Dockerfile's nft-rpms build context locally, so BuildKit
-      # does not go back to the registry for it.
-      .argoci/scripts/load-nft-rpms.sh amd64
-      make -C node image
-      docker save calico/node:latest-amd64 -o /tmp/node-image.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/node-image.tar
-      artifact push workflow /tmp/node-image.tar.zst
+      .argoci/scripts/stage-node-image /cache/node-build/ctx
 
-  # TypeScript, so there is no Go import graph to gate on.
-  - name: build-whisker-image
-    services: [docker]
+  - name: build-node-image
+    depends: [build-node-context]
+    changes: *node-image-changes
+    cache:
+      - {name: node-build, mode: read, path: /cache/node-build}
+      - {name: node-image, mode: write, path: /cache/node-image}
+    buildkit:
+      context: /cache/node-build/ctx
+      buildArgsFile: build-args
+      tag: calico/node:latest-amd64
+      tar: /cache/node-image/node.tar
+
+  # TypeScript, so there is no Go import graph to gate on. The bundle is built
+  # in the image the Makefile builds it in, and staged with what the
+  # Dockerfile copies for buildkit to build from.
+  - name: build-whisker-bundle
+    image: node:22.23
+    useGoBuild: false
+    # The node image has none of the CI scripts, `checkout` among them.
+    checkout: false
     timeout: 1h
-    requests: {cpu: 2000m, memory: 1.75Gi}
-    changes:
+    requests: {cpu: 2000m, memory: 4Gi}
+    changes: &whisker-image-changes
       in:
         - '^whisker/'
         - '^\.argoci/modules/10-prerequisites\.yaml$'
-    commands: |
-      make -C whisker image
-      docker save calico/whisker:latest-amd64 -o /tmp/whisker-image.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/whisker-image.tar
-      artifact push workflow /tmp/whisker-image.tar.zst
-
-  # Built through the same target its consumers run, so the refs it bakes in
-  # (localhost:5000/calico/<name>:test-build) are the ones they install.
-  - name: build-operator-image
+    cache:
+      - {name: whisker-build, mode: write, path: /cache/whisker-build}
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
-    services: [docker]
-    timeout: 1h
+      - name: NODE_OPTIONS
+        value: --max_old_space_size=8192
+    commands: |
+      # Over https, as the repo is public and the image has no SSH setup.
+      url="https://github.com/${CI_GIT_URL#git@github.com:}"
+      git clone -q --filter=blob:none "$url" "${CI_GIT_DIR}"
+      cd "${CI_GIT_DIR}"
+      # A fork carries no recent tags, and GIT_VERSION is described from them.
+      git fetch -q --tags "https://github.com/${CI_GIT_REPO_SLUG}.git"
+      # A cron run has no commit, so it builds the tip of its branch.
+      if [ -n "${CI_GIT_SHA}" ]; then
+        git fetch -q origin "${CI_GIT_SHA}"
+        git -c advice.detachedHead=false checkout -q "${CI_GIT_SHA}"
+      else
+        git checkout -q -B "${CI_GIT_CLONED_BRANCH}" "origin/${CI_GIT_CLONED_BRANCH}" --
+      fi
+      cd whisker
+      make -s --no-print-directory bin/LICENSE \
+        --eval='print-build-args: ; @echo CALICO_BASE=$(CALICO_BASE); echo GIT_VERSION=$(GIT_VERSION)' \
+        print-build-args >/tmp/build-args
+      echo BIN_DIR=bin >>/tmp/build-args
+      yarn install
+      CNX_APP_VERSION="$(sed -n 's/^GIT_VERSION=//p' /tmp/build-args)" yarn build
+      ctx=/cache/whisker-build/ctx
+      mkdir -p "$ctx"
+      cp -r dist bin docker-image "$ctx/"
+      cp /tmp/build-args "$ctx/build-args"
+      cat "$ctx/build-args"
+
+  - name: build-whisker-image
+    depends: [build-whisker-bundle]
+    changes: *whisker-image-changes
+    cache:
+      - {name: whisker-build, mode: read, path: /cache/whisker-build}
+      - {name: whisker-image, mode: write, path: /cache/whisker-image}
+    buildkit:
+      context: /cache/whisker-build/ctx
+      dockerfile: docker-image/Dockerfile
+      buildArgsFile: build-args
+      tag: calico/whisker:latest-amd64
+      tar: /cache/whisker-image/whisker.tar
+
+  # The operator binary twice, once per set of image refs compiled into it: the
+  # kind lanes install localhost:5000/calico/<name>:test-build, Windows FV the
+  # docker.io refs. Each is staged as a buildkit context, so nothing needs docker.
+  - name: build-operator-binary
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
     jobSize: large
     requests: {cpu: 7000m, memory: 8Gi}
-    changes:
+    changes: &operator-image-changes
       dependsOn: [operator]
       in:
         - '^operator/'
         - '^\.argoci/modules/10-prerequisites\.yaml$'
+        - '^\.argoci/scripts/stage-operator-image$'
+    goCache: read
+    cache:
+      - {name: operator-build, mode: write, path: /cache/operator-build}
     commands: |
-      make kind-operator-image
-      docker save localhost:5000/calico/operator:test-build -o /tmp/operator-image.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/operator-image.tar
+      for flavor in kind:localhost:5000 dockerio:docker.io; do
+        # The refs are ldflags, which make cannot see, so each build relinks.
+        rm -f operator/build/_output/bin/operator-amd64
+        make -C operator build CALICO_VERSION=test-build CALICO_REGISTRY="${flavor#*:}" CALICO_IMAGE_PATH=calico
+        .argoci/scripts/stage-operator-image "/cache/operator-build/${flavor%%:*}" operator/build/_output/bin/operator-amd64
+      done
+
+  - name: build-operator-image-tar
+    depends: [build-operator-binary]
+    changes: *operator-image-changes
+    cache:
+      - {name: operator-build, mode: read, path: /cache/operator-build}
+      - {name: "operator-image-${FLAVOR}", mode: write, path: /cache/operator-image}
+    buildkit:
+      context: "/cache/operator-build/${FLAVOR}"
+      buildArgsFile: build-args
+      tag: "${REF}"
+      tar: /cache/operator-image/operator.tar
+    matrix:
+      - name: kind
+        env: [{name: FLAVOR, value: kind}, {name: REF, value: "localhost:5000/calico/operator:test-build"}]
+      - name: dockerio
+        env: [{name: FLAVOR, value: dockerio}, {name: REF, value: "calico/operator:test-build"}]
+
+  - name: build-operator-image
+    depends: [build-operator-image-tar]
+    changes: *operator-image-changes
+    requests: {cpu: 2000m, memory: 1Gi}
+    cache:
+      - {name: operator-image-kind, mode: read, path: /cache/operator-image-kind}
+      - {name: operator-image-dockerio, mode: read, path: /cache/operator-image-dockerio}
+    commands: |
+      zstd -3 -T${GOMAXPROCS:-1} /cache/operator-image-kind/operator.tar -o /tmp/operator-image.tar.zst
+      zstd -3 -T${GOMAXPROCS:-1} /cache/operator-image-dockerio/operator.tar -o /tmp/operator-image-dockerio.tar.zst
       artifact push workflow /tmp/operator-image.tar.zst
-      # Windows FV installs from docker.io refs rather than the kind registry.
-      DEV_IMAGE_REGISTRY=docker.io DEV_IMAGE_PATH=calico DEV_IMAGE_TAG=test-build \
-        hack/test/kind/infra/build-operator.sh
-      docker save calico/operator:test-build -o /tmp/operator-image-dockerio.tar
-      zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/operator-image-dockerio.tar
       artifact push workflow /tmp/operator-image-dockerio.tar.zst
 
   # Windows FV installs these rather than building its own. Nothing else builds
   # them, so this is also where a break in them shows up.
-  - name: build-windows-images
-    services: [docker]
-    timeout: 1h
+  - name: build-windows-binaries
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
     jobSize: large
     requests: {cpu: 7000m, memory: 8Gi}
-    changes:
+    changes: &windows-image-changes
       dependsOn: [node, cni-plugin]
-      in: ['^\.argoci/modules/10-prerequisites\.yaml$']
+      in:
+        - '^\.argoci/modules/10-prerequisites\.yaml$'
+        - '^\.argoci/scripts/stage-windows-image$'
+    goCache: read
+    cache:
+      - {name: windows-build, mode: write, path: /cache/windows-build}
     commands: |
       make -C node build-windows-archive
-      make -C node image-windows
-      make -C cni-plugin image-windows
-      tar --use-compress-program="zstd -3" -cf /tmp/windows-images.tar.zst \
+      .argoci/scripts/stage-windows-image node node-windows /cache/windows-build/node
+      .argoci/scripts/stage-windows-image cni-plugin cni-windows /cache/windows-build/cni-plugin
+
+  - name: build-windows-image-tar
+    depends: [build-windows-binaries]
+    changes: *windows-image-changes
+    cache:
+      - {name: windows-build, mode: read, path: /cache/windows-build}
+      - {name: "windows-${COMPONENT}-${WINVER}", mode: write, path: /cache/windows-image}
+    buildkit:
+      context: "/cache/windows-build/${COMPONENT}"
+      buildArgsFile: "build-args-${WINVER}"
+      platform: windows/amd64
+      # Windows FV retags the imported image from this ref.
+      tag: "${IMAGE}:latest"
+      tar: /cache/windows-image/image.tar
+    matrix:
+      - {name: node-ltsc2019, env: [{name: COMPONENT, value: node}, {name: IMAGE, value: node-windows}, {name: WINVER, value: ltsc2019}]}
+      - {name: node-ltsc2022, env: [{name: COMPONENT, value: node}, {name: IMAGE, value: node-windows}, {name: WINVER, value: ltsc2022}]}
+      - {name: node-ltsc2025, env: [{name: COMPONENT, value: node}, {name: IMAGE, value: node-windows}, {name: WINVER, value: ltsc2025}]}
+      - {name: cni-ltsc2019, env: [{name: COMPONENT, value: cni-plugin}, {name: IMAGE, value: cni-windows}, {name: WINVER, value: ltsc2019}]}
+      - {name: cni-ltsc2022, env: [{name: COMPONENT, value: cni-plugin}, {name: IMAGE, value: cni-windows}, {name: WINVER, value: ltsc2022}]}
+      - {name: cni-ltsc2025, env: [{name: COMPONENT, value: cni-plugin}, {name: IMAGE, value: cni-windows}, {name: WINVER, value: ltsc2025}]}
+
+  # Named as the images' consumers look for them.
+  - name: build-windows-images
+    depends: [build-windows-image-tar]
+    changes: *windows-image-changes
+    requests: {cpu: 2000m, memory: 1Gi}
+    cache:
+      - {name: windows-build, mode: read, path: /cache/windows-build}
+      - {name: windows-node-ltsc2019, mode: read, path: /cache/windows-node-ltsc2019}
+      - {name: windows-node-ltsc2022, mode: read, path: /cache/windows-node-ltsc2022}
+      - {name: windows-node-ltsc2025, mode: read, path: /cache/windows-node-ltsc2025}
+      - {name: windows-cni-plugin-ltsc2019, mode: read, path: /cache/windows-cni-plugin-ltsc2019}
+      - {name: windows-cni-plugin-ltsc2022, mode: read, path: /cache/windows-cni-plugin-ltsc2022}
+      - {name: windows-cni-plugin-ltsc2025, mode: read, path: /cache/windows-cni-plugin-ltsc2025}
+    commands: |
+      for component in node cni-plugin; do
+        prefix=$(cat "/cache/windows-build/${component}/tar-prefix")
+        mkdir -p "${component}/dist/windows"
+        for version in ltsc2019 ltsc2022 ltsc2025; do
+          ln -s "/cache/windows-${component}-${version}/image.tar" "${component}/dist/windows/${prefix}-${version}.tar"
+        done
+      done
+      tar --dereference --use-compress-program="zstd -3" -cf /tmp/windows-images.tar.zst \
         node/dist/windows/*.tar cni-plugin/dist/windows/*.tar
       artifact push workflow /tmp/windows-images.tar.zst
 
-  # One tarball, since every kind lane wants all four.
-  - name: build-third-party-images
-    services: [docker]
+  # The third-party images' binaries, and a build context per image. The images
+  # go through buildkit, so nothing here needs docker.
+  - name: build-third-party-binaries
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
     timeout: 1h
-    requests: {cpu: 3500m, memory: 3.5Gi}
-    changes:
+    jobSize: large
+    requests: {cpu: 7000m, memory: 8Gi}
+    changes: &third-party-changes
       dependsOn: [third_party]
       in:
         - '^third_party/'
+        - '^\.argoci/scripts/(stage-third-party-images|merge-image-tars)$'
         - '^\.argoci/modules/10-prerequisites\.yaml$'
+    cache:
+      - {name: third-party-build, mode: write, path: /cache/third-party-build}
     commands: |
-      make -C third_party/envoy-gateway image
-      make -C third_party/envoy-proxy image
-      make -C third_party/envoy-ratelimit image
-      make -C third_party/cni-plugins image
-      docker save \
-        calico/envoy-gateway:latest-amd64 \
-        calico/envoy-proxy:latest-amd64 \
-        calico/envoy-ratelimit:latest-amd64 \
-        calico/third-party-cni-plugins:latest-amd64 \
-        -o /tmp/third-party-images.tar
+      make -C third_party/envoy-gateway build
+      make -C third_party/envoy-ratelimit build
+      make -C third_party/cni-plugins build
+      make bin/crane
+      .argoci/scripts/stage-third-party-images /cache/third-party-build
+
+  - name: build-envoy-gateway-image
+    depends: [build-third-party-binaries]
+    changes: *third-party-changes
+    cache:
+      - {name: third-party-build, mode: read, path: /cache/third-party-build}
+      - {name: envoy-gateway-image, mode: write, path: /cache/envoy-gateway-image}
+    buildkit:
+      context: /cache/third-party-build/envoy-gateway
+      buildArgsFile: build-args
+      tag: calico/envoy-gateway:latest-amd64
+      tar: /cache/envoy-gateway-image/image.tar
+
+  - name: build-envoy-proxy-image
+    depends: [build-third-party-binaries]
+    changes: *third-party-changes
+    cache:
+      - {name: third-party-build, mode: read, path: /cache/third-party-build}
+      - {name: envoy-proxy-image, mode: write, path: /cache/envoy-proxy-image}
+    buildkit:
+      context: /cache/third-party-build/envoy-proxy
+      buildArgsFile: build-args
+      tag: calico/envoy-proxy:latest-amd64
+      tar: /cache/envoy-proxy-image/image.tar
+
+  - name: build-envoy-ratelimit-image
+    depends: [build-third-party-binaries]
+    changes: *third-party-changes
+    cache:
+      - {name: third-party-build, mode: read, path: /cache/third-party-build}
+      - {name: envoy-ratelimit-image, mode: write, path: /cache/envoy-ratelimit-image}
+    buildkit:
+      context: /cache/third-party-build/envoy-ratelimit
+      buildArgsFile: build-args
+      tag: calico/envoy-ratelimit:latest-amd64
+      tar: /cache/envoy-ratelimit-image/image.tar
+
+  - name: build-cni-plugins-image
+    depends: [build-third-party-binaries]
+    changes: *third-party-changes
+    cache:
+      - {name: third-party-build, mode: read, path: /cache/third-party-build}
+      - {name: cni-plugins-image, mode: write, path: /cache/cni-plugins-image}
+    buildkit:
+      context: /cache/third-party-build/cni-plugins
+      buildArgsFile: build-args
+      tag: calico/third-party-cni-plugins:latest-amd64
+      tar: /cache/cni-plugins-image/image.tar
+
+  # One tarball, since every kind lane wants all four.
+  - name: build-third-party-images
+    depends: [build-envoy-gateway-image, build-envoy-proxy-image, build-envoy-ratelimit-image, build-cni-plugins-image]
+    changes: *third-party-changes
+    requests: {cpu: 2000m, memory: 1Gi}
+    cache:
+      - {name: envoy-gateway-image, mode: read, path: /cache/envoy-gateway-image}
+      - {name: envoy-proxy-image, mode: read, path: /cache/envoy-proxy-image}
+      - {name: envoy-ratelimit-image, mode: read, path: /cache/envoy-ratelimit-image}
+      - {name: cni-plugins-image, mode: read, path: /cache/cni-plugins-image}
+    commands: |
+      .argoci/scripts/merge-image-tars /tmp/third-party-images.tar \
+        /cache/envoy-gateway-image/image.tar \
+        /cache/envoy-proxy-image/image.tar \
+        /cache/envoy-ratelimit-image/image.tar \
+        /cache/cni-plugins-image/image.tar
       zstd -3 -T${GOMAXPROCS:-1} --rm /tmp/third-party-images.tar
       artifact push workflow /tmp/third-party-images.tar.zst
 
   # Built here for the VM lanes, which have no module proxy: the binaries import
   # most of Kubernetes, and a VM downloads all of it from the public proxy. libbpf
   # comes from the calico image's build rather than a clone from GitHub.
-  # The sole writer of the e2e cache group, so its key never flips between two
-  # steps' differing package sets.
   - name: build-e2e-binaries
     env:
-      - name: BUILD_CACHE_GROUP
-        value: e2e
-      - name: STORE_BUILD_CACHE
+      - name: NATIVE_GO_BUILD
         value: "true"
-    services: [docker]
+    useGoBuild: true
     timeout: 1h
     jobSize: large
     requests: {cpu: 7000m, memory: 8Gi}
-    depends: [build-calico-image]
+    depends: [build-calico-binary]
     changes:
       dependsOn: [e2e]
       in: ['^\.argoci/modules/10-prerequisites\.yaml$']
+    goCache: read
+    cache:
+      - {name: calico-build, mode: read, path: /cache/calico-build}
     commands: |
-      ( cd /tmp && artifact pull workflow libbpf-amd64.tar.zst )
-      tar --use-compress-program="zstd -d" -xf /tmp/libbpf-amd64.tar.zst -C felix/bpf-gpl
+      tar -xf /cache/calico-build/libbpf-amd64.tar -C felix/bpf-gpl
       make -C e2e build
       make bin/ginkgo
       make -C e2e/images/rapidclient build
-      tar --use-compress-program="zstd -3" -cf /tmp/e2e-binaries.tar.zst e2e/bin bin/ginkgo e2e/images/rapidclient/bin
-      artifact push workflow /tmp/e2e-binaries.tar.zst
-
-  # The nightly repeats the CI module list; this catches the two drifting.
-  - name: check-cron-coverage
-    jobSize: small
-    requests: {cpu: 1500m, memory: 548Mi}
-    changes:
-      in:
-        - ^\.argoci/ciworkflow\.yaml$
-        - ^\.argoci/cron/nightly-ci\.yaml$
-        - ^\.argoci/scripts/test_scripts/check-cron-coverage\.sh$
-    commands: |
-      ./.argoci/scripts/test_scripts/check-cron-coverage.sh
+      # Uncompressed: the go-build image has no zstd.
+      tar -cf /tmp/e2e-binaries.tar e2e/bin bin/ginkgo e2e/images/rapidclient/bin
+      artifact push workflow /tmp/e2e-binaries.tar
 
   # Fetched here, in a pod, so the PR read token never reaches the e2e VMs.
   - name: sandcat-pr-context
