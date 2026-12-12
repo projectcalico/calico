@@ -63,7 +63,7 @@ func newFilter(
 
 	programHeader(b, maxData, stateMapFD)
 
-	err = cBPF2eBPF(b, insns, linkType)
+	err = cBPF2eBPF(b, insns, linkType, maxData)
 	if err != nil {
 		return nil, fmt.Errorf("cbpf to ebpf conversion: %w", err)
 	}
@@ -228,7 +228,7 @@ func loadBytes(size uint8) int32 {
 // matches against the pre-loaded scratch buffer).
 const maxLoopUnroll = 4
 
-func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkType) error {
+func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkType, maxData int) error {
 	loop, err := findLoop(prog)
 	if err != nil {
 		return err
@@ -241,7 +241,7 @@ func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkTyp
 		// single copy of their target.
 		for i := range prog {
 			b.LabelNextInsn(fmt.Sprintf("orig_%d", i))
-			if err := emitInsn(b, i, prog[i], linkType, straight); err != nil {
+			if err := emitInsn(b, i, prog[i], linkType, maxData, straight); err != nil {
 				return err
 			}
 		}
@@ -256,7 +256,7 @@ func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkTyp
 	// "miss" (chain longer than the unroll bound => no match).
 	for i := 0; i < loop.header; i++ {
 		b.LabelNextInsn(fmt.Sprintf("orig_%d", i))
-		if err := emitInsn(b, i, prog[i], linkType, straight); err != nil {
+		if err := emitInsn(b, i, prog[i], linkType, maxData, straight); err != nil {
 			return err
 		}
 	}
@@ -265,7 +265,7 @@ func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkTyp
 		for i := loop.header; i <= loop.tail; i++ {
 			ci, cc := i, c
 			b.LabelNextInsn(loopLabel(ci, cc))
-			if err := emitInsn(b, ci, prog[ci], linkType, func(t int) string {
+			if err := emitInsn(b, ci, prog[ci], linkType, maxData, func(t int) string {
 				return loop.targetLabel(t, ci, cc)
 			}); err != nil {
 				return err
@@ -275,7 +275,7 @@ func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkTyp
 
 	for i := loop.tail + 1; i < len(prog); i++ {
 		b.LabelNextInsn(fmt.Sprintf("orig_%d", i))
-		if err := emitInsn(b, i, prog[i], linkType, straight); err != nil {
+		if err := emitInsn(b, i, prog[i], linkType, maxData, straight); err != nil {
 			return err
 		}
 	}
@@ -285,8 +285,8 @@ func cBPF2eBPF(b *asm.Block, prog []pcap.BPFInstruction, linkType layers.LinkTyp
 
 // emitInsn translates a single cBPF instruction at index i to eBPF. label
 // maps a cBPF target index to the eBPF label to jump to; the caller varies
-// it to implement loop unrolling.
-func emitInsn(b *asm.Block, i int, cbpf pcap.BPFInstruction, linkType layers.LinkType, label func(target int) string) error {
+// it to implement loop unrolling. maxData is the scratch buffer's usable size.
+func emitInsn(b *asm.Block, i int, cbpf pcap.BPFInstruction, linkType layers.LinkType, maxData int, label func(target int) string) error {
 	code := uint8(cbpf.Code)
 
 	op := bpfOp(code)
@@ -333,7 +333,9 @@ func emitInsn(b *asm.Block, i int, cbpf pcap.BPFInstruction, linkType layers.Lin
 			if hi := K + width - 1; hi > 0 {
 				b.AddImm64(asm.R3, hi) // tmp = X + K + width-1 (last byte read)
 			}
-			b.JumpGE64(asm.R3, asm.R9, "exit") // if last byte >= len, out of range
+			// Kernels before 6.8 do not narrow a register compared with a non-constant one.
+			b.JumpGEImm64(asm.R3, int32(maxData), "exit") // bound for the verifier
+			b.JumpGE64(asm.R3, asm.R9, "exit")            // if last byte >= len, out of range
 			if width > 1 {
 				b.AddImm64(asm.R3, -(width - 1)) // tmp = X + K (first byte read)
 			}

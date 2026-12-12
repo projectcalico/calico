@@ -273,7 +273,6 @@ func TestPostPushNilHookIsDone(t *testing.T) {
 	require.True(t, done, "a nil PostPush hook is already done")
 }
 
-// A repo with other values sets them in an init().
 var (
 	testPrefix = "release"
 	testSuffix = "0.dev"

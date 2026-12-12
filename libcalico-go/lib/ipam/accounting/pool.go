@@ -88,11 +88,18 @@ func preferBlockSizeMatch(candidates []*trackedPool, block *net.IPNet) []*tracke
 	return matched
 }
 
-// ranksBefore orders candidates: not an overlap loser, then narrowest, then by name. Disabling a pool says nothing
-// about who carved its blocks, so it does not count.
+// ranksBefore orders candidates from the strongest evidence that a pool carved the block to the weakest: overlap losers
+// last, then disabled pools. Narrowest, then name, break any tie that is left.
 func ranksBefore(a, b *trackedPool) bool {
+	// IPAM never allocates from a pool the pool controller marked an overlap loser, so it can't have carved the block.
 	if a.lostOverlap != b.lostOverlap {
 		return !a.lostOverlap
+	}
+
+	// The controller never checks a disabled pool for overlaps, so no condition says it lost. It may have carved the
+	// block earlier, so it keeps one no enabled pool contains.
+	if a.disabled != b.disabled {
+		return !a.disabled
 	}
 	if a.prefix != b.prefix {
 		return a.prefix > b.prefix

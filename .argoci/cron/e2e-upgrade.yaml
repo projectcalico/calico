@@ -7,6 +7,8 @@ globalPrologue: |
   cd "${CI_HOME}/${CI_GIT_DIR}"
   export ARGO_WORKFLOW_NAME="{{workflow.name}}"
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
+  # Sandcat cannot diagnose API-authorization failures; a lane may override this.
+  export SANDCAT_SPEC_EXCLUDE="${SANDCAT_SPEC_EXCLUDE-\[Covers:Tiered-RBAC\]}"
   export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE:-container}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA:-upgrade.yml}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY:-quay.io/}"
@@ -41,9 +43,29 @@ steps:
       - name: CLUSTER_IMAGE
         value: AzureLinux
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/aks-xtables.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/platform/aks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: azr-aks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: stable-2-operator-calicoiptables
         env:
@@ -61,9 +83,31 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/eks-bpf-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/eks.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-eks
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: stable-1-calico-operator-calicobpf
         env:
@@ -71,6 +115,11 @@ steps:
             value: stable-1
           - name: EKS_CNI
             value: calico
+          # Every scenario's pods stay up from seed to verify, and EKS caps
+          # pods per node. bz drops to one node when AWS_ZONE lists several
+          # zones.
+          - name: CLUSTER_NODES
+            value: "4"
           - name: ENCAPSULATION_TYPE
             value: VXLAN
           - name: INSTALLER
@@ -85,7 +134,31 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: aws-kubeadm-stable-3-operator-calicoiptables
         env:
@@ -97,6 +170,55 @@ steps:
             value: operator
           - name: DATAPLANE
             value: CalicoIptables
+          # Covers the n-1 from-stream; the prologue default covers n-2.
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # The only manifest-install upgrade cell. It needs the Calico API server for
+  # the upgrade scenarios' projectcalico.org/v3 fixtures, which a manifest
+  # install doesn't include on its own.
+  - name: calico-tests-kubeadm-manifest
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/manifest.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-1-manual-calicoiptables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable-1
+          - name: INSTALLER
+            value: manual
+          - name: DATAPLANE
+            value: CalicoIptables
+          - name: ENABLE_CALICOCTL_APISERVER
+            value: "true"
+          - name: RELEASE_STREAM
+            value: v3.33
     commands: |
       .argoci/scripts/body_standard.sh
   - name: calico-tests-kubeadm-bpf
@@ -105,7 +227,30 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/bpf.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: gcp-kubeadm-stable-operator-calicobpf
         env:
@@ -119,15 +264,202 @@ steps:
             value: CalicoBPF
     commands: |
       .argoci/scripts/body_standard.sh
+  # Operator nftables from the previous release. USE_API_SERVER keeps the
+  # aggregated API server, which bz otherwise drops for v3 CRD mode on k8s
+  # 1.36+.
+  - name: calico-tests-kubeadm-nftables
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/nftables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/routing/bgp-mesh.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+      - name: USE_API_SERVER
+        value: "true"
+    matrix:
+      - name: gcp-kubeadm-stable-operator-caliconftables
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoNftables
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # The only dual-stack upgrade cell: eBPF over VXLAN on both pools. On
+  # aws-kubeadm because that is the provisioner the e2e-bpf cron already runs
+  # dual stack on.
+  - name: calico-tests-kubeadm-bpf-vxlan-dual
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/bpf.yaml
+          cluster/cni/calico.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/dual-stack.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+    matrix:
+      - name: aws-kubeadm-stable-operator-calicobpf-dual
+        env:
+          - name: PROVISIONER
+            value: aws-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoBPF
+          # The recreate scenarios need srv, cli and a NodePort prober on three
+          # different nodes.
+          - name: CLUSTER_NODES
+            value: "3"
+          - name: IP_FAMILY
+            value: dual
+          - name: ENCAPSULATION_TYPE
+            value: VXLAN
+          - name: ENCAPSULATION_TYPE_V6
+            value: VXLAN
+          - name: IPV4_POD_CIDR
+            value: 192.168.0.0/16
+          - name: IPV6_POD_CIDR
+            value: fd00:10:244::/64
+          - name: NAT_OUTGOING
+            value: Enabled
+          - name: NAT_OUTGOING_V6
+            value: Enabled
+          - name: K8S_E2E_DOCKER_EXTRA_FLAGS
+            value: --env IP_FAMILY
+          # bz picks v3 CRD mode for v3.33 on k8s 1.36+; the v3crd cell covers
+          # that, and the dual-stack scenarios don't depend on it.
+          - name: USE_API_SERVER
+            value: "true"
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
+  # v3 CRD mode (no aggregated API server), where objects are validated by the
+  # CRDs alone. bz gives this install a VXLAN pool.
+  - name: calico-tests-kubeadm-v3crd
+    services:
+      - docker
+      - http-cache-proxy
+    env:
+      - name: E2E_TEST_CONFIG
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
+    matrix:
+      - name: gcp-kubeadm-stable-operator-calicoiptables-v3crd
+        env:
+          - name: PROVISIONER
+            value: gcp-kubeadm
+          - name: K8S_VERSION
+            value: stable
+          - name: INSTALLER
+            value: operator
+          - name: DATAPLANE
+            value: CalicoIptables
+          - name: CLUSTER_NODES
+            value: "3"
+          - name: USE_API_SERVER
+            value: "false"
+          - name: RELEASE_STREAM
+            value: v3.33
+    commands: |
+      .argoci/scripts/body_standard.sh
   - name: calico-tests-rke2
     services:
       - docker
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/aggregated.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/platform/self-managed.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: gcp-rke2
+      - name: USE_API_SERVER
+        value: "true"
     matrix:
       - name: -stable-2-operator-calicoiptables
         env:
@@ -147,7 +479,26 @@ steps:
       - http-cache-proxy
     env:
       - name: E2E_TEST_CONFIG
-        value: e2e/config/upgrade/xtables-aws.yaml
+        value: >-
+          ci-base.yaml
+          suite/upgrade-scenarios.yaml
+          suite/network-conformance.yaml
+          suite/calico-conformance.yaml
+          suite/tiered-rbac.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/cloud/aws.yaml
+          cluster/platform/openshift.yaml
+          cluster/ip-family/ipv4.yaml
+          cluster/capability/host-ports.yaml
+          cluster/capability/calico-mtu.yaml
+          cluster/capability/node-port-across-nodes.yaml
+          cluster/capability/rapidclient-image.yaml
+          cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
+          cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-openshift
     matrix:

@@ -76,6 +76,8 @@ UT_C_FILES:=$(shell find ut -name '*.c')
 UT_OBJS:=$(UT_C_FILES:.c=.o) $(shell ./list-ut-objs)
 UT_OBJS+=ut/ip_parse_test_v6.o
 UT_OBJS+=ut/tcp_rst_v6.o
+# Listed as targets so make keeps them rather than deleting them as intermediates.
+UT_DEPS:=$(patsubst %.o,%.d,$(filter ut/%,$(UT_OBJS)))
 
 XDP_MAP_HEADERS := jump.h
 COMMON_MAP_HEADERS := counters.h ifstate.h ringbuf.h profiling.h rule_counters.h qos.h ctlb_map.h $(XDP_MAP_HEADERS)
@@ -141,7 +143,7 @@ OBJS+=$(MAP_OBJS)
 C_FILES:=tc_preamble.c tc.c connect_balancer.c connect_balancer_v46.c connect_balancer_v6.c xdp_preamble.c xdp.c policy_default.c
 
 all: $(OBJS)
-ut-objs: $(UT_OBJS)
+ut-objs: $(UT_OBJS) $(UT_DEPS)
 map-objs: $(MAP_OBJS)
 
 # Check that every header compiles on its own under each build variant it is
@@ -186,10 +188,17 @@ UT_CFLAGS=\
 	-I .
 
 # Mini-UT programs that test one or two functions.  These are each in their own files.
-ut/%.ll: ut/%.c ut/ut.h
+ut/%.ll: ut/%.c ut/%.d
 	$(CC) $(UT_CFLAGS) $(CFLAGS) -c $< -o $@
 
-ut/icmp6_port_unreachable.ll: CFLAGS += -DIPVER6
+ut/%.d: CFLAGS += $(UT_CFLAGS)
+ut/%.d: ut/%.c
+	$(COMPILE_DEPS)
+ut/%_v6.d: CFLAGS += -DIPVER6
+ut/%_v6.d: ut/%.c
+	$(COMPILE_DEPS)
+
+ut/icmp6_port_unreachable.ll ut/icmp6_port_unreachable.d: CFLAGS += -DIPVER6
 
 tc_preamble_ingress.ll: tc_preamble.c tc_preamble.d
 	$(COMPILE)
@@ -305,11 +314,11 @@ bin/xdp%.o: xdp%.ll | bin
 	$(LINK)
 ut/%.o: ut/%.ll
 	$(LINK)
-ut/ip_parse_test_v6.ll: ut/ip_parse_test.c
+ut/ip_parse_test_v6.ll: ut/ip_parse_test.c ut/ip_parse_test_v6.d
 	$(CC) $(UT_CFLAGS) $(CFLAGS) -DIPVER6 -c $< -o $@
 ut/ip_parse_test_v6.o: ut/ip_parse_test_v6.ll
 	$(LINK)
-ut/tcp_rst_v6.ll: ut/tcp_rst.c
+ut/tcp_rst_v6.ll: ut/tcp_rst.c ut/tcp_rst_v6.d
 	$(CC) $(UT_CFLAGS) $(CFLAGS) -DIPVER6 -c $< -o $@
 ut/tcp_rst_v6.o: ut/tcp_rst_v6.ll
 	$(LINK)
@@ -393,7 +402,7 @@ COMPILE_DEPS=set -e; rm -f $@; \
 ifndef SKIP_DEP_INCLUDES
 ifneq ($(MAKECMDGOALS),clean)
   ifneq ($(MAKECMDGOALS), libbpf)
-    include $(wildcard *.d)
+    include $(wildcard *.d ut/*.d)
   endif
 endif
 endif
