@@ -118,7 +118,8 @@ var knownDifferences = []KnownDifference{
 		Where:      []Where{BPF},
 		Why: "BPF parses no transport header for protocols other than TCP, UDP, ICMP and ICMPv6. It logs " +
 			"their flows, SCTP and UDP-Lite among them, with protocol 0, and with no pending policies " +
-			"on the source side.",
+			"on the source side. Over IPv6 its parser leaves such packets at protocol 0 as well, so a " +
+			"rule on their protocol number doesn't match them there.",
 		Generated: true,
 	},
 	{
@@ -133,8 +134,8 @@ var knownDifferences = []KnownDifference{
 	{
 		Difference: ProtocolNamesOnBPF,
 		Where:      []Where{BPF},
-		Why: "BPF doesn't know the protocol names ICMPv6 and UDPLite, so a rule that names either never " +
-			"matches there, enforced or pending; fixed by projectcalico/calico#14706.",
+		Why: "BPF doesn't know the protocol name UDPLite and compiles a rule that names it to match " +
+			"protocol 0, so the rule doesn't match UDP-Lite there as it does on the other dataplanes.",
 		Generated: true,
 	},
 	{
