@@ -107,6 +107,10 @@ func (p *flowCollectorService) handleClient(srv proto.FlowCollector_ConnectServe
 	logCtx := logrus.WithField("who", who)
 	logCtx.Info("Connection from client")
 
+	// The scope is fixed for the connection, so resolve its metric children once rather than per flow.
+	received := receivedFlowCounter.WithLabelValues(scope)
+	latency := flowProcessLatency.WithLabelValues(scope)
+
 	num := 0
 	defer func() {
 		logCtx.WithField("numFlows", num).Info("Connection from client completed.")
@@ -123,7 +127,7 @@ func (p *flowCollectorService) handleClient(srv proto.FlowCollector_ConnectServe
 			logCtx.WithError(err).Error("Failed to receive flow")
 			return err
 		}
-		receivedFlowCounter.WithLabelValues(scope).Inc()
+		received.Inc()
 		start := time.Now()
 
 		// Convert to minified types.Flow object. The sink deduplicates per node and bucket,
@@ -138,6 +142,6 @@ func (p *flowCollectorService) handleClient(srv proto.FlowCollector_ConnectServe
 			return err
 		}
 
-		flowProcessLatency.WithLabelValues(scope).Observe(time.Since(start).Seconds())
+		latency.Observe(time.Since(start).Seconds())
 	}
 }

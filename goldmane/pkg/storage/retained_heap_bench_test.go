@@ -31,9 +31,16 @@ const (
 	retainedHitsPerTrace = 4
 )
 
+// retainedHeapCase is one BenchmarkRetainedHeap run: the node the flows name, or "" for none.
+type retainedHeapCase struct {
+	name string
+	node string
+}
+
 // BenchmarkRetainedHeap reports the heap a BucketRing retains for 200k distinct flow keys, each
 // with four enforced policy hits drawn from 2000 distinct traces. The flows and the decoded trace
-// cache are built before measuring, so only what the ring holds is counted. Run it with
+// cache are built before measuring, so only what the ring holds is counted. The from_node case
+// names the reporting node, so the ring also keeps an emission dedup entry per flow. Run it with
 // -benchtime=1x; retained-B/flow is the signal, not ns/op.
 func BenchmarkRetainedHeap(b *testing.B) {
 	defer setupBenchmark(b)()
@@ -43,23 +50,28 @@ func BenchmarkRetainedHeap(b *testing.B) {
 	}
 	nowFunc := func() time.Time { return time.Unix(ingestNow, 0) }
 
-	var total int64
-	iterations := 0
-	for b.Loop() {
-		before := liveHeap()
-		ring := storage.NewBucketRing(242, 15, ingestNow, storage.WithNowFunc(nowFunc))
-		for _, f := range flows {
-			ring.AddFlow(storage.FlowFromNode{Flow: f})
-		}
-		total += liveHeap() - before
-		runtime.KeepAlive(ring)
-		iterations++
+	for _, tc := range []retainedHeapCase{{name: "no_node"}, {name: "from_node", node: "node-1"}} {
+		node := tc.node
+		b.Run(tc.name, func(b *testing.B) {
+			var total int64
+			iterations := 0
+			for b.Loop() {
+				before := liveHeap()
+				ring := storage.NewBucketRing(242, 15, ingestNow, storage.WithNowFunc(nowFunc))
+				for _, f := range flows {
+					ring.AddFlow(storage.FlowFromNode{Flow: f, Node: node})
+				}
+				total += liveHeap() - before
+				runtime.KeepAlive(ring)
+				iterations++
+			}
+
+			perRing := float64(total) / float64(iterations)
+			b.ReportMetric(perRing/(1<<20), "retained-MB")
+			b.ReportMetric(perRing/retainedFlows, "retained-B/flow")
+		})
 	}
 	runtime.KeepAlive(flows)
-
-	perRing := float64(total) / float64(iterations)
-	b.ReportMetric(perRing/(1<<20), "retained-MB")
-	b.ReportMetric(perRing/retainedFlows, "retained-B/flow")
 }
 
 // liveHeap returns the bytes of live heap objects after a full collection.

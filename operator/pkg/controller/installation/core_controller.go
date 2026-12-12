@@ -142,7 +142,7 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		return fmt.Errorf("failed to create tigera-installation-controller: %w", err)
 	}
 
-	// Established deferred watches against the v3 API that should succeed after the Enterprise API Server becomes available.
+	// Established deferred watches against the v3 API that should succeed after the API server becomes available.
 	// Watch for changes to Tier, as its status is used as input to determine whether network policy should be reconciled by this controller.
 	go utils.WaitToAddTierWatch(networkpolicy.CalicoTierName, c, opts.K8sClientset, log, ri.tierWatchReady)
 
@@ -646,6 +646,12 @@ func fillDefaults(instance *operatorv1.Installation, currentPools *v3.IPPoolList
 	}
 	if instance.Spec.CNI.InstallMode == nil {
 		mode := operatorv1.CNIInstallModeAll
+		if instance.Spec.KubernetesProvider == operatorv1.ProviderKind {
+			// Kind node images already ship the upstream CNI plugins, so skip
+			// the cni-plugins init container. Other providers default to All
+			// for backward compatibility.
+			mode = operatorv1.CNIInstallModeCalicoOnly
+		}
 		instance.Spec.CNI.InstallMode = &mode
 	}
 
@@ -712,7 +718,7 @@ func fillDefaults(instance *operatorv1.Installation, currentPools *v3.IPPoolList
 	}
 
 	// Default rolling update parameters.
-	one := intstr.FromInt(1)
+	one := intstr.FromInt32(1)
 	if instance.Spec.NodeUpdateStrategy.RollingUpdate == nil {
 		instance.Spec.NodeUpdateStrategy.RollingUpdate = &appsv1.RollingUpdateDaemonSet{}
 	}
@@ -1474,7 +1480,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		)
 	}
 
-	imageSet, err := imageset.GetImageSet(ctx, r.client, defaulted.Spec.Variant)
+	imageSet, err := imageset.GetImageSet(ctx, r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error getting ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
@@ -1484,7 +1490,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		// There is no imageSet for the configured variant, but check to see if there are any
 		// ImageSets with a different variant so we can give the user some kind of indication
 		// to why an existing ImageSet is being ignored.
-		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client, defaulted.Spec.Variant)
+		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client)
 		if err != nil {
 			r.status.SetDegraded(operatorv1.ResourceReadError, "Error checking for non-variant ImageSet", err, reqLogger)
 			return reconcile.Result{}, err
@@ -2033,9 +2039,6 @@ func awsVPCAnnotationsUnprotected(ctx context.Context, c client.Client, cni *ope
 	}
 
 	sa := ds.Spec.Template.Spec.ServiceAccountName
-	if sa == "" {
-		sa = ds.Spec.Template.Spec.DeprecatedServiceAccount
-	}
 	if sa == "" {
 		sa = "default"
 	}

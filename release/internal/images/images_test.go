@@ -32,11 +32,27 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
 )
+
+// ReplyArches answers a valid-arches call as lib.Makefile does for a Makefile
+// that keeps the ARCHES it is given, for a command.Recorder standing in for
+// make. ok is false for any other call.
+func ReplyArches(c command.Call) (arches string, ok bool) {
+	if c.Name != "make" || !slices.Contains(c.Args, "valid-arches") {
+		return "", false
+	}
+	for _, kv := range c.Env {
+		if v, found := strings.CutPrefix(kv, env.Arches+"="); found {
+			arches = v
+		}
+	}
+	return arches, true
+}
 
 // fakeRunner records every make invocation and can fail a component a set number
 // of times before succeeding, to exercise the retry.
@@ -69,6 +85,9 @@ func (f *fakeRunner) reply(c command.Call) (string, error) {
 	f.mu.Unlock()
 	if n > 0 {
 		return "boom", fmt.Errorf("push failed")
+	}
+	if arches, ok := ReplyArches(c); ok {
+		return arches, nil
 	}
 	if f.output != nil {
 		return f.output(c), nil
@@ -124,7 +143,7 @@ func sharedTargetVariants() []Variant {
 const (
 	testRepoRoot = "/repo"
 	testVersion  = "v3.30.0"
-	testRegistry = "quay.io/tigera"
+	testRegistry = "quay.io/calico"
 )
 
 // The options every test step needs: a fake runner and a registry to name
@@ -143,7 +162,7 @@ func publishOpts(f command.CommandRunner, extra ...PublishOption) []PublishOptio
 
 // publish runs a publish with the usual test settings.
 func publish(f command.CommandRunner, variants []Variant, extra ...PublishOption) error {
-	return Publish(testRepoRoot, testVersion, variants, true,
+	return Publish(testRepoRoot, testVersion, variants, "", true,
 		alwaysResolves("sha256:aaa"), publishOpts(f, extra...)...)
 }
 
@@ -280,7 +299,7 @@ func TestPublishConfirmLatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeRunner(nil)
-			err := Publish(testRepoRoot, testVersion, ossVariants(), tc.confirm,
+			err := Publish(testRepoRoot, testVersion, ossVariants(), "", tc.confirm,
 				alwaysResolves("sha256:aaa"), publishOpts(f)...)
 			if err != nil {
 				t.Fatalf("Publish: %v", err)
@@ -340,6 +359,98 @@ func TestBuild(t *testing.T) {
 		}
 		if pruned(f) {
 			t.Error("build cache was pruned after a failed build")
+		}
+	})
+}
+
+func TestBuilt(t *testing.T) {
+	// absent lists the refs docker reports as not in the local store.
+	runner := func(absent ...string) *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			if arches, ok := ReplyArches(c); ok {
+				return arches, nil
+			}
+			switch {
+			case slices.Contains(c.Args, "build-images"):
+				return "node node-windows", nil
+			case c.Name == "docker" && slices.Contains(absent, c.Args[len(c.Args)-1]):
+				return "", errors.New("no such image")
+			}
+			return "", nil
+		}}
+	}
+	inspected := func(r *command.Recorder) []string {
+		var out []string
+		for _, c := range r.Calls() {
+			if c.Name == "docker" {
+				out = append(out, c.Args[len(c.Args)-1])
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	variants := []Variant{
+		{Name: StandardVariant, Target: "release-build", ReleaseDirs: []string{"node"}},
+		{Name: WindowsVariant, Target: "image-windows", ReleaseDirs: []string{"node"}},
+	}
+
+	t.Run("checks every standard per-arch tag and the bare tag", func(t *testing.T) {
+		r := runner()
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("amd64", "arm64"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		want := []string{
+			testRegistry + "/node:" + testVersion,
+			testRegistry + "/node:" + testVersion + "-amd64",
+			testRegistry + "/node:" + testVersion + "-arm64",
+		}
+		if diff := cmp.Diff(want, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("skips the bare tag without amd64", func(t *testing.T) {
+		r := runner()
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("arm64"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		if diff := cmp.Diff([]string{testRegistry + "/node:" + testVersion + "-arm64"}, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	// A Makefile that sets ARCHES itself never builds the rest of the run's arches.
+	t.Run("checks only the arches a directory builds", func(t *testing.T) {
+		r := runner()
+		reply := r.Reply
+		r.Reply = func(c command.Call) (string, error) {
+			if slices.Contains(c.Args, "valid-arches") {
+				return "amd64 arm64", nil
+			}
+			return reply(c)
+		}
+		if err := Built(testRepoRoot, testVersion, variants, buildOpts(r, WithArches("amd64", "arm64", "s390x"))...); err != nil {
+			t.Fatalf("Built: %v", err)
+		}
+		want := []string{
+			testRegistry + "/node:" + testVersion,
+			testRegistry + "/node:" + testVersion + "-amd64",
+			testRegistry + "/node:" + testVersion + "-arm64",
+		}
+		if diff := cmp.Diff(want, inspected(r)); diff != "" {
+			t.Errorf("inspected (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("names every missing image", func(t *testing.T) {
+		missing := []string{testRegistry + "/node:" + testVersion + "-arm64"}
+		err := Built(testRepoRoot, testVersion, variants, buildOpts(runner(missing...), WithArches("amd64", "arm64"))...)
+		got, ok := OnlyMissing(err)
+		if !ok {
+			t.Fatalf("Built: %v, want only missing images", err)
+		}
+		if diff := cmp.Diff(missing, got); diff != "" {
+			t.Errorf("missing (-want +got):\n%s", diff)
 		}
 	})
 }
@@ -437,14 +548,18 @@ func TestValidate(t *testing.T) {
 		{"no repo root", "", testVersion, ossVariants()},
 		{"no version", testRepoRoot, "", ossVariants()},
 		{"no variants", testRepoRoot, testVersion, nil},
-		{"variant without a target", testRepoRoot, testVersion,
-			[]Variant{{Name: "standard", ReleaseDirs: []string{"node"}}}},
-		{"variant without dirs", testRepoRoot, testVersion,
-			[]Variant{{Name: "standard", Target: "release-publish"}}},
+		{
+			"variant without a target", testRepoRoot, testVersion,
+			[]Variant{{Name: "standard", ReleaseDirs: []string{"node"}}},
+		},
+		{
+			"variant without dirs", testRepoRoot, testVersion,
+			[]Variant{{Name: "standard", Target: "release-publish"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeRunner(nil)
-			err := Publish(tc.repoRoot, tc.version, tc.variants, true, alwaysResolves("sha256:aaa"), publishOpts(f)...)
+			err := Publish(tc.repoRoot, tc.version, tc.variants, "", true, alwaysResolves("sha256:aaa"), publishOpts(f)...)
 			if err == nil {
 				t.Errorf("Publish should reject %s", tc.name)
 			}
@@ -456,7 +571,7 @@ func TestValidate(t *testing.T) {
 			{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node"}, Images: []string{"whisker"}},
 			{Name: "alt", Target: "release-publish", ReleaseDirs: []string{"node"}, Images: []string{"whisker"}},
 		}
-		err := Publish("", testVersion, declared, true, alwaysResolves("sha256:aaa"), recordingOpts(imageNameRunner{}.runner(), &fakeRecorder{})...)
+		err := Publish("", testVersion, declared, "", true, alwaysResolves("sha256:aaa"), recordingOpts(imageNameRunner{}.runner(), &fakeRecorder{})...)
 		for _, want := range []string{"no repository root", `variant "standard" declares`, `variant "alt" declares`} {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("got %v, want it to contain %q", err, want)
@@ -467,7 +582,7 @@ func TestValidate(t *testing.T) {
 	t.Run("other steps reject declared images", func(t *testing.T) {
 		declared := []Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node"}, Images: []string{"whisker"}}}
 		f := imageNameRunner{images: "node"}.runner()
-		err := Publish(testRepoRoot, testVersion, declared, true, alwaysResolves("sha256:aaa"), recordingOpts(f, &fakeRecorder{})...)
+		err := Publish(testRepoRoot, testVersion, declared, "", true, alwaysResolves("sha256:aaa"), recordingOpts(f, &fakeRecorder{})...)
 		if err == nil || !strings.Contains(err.Error(), "declares its images") {
 			t.Errorf("expected a publish of declared images to fail, got %v", err)
 		}
@@ -591,6 +706,23 @@ func recordingOpts(f *fakeRunner, rec steps.RefRecorder, extra ...PublishOption)
 	}, extra...)
 }
 
+// recordsWith returns a records directory holding refs as the publish record.
+func recordsWith(t testing.TB, refs ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if len(refs) == 0 {
+		return dir
+	}
+	w, err := outputs.NewRefsWriter(dir, PublishStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Add(refs...); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // oneStandardVariant is a single dir shipping a single image kind.
 func oneStandardVariant(dir string) []Variant {
 	return []Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{dir}}}
@@ -601,7 +733,7 @@ func oneStandardVariant(dir string) []Variant {
 func TestPublishRecordsIndexAndArchRefs(t *testing.T) {
 	f := imageNameRunner{images: "node node-windows"}.runner()
 	rec := &fakeRecorder{}
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), true,
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), "", true,
 		alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -624,7 +756,7 @@ func TestPublishRecordsWindowsIndexOnly(t *testing.T) {
 	rec := &fakeRecorder{}
 	err := Publish(testRepoRoot, testVersion,
 		[]Variant{{Name: WindowsVariant, Target: "release-windows", ReleaseDirs: []string{"node"}}},
-		true, alwaysResolves("sha256:bbb"), recordingOpts(f, rec)...)
+		"", true, alwaysResolves("sha256:bbb"), recordingOpts(f, rec)...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -645,7 +777,7 @@ func TestPublishSkipsAbsentTags(t *testing.T) {
 		}
 		return "sha256:aaa", true, nil
 	}
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), true,
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), "", true,
 		resolve, recordingOpts(f, rec)...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -661,7 +793,7 @@ func TestPublishFailsOnUnresolvableDigest(t *testing.T) {
 	resolve := func(string) (string, bool, error) {
 		return "", false, fmt.Errorf("network is unreachable")
 	}
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), true,
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), "", true,
 		resolve, recordingOpts(f, &fakeRecorder{})...)
 	if err == nil {
 		t.Fatal("expected an error when a digest cannot be resolved")
@@ -676,7 +808,7 @@ func TestPublishFailsOnUnresolvableDigest(t *testing.T) {
 func TestDryRunRecordsNothing(t *testing.T) {
 	f := imageNameRunner{images: "node"}.runner()
 	rec := &fakeRecorder{}
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), false,
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), "", false,
 		alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -694,7 +826,7 @@ func TestThirdVariantIsNotTreatedAsWindows(t *testing.T) {
 	rec := &fakeRecorder{}
 	err := Publish(testRepoRoot, testVersion,
 		[]Variant{{Name: "alt", Target: "release-publish", Env: []string{"ALT_VARIANT=true"}, ReleaseDirs: []string{"node"}}},
-		true, alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
+		"", true, alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -708,21 +840,41 @@ func TestThirdVariantIsNotTreatedAsWindows(t *testing.T) {
 	}
 }
 
-// A partial publish must still record what reached the registry: that record is
-// what a resumed run reads to decide the work left.
-func TestPublishRecordsWhatSucceededWhenAUnitFails(t *testing.T) {
-	f := imageNameRunner{images: "node"}.runner()
-	f.failures = map[string]int{"/repo/whisker": 9}
-	rec := &fakeRecorder{}
-	err := Publish(testRepoRoot, testVersion,
-		[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "whisker"}}},
-		true, alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
-	if err == nil {
-		t.Fatal("expected the failing unit to be reported")
+func TestPublish(t *testing.T) {
+	failingWhisker := func() (*fakeRecorder, error) {
+		f := imageNameRunner{perDir: true}.runner()
+		f.failures = map[string]int{"/repo/whisker": steps.MaxRetries + 1}
+		rec := &fakeRecorder{}
+		err := Publish(testRepoRoot, testVersion,
+			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "whisker"}}},
+			"", true, alwaysResolves("sha256:aaa"), recordingOpts(f, rec)...)
+		return rec, err
 	}
-	if len(rec.refs) == 0 {
-		t.Error("a partial publish recorded nothing, so a resume cannot tell what landed")
-	}
+
+	// The record is what a resumed run reads to decide the work left.
+	t.Run("a failed unit still records the units that finished", func(t *testing.T) {
+		rec, err := failingWhisker()
+		if err == nil {
+			t.Fatal("expected the failing unit to be reported")
+		}
+		if !slices.ContainsFunc(rec.refs, func(ref string) bool { return strings.Contains(ref, "/node:") }) {
+			t.Errorf("the finished unit was not recorded: %v", rec.refs)
+		}
+	})
+
+	// A failed unit may have pushed some tags before it failed. Recording them
+	// would make a resume skip the unit with the rest of its tags missing.
+	t.Run("a failed unit records nothing of its own", func(t *testing.T) {
+		rec, err := failingWhisker()
+		if err == nil {
+			t.Fatal("expected the failing unit to be reported")
+		}
+		for _, ref := range rec.refs {
+			if strings.Contains(ref, "/whisker:") {
+				t.Errorf("recorded %s from the failed unit", ref)
+			}
+		}
+	})
 }
 
 // A variant whose Makefile prefixes its tags must publish and record under that
@@ -733,7 +885,7 @@ func TestPrefixedVariantRecordsPrefixedRefs(t *testing.T) {
 	err := Publish(testRepoRoot, testVersion, []Variant{
 		{Name: StandardVariant, Target: "publish-image", ReleaseDirs: []string{"cmd/calico"}},
 		{Name: "alt", Target: "publish-image", Env: []string{"ALT_VARIANT=true"}, ReleaseDirs: []string{"cmd/calico"}},
-	}, true, alwaysResolves("sha256:abc"), recordingOpts(f, rec)...)
+	}, "", true, alwaysResolves("sha256:abc"), recordingOpts(f, rec)...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -848,9 +1000,9 @@ func TestArchive(t *testing.T) {
 // skipped, so an interrupted release resumes on what is left.
 func TestPublishSkipsAlreadyPublishedUnits(t *testing.T) {
 	f := imageNameRunner{images: "whisker"}.runner()
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), true, alwaysResolves("sha256:aaa"),
-		recordingOpts(f, &fakeRecorder{},
-			WithResume([]string{"quay.io/calico/whisker@sha256:aaa"}, false))...)
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+		recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), true, alwaysResolves("sha256:aaa"),
+		recordingOpts(f, &fakeRecorder{})...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -868,11 +1020,10 @@ func TestPublishOnUnresolvableDigest(t *testing.T) {
 	resolve := func(string) (string, bool, error) {
 		return "", false, errors.New("unauthorized")
 	}
-	// Recording resolves the digests it just pushed and is a separate concern,
-	// so this drives the resume decision alone.
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), true, resolve,
+	// Recording resolves too, so this records nowhere to isolate the resume.
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), "", true, resolve,
 		WithRunner(f), WithRegistries("quay.io/calico"),
-		WithResume([]string{"quay.io/calico/whisker@sha256:aaa"}, false))
+		WithResume([]string{"quay.io/calico/whisker@sha256:aaa"}))
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -891,9 +1042,9 @@ func TestPublishOnUnresolvableDigest(t *testing.T) {
 // it, and republishing over it silently would ship the wrong image.
 func TestPublishFailsOnDigestMismatch(t *testing.T) {
 	f := imageNameRunner{images: "whisker"}.runner()
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), true, alwaysResolves("sha256:bbb"),
-		recordingOpts(f, &fakeRecorder{},
-			WithResume([]string{"quay.io/calico/whisker@sha256:aaa"}, false))...)
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+		recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), true, alwaysResolves("sha256:bbb"),
+		recordingOpts(f, &fakeRecorder{})...)
 	if err == nil {
 		t.Fatal("expected a mismatch to be reported")
 	}
@@ -909,9 +1060,9 @@ func TestPublishFailsOnDigestMismatch(t *testing.T) {
 // --force republishes over a mismatch rather than failing.
 func TestPublishForceOverridesMismatch(t *testing.T) {
 	f := imageNameRunner{images: "whisker"}.runner()
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), true, alwaysResolves("sha256:bbb"),
-		recordingOpts(f, &fakeRecorder{},
-			WithResume([]string{"quay.io/calico/whisker@sha256:aaa"}, true))...)
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+		recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), true, alwaysResolves("sha256:bbb"),
+		recordingOpts(f, &fakeRecorder{}, WithForce(true))...)
 	if err != nil {
 		t.Fatalf("Publish with force: %v", err)
 	}
@@ -935,7 +1086,7 @@ func TestResumeAcceptsEveryRecordedDigestForARepo(t *testing.T) {
 	// First run publishes and records the manifest list plus both arch tags.
 	f := imageNameRunner{images: "node"}.runner()
 	rec := &fakeRecorder{}
-	if err := Publish(testRepoRoot, testVersion, variants, true, resolve,
+	if err := Publish(testRepoRoot, testVersion, variants, "", true, resolve,
 		recordingOpts(f, rec)...); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -946,9 +1097,8 @@ func TestResumeAcceptsEveryRecordedDigestForARepo(t *testing.T) {
 	// Resuming against that record must skip, not report a mismatch between
 	// two of our own digests.
 	f2 := imageNameRunner{images: "node"}.runner()
-	err := Publish(testRepoRoot, testVersion, variants, true, resolve,
-		recordingOpts(f2, &fakeRecorder{},
-			WithResume(rec.refs, false))...)
+	err := Publish(testRepoRoot, testVersion, variants, recordsWith(t, rec.refs...), true, resolve,
+		recordingOpts(f2, &fakeRecorder{})...)
 	if err != nil {
 		t.Fatalf("resume of a correct publish failed: %v", err)
 	}
@@ -963,7 +1113,7 @@ func TestResumeAcceptsEveryRecordedDigestForARepo(t *testing.T) {
 // registry is never consulted.
 func TestPublishWithoutARecordPublishesEverything(t *testing.T) {
 	f := imageNameRunner{images: "whisker"}.runner()
-	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), true,
+	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), "", true,
 		alwaysResolves("sha256:aaa"), recordingOpts(f, &fakeRecorder{})...)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -991,7 +1141,7 @@ func TestPublishRecordsInUnitOrder(t *testing.T) {
 	rec := &fakeRecorder{}
 	if err := Publish(testRepoRoot, testVersion,
 		[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: dirs}},
-		true, resolvesPerTag(), recordingOpts(f, rec)...); err != nil {
+		"", true, resolvesPerTag(), recordingOpts(f, rec)...); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	// Each unit names its image after its own directory, so the record's refs
@@ -1020,13 +1170,13 @@ func TestResumeKeepsPendingUnitsInOrder(t *testing.T) {
 	seed := &fakeRecorder{}
 	if err := Publish(testRepoRoot, testVersion,
 		[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"whisker"}}},
-		true, resolve, recordingOpts(imageNameRunner{perDir: true}.runner(), seed)...); err != nil {
+		"", true, resolve, recordingOpts(imageNameRunner{perDir: true}.runner(), seed)...); err != nil {
 		t.Fatalf("seeding publish: %v", err)
 	}
 
 	f := imageNameRunner{perDir: true}.runner()
-	if err := Publish(testRepoRoot, testVersion, variants, true, resolve,
-		recordingOpts(f, &fakeRecorder{}, WithResume(seed.refs, false))...); err != nil {
+	if err := Publish(testRepoRoot, testVersion, variants, recordsWith(t, seed.refs...), true, resolve,
+		recordingOpts(f, &fakeRecorder{})...); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
 	// Only whisker was recorded, so every other unit must still publish. A
@@ -1086,7 +1236,7 @@ func TestResolve(t *testing.T) {
 	t.Run("records the release tag and each arch tag", func(t *testing.T) {
 		f := imageNameRunner{images: "node"}.runner()
 		rec := &fakeRecorder{}
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"),
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
 			alwaysResolves("sha256:aaa"), resolveOpts(f, rec)...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
@@ -1097,7 +1247,7 @@ func TestResolve(t *testing.T) {
 
 	t.Run("pushes nothing", func(t *testing.T) {
 		f := imageNameRunner{images: "node"}.runner()
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"),
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
 			alwaysResolves("sha256:aaa"), resolveOpts(f, &fakeRecorder{})...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
@@ -1110,7 +1260,7 @@ func TestResolve(t *testing.T) {
 		f := imageNameRunner{perDir: true}.runner()
 		rec := &fakeRecorder{}
 		err := Resolve(testRepoRoot, testVersion,
-			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "typha", "whisker"}}},
+			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "typha", "whisker"}}}, "",
 			absent("/typha:"+testVersion), resolveOpts(f, rec)...)
 		if err == nil {
 			t.Fatal("expected a missing image to fail the run")
@@ -1128,7 +1278,7 @@ func TestResolve(t *testing.T) {
 	t.Run("every missing image is named", func(t *testing.T) {
 		f := imageNameRunner{perDir: true}.runner()
 		err := Resolve(testRepoRoot, testVersion,
-			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "typha"}}},
+			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "typha"}}}, "",
 			absent(":"+testVersion), resolveOpts(f, &fakeRecorder{})...)
 		missing, ok := OnlyMissing(err)
 		if !ok {
@@ -1144,7 +1294,7 @@ func TestResolve(t *testing.T) {
 	t.Run("an absent arch tag is not missing", func(t *testing.T) {
 		f := imageNameRunner{images: "node"}.runner()
 		rec := &fakeRecorder{}
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"),
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
 			absent("-arm64"), resolveOpts(f, rec)...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
@@ -1158,7 +1308,7 @@ func TestResolve(t *testing.T) {
 		resolve := func(string) (string, bool, error) {
 			return "", false, fmt.Errorf("network is unreachable")
 		}
-		err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"),
+		err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
 			resolve, resolveOpts(f, &fakeRecorder{})...)
 		if err == nil {
 			t.Fatal("expected a failed lookup to fail the run")
@@ -1182,7 +1332,7 @@ func TestResolve(t *testing.T) {
 			return "sha256:aaa", true, nil
 		}
 		err := Resolve(testRepoRoot, testVersion,
-			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "typha"}}},
+			[]Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node", "typha"}}}, "",
 			resolve, resolveOpts(f, rec)...)
 		for _, image := range failing {
 			if err == nil || !strings.Contains(err.Error(), image) {
@@ -1232,7 +1382,8 @@ func TestResolve(t *testing.T) {
 					WithRegistries("quay.io/calico", "docker.io/calico"),
 					WithRecord(rec),
 				}
-				err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), resolve, opts...)
+				err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
+					resolve, opts...)
 				if got := err != nil && strings.Contains(err.Error(), tc.absent); got != tc.wantMissing {
 					t.Errorf("reported %s missing = %v, want %v (err: %v)", tc.absent, got, tc.wantMissing, err)
 				}
@@ -1258,7 +1409,8 @@ func TestResolve(t *testing.T) {
 			asked = append(asked, image)
 			return "sha256:aaa", true, nil
 		}
-		if err := Resolve(testRepoRoot, testVersion, variants, resolve, resolveOpts(f, rec)...); err != nil {
+		if err := Resolve(testRepoRoot, testVersion, variants, "",
+			resolve, resolveOpts(f, rec)...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
 		if slices.Contains(f.targetsFor("node"), "build-images") {
@@ -1282,7 +1434,8 @@ func TestResolve(t *testing.T) {
 	t.Run("a failed lookup names the declared image, not its dir", func(t *testing.T) {
 		declared := []Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node"}, Images: []string{"whisker"}}}
 		resolve := func(string) (string, bool, error) { return "", false, fmt.Errorf("network is unreachable") }
-		err := Resolve(testRepoRoot, testVersion, declared, resolve, resolveOpts(imageNameRunner{}.runner(), &fakeRecorder{})...)
+		err := Resolve(testRepoRoot, testVersion, declared, "",
+			resolve, resolveOpts(imageNameRunner{}.runner(), &fakeRecorder{})...)
 		if err == nil || !strings.Contains(err.Error(), "resolving images for whisker:") {
 			t.Errorf("got %v, want it to name whisker", err)
 		}
@@ -1290,7 +1443,7 @@ func TestResolve(t *testing.T) {
 
 	t.Run("needs a checkout", func(t *testing.T) {
 		declared := []Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node"}, Images: []string{"whisker"}}}
-		err := Resolve("", testVersion, declared,
+		err := Resolve("", testVersion, declared, "",
 			alwaysResolves("sha256:aaa"), resolveOpts(imageNameRunner{}.runner(), &fakeRecorder{})...)
 		if err == nil || !strings.Contains(err.Error(), "no repository root") {
 			t.Errorf("expected a missing repository root to fail, got %v", err)
@@ -1300,7 +1453,8 @@ func TestResolve(t *testing.T) {
 	t.Run("scans once every image is found", func(t *testing.T) {
 		scan, scans := scanServer(t)
 		opts := append(resolveOpts(imageNameRunner{images: "node"}.runner(), &fakeRecorder{}), WithScan(scan))
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), alwaysResolves("sha256:aaa"), opts...); err != nil {
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
+			alwaysResolves("sha256:aaa"), opts...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
 		if got := len(scans.sent()); got != 1 {
@@ -1312,7 +1466,8 @@ func TestResolve(t *testing.T) {
 		scan, scans := scanServer(t)
 		scan.DryRun = true
 		opts := append(resolveOpts(imageNameRunner{images: "node"}.runner(), &fakeRecorder{}), WithScan(scan))
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), alwaysResolves("sha256:aaa"), opts...); err != nil {
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
+			alwaysResolves("sha256:aaa"), opts...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
 		if got := len(scans.sent()); got != 0 {
@@ -1323,7 +1478,8 @@ func TestResolve(t *testing.T) {
 	t.Run("does not scan when an image is missing", func(t *testing.T) {
 		scan, scans := scanServer(t)
 		opts := append(resolveOpts(imageNameRunner{images: "node"}.runner(), &fakeRecorder{}), WithScan(scan))
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), absent(":"+testVersion), opts...); err == nil {
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
+			absent(":"+testVersion), opts...); err == nil {
 			t.Fatal("expected the missing image to fail")
 		}
 		if got := len(scans.sent()); got != 0 {
@@ -1350,7 +1506,8 @@ func TestResolve(t *testing.T) {
 			return "sha256:aaa", true, nil
 		}
 		variants := []Variant{{Name: StandardVariant, Target: "release-publish", ReleaseDirs: dirs}}
-		if err := Resolve(testRepoRoot, testVersion, variants, resolve,
+		if err := Resolve(testRepoRoot, testVersion, variants, "",
+			resolve,
 			resolveOpts(imageNameRunner{perDir: true}.runner(), &fakeRecorder{})...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
@@ -1360,7 +1517,7 @@ func TestResolve(t *testing.T) {
 	})
 
 	t.Run("needs a registry", func(t *testing.T) {
-		err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"),
+		err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
 			alwaysResolves("sha256:aaa"), WithRunner(imageNameRunner{images: "node"}.runner()))
 		if err == nil {
 			t.Error("expected no registries to fail")
@@ -1416,7 +1573,8 @@ func TestWithDependencies(t *testing.T) {
 		rec := &fakeRecorder{}
 		dep := func() ([]string, error) { return nil, fmt.Errorf("unauthorized") }
 		opts := append(resolveOpts(imageNameRunner{images: "node"}.runner(), rec), WithScan(scan), WithDependencies(dep))
-		err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), alwaysResolves("sha256:aaa"), opts...)
+		err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
+			alwaysResolves("sha256:aaa"), opts...)
 		if err == nil || !strings.Contains(err.Error(), "unauthorized") {
 			t.Fatalf("got %v, want the dependency's error", err)
 		}
@@ -1432,7 +1590,8 @@ func TestWithDependencies(t *testing.T) {
 		scan, scans := withDependent(t)
 		dep := func() ([]string, error) { return []string{dependent}, nil }
 		opts := append(resolveOpts(imageNameRunner{images: "node"}.runner(), &fakeRecorder{}), WithScan(scan), WithDependencies(dep))
-		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), alwaysResolves("sha256:aaa"), opts...); err != nil {
+		if err := Resolve(testRepoRoot, testVersion, oneStandardVariant("node"), "",
+			alwaysResolves("sha256:aaa"), opts...); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
 		if sent := scans.sent(); len(sent) != 1 || !slices.Equal(sent[0], []string{node}) {
@@ -1447,7 +1606,7 @@ func TestWithDependencies(t *testing.T) {
 		scan, scans := withDependent(t)
 		dep := func() ([]string, error) { return nil, fmt.Errorf("unauthorized") }
 		opts := recordingOpts(imageNameRunner{images: "node"}.runner(), &fakeRecorder{}, WithScan(scan), WithDependencies(dep))
-		if err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), true, alwaysResolves("sha256:aaa"), opts...); err == nil {
+		if err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), "", true, alwaysResolves("sha256:aaa"), opts...); err == nil {
 			t.Fatal("expected the dependency's error to fail the publish")
 		}
 		if sent := scans.sent(); len(sent) != 0 {
@@ -1466,7 +1625,7 @@ func TestRecord(t *testing.T) {
 			}
 			return "sha256:aaa", true, nil
 		}
-		err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), true, resolve, recordingOpts(f, rec)...)
+		err := Publish(testRepoRoot, testVersion, oneStandardVariant("node"), "", true, resolve, recordingOpts(f, rec)...)
 		if err == nil || !strings.Contains(err.Error(), "network is unreachable") {
 			t.Fatalf("expected the failed lookup to be reported, got %v", err)
 		}
@@ -1535,6 +1694,106 @@ func TestReleaseImages(t *testing.T) {
 			if c.Name != "make" || !strings.HasPrefix(c.Dir, "/repo/") {
 				t.Errorf("unexpected call %s in %q", c.Name, c.Dir)
 			}
+		}
+	})
+}
+
+func TestPublished(t *testing.T) {
+	opts := func(f *fakeRunner) []PublishOption {
+		return []PublishOption{WithRunner(f), WithRegistries("quay.io/calico")}
+	}
+
+	t.Run("passes when the registry serves the recorded digest", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err != nil {
+			t.Fatalf("Published: %v", err)
+		}
+		if slices.Contains(f.targetsFor("whisker"), "release-publish") {
+			t.Error("Published ran the publish target")
+		}
+	})
+
+	t.Run("fails with no record", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err == nil || !strings.Contains(err.Error(), "whisker") {
+			t.Fatalf("expected the unrecorded unit to be named, got %v", err)
+		}
+	})
+
+	t.Run("fails when the registry serves another digest", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t, "quay.io/calico/whisker@sha256:aaa"), alwaysResolves("sha256:bbb"), opts(f)...)
+		if err == nil {
+			t.Fatal("expected a digest mismatch to fail")
+		}
+	})
+
+	t.Run("fails with no registries", func(t *testing.T) {
+		f := imageNameRunner{images: "whisker"}.runner()
+		err := Published(testRepoRoot, testVersion, oneStandardVariant("whisker"),
+			recordsWith(t), alwaysResolves("sha256:aaa"), WithRunner(f))
+		if err == nil {
+			t.Fatal("expected no registries to fail")
+		}
+	})
+}
+
+func TestResolved(t *testing.T) {
+	records := func(t *testing.T, refs ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		w, err := outputs.NewRefsWriter(dir, ResolveStep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Add(refs...); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	opts := func(f *fakeRunner) []ResolveOption {
+		return []ResolveOption{
+			WithRunner(f),
+			WithRegistries("quay.io/calico", "docker.io/calico"),
+			WithArches("amd64", "arm64"),
+		}
+	}
+
+	t.Run("needs only the first registry's release tag", func(t *testing.T) {
+		f := imageNameRunner{images: "node"}.runner()
+		resolve := func(image string) (string, bool, error) {
+			if image != "quay.io/calico/node:"+testVersion {
+				return "", false, nil
+			}
+			return "sha256:aaa", true, nil
+		}
+		err := Resolved(testRepoRoot, testVersion, oneStandardVariant("node"),
+			records(t, "quay.io/calico/node:"+testVersion+"@sha256:aaa"), resolve, opts(f)...)
+		if err != nil {
+			t.Fatalf("Resolved: %v", err)
+		}
+	})
+
+	t.Run("fails when the record lacks a unit", func(t *testing.T) {
+		f := imageNameRunner{images: "node"}.runner()
+		err := Resolved(testRepoRoot, testVersion, oneStandardVariant("node"),
+			records(t, "quay.io/calico/typha:"+testVersion+"@sha256:aaa"), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err == nil || !strings.Contains(err.Error(), "node") {
+			t.Fatalf("expected the unrecorded unit to be named, got %v", err)
+		}
+	})
+
+	t.Run("reads the resolve record, not the publish one", func(t *testing.T) {
+		f := imageNameRunner{images: "node"}.runner()
+		err := Resolved(testRepoRoot, testVersion, oneStandardVariant("node"),
+			recordsWith(t, "quay.io/calico/node:"+testVersion+"@sha256:aaa"), alwaysResolves("sha256:aaa"), opts(f)...)
+		if err == nil {
+			t.Fatal("expected a publish record not to count")
 		}
 	})
 }

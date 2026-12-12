@@ -107,8 +107,8 @@ var policySetDirs = map[PolicySet]string{
 type policyParseFunc func(doc []byte, filename, apiVersion string) (client.Object, error)
 
 var (
-	// variantPolicies holds the admission policies a variant installs. Enterprise
-	// registers its own, which are not generated in this repo.
+	// variantPolicies holds the admission policies a variant built outside this repo
+	// registers for itself.
 	variantPolicies = map[opv1.ProductVariant]fs.FS{}
 
 	lock sync.Mutex

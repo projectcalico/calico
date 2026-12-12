@@ -17,6 +17,8 @@
 package charts
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -61,7 +63,7 @@ const (
 	ProjectCalicoV3CRDsChart = "projectcalico.org.v3"
 )
 
-var RepoURL = docs.URL(DirName)
+var DefaultRepoURL = docs.URL(DirName)
 
 var ChartsURL = func(c Chart) string {
 	return github.DefaultRepo().DownloadURL(c.ProductVersion)
@@ -102,6 +104,9 @@ type Chart struct {
 	Names []string
 
 	BaseDir string
+
+	// Empty means DefaultRepoURL.
+	RepoURL string
 }
 
 func (c Chart) validate() error {
@@ -124,13 +129,18 @@ func (c Chart) validate() error {
 	return errors.Join(errs...)
 }
 
+func (c Chart) Repo() string {
+	return cmp.Or(c.RepoURL, DefaultRepoURL)
+}
+
 func (c Chart) Version() string {
 	return Version(c.ProductVersion, c.ChartVersion)
 }
 
-// Ref names the chart as pushed to one registry.
+// Ref names the chart as pushed to one registry. helm push tags it with the
+// Chart.yaml version, which is the product version.
 func (c Chart) Ref(reg, name string) string {
-	return unit{chart: name, registry: reg}.repo() + ":" + c.Version()
+	return unit{chart: name, registry: reg}.repo() + ":" + c.ProductVersion
 }
 
 // FileName is the file one chart is packaged into.
@@ -168,12 +178,14 @@ type IndexOptions struct {
 func IndexUpload(o IndexOptions) distribution.Upload {
 	h := o.Handler.At(DirName, "") // empty element to ensure trailing slash
 	h.CachePolicy = distribution.MutableCachePolicy
+	src := IndexFilePath(IndexDir(o.OutputDir))
 	return distribution.Upload{
 		Name:     IndexStep,
-		Source:   IndexFilePath(IndexDir(o.OutputDir)),
+		Source:   src,
 		Skip:     o.Skip,
 		Requires: []string{images.Step, github.ReleaseStep},
 		Handler:  h,
+		Verify:   func() error { return h.Uploaded(context.Background(), src) },
 	}
 }
 
@@ -202,9 +214,7 @@ type settings struct {
 	// index builds the repository index over the charts once they are packaged.
 	index *index
 
-	// repoURL is the Helm repository holding the index to merge with, and
-	// chartURL is where that index tells clients to download charts from.
-	repoURL  string
+	// chartURL is where the index tells clients to download charts from.
 	chartURL string
 
 	// indexDir is where the built index lands.
@@ -220,8 +230,10 @@ type settings struct {
 
 	resolve registry.DigestResolver
 
-	// resume is the record an earlier run left, and how to check it.
-	resume *resume
+	// recordedRefs is what an earlier run published, which a resume skips.
+	recordedRefs []string
+
+	force bool
 
 	steps.Step
 }
@@ -232,15 +244,8 @@ func (s *settings) Helm(args []string, env []string, logPath string) (string, er
 
 // index is where a build writes its repository index.
 type index struct {
-	repoURL  string
 	chartURL string
 	dir      string
-}
-
-// resume is what an interrupted run left behind, and whether to override it.
-type resume struct {
-	published []string
-	force     bool
 }
 
 // A step's options. Option reaches every step; the per-step interfaces let a
@@ -302,16 +307,17 @@ func WithEnv(env ...string) BuildOption {
 }
 
 // WithIndex builds the repository index after packaging and leaves it in dir.
-// repoURL holds the index to merge with; chartURL is where it sends clients.
+// It merges with the index the chart's repo serves; chartURL is where it
+// sends clients.
 //
 // helm indexes a whole directory, so the charts are staged under tmpDir to
 // index this release alone, and only the finished index reaches dir.
-func WithIndex(repoURL, chartURL, dir, tmpDir string) BuildOption {
+func WithIndex(chartURL, dir, tmpDir string) BuildOption {
 	return buildSetting(func(s *settings) error {
-		if repoURL == "" || chartURL == "" || dir == "" || tmpDir == "" {
-			return fmt.Errorf("an index needs a repository url, a chart url, a directory and a temp dir")
+		if chartURL == "" || dir == "" || tmpDir == "" {
+			return fmt.Errorf("an index needs a chart url, a directory and a temp dir")
 		}
-		s.index = &index{repoURL: repoURL, chartURL: chartURL, dir: dir}
+		s.index = &index{chartURL: chartURL, dir: dir}
 		s.tmpDir = tmpDir
 		return nil
 	})
@@ -331,16 +337,6 @@ func WithModifiedValues(edits []ValueEdit) BuildOption {
 	})
 }
 
-func WithRecord(rec steps.RefRecorder) PublishOption {
-	return publishSetting(func(s *settings) error {
-		if rec == nil {
-			return fmt.Errorf("no recorder to record published charts")
-		}
-		s.refs = rec
-		return nil
-	})
-}
-
 func WithResolver(resolve registry.DigestResolver) PublishOption {
 	return publishSetting(func(s *settings) error {
 		if resolve == nil {
@@ -351,11 +347,11 @@ func WithResolver(resolve registry.DigestResolver) PublishOption {
 	})
 }
 
-// WithResume skips the charts an earlier run already published. Without force,
-// a digest that disagrees with the record is an error: the tag moved under us.
-func WithResume(published []string, force bool) PublishOption {
+// WithForce accepts a digest that disagrees with the record, which otherwise
+// fails the publish: the tag moved under us.
+func WithForce(force bool) PublishOption {
 	return publishSetting(func(s *settings) error {
-		s.resume = &resume{published: published, force: force}
+		s.force = force
 		return nil
 	})
 }

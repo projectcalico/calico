@@ -32,7 +32,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextenv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextenv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -385,7 +385,6 @@ func (c *componentHandler) createOrUpdateObject(ctx context.Context, obj client.
 			curSecret := cur.(*v1.Secret)
 			// Secret types are immutable, we need to delete the old version if the type has changed. If the
 			// object type is unset, it will result in SecretTypeOpaque, so this difference can be excluded.
-			//nolint:staticcheck // Ignore QF1001 could apply De Morgan's law
 			if objSecret.Type != curSecret.Type &&
 				!(len(objSecret.Type) == 0 && curSecret.Type == v1.SecretTypeOpaque) {
 				if err := c.delete(ctx, obj); err != nil {

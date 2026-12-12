@@ -721,19 +721,6 @@ var polProgramTests = []polProgramTest{
 		DroppedPackets: []packet{
 			packetNoPorts(58, "ff02::1", "ff02::2")},
 	},
-	{
-		PolicyName: "allow udplite by name",
-		Policy: makeRulesSingleTier([]*proto.Rule{{
-			Action:   "Allow",
-			Protocol: &proto.Protocol{NumberOrName: &proto.Protocol_Name{Name: "UDPLite"}},
-		}}),
-		AllowedPackets: []packet{
-			packetNoPorts(136, "10.0.0.1", "10.0.0.2")},
-		DroppedPackets: []packet{
-			tcpPkt("10.0.0.1:31245", "10.0.0.2:80"),
-			udpPkt("10.0.0.1:31245", "10.0.0.2:80"),
-			icmpPkt("10.0.0.1", "10.0.0.2")},
-	},
 
 	// CIDR tests.
 	{

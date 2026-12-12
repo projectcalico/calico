@@ -1316,8 +1316,6 @@ func protocolToNumber(protocol *proto.Protocol) uint8 {
 			pcol = 58
 		case "sctp":
 			pcol = 132
-		case "udplite":
-			pcol = 136
 		}
 	case *proto.Protocol_Number:
 		pcol = uint8(p.Number)
@@ -1396,8 +1394,6 @@ func protocolToName(protocol *proto.Protocol) string {
 			pcol = "icmpv6"
 		case 132:
 			pcol = "sctp"
-		case 136:
-			pcol = "udplite"
 		}
 	}
 	return pcol

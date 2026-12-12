@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -234,14 +234,19 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 	_, err = chanutil.ReadWithDeadline(ctx, cli.Connect(ctx), time.Minute*20)
 	Expect(err).Should(Equal(chanutil.ErrChannelClosed))
 
+	// Goldmane leaves out flows seen only in the still-open bucket, which a query with no end time
+	// would land in. Stamping the flows two aggregation windows back puts them in a closed bucket.
+	closedStart := time.Now().Add(-2 * aggrWindow).Unix()
+	closedEnd := closedStart + 1
+
 	cli.Push(types.ProtoToFlow(&proto.Flow{
 		Key: &proto.FlowKey{
 			SourceName:      "test-source-2",
 			SourceNamespace: "test-namespace-3",
 			Action:          proto.Action_Deny,
 		},
-		StartTime: time.Now().Add(-1 * time.Second).Unix(),
-		EndTime:   time.Now().Unix(),
+		StartTime: closedStart,
+		EndTime:   closedEnd,
 	}))
 
 	cli.Push(types.ProtoToFlow(&proto.Flow{
@@ -250,8 +255,8 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 			SourceNamespace: "test-namespace-3",
 			Action:          proto.Action_Deny,
 		},
-		StartTime: time.Now().Add(-1 * time.Second).Unix(),
-		EndTime:   time.Now().Unix(),
+		StartTime: closedStart,
+		EndTime:   closedEnd,
 	}))
 
 	cli.Push(types.ProtoToFlow(&proto.Flow{
@@ -260,8 +265,8 @@ func TestGoldmaneIntegration_FilterHints(t *testing.T) {
 			SourceNamespace: "test-namespace-4",
 			Action:          proto.Action_Deny,
 		},
-		StartTime: time.Now().Add(-1 * time.Second).Unix(),
-		EndTime:   time.Now().Unix(),
+		StartTime: closedStart,
+		EndTime:   closedEnd,
 	}))
 
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:8080/%s", whiskerv1.FlowsFilterHintsPath), nil)

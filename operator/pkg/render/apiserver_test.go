@@ -19,6 +19,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	"github.com/projectcalico/api/pkg/lib/numorstring"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -40,20 +42,19 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/dns"
 	"github.com/projectcalico/calico/operator/pkg/render"
 	rmeta "github.com/projectcalico/calico/operator/pkg/render/common/meta"
+	"github.com/projectcalico/calico/operator/pkg/render/common/networkpolicy"
 	"github.com/projectcalico/calico/operator/pkg/render/common/podaffinity"
 	rtest "github.com/projectcalico/calico/operator/pkg/render/common/test"
 	"github.com/projectcalico/calico/operator/test"
 )
 
-// apiServerObjects renders the base (OSS) API server component. The enterprise
-// modifier and the Calico-variant cleanup are exercised in pkg/enterprise/apiserver;
-// these tests cover the OSS render path, which the base render handles on its own
-// (including the deletes it queues for itself).
+// apiServerObjects renders the base API server component, including the deletes it
+// queues for itself, without any extension modifier.
 func apiServerObjects(c render.Component) ([]client.Object, []client.Object) {
 	return c.Objects()
 }
 
-func verifyAPIService(service *apiregv1.APIService, enterprise bool, clusterDomain string) {
+func verifyAPIService(service *apiregv1.APIService, clusterDomain string) {
 	Expect(service.Name).To(Equal("v3.projectcalico.org"))
 	Expect(service.Spec.Group).To(Equal("projectcalico.org"))
 	Expect(service.Spec.Version).To(Equal("v3"))
@@ -143,7 +144,7 @@ var _ = Describe("API server rendering tests (Calico)", func() {
 
 		apiService, ok := rtest.GetResource(resources, "v3.projectcalico.org", "", "apiregistration.k8s.io", "v1", "APIService").(*apiregv1.APIService)
 		Expect(ok).To(BeTrue(), "Expected v1.APIService")
-		verifyAPIService(apiService, false, clusterDomain)
+		verifyAPIService(apiService, clusterDomain)
 
 		d := rtest.GetResource(resources, "calico-apiserver", "calico-system", "apps", "v1", "Deployment").(*appsv1.Deployment)
 		Expect(d.Name).To(Equal("calico-apiserver"))
@@ -646,6 +647,47 @@ var _ = Describe("API server rendering tests (Calico)", func() {
 			Expect(svc.Spec.Ports[0].TargetPort.IntVal).To(Equal(apiServerPort.ContainerPort))
 
 			Expect(ok).To(BeTrue())
+		})
+
+		// apiServerPolicyIngressPorts renders the API server policy and returns the ports
+		// each of its ingress rules allows.
+		apiServerPolicyIngressPorts := func() [][]numorstring.Port {
+			objs, _ := render.APIServerPolicy(cfg).Objects()
+			np, ok := rtest.GetResource(objs, render.APIServerPolicyName, render.APIServerNamespace, "projectcalico.org", "v3", "NetworkPolicy").(*v3.NetworkPolicy)
+			Expect(ok).To(BeTrue())
+			var ports [][]numorstring.Port
+			for _, rule := range np.Spec.Ingress {
+				ports = append(ports, rule.Destination.Ports)
+			}
+			return ports
+		}
+
+		It("should allow ingress only to the API server's default ports", func() {
+			ports := apiServerPolicyIngressPorts()
+			Expect(ports).NotTo(BeEmpty())
+			for _, p := range ports {
+				Expect(p).To(Equal(networkpolicy.Ports(443, render.APIServerPort, 10443)))
+			}
+		})
+
+		It("should allow ingress to an overridden API server port", func() {
+			cfg.APIServer.APIServerDeployment = &operatorv1.APIServerDeployment{
+				Spec: &operatorv1.APIServerDeploymentSpec{
+					Template: &operatorv1.APIServerDeploymentPodTemplateSpec{
+						Spec: &operatorv1.APIServerDeploymentPodSpec{
+							Containers: []operatorv1.APIServerDeploymentContainer{{
+								Name:  render.APIServerContainerName,
+								Ports: []operatorv1.APIServerDeploymentContainerPort{{Name: render.APIServerPortName, ContainerPort: 1111}},
+							}},
+						},
+					},
+				},
+			}
+			ports := apiServerPolicyIngressPorts()
+			Expect(ports).NotTo(BeEmpty())
+			for _, p := range ports {
+				Expect(p).To(Equal(networkpolicy.Ports(443, 1111, 10443)))
+			}
 		})
 
 		It("should override a ControlPlaneNodeSelector when specified", func() {

@@ -31,6 +31,10 @@
 
 set -e -u -o pipefail
 
+# The build container sets these in a git worktree, and they would point every
+# git call here at the calling repo instead of the upstream tree.
+unset GIT_DIR GIT_WORK_TREE
+
 if [ $# -ne 3 ]; then
 	echo "usage: $(basename "$0") <upstream-tree> <pin-file> <output-patch>" >&2
 	exit 64

@@ -139,6 +139,7 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	IptablesMangleAllowAction *string `json:"iptablesMangleAllowAction,omitempty"`
 	// IptablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
 	// with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+	// REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
 	IptablesFilterDenyAction *string `json:"iptablesFilterDenyAction,omitempty"`
 	// LogPrefix is the log prefix that Felix uses when rendering LOG rules. It is possible to use the following specifiers
 	// to include extra information in the log prefix.
@@ -437,6 +438,7 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	NftablesMangleAllowAction *string `json:"nftablesMangleAllowAction,omitempty"`
 	// NftablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default, Calico
 	// blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+	// Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
 	NftablesFilterDenyAction *string `json:"nftablesFilterDenyAction,omitempty"`
 	// NftablesMarkMask is the mask that Felix selects its nftables Mark bits from. Should be a 32 bit hexadecimal
 	// number with at least 8 bits set, none of which clash with any other mark bits in use on the system.
@@ -765,7 +767,6 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	MTUIfacePattern *string `json:"mtuIfacePattern,omitempty"`
 	// FloatingIPs configures whether or not Felix will program non-OpenStack floating IP addresses.  (OpenStack-derived
 	// floating IPs are always programmed, regardless of this setting.)
-	//
 	FloatingIPs *projectcalicov3.FloatingIPType `json:"floatingIPs,omitempty"`
 	// LocalSubnetL2Reachability controls whether Felix automatically responds to
 	// ARP (IPv4) and NDP (IPv6) requests on host interfaces for local pod IPs and

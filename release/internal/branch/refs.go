@@ -17,12 +17,110 @@ package branch
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
 )
+
+// ReleaseBranchTrailer is the commit trailer that names the release branch a
+// prep branch was cut from.
+const ReleaseBranchTrailer = "Release-branch"
+
+// RecordedReleaseBranch returns "" when no commit in HEAD's history has the
+// trailer.
+func RecordedReleaseBranch(g command.GitRunner) (string, error) {
+	out, err := g.Run("log", "-1", "-i", "--grep=^"+ReleaseBranchTrailer+": ",
+		"--format=%(trailers:key="+ReleaseBranchTrailer+",valueonly)")
+	if err != nil {
+		return "", fmt.Errorf("read %s trailer: %w", ReleaseBranchTrailer, err)
+	}
+	branch, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	return branch, nil
+}
+
+var (
+	streamRe      = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
+	buildBranchRe = regexp.MustCompile(`^build-v\d+\.\d+\.\d+$`)
+)
+
+func ReleaseBranch(prefix string, v version.Version) string {
+	return prefix + "-" + v.Stream()
+}
+
+// ParseReleaseBranch returns the stream of a "<prefix>-vX.Y..." branch, and
+// false for the default branch and any other branch.
+func ParseReleaseBranch(prefix, branch string) (string, bool) {
+	stream, ok := strings.CutPrefix(branch, prefix+"-")
+	if !ok || !streamRe.MatchString(stream) {
+		return "", false
+	}
+	return stream, true
+}
+
+// IsBuildBranch reports whether branch is a "build-vX.Y.Z" branch, which a
+// release may be cut from.
+func IsBuildBranch(branch string) bool {
+	return buildBranchRe.MatchString(branch)
+}
+
+// branchStream returns the stream a branch publishes to when the branch, not
+// the version, decides it.
+var branchStream = ownBranchStream
+
+// ownBranchStream gives every branch but master and the release branches its own
+// stream, so a PR or hotfix hashrelease never moves a release stream's latest.
+func ownBranchStream(branch string) (string, bool) {
+	if branch == defaults.Branch {
+		return "", false
+	}
+	// Any "<prefix>-vX.Y..." branch is a release branch, as PublishStream reads it.
+	if i := strings.LastIndex(branch, "-v"); i > 0 {
+		if _, ok := ParseReleaseBranch(branch[:i], branch); ok {
+			return "", false
+		}
+	}
+	// A name that would read as master's or a release stream gets no stream of its own.
+	stream := branchStreamName(branch)
+	if stream == "" || stream == defaults.Branch || streamRe.MatchString(stream) {
+		return "", false
+	}
+	return stream, true
+}
+
+// HasOwnStream reports whether branch publishes to a stream of its own rather
+// than to a release stream it could move the latest of.
+func HasOwnStream(branch string) bool {
+	_, ok := branchStream(branch)
+	return ok
+}
+
+// IsLongLivedStream reports whether stream is master's or a release stream.
+func IsLongLivedStream(stream string) bool {
+	return stream == defaults.Branch || streamRe.MatchString(stream)
+}
+
+var streamUnsafeRe = regexp.MustCompile(`[^a-z0-9.-]+`)
+
+// branchStreamName makes branch safe to use in file paths and URLs.
+func branchStreamName(branch string) string {
+	return strings.Trim(streamUnsafeRe.ReplaceAllString(strings.ToLower(branch), "-"), "-.")
+}
+
+// PublishStream returns the stream a build of v on branch publishes to.
+func PublishStream(branch string, v version.Version) string {
+	if branch == defaults.Branch {
+		return branch
+	}
+	if stream, ok := branchStream(branch); ok {
+		return stream
+	}
+	return v.Stream()
+}
 
 func localBranchExists(g command.GitRunner, name string) (bool, error) {
 	_, err := g.Resolve("refs/heads/" + name)

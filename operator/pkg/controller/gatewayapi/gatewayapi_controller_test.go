@@ -29,11 +29,12 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextenv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextenv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gapi "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml" // gopkg.in/yaml.v2 didn't parse all the fields but this package did
@@ -117,7 +118,6 @@ var _ = Describe("Gateway API controller tests", func() {
 			client:              c,
 			scheme:              scheme,
 			status:              mockStatus,
-			variant:             operatorv1.Calico,
 			ext:                 extensions.Extensions{}.GatewayAPI(),
 			tierWatchReady:      &utils.ReadyFlag{},
 			newComponentHandler: FakeComponentHandler,
@@ -177,7 +177,7 @@ var _ = Describe("Gateway API controller tests", func() {
 
 				if gwapi.Spec.CRDManagement == nil {
 					By("checking that CRDManagement field has been updated to PreferExisting")
-					Expect(c.Get(ctx, utils.DefaultEnterpriseInstanceKey, gwapi)).NotTo(HaveOccurred())
+					Expect(c.Get(ctx, utils.TigeraSecureInstanceKey, gwapi)).NotTo(HaveOccurred())
 					Expect(gwapi.Spec.CRDManagement).NotTo(BeNil())
 					Expect(*gwapi.Spec.CRDManagement).To(Equal(operatorv1.CRDManagementPreferExisting))
 				}
@@ -619,7 +619,19 @@ var _ = Describe("Gateway API controller tests", func() {
 		Expect(err).Should(HaveOccurred())
 	})
 
-	It("writes back defaults to the GatewayAPI CR", func() {
+	It("defaults GatewayClasses in memory and writes back only CRDManagement", func() {
+		var gatewayAPIPatches []string
+		c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*operatorv1.GatewayAPI); ok {
+					data, err := patch.Data(obj)
+					Expect(err).NotTo(HaveOccurred())
+					gatewayAPIPatches = append(gatewayAPIPatches, string(data))
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r.client = c
 		Expect(c.Create(ctx, installation)).NotTo(HaveOccurred())
 
 		By("applying the GatewayAPI CR to the fake cluster")
@@ -632,20 +644,17 @@ var _ = Describe("Gateway API controller tests", func() {
 		_, err := r.Reconcile(ctx, reconcile.Request{})
 		Expect(err).NotTo(HaveOccurred())
 
-		By("re-reading the GatewayAPI")
-		err = c.Get(ctx, utils.DefaultEnterpriseInstanceKey, gwapi)
+		By("checking that GatewayClasses is never written back")
+		Expect(gatewayAPIPatches).NotTo(ContainElement(ContainSubstring("gatewayClasses")))
+		Expect(c.Get(ctx, utils.TigeraSecureInstanceKey, gwapi)).NotTo(HaveOccurred())
+		Expect(gwapi.Spec.GatewayClasses).To(BeNil())
+
+		By("checking that readers get the default GatewayClass")
+		got, _, err := GetGatewayAPI(ctx, c)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(got.Spec.GatewayClasses).To(Equal([]operatorv1.GatewayClassSpec{{Name: gatewayapi.GatewayClassName}}))
 
-		By("checking default GatewayClasses")
-		Expect(gwapi.Spec.GatewayClasses).To(HaveLen(1))
-		Expect(gwapi.Spec.GatewayClasses[0].Name).To(Equal("tigera-gateway-class"))
-		Expect(gwapi.Spec.GatewayClasses[0].EnvoyProxyRef).To(BeNil())
-		Expect(gwapi.Spec.GatewayClasses[0].GatewayKind).To(BeNil())
-		Expect(gwapi.Spec.GatewayClasses[0].GatewayDeployment).To(BeNil())
-		Expect(gwapi.Spec.GatewayClasses[0].GatewayDaemonSet).To(BeNil())
-		Expect(gwapi.Spec.GatewayClasses[0].GatewayService).To(BeNil())
-
-		By("checking default CRDManagement")
+		By("checking the inferred CRDManagement is written back")
 		Expect(gwapi.Spec.CRDManagement).NotTo(BeNil())
 		Expect(*gwapi.Spec.CRDManagement).To(Equal(operatorv1.CRDManagementReconcile))
 	})
@@ -746,7 +755,7 @@ var _ = Describe("Gateway API controller tests", func() {
 		Expect(c.Get(ctx, client.ObjectKey{Name: gatewayapi.GatewayClassName}, &gapi.GatewayClass{})).NotTo(HaveOccurred())
 	})
 
-	It("writes the bundle and operator-secrets RoleBinding, but not WAF resources, on Calico", func() {
+	It("writes the bundle and operator-secrets RoleBinding", func() {
 		r.newComponentHandler = utils.NewComponentHandler
 		bundle, err := certificatemanagement.CreateTrustedBundleWithSystemRootCertificates(nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -755,12 +764,9 @@ var _ = Describe("Gateway API controller tests", func() {
 		}
 		Expect(r.ReconcileGatewayNamespaceResources(ctx, bundle, nil, gateways, map[string]bool{gatewayapi.GatewayClassName: true})).NotTo(HaveOccurred())
 
-		// The operator needs secret CRUD for the UI gateway TLS secret on
-		// both variants; the WAF SA/RoleBinding are Enterprise-only.
+		// The operator needs secret CRUD for the UI gateway TLS secret.
 		Expect(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: certificatemanagement.TrustedCertConfigMapName}, &corev1.ConfigMap{})).NotTo(HaveOccurred())
 		Expect(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: "tigera-operator-secrets"}, &rbacv1.RoleBinding{})).NotTo(HaveOccurred())
-		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: "waf-http-filter"}, &corev1.ServiceAccount{}))).To(BeTrue())
-		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: "app-ns", Name: "waf-http-filter-gateway-resources"}, &rbacv1.RoleBinding{}))).To(BeTrue())
 	})
 
 	It("writes per-namespace Gateway resources owned by the namespace's Gateways", func() {

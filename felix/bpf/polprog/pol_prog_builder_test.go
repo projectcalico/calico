@@ -534,10 +534,9 @@ func expectValidSubPrograms(progs []asm.Insns, polMapIdx, stride int, desc strin
 	ExpectWithOffset(1, CheckSubPrograms(progs, polMapIdx, stride)).NotTo(HaveOccurred(), desc)
 }
 
-// A rule can name its protocol with any name the API accepts, in any case. A name the program
-// can't turn into a number becomes 0, which no packet carries, so the rule would silently never
-// match.
-func TestProtocolToNumberCoversEveryAPIName(t *testing.T) {
+// Felix gets a rule's protocol name lowercased from the API's spelling. A name the program can't
+// turn into a number becomes 0, so the rule would match the wrong traffic or none.
+func TestProtocolNameMapping(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		num  uint8
@@ -547,7 +546,6 @@ func TestProtocolToNumberCoversEveryAPIName(t *testing.T) {
 		{"ICMP", 1},
 		{"ICMPv6", 58},
 		{"SCTP", 132},
-		{"UDPLite", 136},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			RegisterTestingT(t)

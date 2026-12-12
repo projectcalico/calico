@@ -237,6 +237,22 @@ func TestShapeICMPFlowsUseRequestTypes(t *testing.T) {
 	}
 }
 
+// BPF knows the protocol name ICMPv6, so only the rule that names UDPLite is left out there.
+func TestProtocolNamesOnBPFMarksOnlyUDPLite(t *testing.T) {
+	fx := Build(RuleShapes())
+	for _, dir := range []Direction{Ingress, Egress} {
+		var marked []string
+		for _, r := range fx.ShapeRules(dir) {
+			if slices.ContainsFunc(r.Flows, func(f ShapeFlow) bool { return slices.Contains(f.Differences, ProtocolNamesOnBPF) }) {
+				marked = append(marked, r.Name)
+			}
+		}
+		if want := []string{"protocol UDPLite by name"}; !slices.Equal(marked, want) {
+			t.Errorf("%s: rules marked %s: %q, want %q", dir, ProtocolNamesOnBPF, marked, want)
+		}
+	}
+}
+
 // BPF parses no SCTP header, so it enforces and reports SCTP flows with ports of zero.
 func TestSCTPPortsDifferOnEveryDataplane(t *testing.T) {
 	for _, w := range []Where{Iptables, Nftables, BPF} {
