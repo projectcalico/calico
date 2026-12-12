@@ -173,11 +173,7 @@ var _ = infrastructure.DatastoreDescribe(
 		})
 
 		It("reports the enforced policies as the pending ones for every flow of the rule-shape preset", func() {
-			// The builds this runs against know every protocol name on BPF, so rules that name
-			// ICMPv6 and UDPLite are checked there too.
-			excluded := slices.DeleteFunc(policyscale.DifferencesAt(policyscale.Evaluator, dataplane),
-				func(d policyscale.Difference) bool { return d == policyscale.ProtocolNamesOnBPF })
-
+			excluded := policyscale.DifferencesAt(policyscale.Evaluator, dataplane)
 			plan := newPendingPlan()
 			rules := 0
 			for _, dir := range []policyscale.Direction{policyscale.Ingress, policyscale.Egress} {
