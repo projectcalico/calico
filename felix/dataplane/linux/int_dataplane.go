@@ -1281,6 +1281,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		}
 
 		// Returns the slot of any connection the fast path did not decrement.
+		// Must follow the liveness scanner, so entries it queues for cleanup reach CheckQueued.
 		if bpfEndpointManager != nil {
 			connLimitProvider := func() map[string]bpfconntrack.ConnLimitPodInfo {
 				return bpfEndpointManager.GetConnLimitedPodInfo()
