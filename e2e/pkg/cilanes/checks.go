@@ -93,6 +93,7 @@ func CheckLanes(in CheckInputs) ([]Problem, error) {
 	checkUpstreamPatterns(tree, in.Specs, found)
 	checkLanesRunSpecs(in.Audits, found)
 	checkSpecsRun(in.Specs, in.Audits, quarantinePatterns(tree), found)
+	checkBareLabels(in.Specs, found)
 	return found.sorted(), nil
 }
 
