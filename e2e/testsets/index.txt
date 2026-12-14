@@ -125,6 +125,7 @@
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-rke2 | cron/e2e-patch-verification/operator-helmerator-rke2 | 87
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-windows-aws-kubeadm-containerd | cron/e2e-patch-verification/operator-helmerator-windows-aws-kubeadm-containerd | 87
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-windows-aws-kubeadm-docker | cron/e2e-patch-verification/operator-helmerator-windows-aws-kubeadm-docker | 91
+.argoci/cron/e2e-quarantine-report.yaml | quarantine-report | (no tests) | -
 .argoci/cron/e2e-test.yaml | calico-tests [gcp-kubeadm-stable-operator-calicobpf] | cron/e2e-test/calico-tests-gcp-kubeadm-stable-operator-calicobpf | 27
 .argoci/cron/e2e-upgrade.yaml | calico-tests-aks-byo-cni-w-azurelinux [stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-aks-byo-cni-w-azurelinux-stable-2-operator-calicoiptables | 91
 .argoci/cron/e2e-upgrade.yaml | calico-tests-eks [stable-1-calico-operator-calicobpf] | cron/e2e-upgrade/calico-tests-eks-stable-1-calico-operator-calicobpf | 82
