@@ -360,7 +360,8 @@ steps:
     depends: [build-calico-binary, check-go]
     timeout: 30m
     jobSize: large
-    requests: {cpu: 7000m, memory: 10Gi}
+    # Peaks under 2.5Gi.
+    requests: {cpu: 7000m, memory: 4Gi}
     # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan
     # picks the full matrix or 6.12 alone from these.
     changes: &bpf-kernels-changes
@@ -397,7 +398,7 @@ steps:
     changes: *bpf-kernels-changes
     # Above FV_STEP_TIMEOUT_MINUTES, which counts from vm-runner's start.
     timeout: 1h
-    requests: {cpu: 1000m, memory: 2Gi}
+    requests: {cpu: 500m, memory: 1Gi}
     secretBundles:
       - name: google-service-account-for-gce
         keys:
