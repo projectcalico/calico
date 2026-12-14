@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
@@ -101,6 +102,40 @@ var _ = Describe("kube-controllers rendering tests", func() {
 			Verbs:     []string{"list", "watch"},
 		}))
 	})
+
+	It("should let the node controller mark node status and taint nodes", func() {
+		component := kubecontrollers.NewCalicoKubeControllers(&cfg)
+		Expect(component.ResolveImages(nil)).To(BeNil())
+		resources, _ := component.Objects()
+
+		role, ok := rtest.GetResource(resources, "calico-kube-controllers", "", "rbac.authorization.k8s.io", "v1", "ClusterRole").(*rbacv1.ClusterRole)
+		Expect(ok).To(BeTrue())
+		Expect(role.Rules).To(ContainElements(
+			rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"nodes/status"}, Verbs: []string{"patch"}},
+			rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"update"}},
+		))
+	})
+
+	DescribeTable("should tell the node controller to add the network-ready taint only when it is enabled",
+		func(taint *operatorv1.NetworkReadyTaint, wantEnv bool) {
+			cfg.Installation.NetworkReadyTaint = taint
+			component := kubecontrollers.NewCalicoKubeControllers(&cfg)
+			Expect(component.ResolveImages(nil)).To(BeNil())
+			resources, _ := component.Objects()
+
+			dp, ok := rtest.GetResource(resources, kubecontrollers.KubeController, common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
+			Expect(ok).To(BeTrue())
+			taintEnv := corev1.EnvVar{Name: "CALICO_MANAGE_NETWORK_READY_TAINT", Value: "true"}
+			if wantEnv {
+				Expect(dp.Spec.Template.Spec.Containers[0].Env).To(ContainElement(taintEnv))
+			} else {
+				Expect(dp.Spec.Template.Spec.Containers[0].Env).NotTo(ContainElement(HaveField("Name", taintEnv.Name)))
+			}
+		},
+		Entry("unset", nil, false),
+		Entry("Disabled", &operatorv1.NetworkReadyTaint{State: ptr.To(operatorv1.NetworkReadyTaintDisabled)}, false),
+		Entry("Enabled", &operatorv1.NetworkReadyTaint{State: ptr.To(operatorv1.NetworkReadyTaintEnabled)}, true),
+	)
 
 	It("should render SecurityContextConstrains properly when provider is OpenShift", func() {
 		cfg.Installation.KubernetesProvider = operatorv1.ProviderOpenShift

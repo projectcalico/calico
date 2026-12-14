@@ -22,6 +22,7 @@ import (
 )
 
 //go:embed *.yaml cni-annotations/*.yaml aws-vpc-annotations/*.yaml
+//go:embed network-ready-taint
 var crds embed.FS
 
 // FS returns the admission policy YAML in this directory.
