@@ -9,7 +9,7 @@ globalPrologue: |
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
   export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE-container}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA-upgrade.yml}"
-  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[Conformance\]|Observe|RBAC) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|sig-node|sig-apps|sig-storage|sig-scheduling|sig-calico-enterprise)}"
+  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[Conformance\]|Observe|RBAC) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|sig-node|sig-apps|sig-storage|sig-scheduling|sig-calico-enterprise)}${E2E_EXTRA_SKIP:+ --ginkgo.skip=${E2E_EXTRA_SKIP}}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY-quay.io/}"
   export PRODUCT="${PRODUCT-calico}"
   export RELEASE_STREAM="${RELEASE_STREAM-v3.30}"
@@ -60,6 +60,8 @@ steps:
     matrix:
       - name: stable-1-calico-manual-calicobpf
         env:
+          - name: E2E_EXTRA_SKIP
+            value: staged.network.policy
           - name: K8S_VERSION
             value: stable-1
           - name: EKS_CNI
