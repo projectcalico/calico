@@ -300,7 +300,7 @@ type FelixConfigurationSpec struct {
 
 	// MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
 	// if using the nftables backend.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	MaxIpsetSize *int `json:"maxIpsetSize,omitempty"`
 
@@ -1034,33 +1034,33 @@ type FelixConfigurationSpec struct {
 	// BPFMapSizeNATFrontend sets the size for NAT front end map.
 	// FrontendMap should be large enough to hold an entry for each nodeport,
 	// external IP and each port in each service.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATFrontend *int `json:"bpfMapSizeNATFrontend,omitempty"`
 
 	// BPFMapSizeNATBackend sets the size for NAT back end map.
 	// This is the total number of endpoints. This is mostly
 	// more than the size of the number of services.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATBackend *int `json:"bpfMapSizeNATBackend,omitempty"`
 
 	// BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
 	// enable that feature.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATAffinity *int `json:"bpfMapSizeNATAffinity,omitempty"`
 
 	// BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
 	// to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
 	// tunnel IPs).
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeRoute *int `json:"bpfMapSizeRoute,omitempty"`
 
 	// BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
 	// an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeConntrack *int `json:"bpfMapSizeConntrack,omitempty"`
 
@@ -1070,6 +1070,7 @@ type FelixConfigurationSpec struct {
 	// conntrack map can cause disruption.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=4294967295
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 1024",message="must be 0 (disabled) or at least 1024",reason=FieldValueInvalid
 	BPFMapSizePerCPUConntrack *int `json:"bpfMapSizePerCpuConntrack,omitempty"`
 
 	// BPFMapSizeConntrackScaling controls whether and how we scale the conntrack map size depending
@@ -1081,20 +1082,20 @@ type FelixConfigurationSpec struct {
 
 	// BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
 	// for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeConntrackCleanupQueue *int `json:"bpfMapSizeConntrackCleanupQueue,omitempty"  validate:"omitempty,gte=1"`
 
 	// BPFMapSizeIPSets sets the size for ipsets map.  The IP sets map must be large enough to hold an entry
 	// for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
 	// such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeIPSets *int `json:"bpfMapSizeIPSets,omitempty"`
 
 	// BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
 	// for each device (host + workloads) on a host.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=128
 	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeIfState *int `json:"bpfMapSizeIfState,omitempty"`
 
