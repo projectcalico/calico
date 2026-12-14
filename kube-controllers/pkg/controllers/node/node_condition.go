@@ -75,18 +75,13 @@ type nodeConditionController struct {
 	nowFn func() time.Time
 }
 
-func newNodeConditionController(
-	k8sClientset kubernetes.Interface,
-	nodeInformer cache.SharedIndexInformer,
-	podInformer cache.SharedIndexInformer,
-) *nodeConditionController {
-	c := &nodeConditionController{
-		k8sClientset: k8sClientset,
-		nodeLister:   v1lister.NewNodeLister(nodeInformer.GetIndexer()),
-		podIndexer:   podInformer.GetIndexer(),
-		workqueue: workqueue.NewTypedRateLimitingQueue(
-			workqueue.DefaultTypedControllerRateLimiter[string](),
-		),
+// newNodeConditionController builds the controller and registers its pod and node event handlers.
+func newNodeConditionController(k8sClientset kubernetes.Interface, nodeInformer, podInformer cache.SharedIndexInformer) *nodeConditionController {
+	ctrl := &nodeConditionController{
+		k8sClientset:         k8sClientset,
+		nodeLister:           v1lister.NewNodeLister(nodeInformer.GetIndexer()),
+		podIndexer:           podInformer.GetIndexer(),
+		workqueue:            workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
 		gracePeriod:          notReadyGracePeriod,
 		unmanagedGracePeriod: unmanagedGracePeriod,
 		manageTaint:          nodestatus.AddNetworkReadyTaintEnabled(),
@@ -96,10 +91,11 @@ func newNodeConditionController(
 	if err := podInformer.AddIndexers(indexers); err != nil {
 		log.WithError(err).Fatal("Failed to index calico-node pods by node")
 	}
-	c.registerHandlers(nodeInformer, podInformer)
-	return c
+	ctrl.registerHandlers(nodeInformer, podInformer)
+	return ctrl
 }
 
+// registerHandlers queues a node for sync on any calico-node pod event, and on node add or delete.
 func (c *nodeConditionController) registerHandlers(nodeInformer, podInformer cache.SharedIndexInformer) {
 	podHandlers := cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(obj any) { c.enqueuePod(obj) },
@@ -150,10 +146,12 @@ func (c *nodeConditionController) enqueueNode(obj any) {
 	c.workqueue.Add(node.Name)
 }
 
+// Start runs the controller in the background until stopCh closes.
 func (c *nodeConditionController) Start(stopCh chan struct{}) {
 	go c.Run(stopCh)
 }
 
+// Run sweeps every node once, then syncs queued nodes until stopCh closes.
 func (c *nodeConditionController) Run(stopCh chan struct{}) {
 	defer uruntime.HandleCrash()
 	defer c.workqueue.ShutDown()
@@ -193,15 +191,15 @@ func (c *nodeConditionController) processNextItem() bool {
 }
 
 func (c *nodeConditionController) handleErr(err error, nodeName string) {
-	if err == nil {
-		c.workqueue.Forget(nodeName)
+	if err != nil {
+		// Keep retrying with backoff rather than dropping the node. Nothing resyncs it periodically,
+		// and node updates aren't watched, so a dropped node would keep a stale condition or taint.
+		log.WithError(err).WithField("node", nodeName).Error("Failed to sync node network status")
+		c.workqueue.AddRateLimited(nodeName)
 		return
 	}
 
-	// Keep retrying with backoff rather than dropping the node. Nothing resyncs it periodically, and
-	// node updates aren't watched, so a dropped node would keep a stale condition or taint.
-	log.WithError(err).WithField("node", nodeName).Error("Failed to sync node network status")
-	c.workqueue.AddRateLimited(nodeName)
+	c.workqueue.Forget(nodeName)
 }
 
 // syncNode reconciles one node's condition and taint against its calico-node pod readiness. It
@@ -365,7 +363,9 @@ func (c *nodeConditionController) markAvailable(ctx context.Context, node *v1.No
 	return c.patchCondition(ctx, node.Name, false)
 }
 
+// markUnavailable adds the taint, if we manage it, and sets the condition to True.
 func (c *nodeConditionController) markUnavailable(ctx context.Context, node *v1.Node) error {
+	// Taint the node on top of the admission-time taint, in case it was removed since.
 	if c.manageTaint && !nodestatus.HasNetworkReadyTaint(node) {
 		updated := node.DeepCopy()
 		updated.Spec.Taints = append(updated.Spec.Taints, v1.Taint{
@@ -376,6 +376,8 @@ func (c *nodeConditionController) markUnavailable(ctx context.Context, node *v1.
 			return err
 		}
 	}
+
+	// The condition is already True, so there is nothing to patch.
 	if nodestatus.NetworkUnavailable(node) == v1.ConditionTrue {
 		return nil
 	}
@@ -384,6 +386,7 @@ func (c *nodeConditionController) markUnavailable(ctx context.Context, node *v1.
 	return c.patchCondition(ctx, node.Name, true)
 }
 
+// patchCondition sets NetworkUnavailable to True or False, with Calico's reason and message.
 func (c *nodeConditionController) patchCondition(ctx context.Context, nodeName string, unavailable bool) error {
 	condition := v1.NodeCondition{
 		Type:               v1.NodeNetworkUnavailable,
@@ -408,6 +411,7 @@ func (c *nodeConditionController) patchCondition(ctx context.Context, nodeName s
 	return err
 }
 
+// updateTaints writes the node's taint list back to the API server.
 func (c *nodeConditionController) updateTaints(ctx context.Context, node *v1.Node) error {
 	log.WithField("node", node.Name).Info("Updating the network-ready taint")
 	_, err := c.k8sClientset.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{})
@@ -456,6 +460,7 @@ func calicoOwnsNetworking(pods []*v1.Pod) bool {
 	return true
 }
 
+// anyPodReady reports whether at least one of the pods has its Ready condition True.
 func anyPodReady(pods []*v1.Pod) bool {
 	for _, pod := range pods {
 		for _, cond := range pod.Status.Conditions {

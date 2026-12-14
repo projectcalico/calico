@@ -24,8 +24,8 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s/conversion"
 )
 
-// calicoNodeContainerName identifies a calico-node pod. The pod label varies by install flavour
-// (Canal uses "canal"), but every flavour names the container calico-node.
+// calicoNodeContainerName identifies a calico-node pod. The pod label varies by install flavor
+// (Canal uses "canal"), but every flavor names the container calico-node.
 const calicoNodeContainerName = "calico-node"
 
 // IsCalicoNodePod reports whether the pod is a calico-node pod managed by a DaemonSet. It works
@@ -46,6 +46,7 @@ func IsCalicoNodePod(pod *v1.Pod) bool {
 // rest is dropped, since calico-node carries a few dozen variables per pod.
 var calicoNodeCachedEnv = []string{"CALICO_NETWORKING_BACKEND"}
 
+// keptCalicoNodeEnv returns the cached environment variables from the pod's calico-node container.
 func keptCalicoNodeEnv(pod *v1.Pod) []v1.EnvVar {
 	var kept []v1.EnvVar
 	for _, container := range pod.Spec.Containers {
@@ -111,6 +112,7 @@ func findCalicoNodeEnv(pod *v1.Pod, name string) *v1.EnvVar {
 	return nil
 }
 
+// ownedByDaemonSet reports whether a DaemonSet owns the pod.
 func ownedByDaemonSet(pod *v1.Pod) bool {
 	for _, ref := range pod.OwnerReferences {
 		if ref.Kind == "DaemonSet" {

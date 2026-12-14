@@ -48,7 +48,7 @@ var _ = Describe("nodeConditionController", func() {
 		nodeStore  cache.Store
 	)
 
-	// syncNode reconciles one node and returns it as the API server now holds it.
+	// syncNode reconciles one node and returns it as held by the API server afterwards.
 	syncNode := func(name string) *v1.Node {
 		GinkgoHelper()
 		Expect(ctrl.syncNode(context.Background(), name)).To(Succeed())
@@ -86,12 +86,10 @@ var _ = Describe("nodeConditionController", func() {
 		podIndexer = podInformer.GetIndexer()
 
 		ctrl = &nodeConditionController{
-			k8sClientset: fakeClient,
-			nodeLister:   v1lister.NewNodeLister(nodeInformer.GetIndexer()),
-			podIndexer:   podIndexer,
-			workqueue: workqueue.NewTypedRateLimitingQueue(
-				workqueue.DefaultTypedControllerRateLimiter[string](),
-			),
+			k8sClientset:         fakeClient,
+			nodeLister:           v1lister.NewNodeLister(nodeInformer.GetIndexer()),
+			podIndexer:           podIndexer,
+			workqueue:            workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
 			gracePeriod:          notReadyGracePeriod,
 			unmanagedGracePeriod: unmanagedGracePeriod,
 			nowFn:                time.Now,

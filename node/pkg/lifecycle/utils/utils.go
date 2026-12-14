@@ -227,12 +227,7 @@ func SetNodeNetworkUnavailableCondition(
 // RemoveNetworkReadyTaint clears the network-ready taint, retrying until timeout. It runs
 // whether or not the feature is enabled, so disabling it drains the taint rather than
 // stranding every node that already carries one.
-func RemoveNetworkReadyTaint(
-	ctx context.Context,
-	clientset kubernetes.Interface,
-	nodeName string,
-	timeout time.Duration,
-) error {
+func RemoveNetworkReadyTaint(ctx context.Context, clientset kubernetes.Interface, nodeName string, timeout time.Duration) error {
 	return retryUntil(ctx, timeout, "remove the network-ready taint", func() error {
 		node, err := clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
 		if err != nil {
@@ -251,6 +246,7 @@ func RemoveNetworkReadyTaint(
 	})
 }
 
+// retryUntil calls attempt every retryInterval until it succeeds, the context ends, or timeout passes.
 func retryUntil(ctx context.Context, timeout time.Duration, description string, attempt func() error) error {
 	deadline := time.After(timeout)
 	var lastErr error

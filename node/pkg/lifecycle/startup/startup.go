@@ -268,13 +268,15 @@ func ManageNodeCondition(ctx context.Context, timeout time.Duration) error {
 	// workloads off a node whose dataplane isn't programmed, and a node that never gets there
 	// should stay tainted.
 	for {
-		if err := waitForReady(ctx, timeout); err == nil {
+		err := waitForReady(ctx, timeout)
+		if err == nil {
 			break
-		} else if ctx.Err() != nil {
-			return nil
-		} else {
-			log.WithError(err).Warn("Calico is still not ready; continuing to wait")
 		}
+		if ctx.Err() != nil {
+			// Shutting down, so leave the condition the preStop hook wrote alone.
+			return nil
+		}
+		log.WithError(err).Warn("Calico is still not ready; continuing to wait")
 	}
 
 	if err := markNetworkAvailable(ctx, clientset, k8sNodeName); err != nil {
@@ -354,11 +356,11 @@ func waitForReady(ctx context.Context, timeout time.Duration) error {
 	log.Info("Waiting for Calico to become ready before continuing...")
 	to := time.After(timeout)
 	for {
-		if err := health.RunOutput(checkBIRD, checkBIRD6, checkFelix, false, false, false, 5*time.Minute); err == nil {
+		err := health.RunOutput(checkBIRD, checkBIRD6, checkFelix, false, false, false, 5*time.Minute)
+		if err == nil {
 			return nil
-		} else {
-			log.WithField("reason", err.Error()).Warn("Calico is not ready yet, waiting...")
 		}
+		log.WithField("reason", err.Error()).Warn("Calico is not ready yet, waiting...")
 
 		select {
 		case <-ctx.Done():

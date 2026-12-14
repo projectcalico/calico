@@ -36,15 +36,17 @@ func taintedNode(taints ...v1.Taint) *v1.Node {
 	}
 }
 
+type taintRemovalCase struct {
+	name     string
+	existing []v1.Taint
+	expected []v1.Taint
+}
+
 func TestRemoveNetworkReadyTaint(t *testing.T) {
 	networkNotReady := v1.Taint{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}
 	unrelated := v1.Taint{Key: "example.com/other", Effect: v1.TaintEffectNoSchedule}
 
-	tests := []struct {
-		name     string
-		existing []v1.Taint
-		expected []v1.Taint
-	}{
+	tests := []taintRemovalCase{
 		{
 			name:     "removes the taint",
 			existing: []v1.Taint{networkNotReady},
@@ -129,15 +131,7 @@ func TestRemoveNetworkReadyTaintTimesOut(t *testing.T) {
 func TestSetNodeNetworkUnavailableCondition(t *testing.T) {
 	client := fake.NewSimpleClientset(taintedNode())
 
-	err := SetNodeNetworkUnavailableCondition(
-		context.Background(),
-		client,
-		"node-a",
-		false,
-		nodestatus.NetworkReadyReason,
-		nodestatus.NetworkReadyMessage,
-		time.Second,
-	)
+	err := SetNodeNetworkUnavailableCondition(context.Background(), client, "node-a", false, nodestatus.NetworkReadyReason, nodestatus.NetworkReadyMessage, time.Second)
 	if err != nil {
 		t.Fatalf("SetNodeNetworkUnavailableCondition: %v", err)
 	}
