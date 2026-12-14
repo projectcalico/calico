@@ -60,12 +60,20 @@ func TestRaiseFloors(t *testing.T) {
 		"quarantined": {Runs: []string{"a"}, Drops: []Drop{{Spec: "b", Reason: "quarantine: CORE-1"}}},
 		"new":         {Runs: []string{"a", "b"}},
 	}
-	committed := map[string]int{"grew": 2, "shrank": 4, "quarantined": 2, "removed": 9}
+	committedFloors := map[string]int{
+		"grew":        2,
+		"shrank":      4,
+		"quarantined": 2,
+		"removed":     9,
+	}
 
 	// A floor rises with its lane, and never falls with it. A new lane starts
 	// at its count, and a lane that is gone leaves the file.
-	Expect(RaiseFloors(committed, audits)).To(Equal(map[string]int{
-		"grew": 3, "shrank": 4, "quarantined": 2, "new": 2,
+	Expect(RaiseFloors(committedFloors, audits)).To(Equal(map[string]int{
+		"grew":        3,
+		"shrank":      4,
+		"quarantined": 2,
+		"new":         2,
 	}))
 }
 
@@ -82,8 +90,11 @@ func TestFloorsRoundTripAndAreDeterministic(t *testing.T) {
 	RegisterTestingT(t)
 
 	dir := t.TempDir()
-	floors := map[string]int{"cron/b/two": 2, "cron/a/one": 7}
-	Expect(WriteFloors(dir, floors)).To(Succeed())
+	written := map[string]int{
+		"cron/b/two": 2,
+		"cron/a/one": 7,
+	}
+	Expect(WriteFloors(dir, written)).To(Succeed())
 	first, err := os.ReadFile(dir + "/" + floorsFile)
 	Expect(err).NotTo(HaveOccurred())
 
@@ -91,7 +102,7 @@ func TestFloorsRoundTripAndAreDeterministic(t *testing.T) {
 	// again gives the same bytes, so check-test-set sees no drift.
 	read, err := ReadFloors(dir)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(read).To(Equal(floors))
+	Expect(read).To(Equal(written))
 	Expect(WriteFloors(dir, read)).To(Succeed())
 	second, err := os.ReadFile(dir + "/" + floorsFile)
 	Expect(err).NotTo(HaveOccurred())

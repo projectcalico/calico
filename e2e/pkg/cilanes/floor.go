@@ -50,7 +50,7 @@ func ReadFloors(dir string) (map[string]int, error) {
 		return nil, fmt.Errorf("floors: %w; run 'make -C e2e gen-test-set'", err)
 	}
 
-	floors := make(map[string]int, len(lines))
+	floorBySet := make(map[string]int, len(lines))
 	for _, line := range lines {
 		// Skip the header comments.
 		if strings.HasPrefix(line, "#") {
@@ -64,9 +64,9 @@ func ReadFloors(dir string) (map[string]int, error) {
 		if err != nil || floor < 0 {
 			return nil, fmt.Errorf("floors: line %q has no valid floor", line)
 		}
-		floors[name] = floor
+		floorBySet[name] = floor
 	}
-	return floors, nil
+	return floorBySet, nil
 }
 
 // RaiseFloors returns the floors for the current sets. Each is the larger of
@@ -74,11 +74,11 @@ func ReadFloors(dir string) (map[string]int, error) {
 // goes up here; lowering one is a hand edit. A lane with no committed floor
 // starts at its count, and a lane that is gone drops out.
 func RaiseFloors(committed map[string]int, audits map[string]Audit) map[string]int {
-	floors := make(map[string]int, len(audits))
+	raised := make(map[string]int, len(audits))
 	for name, a := range audits {
-		floors[name] = max(committed[name], PreQuarantineCount(a))
+		raised[name] = max(committed[name], PreQuarantineCount(a))
 	}
-	return floors
+	return raised
 }
 
 // WriteFloors writes the floors file, sorted by set name so generation is
@@ -99,6 +99,7 @@ func WriteFloors(dir string, floors map[string]int) error {
 // already fails until gen-test-set records one.
 func checkFloors(audits map[string]Audit, floors map[string]int, found problemSet) {
 	for name, a := range audits {
+		// A lane missing from the floors file has nothing to check against yet.
 		floor, ok := floors[name]
 		if !ok {
 			continue
