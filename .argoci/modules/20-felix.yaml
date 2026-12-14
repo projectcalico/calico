@@ -368,6 +368,7 @@ steps:
       in:
         - ^felix/bpf-gpl/
         - ^felix/bpf/
+        - ^felix/hack/
         - ^felix/Makefile$
         - ^lib\.Makefile$
         # The go-build image is every kernel VM's rootfs.

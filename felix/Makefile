@@ -646,7 +646,7 @@ ut-bpf-no-prereqs:
 		--privileged \
 		-e RUN_AS_ROOT=true \
 		$(CALICO_BUILD) bash -o pipefail -c ' \
-		bpf/ut/run-ut-bpf bpf "$(FOCUS)" |& \
+		hack/run-ut-bpf bpf "$(FOCUS)" |& \
 		gotestsum --format $(GOTESTSUM_FORMAT) --junitfile report/felix_bpf.xml --raw-command -- go tool test2json -t -p $(PACKAGE_NAME)/bpf'
 	$(DOCKER_RUN_PRIV_NET) \
 		--privileged \
@@ -654,10 +654,10 @@ ut-bpf-no-prereqs:
 		-v `pwd`:/code \
 		-v `pwd`/bpf-gpl/bin:/usr/lib/calico/bpf \
 		$(CALICO_BUILD) bash -o pipefail -c ' \
-		bpf/ut/run-ut-bpf ut "$(FOCUS)" |& \
+		hack/run-ut-bpf ut "$(FOCUS)" |& \
 		gotestsum --format $(GOTESTSUM_FORMAT) --junitfile report/felix_bpf_ut.xml --raw-command -- go tool test2json -t -p $(PACKAGE_NAME)/bpf/ut'
 
-## Run the BPF unit tests in QEMU VMs, one per kernel in bpf/ut/kernels/kernels.list.
+## Run the BPF unit tests in QEMU VMs, one per kernel in hack/bpf-kernels/kernels.list.
 ## KERNELS=6.6,6.12 (names or image:tag@sha256), SUITE=load|full, PARALLEL=1.
 ## JUnit and console logs land in report/kernels/<kernel>/.
 .PHONY: ut-bpf-kernels
@@ -665,8 +665,8 @@ ut-bpf-kernels: ut-bpf-prereqs
 	CALICO_BUILD=$(CALICO_BUILD) KERNELS=$(KERNELS) SUITE=$(SUITE) PARALLEL=$(PARALLEL) \
 		DEADLINE=$(DEADLINE) VM_MEM=$(VM_MEM) VM_CPU=$(VM_CPU) \
 		JITHARDEN=$(JITHARDEN) EXPECT_NETKIT=$(EXPECT_NETKIT) MEMSAMPLE=$(MEMSAMPLE) FOCUS='$(FOCUS)' \
-		bpf/ut/kernels/ut-bpf-kernels
-	$(DOCKER_RUN) $(CALICO_BUILD) bpf/ut/kernels/report report/kernels
+		hack/bpf-kernels/ut-bpf-kernels
+	$(DOCKER_RUN) $(CALICO_BUILD) hack/bpf-kernels/report report/kernels
 
 .PHONY: bench-bpf
 bench-bpf:  $(LIBBPF_A) bin/bpf_ut.test bin/bpf.test build-bpf

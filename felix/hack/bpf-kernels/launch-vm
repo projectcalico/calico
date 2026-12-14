@@ -3,7 +3,7 @@
 # Usage: launch-vm OUT ROOTFS KERNEL_DIR DEADLINE MEM CPU
 set -u
 out=$1 rootfs=$2 kdir=$3 deadline=$4 mem=$5 cpu=$6
-felix=$(cd "$(dirname "$0")/../../.." && pwd)
+felix=$(cd "$(dirname "$0")/../.." && pwd)
 
 # A thin overlay per VM: lvh writes its disk in place.
 overlay=$(dirname "$rootfs")/vm-$(basename "$out")-$$.qcow2

@@ -72,7 +72,7 @@ and still fail the verifier on a variant the developer didn't
 exercise. This test is the verifier gate every BPF PR has to pass.
 
 The verifier differs by kernel. `make ut-bpf-kernels` runs the BPF unit
-tests in QEMU VMs, one per pinned kernel in `bpf/ut/kernels/kernels.list`,
+tests in QEMU VMs, one per pinned kernel in `hack/bpf-kernels/kernels.list`,
 so the gate covers supported kernels, not only the host's.
 
 ### Review notes for this section

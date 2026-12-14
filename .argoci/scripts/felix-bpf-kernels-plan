@@ -21,10 +21,10 @@
 set -eo pipefail
 
 my_dir="$(cd "$(dirname "$0")" && pwd)"
-kernels_list="$my_dir/../../felix/bpf/ut/kernels/kernels.list"
+kernels_list="$my_dir/../../felix/hack/bpf-kernels/kernels.list"
 
 # Code whose behaviour depends on the kernel's verifier or BPF APIs.
-kernel_paths='^(felix/bpf-gpl/|felix/bpf/(polprog|asm|hook|libbpf|tc|xdp|ut/kernels)/|felix/bpf/(attach|bpf|bpf_syscall[^/]*)\.[a-z]+$|metadata\.mk$)'
+kernel_paths='^(felix/bpf-gpl/|felix/hack/|felix/bpf/(polprog|asm|hook|libbpf|tc|xdp)/|felix/bpf/(attach|bpf|bpf_syscall[^/]*)\.[a-z]+$|metadata\.mk$)'
 
 # Longest first.  The last range is the others' complement, so no new test falls between them.
 ranges=(
