@@ -56,7 +56,7 @@ plan_paths() {
 }
 run_plan() {
   rc=0
-  (cd "$repo" && env -u CI_CRON_NAME -u CI_GIT_COMMIT_RANGE "$@" "$plan") >"$out" 2>"$err" || rc=$?
+  (cd "$repo" && env -u CI_GIT_REF_TYPE -u CI_GIT_COMMIT_RANGE "$@" "$plan") >"$out" 2>"$err" || rc=$?
 }
 
 full_kernels=$(awk '!/^#/ && NF && $3 ~ /(^|,)full(,|$)/' "$kernels_list" | wc -l)
@@ -91,8 +91,10 @@ check "a kernel-sensitive path among others runs the matrix" is_matrix
 check "the matrix names the path that chose it" has "felix/bpf/polprog/pol_prog_builder.go" "$err"
 
 plan_paths felix/bpf/maps/maps.go
-run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_CRON_NAME=nightly
+run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_GIT_REF_TYPE=NIGHTLY
 check "a scheduled run runs the matrix" is_matrix
+run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_GIT_REF_TYPE=PR
+check "a PR runs what its changes call for" is_612
 
 run_plan
 check "no range runs the matrix" is_matrix

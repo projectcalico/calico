@@ -58,8 +58,9 @@ matrix() {
   done
 }
 
-if [ -n "${CI_CRON_NAME:-}" ]; then
-  matrix "scheduled run ${CI_CRON_NAME}"
+# ArgoCI marks a CronWorkflow's runs NIGHTLY, whatever their schedule.
+if [ "${CI_GIT_REF_TYPE:-}" = NIGHTLY ]; then
+  matrix "scheduled run"
   exit 0
 fi
 if [ -z "${CI_GIT_COMMIT_RANGE:-}" ]; then
