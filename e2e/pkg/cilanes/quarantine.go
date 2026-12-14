@@ -93,6 +93,7 @@ func BuildQuarantineReport(repoRoot string, now time.Time) (QuarantineReport, er
 			}
 			entry.Quarantined = since
 			entry.AgeDays = int(now.Sub(since).Hours() / 24)
+
 			// Past the age threshold, the entry is stale enough to list.
 			if now.Sub(since) > quarantineAgeThreshold {
 				report.Old = append(report.Old, entry)
