@@ -13,7 +13,7 @@ TEST_PYTHON_VERSION := 3.10
 TEST_PYTHON_VERSION_caracal := 3.10
 TEST_PYTHON_VERSION_gazpacho := 3.12
 TEST_TOX_VERSION := 3.28.0
-TEST_ETCD_VERSION := v3.6.0
+TEST_ETCD_VERSION := v3.6.17
 
 # NATIVE_PYTHON=true runs tox on this machine rather than in a container, with
 # the same interpreter, tox and etcd, so that the two kinds of run test the same

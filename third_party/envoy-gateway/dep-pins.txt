@@ -2,6 +2,10 @@
 # so a module that only moves as a consequence of a pin is not listed here.
 # No file, or no entries, means no pins and the generated patch is removed.
 
-golang.org/x/net v0.62.0      # CVE-2026-78663
-golang.org/x/text v0.39.0     # CVE-2026-56852 / GO-2026-5970
-github.com/docker/cli v29.6.0 # floor from an earlier revision; satisfied upstream today
+github.com/docker/cli v29.6.0        # floor from an earlier revision; satisfied upstream today
+github.com/jackc/pgx/v5 v5.13.0      # GHSA-j38q-h3ph-jjpq
+go.etcd.io/etcd/api/v3 v3.7.4        # CVE-2026-73500
+go.etcd.io/etcd/client/pkg/v3 v3.7.4 # CVE-2026-73500
+go.etcd.io/etcd/client/v3 v3.7.4     # CVE-2026-73500
+golang.org/x/net v0.64.0             # CVE-2026-97044, CVE-2026-97047
+golang.org/x/text v0.39.0            # CVE-2026-56852 / GO-2026-5970
