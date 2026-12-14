@@ -16,7 +16,6 @@ package ipam
 
 import (
 	"fmt"
-	"math"
 	"math/big"
 	"net"
 	"net/netip"
@@ -30,23 +29,24 @@ import (
 )
 
 // NumReservedIPsInCIDR returns how many of the addresses in cidr the given
-// IPReservations cover, whether or not they are also allocated.
+// IPReservations cover, whether or not they are also allocated.  It is a big.Int
+// because the count over an IPv6 pool of /64 or larger overflows an int.
 //
 // GetUtilization reports this alongside the allocated and free counts, but doing so
 // costs a list of every allocation block.  This is for callers that already hold the
 // IPReservations — kube-controllers gets them from its syncer — and need only this
 // number.
-func NumReservedIPsInCIDR(cidr cnet.IPNet, reservations []*v3.IPReservation) (int, error) {
+func NumReservedIPsInCIDR(cidr cnet.IPNet, reservations []*v3.IPReservation) (*big.Int, error) {
 	prefix, err := prefixFromCIDR(cidr.IPNet)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	assignable, err := subtractReservations(prefix, reservedCIDRs(reservations)).IPSet()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return clampToInt(new(big.Int).Sub(numIPsInPrefix(prefix), numIPsInSet(assignable))), nil
+	return new(big.Int).Sub(numIPsInPrefix(prefix), numIPsInSet(assignable)), nil
 }
 
 // countPoolSpace reports address counts for a whole IP pool CIDR, including the
@@ -58,10 +58,13 @@ func NumReservedIPsInCIDR(cidr cnet.IPNet, reservations []*v3.IPReservation) (in
 //   - availableOutsideBlocks: how many are neither reserved nor inside one of
 //     the given blocks.  IPs inside a block are left to the caller, which has
 //     the block's allocations and so can tell free from in-use.
-func countPoolSpace(poolCIDR net.IPNet, reserved cidrSliceFilter, blocks []BlockUtilization) (capacity, reservedCount, availableOutsideBlocks int, err error) {
+//
+// The counts are big.Ints because those over an IPv6 pool of /64 or larger
+// overflow an int.
+func countPoolSpace(poolCIDR net.IPNet, reserved cidrSliceFilter, blocks []BlockUtilization) (capacity, reservedCount, availableOutsideBlocks *big.Int, err error) {
 	poolPrefix, err := prefixFromCIDR(poolCIDR)
 	if err != nil {
-		return 0, 0, 0, err
+		return nil, nil, nil, err
 	}
 	assignable := subtractReservations(poolPrefix, reserved)
 
@@ -77,17 +80,17 @@ func countPoolSpace(poolCIDR net.IPNet, reserved cidrSliceFilter, blocks []Block
 
 	assignableSet, err := assignable.IPSet()
 	if err != nil {
-		return 0, 0, 0, err
+		return nil, nil, nil, err
 	}
 	outsideBlocksSet, err := outsideBlocks.IPSet()
 	if err != nil {
-		return 0, 0, 0, err
+		return nil, nil, nil, err
 	}
 
 	poolSize := numIPsInPrefix(poolPrefix)
-	return clampToInt(poolSize),
-		clampToInt(new(big.Int).Sub(poolSize, numIPsInSet(assignableSet))),
-		clampToInt(numIPsInSet(outsideBlocksSet)),
+	return poolSize,
+		new(big.Int).Sub(poolSize, numIPsInSet(assignableSet)),
+		numIPsInSet(outsideBlocksSet),
 		nil
 }
 
@@ -152,15 +155,4 @@ func numIPsInSet(s *netipx.IPSet) *big.Int {
 
 func numIPsInPrefix(p netip.Prefix) *big.Int {
 	return new(big.Int).Lsh(big.NewInt(1), uint(p.Addr().BitLen()-p.Bits()))
-}
-
-// clampToInt saturates rather than wrapping.  Real pools are far smaller than
-// this — IPv6 pools are /96 or longer — so it is purely defensive: it keeps the
-// conversion to the int fields of BlockUtilization and PoolUtilization total,
-// instead of turning an oversized count negative.
-func clampToInt(n *big.Int) int {
-	if !n.IsInt64() || n.Int64() > math.MaxInt {
-		return math.MaxInt
-	}
-	return int(n.Int64())
 }

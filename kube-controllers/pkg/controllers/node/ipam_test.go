@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -285,6 +286,35 @@ var _ = Describe("IPAM controller UTs", func() {
 		// Deleting the pool should take its gauge with it.
 		c.onPoolDeleted(poolName)
 		Expect(testutil.CollectAndCount(poolReservedGauge)).To(BeZero())
+	})
+
+	It("should publish IPv6 pool gauges too large for an int", func() {
+		c.Start(stopChan)
+		resume := c.pause()
+		defer resume()
+
+		poolSizeGauge.Reset()
+		poolReservedGauge.Reset()
+		poolName := "big-v6-gauge-test-pool"
+		c.handleUpdate(model.KVPair{
+			Key: model.ResourceKey{Kind: apiv3.KindIPPool, Name: poolName},
+			Value: &apiv3.IPPool{
+				ObjectMeta: metav1.ObjectMeta{Name: poolName},
+				Spec:       apiv3.IPPoolSpec{CIDR: "fd11:1::/48"},
+			},
+		})
+		c.handleUpdate(model.KVPair{
+			Key: model.ResourceKey{Kind: apiv3.KindIPReservation, Name: "big-v6-reservation"},
+			Value: &apiv3.IPReservation{
+				ObjectMeta: metav1.ObjectMeta{Name: "big-v6-reservation"},
+				Spec:       apiv3.IPReservationSpec{ReservedCIDRs: []string{"fd11:1::/63"}},
+			},
+		})
+
+		c.updateReservedMetrics()
+		labels := prometheus.Labels{"ippool": poolName}
+		Expect(testutil.ToFloat64(poolSizeGauge.With(labels))).To(Equal(math.Ldexp(1, 80)))
+		Expect(testutil.ToFloat64(poolReservedGauge.With(labels))).To(Equal(math.Ldexp(1, 65)))
 	})
 
 	Describe("VMI allocation validation", func() {
