@@ -31,7 +31,7 @@ const (
 	explainUsage = "usage: cilanes explain [-repo-root dir] [-binary path] <lane> [spec]"
 	checkUsage   = "usage: cilanes check [-repo-root dir] [-binary path] [-sets dir]"
 
-	quarantineReportUsage = "usage: cilanes quarantine-report [-repo-root dir]"
+	quarantineReportUsage = "usage: cilanes quarantine-report [-repo-root dir] [-fail-on-stale]"
 )
 
 func main() {
@@ -171,11 +171,13 @@ func runCheck(args []string) error {
 }
 
 // runQuarantineReport prints the quarantine entries older than the age
-// threshold. It fails only when it can't read the configs, never because an
-// entry is old.
+// threshold. By default it fails only when it can't read the configs. With
+// -fail-on-stale it also fails when an entry is old or undated, which is how
+// the scheduled job gets a failure notice into Slack.
 func runQuarantineReport(args []string) error {
 	flags := flag.NewFlagSet("quarantine-report", flag.ExitOnError)
 	repoRoot := flags.String("repo-root", ".", "path to the repository root")
+	failOnStale := flags.Bool("fail-on-stale", false, "exit non-zero when any entry is old or undated")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, quarantineReportUsage)
 		flags.PrintDefaults()
@@ -190,5 +192,11 @@ func runQuarantineReport(args []string) error {
 		return err
 	}
 	fmt.Print(report)
+
+	// Old or undated entries fail the run only when asked, so a local run stays
+	// a plain listing.
+	if *failOnStale && report.NeedsAttention() {
+		return fmt.Errorf("%d quarantine entries are old and %d are undated", len(report.Old), len(report.Undated))
+	}
 	return nil
 }

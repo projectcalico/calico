@@ -47,6 +47,7 @@ func TestQuarantineReportListsEntryOlderThanThreshold(t *testing.T) {
 	g.Expect(report.Old).To(HaveLen(1))
 	g.Expect(report.Old[0].AgeDays).To(Equal(31))
 	g.Expect(report.String()).To(ContainSubstring("31 days old (since 2026-11-13): Pods never reach Running"))
+	g.Expect(report.NeedsAttention()).To(BeTrue())
 }
 
 func TestQuarantineReportSkipsEntryWithinThreshold(t *testing.T) {
@@ -60,6 +61,7 @@ func TestQuarantineReportSkipsEntryWithinThreshold(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(report.Total).To(Equal(1))
 	g.Expect(report.Old).To(BeEmpty())
+	g.Expect(report.NeedsAttention()).To(BeFalse())
 }
 
 func TestQuarantineReportListsUndatedEntrySeparately(t *testing.T) {
@@ -73,6 +75,7 @@ func TestQuarantineReportListsUndatedEntrySeparately(t *testing.T) {
 	g.Expect(report.Old).To(BeEmpty())
 	g.Expect(report.Undated).To(HaveLen(1))
 	g.Expect(report.String()).To(ContainSubstring("no quarantined date: should.run"))
+	g.Expect(report.NeedsAttention()).To(BeTrue())
 }
 
 func TestQuarantineReportIgnoresNonQuarantineFiles(t *testing.T) {

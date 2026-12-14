@@ -24,8 +24,8 @@ import (
 )
 
 // quarantineAgeThreshold is how old a quarantine entry gets before the report
-// lists it. The date on an entry is a start, not an expiry, so crossing the
-// threshold never fails a build.
+// lists it. The date is a start, not an expiry, so crossing it fails only the
+// scheduled report, never a PR build.
 const quarantineAgeThreshold = 30 * 24 * time.Hour
 
 // QuarantinedSpecs is the specs one quarantine entry holds out of the lanes: a
@@ -113,6 +113,13 @@ func entryName(e testconfig.NamePatternEntry) string {
 		return e.Group
 	}
 	return e.Pattern
+}
+
+// NeedsAttention reports whether any entry is old or undated. The scheduled
+// job fails on it, so its failure notice reaches the channel with a link to the
+// list.
+func (r QuarantineReport) NeedsAttention() bool {
+	return len(r.Old) > 0 || len(r.Undated) > 0
 }
 
 // String renders the report as the job log shows it, one line per entry.
