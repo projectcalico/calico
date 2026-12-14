@@ -177,7 +177,9 @@ func (r *DefaultRuleRenderer) HostEndpointToFilterChains(
 			NFLOGOutboundGroup,
 			RuleDirEgress,
 			egressPolicy,
-			r.filterAllowAction,
+			// Return rather than accept, so established forwarded traffic still
+			// reaches the workload chains (and their QoS rules) after this chain.
+			r.Return(),
 			alwaysAllowVXLANEncap,
 			alwaysAllowIPIPEncap,
 			nil,
@@ -196,7 +198,8 @@ func (r *DefaultRuleRenderer) HostEndpointToFilterChains(
 			NFLOGInboundGroup,
 			RuleDirIngress,
 			ingressPolicy,
-			r.filterAllowAction,
+			// Return rather than accept, for the same reason as the chain above.
+			r.Return(),
 			alwaysAllowVXLANEncap,
 			alwaysAllowIPIPEncap,
 			nil,

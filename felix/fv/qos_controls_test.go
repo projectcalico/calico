@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -35,9 +35,13 @@ import (
 	"github.com/projectcalico/calico/felix/fv/infrastructure"
 	"github.com/projectcalico/calico/felix/fv/utils"
 	"github.com/projectcalico/calico/felix/fv/workload"
+	"github.com/projectcalico/calico/felix/iptables"
+	"github.com/projectcalico/calico/felix/nftables/nftrender"
+	"github.com/projectcalico/calico/felix/rules"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
 	client "github.com/projectcalico/calico/libcalico-go/lib/clientv3"
+	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
 func init() {
@@ -753,6 +757,81 @@ var _ = infrastructure.DatastoreDescribe(
 						Expect(err).NotTo(HaveOccurred())
 						err = serverCmd.Process.Release()
 						Expect(err).NotTo(HaveOccurred())
+					})
+				})
+
+				Context("With packet rate limits and an all-interfaces host endpoint", func() {
+					BeforeEach(func() {
+						if BPFMode() {
+							Skip("The host endpoint forward chains only exist in iptables/nftables mode.")
+						}
+					})
+
+					It("should limit the packet rate of established flows", func() {
+						By("Creating a wildcard host endpoint on each node, with an allow-all policy")
+						policy := apiv3.NewGlobalNetworkPolicy()
+						policy.Name = "default-allow-heps"
+						policy.Spec.Selector = "host-endpoint=='true'"
+						policy.Spec.Egress = []apiv3.Rule{{Action: apiv3.Allow}}
+						policy.Spec.Ingress = []apiv3.Rule{{Action: apiv3.Allow}}
+						_, err := calicoClient.GlobalNetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
+						Expect(err).NotTo(HaveOccurred())
+
+						for _, f := range tc.Felixes {
+							hep := apiv3.NewHostEndpoint()
+							hep.Name = "all-interfaces-" + f.Name
+							hep.Labels = map[string]string{"host-endpoint": "true"}
+							hep.Spec.Node = f.Hostname
+							hep.Spec.InterfaceName = "*"
+							hep.Spec.ExpectedIPs = []string{f.IP}
+							_, err := calicoClient.HostEndpoints().Create(utils.Ctx, hep, options.SetOptions{})
+							Expect(err).NotTo(HaveOccurred())
+						}
+
+						By("Waiting for the host endpoint chains to be programmed on the destination node")
+						hepChain := rules.EndpointChainName("cali-thfw-", "any-interface-at-all", iptables.MaxChainNameLength)
+						if NFTMode() {
+							hepChain = rules.EndpointChainName("cali-thfw-", "any-interface-at-all", nftrender.MaxChainNameLength)
+						}
+						Eventually(getRules(0), "20s", "1s").Should(ContainSubstring(hepChain))
+
+						By("Starting iperf3 server on workload 0")
+						serverCmd := w[0].ExecCommand("iperf3", "-s")
+						Expect(serverCmd.Start()).To(Succeed())
+						defer func() {
+							Expect(serverCmd.Process.Kill()).To(Succeed())
+							Expect(serverCmd.Process.Release()).To(Succeed())
+						}()
+
+						// iperf3's UDP server replies to the first datagram, so conntrack
+						// marks the flow ESTABLISHED, which is the state the host endpoint
+						// forward chain used to accept before the workload chain ran.
+						By("Running a UDP iperf3 client on workload 1 with no packet rate limit")
+						baselineRate, _, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-u", "-l1000", "-b10M", "-t5", "-J")
+						Expect(err).NotTo(HaveOccurred())
+						logrus.Infof("iperf3 UDP rate with no packet rate limit (bps): %v", baselineRate)
+						Expect(baselineRate).To(BeNumerically(">=", 1000*8*100*5), "UDP traffic should flow unlimited without a limit")
+
+						By("Setting a 100 packets/s ingress limit on workload 0")
+						w[0].WorkloadEndpoint.Spec.QoSControls = &internalapi.QoSControls{
+							IngressPacketRate:  100,
+							IngressPacketBurst: 200,
+						}
+						w[0].UpdateInInfra(infra)
+						if NFTMode() {
+							Eventually(getRules(0), "10s", "1s").Should(MatchRegexp(`(?s)chain filter-cali-tw-` + w[0].InterfaceName + ` {[^}]*limit rate over 100/second burst 200 packets drop`))
+						} else {
+							Eventually(getRules(0), "10s", "1s").Should(MatchRegexp(`-A cali-tw-` + regexp.QuoteMeta(w[0].InterfaceName) + ` .*-m limit --limit 100/sec --limit-burst 200 -j MARK`))
+						}
+
+						By("Running the UDP iperf3 client again and expecting the limit to apply")
+						limitedRate, _, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-u", "-l1000", "-b10M", "-t10", "-J")
+						Expect(err).NotTo(HaveOccurred())
+						logrus.Infof("iperf3 UDP rate with ingress packet rate limit (bps): %v", limitedRate)
+
+						// 100 packets/s of 1000 bytes is 800kbps, plus the 200 packet burst
+						// spread over 10s, with a margin.
+						Expect(limitedRate).To(BeNumerically("<=", 1000*8*100*1.5), "ingress packet rate limit was bypassed")
 					})
 				})
 
