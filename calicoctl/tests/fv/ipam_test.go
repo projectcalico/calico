@@ -1,4 +1,4 @@
-// Copyright (c) 2019-2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2019-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -297,18 +297,21 @@ func TestIPAMCleanup(t *testing.T) {
 			Expect(hk.HandleID).NotTo(Equal(myHandle))
 		}
 
-		// Recreate the handle and try running the same report again.  Should skip that handle due to change of revision.
+		// Recreate the handle and rerun the stale report. Releasing its IP hits an update conflict, so the command
+		// fails, while the handle is still skipped for its changed revision.
 		createLeakedHandle()
 		out, err = CalicoctlMayFail(kdd, "ipam", "release", "--from-report=/tmp/ipam_report.json", "--force")
-		Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("failed to run calicoctl ipam release: %s", out))
+		Expect(err).To(HaveOccurred(), "calicoctl ipam release should fail when the report is out of date")
 		t.Log("calicoctl ipam release output:", out)
 		Expect(out).ToNot(MatchRegexp(`.*Released \d+ IPs.*`), "No IPs should be released")
+		Expect(out).To(ContainSubstring("out-of-date IPAM report"))
 		Expect(out).To(ContainSubstring("Released 0 handles; 1 skipped; 0 errors."))
 
-		// Run with missing handle, should skip.
+		// A second run of the stale report fails the same way and still skips the handle.
 		out, err = CalicoctlMayFail(kdd, "ipam", "release", "--from-report=/tmp/ipam_report.json", "--force")
-		Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("failed to run calicoctl ipam release: %s", out))
+		Expect(err).To(HaveOccurred(), "calicoctl ipam release should fail when the report is out of date")
 		t.Log("calicoctl ipam release output:", out)
+		Expect(out).To(ContainSubstring("out-of-date IPAM report"))
 		Expect(out).To(ContainSubstring("Released 0 handles; 1 skipped; 0 errors."))
 	})
 }
