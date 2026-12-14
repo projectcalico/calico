@@ -26,7 +26,9 @@ useV3CRDs: false
 includeCRDs: true
 
 # Taint nodes with node.projectcalico.org/network-not-ready:NoSchedule until Calico networking is ready
-# on them. The admission policy that taints new nodes needs useV3CRDs.
+# on them. The admission policy that taints new nodes needs useV3CRDs. Every new node is tainted, so a
+# node calico-node never runs on, such as a virtual-kubelet or Fargate node, stays unschedulable for
+# about five minutes after joining.
 networkReadyTaint:
   enabled: false
   # Fail refuses a node when the policy can't evaluate, so no node joins untainted. Ignore registers the
