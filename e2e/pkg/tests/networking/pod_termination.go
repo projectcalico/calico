@@ -188,6 +188,9 @@ var _ = describe.CalicoDescribe(
 						Ports: []networkingv1.NetworkPolicyPort{
 							{Protocol: &protocolTCP, Port: &intstr.IntOrString{Type: intstr.Int, IntVal: int32(targetPort)}},
 							{Protocol: &protocolUDP, Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 53}},
+							// OpenShift's dns-default service maps port 53 to 5353 on the DNS pods,
+							// and policy is evaluated after the service DNAT, so allow 5353 too.
+							{Protocol: &protocolUDP, Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 5353}},
 						},
 					}},
 				},
