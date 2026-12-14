@@ -121,7 +121,23 @@ var _ = Describe("PodTransformer", func() {
 				{Name: "CALICO_NETWORKING_BACKEND", ValueFrom: &v1.EnvVarSource{ConfigMapKeyRef: ref}},
 			}
 
-			Expect(converter.CalicoNodeEnvConfigMapRef(transform(false, pod), "CALICO_NETWORKING_BACKEND")).To(Equal(ref))
+			_, cached := converter.CalicoNodeNetworkingBackend(transform(false, pod))
+			Expect(cached).To(Equal(ref))
+		})
+
+		It("keeps a literal networking backend and drops every other variable", func() {
+			// The operator sets the backend as a literal value; calico-node's other few dozen
+			// variables aren't worth caching per pod.
+			pod := calicoNodePod()
+			pod.Spec.Containers[0].Env = []v1.EnvVar{
+				{Name: "FELIX_LOGSEVERITYSCREEN", Value: "info"},
+				{Name: "CALICO_NETWORKING_BACKEND", Value: "none"},
+			}
+
+			out := transform(false, pod)
+			backend, _ := converter.CalicoNodeNetworkingBackend(out)
+			Expect(backend).To(Equal("none"))
+			Expect(out.Spec.Containers[0].Env).To(HaveLen(1))
 		})
 
 		It("drops a networking backend source that is not a ConfigMap", func() {
@@ -131,7 +147,8 @@ var _ = Describe("PodTransformer", func() {
 			}
 
 			out := transform(false, pod)
-			Expect(converter.CalicoNodeEnvConfigMapRef(out, "CALICO_NETWORKING_BACKEND")).To(BeNil())
+			_, cached := converter.CalicoNodeNetworkingBackend(out)
+			Expect(cached).To(BeNil())
 			Expect(out.Spec.Containers[0].Env[0].ValueFrom).To(BeNil())
 		})
 

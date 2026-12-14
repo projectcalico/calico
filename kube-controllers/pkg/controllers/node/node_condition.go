@@ -44,9 +44,6 @@ const (
 	// calicoNodePodsByNodeIndex indexes calico-node pods by node name.
 	calicoNodePodsByNodeIndex = "calicoNodePodsByNode"
 
-	// networkingBackendEnvVar tells us whether Calico or another CNI provides pod networking.
-	networkingBackendEnvVar = "CALICO_NETWORKING_BACKEND"
-
 	// unmanagedGracePeriod is how long a node goes with no calico-node pod at all before we
 	// treat Calico as gone from it. Long enough to outlast a new node waiting for its first pod.
 	unmanagedGracePeriod = 5 * time.Minute
@@ -273,7 +270,7 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 func (c *nodeConditionController) configMapNamesOtherCNI(ctx context.Context, pods []*v1.Pod) (bool, error) {
 	for _, pod := range pods {
 		// A pod that sets the backend as a literal was already judged from the pod cache.
-		ref := converter.CalicoNodeEnvConfigMapRef(pod, networkingBackendEnvVar)
+		_, ref := converter.CalicoNodeNetworkingBackend(pod)
 		if ref == nil {
 			continue
 		}
@@ -473,7 +470,7 @@ func nodeNameOfCalicoNodePod(obj any) ([]string, error) {
 // owns it, and NetworkUnavailable describes that CNI rather than Calico.
 func calicoOwnsNetworking(pods []*v1.Pod) bool {
 	for _, pod := range pods {
-		if converter.CalicoNodeEnv(pod, networkingBackendEnvVar) == "none" {
+		if backend, _ := converter.CalicoNodeNetworkingBackend(pod); backend == "none" {
 			return false
 		}
 	}

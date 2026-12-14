@@ -30,6 +30,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 
+	"github.com/projectcalico/calico/kube-controllers/pkg/converter"
 	"github.com/projectcalico/calico/libcalico-go/lib/nodestatus"
 )
 
@@ -70,9 +71,13 @@ var _ = Describe("nodeConditionController", func() {
 		Expect(err).NotTo(HaveOccurred())
 	}
 
+	// addPod caches the pod the way production does, through PodTransformer, so a field the
+	// transformer drops fails these tests too.
 	addPod := func(pod *v1.Pod) {
 		GinkgoHelper()
-		Expect(podIndexer.Add(pod)).To(Succeed())
+		slim, err := converter.PodTransformer(false)(pod)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(podIndexer.Add(slim)).To(Succeed())
 	}
 
 	BeforeEach(func() {

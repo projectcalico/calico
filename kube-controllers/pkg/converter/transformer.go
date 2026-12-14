@@ -15,7 +15,6 @@ package converter
 
 import (
 	"fmt"
-	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,31 +41,38 @@ func IsCalicoNodePod(pod *v1.Pod) bool {
 	return false
 }
 
-// calicoNodeCachedEnv is the calico-node environment the node condition controller reads. The
-// rest is dropped, since calico-node carries a few dozen variables per pod.
-var calicoNodeCachedEnv = []string{"CALICO_NETWORKING_BACKEND"}
+// networkingBackendEnvVar is the one calico-node variable the pod cache keeps, out of the few
+// dozen calico-node sets. It says whether Calico or another CNI provides pod networking.
+const networkingBackendEnvVar = "CALICO_NETWORKING_BACKEND"
 
-// keptCalicoNodeEnv returns the cached environment variables from the pod's calico-node container.
-func keptCalicoNodeEnv(pod *v1.Pod) []v1.EnvVar {
-	var kept []v1.EnvVar
-	for _, container := range pod.Spec.Containers {
-		if container.Name != calicoNodeContainerName {
-			continue
-		}
-		for _, env := range container.Env {
-			// Keep only the variables the node condition controller reads.
-			if !slices.Contains(calicoNodeCachedEnv, env.Name) {
-				continue
-			}
-			kept = append(kept, v1.EnvVar{Name: env.Name, Value: env.Value, ValueFrom: keptEnvSource(env.ValueFrom)})
-		}
+// CalicoNodeNetworkingBackend returns CALICO_NETWORKING_BACKEND from the pod's calico-node
+// container: its literal value, or the ConfigMap key it is read from (calico.yaml uses the
+// calico-config ConfigMap). Both are empty if the container doesn't set it. It works on full pods
+// and on the copies PodTransformer caches, which keep this variable for exactly this reader.
+func CalicoNodeNetworkingBackend(pod *v1.Pod) (string, *v1.ConfigMapKeySelector) {
+	env := findNetworkingBackend(pod)
+	if env == nil {
+		return "", nil
 	}
-	return kept
+	if env.ValueFrom == nil {
+		return env.Value, nil
+	}
+	return env.Value, env.ValueFrom.ConfigMapKeyRef
+}
+
+// keptCalicoNodeEnv returns the slimmed environment PodTransformer caches for a calico-node
+// container: CALICO_NETWORKING_BACKEND alone, with only a ConfigMap reference kept from its source.
+func keptCalicoNodeEnv(pod *v1.Pod) []v1.EnvVar {
+	env := findNetworkingBackend(pod)
+	if env == nil {
+		return nil
+	}
+	return []v1.EnvVar{{Name: env.Name, Value: env.Value, ValueFrom: keptEnvSource(env.ValueFrom)}}
 }
 
 // keptEnvSource keeps only a ConfigMap reference from a variable's source. calico.yaml sets
 // CALICO_NETWORKING_BACKEND from the calico-config ConfigMap, and the other source kinds are
-// never used for the cached variables.
+// never used for it.
 func keptEnvSource(source *v1.EnvVarSource) *v1.EnvVarSource {
 	if source == nil || source.ConfigMapKeyRef == nil {
 		return nil
@@ -74,37 +80,16 @@ func keptEnvSource(source *v1.EnvVarSource) *v1.EnvVarSource {
 	return &v1.EnvVarSource{ConfigMapKeyRef: source.ConfigMapKeyRef.DeepCopy()}
 }
 
-// CalicoNodeEnvConfigMapRef returns the ConfigMap key one environment variable on the pod's
-// calico-node container is read from, or nil if it has none. Only the variables PodTransformer
-// keeps are visible on a cached pod.
-func CalicoNodeEnvConfigMapRef(pod *v1.Pod, name string) *v1.ConfigMapKeySelector {
-	env := findCalicoNodeEnv(pod, name)
-	if env == nil || env.ValueFrom == nil {
-		return nil
-	}
-	return env.ValueFrom.ConfigMapKeyRef
-}
-
-// CalicoNodeEnv returns the value of one environment variable on the pod's calico-node container,
-// or "" if it isn't set. Only the variables PodTransformer keeps are visible on a cached pod.
-func CalicoNodeEnv(pod *v1.Pod, name string) string {
-	env := findCalicoNodeEnv(pod, name)
-	if env == nil {
-		return ""
-	}
-	return env.Value
-}
-
-// findCalicoNodeEnv returns the named environment variable on the pod's calico-node container, or
+// findNetworkingBackend returns CALICO_NETWORKING_BACKEND on the pod's calico-node container, or
 // nil if the pod has no calico-node container or the container doesn't set it.
-func findCalicoNodeEnv(pod *v1.Pod, name string) *v1.EnvVar {
+func findNetworkingBackend(pod *v1.Pod) *v1.EnvVar {
 	for _, container := range pod.Spec.Containers {
 		// Canal and Calico pods carry other containers; only calico-node's variables count.
 		if container.Name != calicoNodeContainerName {
 			continue
 		}
 		for i := range container.Env {
-			if container.Env[i].Name == name {
+			if container.Env[i].Name == networkingBackendEnvVar {
 				return &container.Env[i]
 			}
 		}
