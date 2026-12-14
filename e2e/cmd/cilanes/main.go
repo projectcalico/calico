@@ -141,6 +141,10 @@ func runCheck(args []string) error {
 	if err != nil {
 		return err
 	}
+	floors, err := cilanes.ReadFloors(filepath.Join(*repoRoot, *setsDir))
+	if err != nil {
+		return err
+	}
 	bin, err := filepath.Abs(filepath.Join(*repoRoot, *binary))
 	if err != nil {
 		return err
@@ -150,7 +154,7 @@ func runCheck(args []string) error {
 		return err
 	}
 
-	problems, err := cilanes.CheckLanes(cilanes.CheckInputs{RepoRoot: *repoRoot, Audits: audits, Specs: specs})
+	problems, err := cilanes.CheckLanes(cilanes.CheckInputs{RepoRoot: *repoRoot, Audits: audits, Floors: floors, Specs: specs})
 	if err != nil {
 		return err
 	}
