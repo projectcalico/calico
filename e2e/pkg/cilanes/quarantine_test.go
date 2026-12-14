@@ -41,7 +41,7 @@ func TestQuarantineReportListsEntryOlderThanThreshold(t *testing.T) {
 	// 31 days before the clock is past the 30 day threshold.
 	writeConfig(t, root, "quarantine/old.yaml", quarantineFile("2026-11-13"))
 
-	report, err := BuildQuarantineReport(root, reportNow, QuarantineAgeThreshold)
+	report, err := BuildQuarantineReport(root, reportNow)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(report.Total).To(Equal(1))
 	g.Expect(report.Old).To(HaveLen(1))
@@ -56,7 +56,7 @@ func TestQuarantineReportSkipsEntryWithinThreshold(t *testing.T) {
 	// 29 days is inside the threshold, so the entry is counted but not listed.
 	writeConfig(t, root, "quarantine/new.yaml", quarantineFile("2026-11-15"))
 
-	report, err := BuildQuarantineReport(root, reportNow, QuarantineAgeThreshold)
+	report, err := BuildQuarantineReport(root, reportNow)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(report.Total).To(Equal(1))
 	g.Expect(report.Old).To(BeEmpty())
@@ -68,7 +68,7 @@ func TestQuarantineReportListsUndatedEntrySeparately(t *testing.T) {
 	writeConfig(t, root, "quarantine/undated.yaml", "kind: quarantine\nexclude:\n  namePatterns:\n"+
 		"    - pattern: 'should.run'\n      reason: broken\n")
 
-	report, err := BuildQuarantineReport(root, reportNow, QuarantineAgeThreshold)
+	report, err := BuildQuarantineReport(root, reportNow)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(report.Old).To(BeEmpty())
 	g.Expect(report.Undated).To(HaveLen(1))
@@ -82,7 +82,7 @@ func TestQuarantineReportIgnoresNonQuarantineFiles(t *testing.T) {
 		writeConfig(t, root, rel, body)
 	}
 
-	report, err := BuildQuarantineReport(root, reportNow, QuarantineAgeThreshold)
+	report, err := BuildQuarantineReport(root, reportNow)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(report.Total).To(BeZero())
 }

@@ -181,7 +181,7 @@ func runQuarantineReport(args []string) error {
 		os.Exit(2)
 	}
 
-	report, err := cilanes.BuildQuarantineReport(*repoRoot, time.Now(), cilanes.QuarantineAgeThreshold)
+	report, err := cilanes.BuildQuarantineReport(*repoRoot, time.Now())
 	if err != nil {
 		return err
 	}

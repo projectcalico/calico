@@ -23,13 +23,14 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/testconfig"
 )
 
-// QuarantineAgeThreshold is how old a quarantine entry gets before the report
+// quarantineAgeThreshold is how old a quarantine entry gets before the report
 // lists it. The date on an entry is a start, not an expiry, so crossing the
 // threshold never fails a build.
-const QuarantineAgeThreshold = 30 * 24 * time.Hour
+const quarantineAgeThreshold = 30 * 24 * time.Hour
 
-// QuarantineEntry is one quarantine entry the report found.
-type QuarantineEntry struct {
+// QuarantinedSpecs is the specs one quarantine entry holds out of the lanes: a
+// group of patterns, or a single pattern when the entry has no group.
+type QuarantinedSpecs struct {
 	// File is the repo-relative path of the quarantine file holding the entry.
 	File string
 
@@ -53,16 +54,16 @@ type QuarantineReport struct {
 	Total int
 
 	// Old holds the entries older than the threshold, oldest first.
-	Old []QuarantineEntry
+	Old []QuarantinedSpecs
 
 	// Undated holds the entries with no quarantined date, which can't be aged.
-	Undated []QuarantineEntry
+	Undated []QuarantinedSpecs
 }
 
 // BuildQuarantineReport reads every quarantine file under the repo root and
-// sorts out the entries older than the threshold at the given time. The clock
-// is a parameter so tests can fix it.
-func BuildQuarantineReport(repoRoot string, now time.Time, threshold time.Duration) (QuarantineReport, error) {
+// sorts out the entries older than the age threshold at the given time. The
+// clock is a parameter so tests can fix it.
+func BuildQuarantineReport(repoRoot string, now time.Time) (QuarantineReport, error) {
 	tree, err := loadConfigTree(repoRoot)
 	if err != nil {
 		return QuarantineReport{}, err
@@ -76,7 +77,7 @@ func BuildQuarantineReport(repoRoot string, now time.Time, threshold time.Durati
 		}
 		for _, e := range c.cfg.Exclude.NamePatterns {
 			report.Total++
-			entry := QuarantineEntry{File: c.path, Name: entryName(e), Ticket: e.Ticket}
+			entry := QuarantinedSpecs{File: c.path, Name: entryName(e), Ticket: e.Ticket}
 
 			// An entry with no date can't be aged, so list it on its own. The
 			// lint that requires a date is what makes it fail a build.
@@ -92,7 +93,8 @@ func BuildQuarantineReport(repoRoot string, now time.Time, threshold time.Durati
 			}
 			entry.Quarantined = since
 			entry.AgeDays = int(now.Sub(since).Hours() / 24)
-			if now.Sub(since) > threshold {
+			// Past the age threshold, the entry is stale enough to list.
+			if now.Sub(since) > quarantineAgeThreshold {
 				report.Old = append(report.Old, entry)
 			}
 		}
@@ -105,6 +107,7 @@ func BuildQuarantineReport(repoRoot string, now time.Time, threshold time.Durati
 
 // entryName names a quarantine entry by its group, falling back to its pattern.
 func entryName(e testconfig.NamePatternEntry) string {
+	// A grouped entry is known by its group, since that says why the specs are out.
 	if e.Group != "" {
 		return e.Group
 	}
@@ -114,7 +117,7 @@ func entryName(e testconfig.NamePatternEntry) string {
 // String renders the report as the job log shows it, one line per entry.
 func (r QuarantineReport) String() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d quarantine entries, %d older than %d days\n", r.Total, len(r.Old), int(QuarantineAgeThreshold.Hours()/24))
+	fmt.Fprintf(&b, "%d quarantine entries, %d older than %d days\n", r.Total, len(r.Old), int(quarantineAgeThreshold.Hours()/24))
 	for _, e := range r.Old {
 		ticket := e.Ticket
 		if ticket == "" {
