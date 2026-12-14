@@ -177,6 +177,67 @@ var _ = Describe("Goldmane controller tests", func() {
 		})
 	})
 
+	Context("metricsPort validation", func() {
+		// setMetricsPort stores the given port on the default Goldmane CR. The fake client skips schema
+		// validation, which stands in for a CR stored before the CRD bounded the field.
+		setMetricsPort := func(port int32) {
+			cr := &operatorv1.Goldmane{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, cr)).To(Succeed())
+			cr.Spec.MetricsPort = &port
+			Expect(cli.Update(ctx, cr)).To(Succeed())
+		}
+
+		// degradedError returns the error text passed to SetDegraded with the given reason, or "" if there was none.
+		// MockStatus records the error as its string.
+		degradedError := func(reason operatorv1.TigeraStatusReason) string {
+			for _, c := range mockStatus.Calls {
+				if c.Method == "SetDegraded" && c.Arguments[0] == reason {
+					return c.Arguments.String(2)
+				}
+			}
+			return ""
+		}
+
+		// deploymentRendered reports whether the reconcile created the Goldmane Deployment.
+		deploymentRendered := func() bool {
+			d := &appsv1.Deployment{}
+			err := cli.Get(ctx, types.NamespacedName{Name: goldmane.GoldmaneDeploymentName, Namespace: goldmane.GoldmaneNamespace}, d)
+			return err == nil
+		}
+
+		DescribeTable("degrades without rendering for a port Goldmane can't serve metrics on",
+			func(port int32, wantMessage string) {
+				setMetricsPort(port)
+
+				_, err := reconcileRequest()
+				Expect(err).ShouldNot(HaveOccurred())
+
+				Expect(degradedError(operatorv1.InvalidConfigurationError)).To(ContainSubstring(wantMessage))
+				Expect(deploymentRendered()).To(BeFalse())
+			},
+			Entry("negative", int32(-1), "spec.metricsPort -1 is outside the range"),
+			Entry("above 65535", int32(70000), "spec.metricsPort 70000 is outside the range"),
+			Entry("Goldmane's gRPC port", int32(goldmane.GoldmaneServicePort), "already Goldmane's gRPC port"),
+			Entry("Goldmane's health port", int32(goldmane.GoldmaneHealthPort), "already Goldmane's health port"),
+		)
+
+		// Guards against the check rejecting ports it should accept, including zero, which disables metrics.
+		DescribeTable("renders Goldmane for a usable port",
+			func(port int32) {
+				setMetricsPort(port)
+
+				_, err := reconcileRequest()
+				Expect(err).ShouldNot(HaveOccurred())
+
+				Expect(degradedError(operatorv1.InvalidConfigurationError)).To(BeEmpty())
+				Expect(deploymentRendered()).To(BeTrue())
+			},
+			Entry("zero", int32(0)),
+			Entry("a free port", int32(9095)),
+			Entry("the highest port", int32(65535)),
+		)
+	})
+
 	Context("standalone cluster (no management cluster connection)", func() {
 		It("does not require the Linseed public certificate", func() {
 			// Even if a cloud cert exists, a standalone goldmane does not emit flows and should not degrade on it.
