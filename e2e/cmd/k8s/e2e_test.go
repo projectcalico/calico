@@ -142,7 +142,11 @@ func checkCapabilities(configPaths []string) *capability.Result {
 	if err != nil {
 		return capability.CouldNotRun(fmt.Errorf("load kubeconfig: %w", err))
 	}
-	cluster, err := capability.NewCluster(restConfig, caliconfig.ExtNodeIP())
+	cluster, err := capability.NewCluster(restConfig, capability.ExternalNodeConfig{
+		IP:     caliconfig.ExtNodeIP(),
+		SSHKey: caliconfig.ExtNodeSSHKey(),
+		User:   caliconfig.ExtNodeUsername(),
+	})
 	if err != nil {
 		return capability.CouldNotRun(err)
 	}
