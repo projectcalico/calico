@@ -41,9 +41,9 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
 )
 
-// hepServerPort is where servers listen. Host-networked servers bind the node's port 80, which
-// RKE2 and OpenShift ingress already hold, so use a port clear of kubelet, NodePort and ephemeral ranges.
-const hepServerPort = 18080
+// hepServerPort is where servers listen. RKE2 ingress holds port 80, and OpenShift pods can't bind it
+// as non-root. OpenShift on AWS only opens 9000-9999 between nodes, so use a free port there.
+const hepServerPort = 9876
 
 // hepScenario defines a single host endpoint datapath test scenario.
 type hepScenario struct {
