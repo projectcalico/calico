@@ -1505,7 +1505,7 @@ func TestVMINameTracking(t *testing.T) {
 		g.Expect(call.requireActiveEmpty).To(BeFalse(), "a GARP was seen, so promotion shouldn't wait for the active owner to be cleared")
 	})
 
-	t.Run("IPAM swap only called once when going Live then TimeWait", func(t *testing.T) {
+	t.Run("no second forced promotion when going Live then TimeWait", func(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 		calls := expectSwap(m)
 
@@ -1518,15 +1518,27 @@ func TestVMINameTracking(t *testing.T) {
 		m.OnUpdate(wepUpdateWithIPs(wepIDWithNS, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32"))
 		drainUpdates(m)
 
-		// Target→Live via GARP (first IPAM swap).
+		// Target→Live via GARP: forced promotion.
 		m.OnGARPDetected(wepIDWithNS)
 		drainUpdates(m)
-		awaitSwap(t, calls)
+		if call := awaitSwap(t, calls); call.requireActiveEmpty {
+			t.Fatal("promotion after a GARP should be forced")
+		}
 
-		// Live→TimeWait via NoRole (should NOT trigger second swap).
+		// Live→TimeWait via NoRole.  The VM pod's requirement for reconciliation as a
+		// non-target may make another call, but that must not force promotion.
 		m.OnUpdate(wepUpdate(wepIDWithNS, proto.LiveMigrationRole_NO_ROLE))
 		drainUpdates(m)
-		expectNoSwap(t, calls, "IPAM swap should only be called once, got second call")
+		if err := m.CompleteDeferredWork(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case call := <-calls:
+			if !call.requireActiveEmpty {
+				t.Fatal("NO_ROLE after Live forced a second promotion")
+			}
+		case <-time.After(200 * time.Millisecond):
+		}
 	})
 }
 
