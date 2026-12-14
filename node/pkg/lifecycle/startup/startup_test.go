@@ -1122,6 +1122,11 @@ var _ = Describe("NetworkUnavailable condition", func() {
 			},
 		}, metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred(), "Failed to create k8s node %s", nodeName)
+
+		// Remove the node afterwards, so the spec can run again against the same API server.
+		DeferCleanup(func() {
+			Expect(cs.CoreV1().Nodes().Delete(context.Background(), nodeName, metav1.DeleteOptions{})).To(Succeed())
+		})
 	})
 
 	It("should set the NetworkUnavailable condition to false", func() {

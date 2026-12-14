@@ -280,6 +280,11 @@ func ManageNodeCondition(ctx context.Context, timeout time.Duration) error {
 	}
 
 	if err := markNetworkAvailable(ctx, clientset, k8sNodeName); err != nil {
+		// A shutdown can cancel the write mid-flight, even after the API server applied it. That is
+		// a shutdown, not a failure, and the preStop hook owns the condition from here.
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 
