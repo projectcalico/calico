@@ -71,9 +71,12 @@ func (t *Ticker) loop(c chan time.Time) {
 }
 
 func (t *Ticker) calculateDelay() time.Duration {
+	if t.MaxJitter == 0 {
+		// rand.Int63n panics if its argument is 0.
+		return t.MinDuration
+	}
 	jitter := time.Duration(rand.Int63n(int64(t.MaxJitter)))
-	delay := t.MinDuration + jitter
-	return delay
+	return t.MinDuration + jitter
 }
 
 func (t *Ticker) Stop() {
