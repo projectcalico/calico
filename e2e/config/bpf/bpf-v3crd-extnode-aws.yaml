@@ -15,3 +15,5 @@ exclude:
       reason: "v3 CRD mode (USE_API_SERVER=false): no aggregated Calico API server, so read-path tier RBAC is not enforced"
     - label: RequiresXtables
       reason: "BPF/VPP dataplane; these specs exercise iptables/nftables behaviour that does not exist here"
+    - label: RequiresBGPMesh
+      reason: "Felix owns the cluster routes for this lane's pools (IPIP is Felix-routed by default since v3.33), so disabling the BGP mesh does not sever connectivity as these specs expect"

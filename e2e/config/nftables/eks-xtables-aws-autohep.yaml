@@ -19,3 +19,5 @@ exclude:
       reason: "not a BPF dataplane; maglev needs BPF and only self-skips on a missing external node, so it would fail rather than skip"
     - label: ExternalNode
       reason: "no external node on this lane (needs EXT_IP/EXT_KEY/EXT_USER)"
+    - label: RequiresBGP
+      reason: "Calico does not run BGP on this lane (it routes over VXLAN or a provider fabric), so BIRD is not running"

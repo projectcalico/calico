@@ -24,6 +24,8 @@ exclude:
       reason: "not an AWS lane; these specs need AWS VPC routing"
     - label: RequiresBGP
       reason: "Calico runs policy-only behind the Azure CNI, so BIRD is not running"
+    - label: RequiresCalicoIPAM
+      reason: "the provider's CNI owns IPAM (not Calico), so there is no Calico IPAM state for these specs to read"
 
   namePatterns:
     - group: "requires Calico IPAM, but this cluster uses Azure IPAM"

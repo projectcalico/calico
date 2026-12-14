@@ -21,3 +21,5 @@ exclude:
       reason: "cluster routes over an overlay, so disabling the BGP mesh does not sever connectivity as these specs expect"
     - label: RequiresXtables
       reason: "BPF/VPP dataplane; these specs exercise iptables/nftables behaviour that does not exist here"
+    - label: RequiresCalicoIPAM
+      reason: "the provider's CNI owns IPAM (not Calico), so there is no Calico IPAM state for these specs to read"
