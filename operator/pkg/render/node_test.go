@@ -173,6 +173,20 @@ var _ = Describe("Node rendering tests", func() {
 				}))
 			})
 
+			It("should let calico-node remove the network-ready taint", func() {
+				component := render.Node(&cfg)
+				Expect(component.ResolveImages(nil)).To(BeNil())
+				resources, _ := component.Objects()
+
+				role, ok := rtest.GetResource(resources, "calico-node", "", "rbac.authorization.k8s.io", "v1", "ClusterRole").(*rbacv1.ClusterRole)
+				Expect(ok).To(BeTrue())
+				Expect(role.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{""},
+					Resources: []string{"nodes"},
+					Verbs:     []string{"update"},
+				}))
+			})
+
 			It("should remove the AWS VPC CNI's annotation grant when told to", func() {
 				cfg.OmitAWSVPCAnnotationsGrant = true
 				component := render.Node(&cfg)

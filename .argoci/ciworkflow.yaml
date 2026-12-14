@@ -510,6 +510,8 @@ includes:
         - ^node/pkg/node/[^/]*\.go$
         # Imported by the FV tests, which the generated component leaves out.
         - ^libcalico-go/lib/testutils/[^/]*\.go$
+        # Built into the calico image through node/pkg/lifecycle, which Felix doesn't import.
+        - ^libcalico-go/lib/nodestatus/[^/]*\.go$
         - ^\.semaphore/vms/
         - ^\.semaphore/collect-artifacts$
         - ^\.semaphore/scripts/load-felix-prereqs\.sh$

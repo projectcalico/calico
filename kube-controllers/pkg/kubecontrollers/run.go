@@ -473,6 +473,12 @@ func (cc *controllerControl) initControllers(
 	}
 	if cfg.Controllers.Node != nil {
 		deferredInformers := kubevirt.NewDeferredInformers(kubevirt.NewIndexerFunc(k8sconfig, 5*time.Minute), 30*time.Second, cc.stop)
+
+		// calico-node runs in kube-controllers' own namespace on both install paths, so watching
+		// DaemonSets only there keeps the cache to Calico's few.
+		namespacedFactory := informers.NewSharedInformerFactoryWithOptions(k8sClientset, 0, informers.WithNamespace(utils.OwnNamespace()))
+		daemonSetInformer := namespacedFactory.Apps().V1().DaemonSets().Informer()
+
 		nodeController := node.NewNodeController(
 			ctx,
 			k8sClientset,
@@ -480,12 +486,13 @@ func (cc *controllerControl) initControllers(
 			*cfg.Controllers.Node,
 			nodeInformer,
 			podInformer,
+			daemonSetInformer,
 			dataFeed,
 			sharedIPAMFeed().Tracker(),
 			deferredInformers,
 		)
 		cc.controllers["Node"] = nodeController
-		cc.registerInformers(podInformer, nodeInformer)
+		cc.registerInformers(podInformer, nodeInformer, daemonSetInformer)
 	}
 	if cfg.Controllers.ServiceAccount != nil {
 		serviceAccountController := serviceaccount.NewServiceAccountController(ctx, k8sClientset, calicoClient, *cfg.Controllers.ServiceAccount)

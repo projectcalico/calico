@@ -17,7 +17,6 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
-	"github.com/projectcalico/calico/libcalico-go/lib/winutils"
 )
 
 // NewMigratorController creates a new controller that migrates network policies
@@ -38,12 +37,7 @@ import (
 //     a. Create a new policy entry in the datastore with the correct v3 name.
 //     b. Delete the old policy entry with the v1 name.
 func NewMigratorController(ctx context.Context, cs kubernetes.Interface, cli clientv3.Interface, feed *utils.DataFeed) controller.Controller {
-	// Read the namespace from the service account file to determine the namespace we're running in.
-	namespace, err := os.ReadFile(winutils.GetHostPath("/var/run/secrets/kubernetes.io/serviceaccount/namespace"))
-	if err != nil {
-		logrus.WithError(err).Warn("Failed to read service account namespace file, defaulting to 'calico-system'")
-		namespace = []byte("calico-system")
-	}
+	namespace := utils.OwnNamespace()
 
 	// Manifest installs name the DaemonSet differently, e.g. "canal".
 	nodeDaemonSet := os.Getenv("CALICO_NODE_DAEMONSET_NAME")
@@ -61,7 +55,7 @@ func NewMigratorController(ctx context.Context, cs kubernetes.Interface, cli cli
 		kvps:          make(map[model.ResourceKey]*model.KVPair),
 		updates:       make(chan bapi.Update, utils.BatchUpdateSize),
 		statusUpdates: make(chan bapi.SyncStatus),
-		namespace:     string(namespace),
+		namespace:     namespace,
 		nodeDaemonSet: nodeDaemonSet,
 		skipRollout:   os.Getenv("FV_TEST") == "true",
 	}
