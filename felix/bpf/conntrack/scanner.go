@@ -105,6 +105,12 @@ type QueuedEntryScanner interface {
 	CheckQueued(KeyInterface, EntryGet)
 }
 
+// IncompleteScanAware is an EntryScanner that must not trust what it gathered
+// from a scan that stopped partway. IterationEnd still follows.
+type IncompleteScanAware interface {
+	ScanIncomplete()
+}
+
 // EntryScannerSynced is a scanner synchronized with the iteration start/end.
 type EntryScannerSynced interface {
 	EntryScanner
@@ -411,6 +417,11 @@ func (s *Scanner) Scan() {
 
 	if err != nil {
 		log.WithError(err).Warn("Failed to iterate over conntrack map")
+		for _, scanner := range s.scanners {
+			if ia, ok := scanner.(IncompleteScanAware); ok {
+				ia.ScanIncomplete()
+			}
+		}
 		s.conntrackCounterCleaned.Add(float64(cleaned))
 		return
 	}

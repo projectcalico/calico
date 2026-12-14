@@ -15,6 +15,7 @@
 package conntrack_test
 
 import (
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -94,6 +95,20 @@ func TestConnLimitScannerCountsQueuedEntriesWhenCleanerFails(t *testing.T) {
 
 	if n := f.currentCount(); n != 2 {
 		t.Errorf("current_count = %d with both connections still in the CT map, want 2", n)
+	}
+}
+
+// TestConnLimitScannerKeepsCountWhenWalkFails checks a failed CT walk does not
+// overwrite the count with one built from part of the map.
+func TestConnLimitScannerKeepsCountWhenWalkFails(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	f.addConn(40000)
+	f.ctMap.IterErr = errors.New("injected walk failure")
+
+	f.scan(mock.NewMockBPFCleaner(f.ctMap, f.ctCleanupMap), deleteKeyScanner{})
+
+	if n := f.currentCount(); n != 3 {
+		t.Errorf("current_count = %d after a failed walk, want the previous 3", n)
 	}
 }
 
