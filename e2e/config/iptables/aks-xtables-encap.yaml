@@ -19,3 +19,5 @@ exclude:
       reason: "not an AWS lane; these specs need AWS VPC routing"
     - label: RequiresBGPMesh
       reason: "cluster routes over an overlay, so disabling the BGP mesh does not sever connectivity as these specs expect"
+    - label: RequiresBGP
+      reason: "Calico does not run BGP on this lane (it routes over VXLAN or a provider fabric), so BIRD is not running"

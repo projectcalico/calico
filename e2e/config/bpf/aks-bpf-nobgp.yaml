@@ -17,3 +17,5 @@ exclude:
       reason: "Calico is not doing BGP here (Felix routing, or the provider's own CNI with Calico policy-only), so BIRD is not running"
     - label: RequiresXtables
       reason: "BPF/VPP dataplane; these specs exercise iptables/nftables behaviour that does not exist here"
+    - label: RequiresCalicoIPAM
+      reason: "the provider's CNI owns IPAM (not Calico), so there is no Calico IPAM state for these specs to read"

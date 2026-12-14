@@ -430,7 +430,7 @@ blocks:
             - name: IPAM_TEST_POOL_SUBNET
               value: "10.0.0.0/29"
             - name: E2E_TEST_CONFIG
-              value: "e2e/config/bpf/eks-bpf-encap-extnode-aws.yaml"
+              value: "e2e/config/bpf/eks-bpf-encap-nobgp-extnode-aws.yaml"
 
         # PAUSED (2026-08-06): this job focused Dataplane:LB, which has no specs in the in-repo
         # e2e suite (describe.WithDataplane(LB) is unused). Pointed at the new suite it
@@ -554,7 +554,7 @@ blocks:
             - name: USE_VENDORED_CNI
               value: "false"
             - name: E2E_TEST_CONFIG
-              value: "e2e/config/bpf/kops-bpf-encap-nobgp-extnode-aws.yaml"
+              value: "e2e/config/bpf/kops-bpf-encap-nobgp-ipv6-extnode-aws.yaml"
 
         - name: Kops w/ calico CNI IPv6, iptables
           execution_time_limit:
@@ -589,7 +589,7 @@ blocks:
             - name: USE_VENDORED_CNI
               value: "false"
             - name: E2E_TEST_CONFIG
-              value: "e2e/config/bpf/kops-xtables-encap-nobgp-extnode-aws.yaml"
+              value: "e2e/config/bpf/kops-xtables-encap-nobgp-ipv6-extnode-aws.yaml"
 
         - name: Kops w/ calico CNI IPv4, BPF
           execution_time_limit:

@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# bpf: eks-bpf-encap-extnode-aws.yaml for the EKS lane that runs Calico CNI without BGP.
+#
+# The aws-lb-bpf lane shares the parent config and does enable BGP, so the
+# RequiresBGP exclusion lives here rather than in the parent.
+
+extends: eks-bpf-encap-extnode-aws.yaml
+
+exclude:
+  labels:
+    - label: RequiresBGP
+      reason: "Calico does not run BGP on this lane (it routes over VXLAN), so BIRD is not running"
