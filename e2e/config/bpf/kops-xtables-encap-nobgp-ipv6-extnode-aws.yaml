@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# bpf: kops-xtables-encap-nobgp-extnode-aws.yaml for the IPv6-only KOPS lane.
+#
+# The IPv4 lane shares the parent config and does have IPv4 node addresses, so
+# the IPv4-only datapath exclusions live here rather than in the parent.
+
+extends: kops-xtables-encap-nobgp-extnode-aws.yaml
+
+exclude:
+  labels:
+    - label: Feature:Datapath
+      reason: "IPv6-only nodes: these specs need IPv4 node addresses (nodesInfo.GetIPv4s) and fail with 'found 0'"
+  namePatterns:
+    - group: "IPv6-only nodes have no IPv4 addresses for the HEP datapath specs to target"
+      patterns:
+        - 'Host.Endpoint.Datapath'
