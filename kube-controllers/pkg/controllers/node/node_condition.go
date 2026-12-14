@@ -72,6 +72,10 @@ type nodeConditionController struct {
 	// worker touches it, so it needs no lock.
 	warnedBackendRefs map[string]bool
 
+	// podlessSince holds when this worker first saw each node with no calico-node pod. The
+	// cache forgets a deleted pod, so this is the only record of how long it has been gone.
+	podlessSince map[string]time.Time
+
 	nowFn func() time.Time
 }
 
@@ -208,7 +212,9 @@ func (c *nodeConditionController) handleErr(err error, nodeName string) {
 func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string) error {
 	node, err := c.nodeLister.Get(nodeName)
 	if err != nil {
+		// The node is gone, so forget when it lost its pod.
 		if kerrors.IsNotFound(err) {
+			delete(c.podlessSince, nodeName)
 			return nil
 		}
 		return err
@@ -221,6 +227,7 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 	if len(pods) == 0 {
 		return c.syncNodeWithoutPod(ctx, node)
 	}
+	delete(c.podlessSince, nodeName)
 
 	if !calicoOwnsNetworking(pods) {
 		// Another CNI provides pod networking here, so NetworkUnavailable is not ours to set.
@@ -330,13 +337,26 @@ func (c *nodeConditionController) untilClearExpires(node *v1.Node) time.Duration
 }
 
 // syncNodeWithoutPod handles a node with no calico-node pod, where there is nothing to observe.
-// Waiting out unmanagedGracePeriod separates a node still waiting for its first pod from one
-// Calico has stopped managing.
+// Waiting out unmanagedGracePeriod from when the pod was first seen missing separates a new node
+// or a pod being replaced from a node Calico has stopped managing. A restart of this process
+// starts the wait again rather than releasing early.
 func (c *nodeConditionController) syncNodeWithoutPod(ctx context.Context, node *v1.Node) error {
-	if age := c.nowFn().Sub(node.CreationTimestamp.Time); age < c.unmanagedGracePeriod {
-		// New node. Its pod is on the way, and the admission-time taint has to survive until
-		// calico-node arrives to clear it.
-		c.workqueue.AddAfter(node.Name, c.unmanagedGracePeriod-age)
+	now := c.nowFn()
+	since, seen := c.podlessSince[node.Name]
+
+	// First sighting with no pod: start the clock here.
+	if !seen {
+		if c.podlessSince == nil {
+			c.podlessSince = map[string]time.Time{}
+		}
+		c.podlessSince[node.Name] = now
+		since = now
+	}
+
+	// A new node's pod is on the way, or the DaemonSet is replacing a deleted one. The
+	// admission-time taint and preStop's condition have to survive until calico-node is back.
+	if remaining := c.unmanagedGracePeriod - now.Sub(since); remaining > 0 {
+		c.workqueue.AddAfter(node.Name, remaining)
 		return nil
 	}
 

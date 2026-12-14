@@ -229,22 +229,62 @@ var _ = Describe("nodeConditionController", func() {
 	})
 
 	Describe("a node whose calico-node pod is gone entirely", func() {
-		It("releases a node it had marked, so an uninstall doesn't strand it", func() {
+		var now time.Time
+
+		// markedOldNode is a day-old node that Calico marked down and tainted, as preStop leaves
+		// it when its calico-node pod is deleted.
+		markedOldNode := func() *v1.Node {
+			marked := nodeWithCondition(testNodeName, v1.ConditionTrue, nodestatus.NetworkDownReason)
+			marked.CreationTimestamp = metav1.NewTime(now.Add(-24 * time.Hour))
+			marked.Spec.Taints = []v1.Taint{{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}}
+			return marked
+		}
+
+		BeforeEach(func() {
+			now = time.Now()
+			ctrl.nowFn = func() time.Time { return now }
+		})
+
+		It("releases a node it had marked once the pod stays gone, so an uninstall doesn't strand it", func() {
 			// Calico uninstalled, or the node drained: the DaemonSet replaces a deleted pod
 			// within seconds, so a sustained absence means Calico is gone from this node.
-			marked := nodeWithCondition(testNodeName, v1.ConditionTrue, nodestatus.NetworkDownReason)
-			marked.CreationTimestamp = metav1.NewTime(time.Now().Add(-24 * time.Hour))
-			marked.Spec.Taints = []v1.Taint{{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}}
-			addNode(marked)
+			addNode(markedOldNode())
+			sync()
 
+			now = now.Add(unmanagedGracePeriod + time.Second)
 			released := sync()
 			Expect(networkUnavailable(released)).To(Equal(v1.ConditionFalse))
 			Expect(nodestatus.HasNetworkReadyTaint(released)).To(BeFalse())
 		})
 
+		It("keeps an old node marked while its deleted pod is being replaced", func() {
+			// The node's age says nothing about how long its pod has been gone. A rolling update
+			// deletes the pod on a day-old node, and preStop's condition has to survive the gap.
+			addNode(markedOldNode())
+
+			held := sync()
+			Expect(networkUnavailable(held)).To(Equal(v1.ConditionTrue))
+			Expect(nodestatus.HasNetworkReadyTaint(held)).To(BeTrue())
+		})
+
+		It("starts the wait over when a pod comes and goes again", func() {
+			addNode(markedOldNode())
+			sync()
+
+			// A replacement pod shows up inside the window, then goes too.
+			now = now.Add(unmanagedGracePeriod - time.Minute)
+			pod := calicoNodePod("calico-node-xyz", testNodeName, notReady, withinGrace)
+			addPod(pod)
+			sync()
+			Expect(podIndexer.Delete(pod)).To(Succeed())
+
+			now = now.Add(2 * time.Minute)
+			Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue), "the second absence is only two minutes old")
+		})
+
 		It("leaves the admission taint on a new node still waiting for its first pod", func() {
 			fresh := node(testNodeName)
-			fresh.CreationTimestamp = metav1.NewTime(time.Now())
+			fresh.CreationTimestamp = metav1.NewTime(now)
 			fresh.Spec.Taints = []v1.Taint{{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}}
 			addNode(fresh)
 
@@ -252,12 +292,14 @@ var _ = Describe("nodeConditionController", func() {
 		})
 
 		It("writes nothing on a node Calico never touched", func() {
-			// A Windows or Fargate node is old and has no pod, so it takes the release path. It
+			// A Windows or Fargate node never gets a pod, so it takes the release path. It
 			// carries no Calico condition and no Calico taint, so there is nothing to write.
 			windows := node("windows-node")
-			windows.CreationTimestamp = metav1.NewTime(time.Now().Add(-24 * time.Hour))
+			windows.CreationTimestamp = metav1.NewTime(now.Add(-24 * time.Hour))
 			addNode(windows)
+			syncNode("windows-node")
 
+			now = now.Add(unmanagedGracePeriod + time.Second)
 			Expect(syncNode("windows-node").Status.Conditions).To(BeEmpty())
 			Expect(fakeClient.Actions()).NotTo(ContainElement(HaveField("Verb", "patch")))
 		})
