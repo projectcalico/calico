@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/capability"
@@ -303,4 +304,69 @@ func TestNoOrphanedConfigs(t *testing.T) {
 			t.Error("no CI lane names this config")
 		}
 	})
+}
+
+// quarantineEntryProblems returns what is missing from each quarantine entry:
+// a ticket someone is fixing it under, and the YYYY-MM-DD day it went in. The
+// age report reads that day, so an entry without one never shows up as stale.
+func quarantineEntryProblems(entries []testconfig.NamePatternEntry) []string {
+	var problems []string
+	for _, e := range entries {
+		// Name the entry by its pattern, or its group when it has several.
+		name := e.Pattern
+		if name == "" {
+			name = e.Group
+		}
+		if e.Ticket == "" {
+			problems = append(problems, "entry "+name+" has no ticket")
+		}
+		if e.Quarantined == "" {
+			problems = append(problems, "entry "+name+" has no quarantined date")
+		} else if _, err := time.Parse(time.DateOnly, e.Quarantined); err != nil {
+			problems = append(problems, "entry "+name+" quarantined date "+e.Quarantined+" is not YYYY-MM-DD")
+		}
+	}
+	return problems
+}
+
+// TestQuarantineEntriesNameATicketAndDate holds every quarantine file entry to
+// the two fields that keep a quarantine from outliving the bug behind it.
+func TestQuarantineEntriesNameATicketAndDate(t *testing.T) {
+	var files int
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
+		// Only quarantine files carry quarantine entries.
+		if cfg.Kind != testconfig.KindQuarantine {
+			return
+		}
+		files++
+		for _, p := range quarantineEntryProblems(cfg.Exclude.NamePatterns) {
+			t.Error(p)
+		}
+	})
+	if files == 0 {
+		t.Fatal("no quarantine file found under e2e/config, so this test checked nothing")
+	}
+}
+
+// TestQuarantineEntryProblemsFindsWhatIsMissing proves the quarantine lint
+// flags each omission and accepts a complete entry.
+func TestQuarantineEntryProblemsFindsWhatIsMissing(t *testing.T) {
+	complete := testconfig.NamePatternEntry{Pattern: "a", Reason: "r", Ticket: "https://example.com/CAL-1", Quarantined: "2026-12-11"}
+	if got := quarantineEntryProblems([]testconfig.NamePatternEntry{complete}); len(got) != 0 {
+		t.Errorf("a complete entry was flagged: %v", got)
+	}
+
+	noTicket := complete
+	noTicket.Ticket = ""
+	noDate := complete
+	noDate.Quarantined = ""
+	badDate := complete
+	badDate.Quarantined = "11/12/2026"
+	group := testconfig.NamePatternEntry{Group: "g", Patterns: []string{"b"}}
+
+	// The group is missing both fields, so it counts twice.
+	got := quarantineEntryProblems([]testconfig.NamePatternEntry{noTicket, noDate, badDate, group})
+	if len(got) != 5 {
+		t.Errorf("want 5 problems from 4 broken entries, got %d: %v", len(got), got)
+	}
 }
