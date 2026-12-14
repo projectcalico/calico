@@ -17,10 +17,10 @@ package intdataplane
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +95,7 @@ func newTestMonitor(t *testing.T, convergenceTime time.Duration) *liveMigrationM
 			stopFSMGoroutines(fsm)
 		}
 		m.stopIPAMReconciliation()
-		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer", "ipamReconciliationLoop"} {
+		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer", "ipamReconciliationWorker"} {
 			if goroutineRunningIn(fn) {
 				t.Errorf("%s goroutine still running after stopping all FSMs", fn)
 			}
@@ -1667,39 +1667,55 @@ func TestIPAMRequirementFollowsVMINameChange(t *testing.T) {
 	Eventually(lastVMIName).Should(Equal("new-vmi"))
 }
 
-func TestNextDueIPAMRequirementPrefersGARPPromotion(t *testing.T) {
-	g := NewWithT(t)
+func TestGARPPromotionNotBlockedBySlowCall(t *testing.T) {
+	RegisterTestingT(t)
 	m := newTestMonitor(t, testConvergenceTime)
 
-	now := time.Now()
-	wepID := func(n int) types.WorkloadEndpointID {
-		return types.WorkloadEndpointID{
-			OrchestratorId: "k8s",
-			WorkloadId:     fmt.Sprintf("test-ns/virt-launcher-vm%d", n),
-			EndpointId:     "eth0",
+	slowPod := types.WorkloadEndpointID{
+		OrchestratorId: "k8s",
+		WorkloadId:     "test-ns/virt-launcher-vm2-abc",
+		EndpointId:     "eth0",
+	}
+	release := make(chan struct{})
+	defer close(release)
+	var lock sync.Mutex
+	var promotedPods []string
+	m.ensureActiveVMOwnerAttrs = func(
+		ctx context.Context,
+		ipamClient ipam.Interface,
+		ips []cnet.IP,
+		namespace string,
+		vmiName string,
+		targetPodName string,
+		requireActiveEmpty bool,
+	) (bool, error) {
+		if targetPodName == "virt-launcher-vm2-abc" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return false, nil
 		}
+		lock.Lock()
+		defer lock.Unlock()
+		promotedPods = append(promotedPods, targetPodName)
+		return true, nil
+	}
+	promoted := func() []string {
+		lock.Lock()
+		defer lock.Unlock()
+		return slices.Clone(promotedPods)
 	}
 
-	// Populate directly, so that the worker goroutine never starts and can't consume these.
-	m.ipamReqs[wepID(1)] = &ipamRequirement{due: now.Add(-time.Minute)}
-	m.ipamReqs[wepID(2)] = &ipamRequirement{due: now.Add(-time.Second), targetGARPSeen: true}
-	m.ipamReqs[wepID(3)] = &ipamRequirement{due: now.Add(-2 * time.Minute)}
-	m.ipamReqs[wepID(4)] = &ipamRequirement{due: now.Add(time.Hour), targetGARPSeen: true}
+	// Occupy one worker with a call that doesn't return until the test ends.
+	m.OnUpdate(wepUpdateWithIPs(slowPod, proto.LiveMigrationRole_NO_ROLE, "", "vm2", "10.0.0.6/32"))
+	Expect(m.CompleteDeferredWork()).To(Succeed())
 
-	id, req, ok := m.nextDueIPAMRequirement()
-	g.Expect(ok).To(BeTrue())
-	g.Expect(id).To(Equal(wepID(2)))
-	g.Expect(req.targetGARPSeen).To(BeTrue())
+	m.OnUpdate(wepUpdateWithIPs(vmPodID, proto.LiveMigrationRole_TARGET, "", "vm1", "10.0.0.5/32"))
+	Expect(m.CompleteDeferredWork()).To(Succeed())
+	m.reviewIPAMRequirement(vmPodID, true)
 
-	delete(m.ipamReqs, wepID(2))
-	id, _, ok = m.nextDueIPAMRequirement()
-	g.Expect(ok).To(BeTrue())
-	g.Expect(id).To(Equal(wepID(3)), "with no GARP promotion due, the longest-due requirement goes first")
-
-	delete(m.ipamReqs, wepID(1))
-	delete(m.ipamReqs, wepID(3))
-	_, _, ok = m.nextDueIPAMRequirement()
-	g.Expect(ok).To(BeFalse(), "a requirement not yet due is not returned")
+	Eventually(promoted).Should(Equal([]string{"virt-launcher-vm1-tgt"}))
 }
 
 // fakeIPAMOwners models the IPAM owners of a VM pod's IPs, with the semantics of

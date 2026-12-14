@@ -31,6 +31,7 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
+	"k8s.io/client-go/util/workqueue"
 
 	"github.com/projectcalico/calico/felix/ip"
 	"github.com/projectcalico/calico/felix/proto"
@@ -140,15 +141,18 @@ type liveMigrationMonitor struct {
 	ipamReqLock    sync.Mutex
 	ipamReqs       map[types.WorkloadEndpointID]*ipamRequirement
 	generation     int
-	kickC          chan struct{}
-	startOnce      sync.Once
 
-	// ipamStopped, guarded by ipamReqLock, stops the reconciliation goroutine starting after
+	// ipamQueue is created, and its workers started, by the first requirement, so that tests can
+	// set the backoff first.  ipamStopped, guarded by ipamReqLock, stops that happening after
 	// stopIPAMReconciliation, so that ipamLoopWG.Add never races with its Wait.
+	ipamQueue   workqueue.TypedRateLimitingInterface[types.WorkloadEndpointID]
 	ipamStopped bool
-	ipamStopC   chan struct{}
 	ipamLoopWG  sync.WaitGroup
 }
+
+// ipamWorkers is the number of goroutines making IPAM calls.  The queue never gives the same WEP
+// to two of them at once.
+const ipamWorkers = 2
 
 type ipamRequirement struct {
 	vmiName        string
@@ -157,9 +161,7 @@ type ipamRequirement struct {
 	ips            []cnet.IP
 	targetGARPSeen bool
 
-	generation  int
-	due         time.Time
-	nextBackoff time.Duration
+	generation int
 }
 
 func newLiveMigrationMonitor(convergenceTime time.Duration, ipamClient ipam.Interface) *liveMigrationMonitor {
@@ -181,8 +183,6 @@ func newLiveMigrationMonitor(convergenceTime time.Duration, ipamClient ipam.Inte
 		maxBackoff:               30 * time.Second,
 		callTimeout:              30 * time.Second,
 		ipamReqs:                 map[types.WorkloadEndpointID]*ipamRequirement{},
-		kickC:                    make(chan struct{}, 1),
-		ipamStopC:                make(chan struct{}),
 	}
 }
 
@@ -803,7 +803,7 @@ func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID
 			ips:            wepData.ips,
 			targetGARPSeen: targetGARPSeen,
 		}
-		m.resetLocked(m.ipamReqs[id])
+		m.resetLocked(id, m.ipamReqs[id])
 	} else if currentLiveMigrationRole == proto.LiveMigrationRole_TARGET && !(targetGARPSeen || existingReq.targetGARPSeen) {
 		// Existing requirement isn't needed, remove it.
 		delete(m.ipamReqs, id)
@@ -833,105 +833,75 @@ func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID
 		}
 
 		if updated {
-			m.resetLocked(existingReq)
+			m.resetLocked(id, existingReq)
 		}
 	}
 }
 
-func (m *liveMigrationMonitor) resetLocked(ipamReq *ipamRequirement) {
+// resetLocked queues a new or changed requirement for an immediate attempt, with its backoff reset.
+// The new generation tells a worker that is already calling IPAM for the old version not to act on
+// that result; the queue runs the requirement again once that worker is done with it.
+func (m *liveMigrationMonitor) resetLocked(id types.WorkloadEndpointID, ipamReq *ipamRequirement) {
 	m.generation++
 	ipamReq.generation = m.generation
-	ipamReq.due = time.Now()
-	ipamReq.nextBackoff = m.initialBackoff
-	if !m.ipamStopped {
-		m.startOnce.Do(func() {
+	if m.ipamStopped {
+		return
+	}
+	if m.ipamQueue == nil {
+		m.ipamQueue = workqueue.NewTypedRateLimitingQueue(
+			workqueue.NewTypedItemExponentialFailureRateLimiter[types.WorkloadEndpointID](
+				m.initialBackoff, m.maxBackoff))
+		for range ipamWorkers {
 			m.ipamLoopWG.Add(1)
-			go m.ipamReconciliationLoop()
-		})
+			go m.ipamReconciliationWorker()
+		}
 	}
-	select {
-	case m.kickC <- struct{}{}:
-	default:
-	}
+	m.ipamQueue.Forget(id)
+	m.ipamQueue.Add(id)
 }
 
-// ipamReconciliationLoop runs on its own goroutine, so that IPAM calls never block the dataplane
-// main loop.  It reconciles one due requirement at a time, choosing afresh each time, so that a
-// requirement that becomes due mid-pass, such as a promotion after a GARP, doesn't wait for the
-// rest of the pass.
-func (m *liveMigrationMonitor) ipamReconciliationLoop() {
+// ipamReconciliationWorker runs on its own goroutine, so that IPAM calls never block the dataplane
+// main loop.  There are several, so that a promotion after a GARP, which routing to the migrated VM
+// is waiting for, doesn't queue behind a slow call for another pod.
+func (m *liveMigrationMonitor) ipamReconciliationWorker() {
 	defer m.ipamLoopWG.Done()
 	for {
-		select {
-		case <-m.ipamStopC:
+		id, shutdown := m.ipamQueue.Get()
+		if shutdown {
 			return
-		default:
 		}
-
-		if id, req, ok := m.nextDueIPAMRequirement(); ok {
-			m.tryIPAMReconciliation(id, &req)
-			continue
-		}
-
-		var timer *time.Timer
-		var timerC <-chan time.Time
-		if wait, ok := m.getIPAMReconciliationWait(); ok {
-			timer = time.NewTimer(wait)
-			timerC = timer.C
-		}
-		select {
-		case <-m.ipamStopC:
-		case <-m.kickC:
-		case <-timerC:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
+		m.tryIPAMReconciliation(id)
+		m.ipamQueue.Done(id)
 	}
 }
 
-// nextDueIPAMRequirement returns a copy of the most urgent due requirement, if any.  A promotion
-// after a GARP comes first, because routing to the migrated VM is waiting for it; otherwise the
-// requirement that has been due longest.  The copy decouples the worker from changes made on the
-// main loop while it calls IPAM without the lock.
-func (m *liveMigrationMonitor) nextDueIPAMRequirement() (types.WorkloadEndpointID, ipamRequirement, bool) {
-	now := time.Now()
-
-	m.ipamReqLock.Lock()
-	defer m.ipamReqLock.Unlock()
-
-	var bestID types.WorkloadEndpointID
-	var best *ipamRequirement
-	for id, req := range m.ipamReqs {
-		if req.due.After(now) {
-			continue
-		}
-		if best == nil ||
-			(req.targetGARPSeen && !best.targetGARPSeen) ||
-			(req.targetGARPSeen == best.targetGARPSeen && req.due.Before(best.due)) {
-			bestID, best = id, req
-		}
-	}
-	if best == nil {
-		return types.WorkloadEndpointID{}, ipamRequirement{}, false
-	}
-	return bestID, *best, true
-}
-
-// stopIPAMReconciliation stops the reconciliation goroutine, if it started, and waits for it to
-// exit.  Felix doesn't call it, because the monitor lives as long as the dataplane; tests do, so
+// stopIPAMReconciliation stops the reconciliation goroutines, if they started, and waits for them
+// to exit.  Felix doesn't call it, because the monitor lives as long as the dataplane; tests do, so
 // that no goroutine outlives its test.
 func (m *liveMigrationMonitor) stopIPAMReconciliation() {
 	m.ipamReqLock.Lock()
-	if !m.ipamStopped {
-		m.ipamStopped = true
-		close(m.ipamStopC)
+	m.ipamStopped = true
+	if m.ipamQueue != nil {
+		m.ipamQueue.ShutDown()
 	}
 	m.ipamReqLock.Unlock()
 	m.ipamLoopWG.Wait()
 }
 
-func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID, req *ipamRequirement) {
+func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID) {
+	// Copy the requirement, so that the main loop can change it while we call IPAM without the
+	// lock.
+	m.ipamReqLock.Lock()
+	reqNow := m.ipamReqs[id]
+	if reqNow == nil || m.ipamStopped {
+		// Deleted, or a stale retry from before it was deleted.
+		m.ipamQueue.Forget(id)
+		m.ipamReqLock.Unlock()
+		return
+	}
+	req := *reqNow
+	m.ipamReqLock.Unlock()
+
 	logCtx := logrus.WithFields(logrus.Fields{
 		"id":        id,
 		"vmiName":   req.vmiName,
@@ -945,7 +915,7 @@ func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID
 
 	promoted, err := m.ensureActiveVMOwnerAttrs(ctx, m.ipamClient, req.ips, req.namespace, req.vmiName, req.podName, !req.targetGARPSeen)
 
-	m.handleReconciliationResult(logCtx, id, req, promoted, err)
+	m.handleReconciliationResult(logCtx, id, &req, promoted, err)
 }
 
 func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, id types.WorkloadEndpointID, req *ipamRequirement, promoted bool, err error) {
@@ -955,10 +925,12 @@ func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, 
 	reqNow := m.ipamReqs[id]
 	if reqNow == nil {
 		logCtx.Debug("IPAM requirement has been deleted")
+		m.ipamQueue.Forget(id)
 		return
 	}
 
 	if reqNow.generation != req.generation {
+		// resetLocked has queued the new version already.
 		logCtx.Debug("IPAM requirement has been updated")
 		return
 	}
@@ -973,10 +945,11 @@ func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, 
 			logCtx.Debug("VM pod is already the active IPAM owner")
 		}
 		delete(m.ipamReqs, id)
+		m.ipamQueue.Forget(id)
 	case errors.Is(err, vmipam.ErrActiveOwnerPresent):
 		// Expected until the source pod's CNI DEL has cleared the active owner.
 		logCtx.WithError(err).Debug("VM pod is waiting for the active IPAM owner to be cleared")
-		m.backoffLocked(reqNow)
+		m.ipamQueue.AddRateLimited(id)
 	case errors.Is(err, vmipam.ErrAlternateOwnerMismatch):
 		if req.targetGARPSeen {
 			logCtx.WithError(err).Warn("Cannot promote live-migrated VM pod to active IPAM owner")
@@ -988,33 +961,12 @@ func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, 
 			logCtx.WithError(err).Info("VM pod is not an IPAM owner to promote")
 		}
 		delete(m.ipamReqs, id)
+		m.ipamQueue.Forget(id)
 	default:
-		logCtx.WithError(err).WithField("retryIn", req.nextBackoff).Warn(
+		logCtx.WithError(err).WithField("retries", m.ipamQueue.NumRequeues(id)).Warn(
 			"Failed to update IPAM owner of VM pod, will retry")
-		m.backoffLocked(reqNow)
+		m.ipamQueue.AddRateLimited(id)
 	}
-}
-
-func (m *liveMigrationMonitor) backoffLocked(req *ipamRequirement) {
-	req.due = time.Now().Add(req.nextBackoff)
-	req.nextBackoff = min(2*req.nextBackoff, m.maxBackoff)
-}
-
-func (m *liveMigrationMonitor) getIPAMReconciliationWait() (time.Duration, bool) {
-	m.ipamReqLock.Lock()
-	defer m.ipamReqLock.Unlock()
-
-	var next time.Time
-	for _, ipamReq := range m.ipamReqs {
-		if next.IsZero() || ipamReq.due.Before(next) {
-			next = ipamReq.due
-		}
-	}
-	if next.IsZero() {
-		return 0, false
-	}
-
-	return max(time.Until(next), 0), true
 }
 
 // liveMigrationRouteReporter logs, and records in the route programming histogram, when each of a
