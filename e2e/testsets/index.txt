@@ -3,7 +3,7 @@
 .argoci/cron/e2e-benchmarking.yaml | benchmarks [calico] | (benchmark) | -
 .argoci/cron/e2e-benchmarking.yaml | tiger-bench [calico] | (tiger-bench) | -
 .argoci/cron/e2e-bpf.yaml | 9k-mtu-runs-aws-bpf-9k-mtu [none] | cron/e2e-bpf/9k-mtu-runs-aws-bpf-9k-mtu-none | 224
-.argoci/cron/e2e-bpf.yaml | 9k-mtu-runs-aws-iptables-9k-mtu [none] | cron/e2e-bpf/9k-mtu-runs-aws-iptables-9k-mtu-none | 230
+.argoci/cron/e2e-bpf.yaml | 9k-mtu-runs-aws-iptables-9k-mtu [none] | cron/e2e-bpf/9k-mtu-runs-aws-iptables-9k-mtu-none | 231
 .argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-aks-arm64 [stable-1-azure-] | cron/e2e-bpf/arm64-smoke-tests-aks-arm64-stable-1-azure | 208
 .argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-aks-arm64 [stable-1-none-] | cron/e2e-bpf/arm64-smoke-tests-aks-arm64-stable-1-none | 211
 .argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-kubeadm-arm64 [rocky-linux-9-arm64] | cron/e2e-bpf/arm64-smoke-tests-kubeadm-arm64-rocky-linux-9-arm64 | 218
@@ -15,11 +15,11 @@
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [true] | cron/e2e-bpf/bpf-run-matrix-aws-encap-true | 219
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kops-rhel8-2 | cron/e2e-bpf/bpf-run-matrix-aws-kops-rhel8-2 | 211
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kubeadm-dual-stack [dual-calicobpf] | cron/e2e-bpf/bpf-run-matrix-aws-kubeadm-dual-stack-dual-calicobpf | 222
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kubeadm-dual-stack [dual-calicoiptables] | cron/e2e-bpf/bpf-run-matrix-aws-kubeadm-dual-stack-dual-calicoiptables | 228
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kubeadm-dual-stack [dual-calicoiptables] | cron/e2e-bpf/bpf-run-matrix-aws-kubeadm-dual-stack-dual-calicoiptables | 229
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-bpf [ipip] | cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-ipip | 212
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-bpf [vxlan] | cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-vxlan | 212
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [ipip] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-ipip | 218
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [vxlan] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-vxlan | 218
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [ipip] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-ipip | 219
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [vxlan] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-vxlan | 219
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [false] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 561
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [true] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 562
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-talos-no-encap-dsr | cron/e2e-bpf/bpf-run-matrix-aws-talos-no-encap-dsr | 220
@@ -30,9 +30,9 @@
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-gcp-bpf-dp-encap-w-nodelocal-dnscache [false-netkit] | cron/e2e-bpf/bpf-run-matrix-gcp-bpf-dp-encap-w-nodelocal-dnscache-false-netkit | 222
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-gcp-bpf-dp-encap-w-nodelocal-dnscache [true] | cron/e2e-bpf/bpf-run-matrix-gcp-bpf-dp-encap-w-nodelocal-dnscache-true | 222
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-kops-w-calico-cni-ipv4 [calicobpf-ipv4] | cron/e2e-bpf/bpf-run-matrix-kops-w-calico-cni-ipv4-calicobpf-ipv4 | 211
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-kops-w-calico-cni-ipv4 [calicoiptables-ipv4] | cron/e2e-bpf/bpf-run-matrix-kops-w-calico-cni-ipv4-calicoiptables-ipv4 | 217
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-kops-w-calico-cni-ipv4 [calicoiptables-ipv4] | cron/e2e-bpf/bpf-run-matrix-kops-w-calico-cni-ipv4-calicoiptables-ipv4 | 218
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-kops-w-calico-cni-ipv6 [calicobpf-ipv6] | cron/e2e-bpf/bpf-run-matrix-kops-w-calico-cni-ipv6-calicobpf-ipv6 | 207
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-kops-w-calico-cni-ipv6 [calicoiptables-ipv6] | cron/e2e-bpf/bpf-run-matrix-kops-w-calico-cni-ipv6-calicoiptables-ipv6 | 213
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-kops-w-calico-cni-ipv6 [calicoiptables-ipv6] | cron/e2e-bpf/bpf-run-matrix-kops-w-calico-cni-ipv6-calicoiptables-ipv6 | 214
 .argoci/cron/e2e-bpf.yaml | kubevirt-e2e-tests | cron/e2e-bpf/kubevirt-e2e-tests | 10
 .argoci/cron/e2e-bpf.yaml | usage-reporting-with-bpf [stable] | (usage-reporting) | -
 .argoci/cron/e2e-bpf.yaml | wireguard | cron/e2e-bpf/wireguard | 208
@@ -43,13 +43,13 @@
 .argoci/cron/e2e-certification.yaml | standalone-cluster-tests [4-18-27] | (ocp-cert) | -
 .argoci/cron/e2e-certification.yaml | standalone-cluster-tests [4-19-17] | (ocp-cert) | -
 .argoci/cron/e2e-certification.yaml | standalone-cluster-tests [4-20-1] | (ocp-cert) | -
-.argoci/cron/e2e-iptables.yaml | aks-aks-migrate-from-vendored-calico-cni-to-calico-cni | cron/e2e-iptables/aks-aks-migrate-from-vendored-calico-cni-to-calico-cni | 216
+.argoci/cron/e2e-iptables.yaml | aks-aks-migrate-from-vendored-calico-cni-to-calico-cni | cron/e2e-iptables/aks-aks-migrate-from-vendored-calico-cni-to-calico-cni | 217
 .argoci/cron/e2e-iptables.yaml | aks-aks-private-w-aks-cni-overlay | cron/e2e-iptables/aks-aks-private-w-aks-cni-overlay | 201
 .argoci/cron/e2e-iptables.yaml | aks-aks-w-aks-cni | cron/e2e-iptables/aks-aks-w-aks-cni | 201
-.argoci/cron/e2e-iptables.yaml | aks-aks-w-calico-cni [calico] | cron/e2e-iptables/aks-aks-w-calico-cni-calico | 217
+.argoci/cron/e2e-iptables.yaml | aks-aks-w-calico-cni [calico] | cron/e2e-iptables/aks-aks-w-calico-cni-calico | 218
 .argoci/cron/e2e-iptables.yaml | arm64-smoke-tests-aks-arm64 [stable-1-azure-] | cron/e2e-iptables/arm64-smoke-tests-aks-arm64-stable-1-azure | 201
-.argoci/cron/e2e-iptables.yaml | arm64-smoke-tests-aks-arm64 [stable-1-none-] | cron/e2e-iptables/arm64-smoke-tests-aks-arm64-stable-1-none | 217
-.argoci/cron/e2e-iptables.yaml | arm64-smoke-tests-eks-arm64-calico-cni [stable-1] | cron/e2e-iptables/arm64-smoke-tests-eks-arm64-calico-cni-stable-1 | 210
+.argoci/cron/e2e-iptables.yaml | arm64-smoke-tests-aks-arm64 [stable-1-none-] | cron/e2e-iptables/arm64-smoke-tests-aks-arm64-stable-1-none | 218
+.argoci/cron/e2e-iptables.yaml | arm64-smoke-tests-eks-arm64-calico-cni [stable-1] | cron/e2e-iptables/arm64-smoke-tests-eks-arm64-calico-cni-stable-1 | 211
 .argoci/cron/e2e-iptables.yaml | autohep-test | cron/e2e-iptables/autohep-test | 214
 .argoci/cron/e2e-iptables.yaml | datastore-k8s-e2e-etcd [stable-3] | cron/e2e-iptables/datastore-k8s-e2e-etcd-stable-3 | 211
 .argoci/cron/e2e-iptables.yaml | datastore-k8s-e2e-kdd-new [beta-or-stable-calico-typha-yaml] | cron/e2e-iptables/datastore-k8s-e2e-kdd-new-beta-or-stable-calico-typha-yaml | 211
@@ -72,7 +72,7 @@
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-aks-with-calico-cni [azr-aks-stable-3-calico] | cron/e2e-iptables/focused-wireguard-e2e-aks-with-calico-cni-azr-aks-stable-3-calico | 1
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-aks-with-calico-cni [azr-aks-stable-calico] | cron/e2e-iptables/focused-wireguard-e2e-aks-with-calico-cni-azr-aks-stable-calico | 1
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-eks-kdd-aws-cni | cron/e2e-iptables/focused-wireguard-e2e-eks-kdd-aws-cni | 1
-.argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-eks-kdd-calico-cni | cron/e2e-iptables/focused-wireguard-e2e-eks-kdd-calico-cni | 186
+.argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-eks-kdd-calico-cni | cron/e2e-iptables/focused-wireguard-e2e-eks-kdd-calico-cni | 187
 .argoci/cron/e2e-iptables.yaml | ipvs [beta-or-stable] | cron/e2e-iptables/ipvs-beta-or-stable | 207
 .argoci/cron/e2e-iptables.yaml | k8s-beta-runs [beta-or-stable-calico-yaml-iptables] | cron/e2e-iptables/k8s-beta-runs-beta-or-stable-calico-yaml-iptables | 211
 .argoci/cron/e2e-iptables.yaml | k8s-distros [gcp-rancher] | cron/e2e-iptables/k8s-distros-gcp-rancher | 211
@@ -83,9 +83,9 @@
 .argoci/cron/e2e-iptables.yaml | migration [flannel-master] [pre-migration] | cron/e2e-iptables/migration-flannel-master-pre-migration | 1
 .argoci/cron/e2e-iptables.yaml | native-v3-crds-aks | cron/e2e-iptables/native-v3-crds-aks | 201
 .argoci/cron/e2e-iptables.yaml | native-v3-crds-eks | cron/e2e-iptables/native-v3-crds-eks | 193
-.argoci/cron/e2e-iptables.yaml | openshift-ocp [4-21-30] | cron/e2e-iptables/openshift-ocp-4-21-30 | 221
-.argoci/cron/e2e-iptables.yaml | openshift-ocp [4-22-11] | cron/e2e-iptables/openshift-ocp-4-22-11 | 221
-.argoci/cron/e2e-iptables.yaml | openshift-ocp [5-0-0-rc-0] | cron/e2e-iptables/openshift-ocp-5-0-0-rc-0 | 221
+.argoci/cron/e2e-iptables.yaml | openshift-ocp [4-21-30] | cron/e2e-iptables/openshift-ocp-4-21-30 | 222
+.argoci/cron/e2e-iptables.yaml | openshift-ocp [4-22-11] | cron/e2e-iptables/openshift-ocp-4-22-11 | 222
+.argoci/cron/e2e-iptables.yaml | openshift-ocp [5-0-0-rc-0] | cron/e2e-iptables/openshift-ocp-5-0-0-rc-0 | 222
 .argoci/cron/e2e-iptables.yaml | operator-migration-kind-dual-stack [stable-1] | cron/e2e-iptables/operator-migration-kind-dual-stack-stable-1 | 210
 .argoci/cron/e2e-iptables.yaml | operator-migration-kind-ipv6 [stable-1] | cron/e2e-iptables/operator-migration-kind-ipv6-stable-1 | 212
 .argoci/cron/e2e-iptables.yaml | usage-reporting [stable] | (usage-reporting) | -
@@ -96,15 +96,15 @@
 .argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-3] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-3 | 208
 .argoci/cron/e2e-iptables.yaml | wireguard-vxlan-k8s-e2e [beta-or-stable] | cron/e2e-iptables/wireguard-vxlan-k8s-e2e-beta-or-stable | 216
 .argoci/cron/e2e-nftables.yaml | kubevirt-e2e-tests | cron/e2e-nftables/kubevirt-e2e-tests | 10
-.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-rocky-linux-9-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 227
-.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-ubuntu-2204-lts-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-ubuntu-2204-lts-arm64 | 227
+.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-rocky-linux-9-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 228
+.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-ubuntu-2204-lts-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-ubuntu-2204-lts-arm64 | 228
 .argoci/cron/e2e-nftables.yaml | nftables-mode-eks-eks-w-aws-cni [amazonvpc] | cron/e2e-nftables/nftables-mode-eks-eks-w-aws-cni-amazonvpc | 196
-.argoci/cron/e2e-nftables.yaml | nftables-mode-eks-eks-w-calico-cni [calico] | cron/e2e-nftables/nftables-mode-eks-eks-w-calico-cni-calico | 213
-.argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-ipv6-only | cron/e2e-nftables/nftables-mode-kind-nftables-mode-ipv6-only | 227
-.argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-vxlan-dual-stack | cron/e2e-nftables/nftables-mode-kind-nftables-mode-vxlan-dual-stack | 227
-.argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-aws | cron/e2e-nftables/nftables-talos-native-v3-crds-aws | 226
-.argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-gcp | cron/e2e-nftables/nftables-talos-native-v3-crds-gcp | 223
-.argoci/cron/e2e-nftables.yaml | nftables-talos-nftables-talos [stable] | cron/e2e-nftables/nftables-talos-nftables-talos-stable | 224
+.argoci/cron/e2e-nftables.yaml | nftables-mode-eks-eks-w-calico-cni [calico] | cron/e2e-nftables/nftables-mode-eks-eks-w-calico-cni-calico | 214
+.argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-ipv6-only | cron/e2e-nftables/nftables-mode-kind-nftables-mode-ipv6-only | 228
+.argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-vxlan-dual-stack | cron/e2e-nftables/nftables-mode-kind-nftables-mode-vxlan-dual-stack | 228
+.argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-aws | cron/e2e-nftables/nftables-talos-native-v3-crds-aws | 227
+.argoci/cron/e2e-nftables.yaml | nftables-talos-native-v3-crds-gcp | cron/e2e-nftables/nftables-talos-native-v3-crds-gcp | 224
+.argoci/cron/e2e-nftables.yaml | nftables-talos-nftables-talos [stable] | cron/e2e-nftables/nftables-talos-nftables-talos-stable | 225
 .argoci/cron/e2e-openstack.yaml | full-fv [carajammy] | (openstack-e2e) | -
 .argoci/cron/e2e-openstack.yaml | full-fv [caranoble] | (openstack-e2e) | -
 .argoci/cron/e2e-openstack.yaml | multi-region [carajammy] | (openstack-e2e) | -
@@ -136,7 +136,7 @@
 .argoci/cron/e2e-upgrade.yaml | calico-tests-kubeadm-v3crd [gcp-kubeadm-stable-operator-calicoiptables-v3crd] | cron/e2e-upgrade/calico-tests-kubeadm-v3crd-gcp-kubeadm-stable-operator-calicoiptables-v3crd | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-openshift [4-22-11-calicoiptables-operator] | cron/e2e-upgrade/calico-tests-openshift-4-22-11-calicoiptables-operator | 87
 .argoci/cron/e2e-upgrade.yaml | calico-tests-rke2 [-stable-2-operator-calicoiptables] | cron/e2e-upgrade/calico-tests-rke2-stable-2-operator-calicoiptables | 91
-.argoci/cron/e2e-vpp.yaml | iptables-openshift [aws-openshift] | cron/e2e-vpp/iptables-openshift-aws-openshift | 132
+.argoci/cron/e2e-vpp.yaml | iptables-openshift [aws-openshift] | cron/e2e-vpp/iptables-openshift-aws-openshift | 133
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-v3-28-regression-test [gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0] | cron/e2e-vpp/k8s-e2e-st-v3-28-regression-test-gcp-kubeadm-calico-vpp-nohuge-yaml-v3-28-v3-28-0 | 124
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks [calico-calico-vpp-eks-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-calico-calico-vpp-eks-yaml | 122
 .argoci/cron/e2e-vpp.yaml | k8s-e2e-st-vpp-eks-dpdk [calico-calico-vpp-eks-dpdk-yaml] | cron/e2e-vpp/k8s-e2e-st-vpp-eks-dpdk-calico-calico-vpp-eks-dpdk-yaml | 122
