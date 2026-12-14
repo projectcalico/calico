@@ -219,7 +219,7 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	// VXLAN-encapsulated traffic. See VXLANSrcPortMin. [Default: 0 (unset)]
 	VXLANSrcPortMax *int `json:"vxlanSrcPortMax,omitempty"`
 	// VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-	// in use on your system. [Default: 4096]
+	// in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
 	VXLANVNI *int `json:"vxlanVNI,omitempty"`
 	// AllowVXLANPacketsFromWorkloads controls whether Felix will add a rule to drop VXLAN encapsulated traffic
 	// from workloads. [Default: false]

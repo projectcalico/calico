@@ -523,8 +523,8 @@ type FelixConfigurationSpec struct {
 	VXLANSrcPortMax *int `json:"vxlanSrcPortMax,omitempty"`
 
 	// VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-	// in use on your system. [Default: 4096]
-	// +kubebuilder:validation:Minimum=0
+	// in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
+	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=16777215
 	VXLANVNI *int `json:"vxlanVNI,omitempty"`
 
