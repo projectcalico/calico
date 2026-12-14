@@ -314,11 +314,12 @@ on connection close.
   (`felix/bpf/conntrack/connlimit_scanner.go`) recounts established
   TCP CT entries once per CT scan and overwrites `current_count` in
   `cali_qos_conn` via `BPF_F_LOCK` batch updates. It skips a close
-  both endpoints agreed on — either FIN bit — which the fast path has
-  already accounted for; nothing else. An entry the same scan queues for
-  the BPF cleaner is counted only if it is still in the map once the
-  cleaner has run. A scan whose map walk fails leaves `current_count`
-  unchanged.
+  both endpoints agreed on — both FIN bits, or either one on a
+  forward-DSR entry, whose return leg the hook never sees — which the
+  fast path has already accounted for, and no other live connection.
+  An entry the same scan queues for the BPF cleaner is counted only if
+  it is still in the map once the cleaner has run. A scan whose map
+  walk fails leaves `current_count` unchanged.
 
 **An RST releases no slot.** One RST is a single packet from either
 side, so a pod holding only `CAP_NET_RAW` could forge one per

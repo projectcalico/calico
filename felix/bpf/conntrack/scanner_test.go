@@ -23,6 +23,7 @@ import (
 	"github.com/projectcalico/calico/felix/bpf/conntrack"
 	"github.com/projectcalico/calico/felix/bpf/conntrack/cleanupv1"
 	v4 "github.com/projectcalico/calico/felix/bpf/conntrack/v4"
+	"github.com/projectcalico/calico/felix/bpf/maps"
 	"github.com/projectcalico/calico/felix/bpf/mock"
 	"github.com/projectcalico/calico/felix/bpf/qos"
 )
@@ -204,6 +205,73 @@ func TestScannerRSTKeepsStateOfRevivedEntry(t *testing.T) {
 	}
 }
 
+// TestScannerRSTKeepsBPFCloseOfLiveEntry checks the RST flag does not undo a
+// close BPF recorded during the scan, or its connlimit decrement claim.
+func TestScannerRSTKeepsBPFCloseOfLiveEntry(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	k := f.addConn(40000)
+	closed := conntrack.NewValueNormal(99, v4.FlagConnLimitDec,
+		conntrack.Leg{SynSeen: true, AckSeen: true, FinSeen: true, Opener: true},
+		conntrack.Leg{SynSeen: true, AckSeen: true, FinSeen: true})
+	bpfClose := bpfWriteScanner(func() { f.put(k, closed) })
+
+	f.scan(mock.NewMockBPFCleaner(f.ctMap, f.ctCleanupMap), bpfClose, removedPodScanner(t, scanTestRemoteIP))
+
+	raw, err := f.ctMap.Get(k.AsBytes())
+	if err != nil {
+		t.Fatalf("entry is gone: %v", err)
+	}
+	got := conntrack.ValueFromBytes(raw)
+	if !got.Data().FINsSeen() || got.Flags()&v4.FlagConnLimitDec == 0 {
+		t.Errorf("RST write undid the close: FINs=%v connlimit-dec=%v, want both",
+			got.Data().FINsSeen(), got.Flags()&v4.FlagConnLimitDec != 0)
+	}
+	if got.Flags()&v4.FlagSendRST == 0 {
+		t.Error("entry to a removed workload is not flagged for RST")
+	}
+}
+
+// TestScannerFlagsRSTWhenWalkFailsLate checks entries visited before a walk
+// error still get their RST, since workload removal forgets the IP afterwards.
+func TestScannerFlagsRSTWhenWalkFailsLate(t *testing.T) {
+	ctMap := failLateMap{mock.NewMockMap(conntrack.MapParams)}
+	ctCleanupMap := mock.NewMockMap(cleanupv1.MapParams)
+	live := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40000, scanTestPodIP, 8055)
+	queued := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40001, scanTestPodIP, 8055)
+	for _, k := range []conntrack.Key{live, queued} {
+		v := conntrack.NewValueNormal(0, 0, established(true), established(false))
+		if err := ctMap.Update(k.AsBytes(), v.AsBytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	conntrack.NewScanner(ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
+		nil, "Disabled", ctCleanupMap, 4, mock.NewMockBPFCleaner(ctMap.Map, ctCleanupMap),
+		deleteKeyScanner{queued}, removedPodScanner(t, scanTestPodIP)).Scan()
+
+	for name, k := range map[string]conntrack.Key{"live": live, "queued": queued} {
+		raw, err := ctMap.Get(k.AsBytes())
+		if err != nil {
+			t.Fatalf("%s entry is gone: %v", name, err)
+		}
+		if conntrack.ValueFromBytes(raw).Flags()&v4.FlagSendRST == 0 {
+			t.Errorf("%s entry to a removed workload is not flagged for RST after the walk failed", name)
+		}
+	}
+}
+
+// failLateMap visits every entry, then fails the walk.
+type failLateMap struct {
+	*mock.Map
+}
+
+func (m failLateMap) Iter(f maps.IterCallback) error {
+	if err := m.Map.Iter(f); err != nil {
+		return err
+	}
+	return errors.New("injected walk failure after the last entry")
+}
+
 // removedPodScanner returns a workload removal scanner that has already taken
 // in the removal of the workload with this IP.
 func removedPodScanner(t *testing.T, ip net.IP) *conntrack.WorkloadRemoveScannerTCP {
@@ -297,6 +365,14 @@ func (d deleteKeyScanner) Check(k conntrack.KeyInterface, v conntrack.ValueInter
 		}
 		return conntrack.ScanVerdictDelete, v.LastSeen()
 	}
+	return conntrack.ScanVerdictOK, v.LastSeen()
+}
+
+// bpfWriteScanner plays a BPF write that lands after the walk read the entry.
+type bpfWriteScanner func()
+
+func (w bpfWriteScanner) Check(_ conntrack.KeyInterface, v conntrack.ValueInterface, _ conntrack.EntryGet) (conntrack.ScanVerdict, int64) {
+	w()
 	return conntrack.ScanVerdictOK, v.LastSeen()
 }
 
