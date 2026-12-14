@@ -277,8 +277,8 @@ type InstallationSpec struct {
 	NetworkPolicy *NetworkPolicySpec `json:"networkPolicy,omitempty"`
 
 	// NetworkReadyTaint keeps new nodes tainted node.projectcalico.org/network-not-ready:NoSchedule until
-	// Calico networking is ready. A node calico-node never runs on, such as a virtual-kubelet or Fargate
-	// node, stays tainted about five minutes. Unset means no taint.
+	// Calico networking is ready. kube-controllers removes it from nodes calico-node never runs on, such
+	// as virtual-kubelet or Fargate nodes. Unset means no taint.
 	// +optional
 	NetworkReadyTaint *NetworkReadyTaint `json:"networkReadyTaint,omitempty"`
 }

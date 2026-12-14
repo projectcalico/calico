@@ -1,6 +1,7 @@
 # This MutatingAdmissionPolicy taints new nodes with node.projectcalico.org/network-not-ready:NoSchedule
 # so that workloads don't schedule onto a node before Calico networking is ready, and calico-node
-# removes the taint once Felix and BIRD are ready.
+# removes the taint once Felix and BIRD are ready. Nodes calico-node never runs on, such as
+# virtual-kubelet or Fargate nodes, are tainted too, and kube-controllers removes it from them.
 
 # It sits in its own directory so it is installed only when the taint is enabled: by the operator when
 # networkReadyTaint.state is Enabled, and by the calico chart when networkReadyTaint.enabled is true.
