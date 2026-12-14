@@ -1,4 +1,4 @@
-// Copyright (c) 2017 Tigera, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -25,6 +25,9 @@ import (
 )
 
 const (
+	// DefaultStatusFile is where check-status looks for the status file when
+	// not told otherwise. kube-controllers only writes the file when given a
+	// path with --status-file.
 	DefaultStatusFile = "/status/status.json"
 )
 
@@ -39,6 +42,10 @@ type Status struct {
 	statusFile string
 }
 
+// New returns a Status that tracks readiness in memory and mirrors it to file
+// on every change. An empty file keeps readiness in memory only, for
+// containers that have no writable place for the file and serve health over
+// HTTP instead.
 func New(file string) *Status {
 	st := Status{
 		statusFile: file,
@@ -119,6 +126,11 @@ func (s *Status) GetNotReadyConditions() string {
 // writeStatus writes out the status in json format.
 // Lock should be held by caller.
 func (s *Status) writeStatus() error {
+	// With no file configured, readiness lives only in memory.
+	if s.statusFile == "" {
+		return nil
+	}
+
 	b, err := json.Marshal(s)
 	if err != nil {
 		logrus.Errorf("Failed to marshal readiness: %s", err)

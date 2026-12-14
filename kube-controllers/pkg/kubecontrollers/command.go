@@ -19,7 +19,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/projectcalico/calico/kube-controllers/pkg/status"
 	"github.com/projectcalico/calico/pkg/cmdwrapper"
 	"github.com/projectcalico/calico/typha/pkg/config"
 	"github.com/projectcalico/calico/typha/pkg/logging"
@@ -54,7 +53,10 @@ func NewCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&cfg.StatusFile, "status-file", status.DefaultStatusFile, "File to write status information to")
+	// The status file is off by default. The combined calico image has no
+	// writable /status for the non-root user, and the probes use the health
+	// port instead.
+	cmd.Flags().StringVar(&cfg.StatusFile, "status-file", "", "File to write status information to (empty to disable)")
 	cmd.Flags().IntVar(&cfg.HealthPort, "health-port", 0, "Port to serve HTTP health checks on (0 to disable)")
 
 	return cmd

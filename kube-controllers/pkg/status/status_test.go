@@ -21,6 +21,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 // This section contains unit tests for the Status pkg.
@@ -28,6 +30,22 @@ var _ = Describe("Status pkg UTs", func() {
 	It("should report failed readiness with no condition statuses", func() {
 		st := New("no-needed")
 		Expect(st.GetReadiness()).To(BeFalse())
+	})
+
+	It("should track readiness in memory without writing when no file is set", func() {
+		// Capture log entries so a failed write would show up as a warning.
+		hook := logtest.NewGlobal()
+		DeferCleanup(func() { logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks)) })
+
+		st := New("")
+		st.SetReady("anykey", false, "reason1")
+		st.SetReady("anykey", true, "")
+
+		Expect(st.GetReady("anykey")).To(BeTrue())
+		Expect(st.GetReadiness()).To(BeTrue())
+		for _, entry := range hook.AllEntries() {
+			Expect(entry.Level).To(BeNumerically(">", logrus.WarnLevel), "unexpected log: %s", entry.Message)
+		}
 	})
 
 	It("should update the status file when changes happen", func() {
