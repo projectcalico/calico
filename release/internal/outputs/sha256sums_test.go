@@ -15,21 +15,21 @@
 package outputs
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/fsutil"
 )
 
 func TestChecksumUpload(t *testing.T) {
 	t.Run("requires the metadata the sums cover", func(t *testing.T) {
-		u := ChecksumUpload(nil, t.TempDir())
+		u := ChecksumUpload(t.TempDir())
 		if diff := cmp.Diff([]string{MetadataStep}, u.Requires); diff != "" {
 			t.Errorf("requires (-want +got):\n%s", diff)
 		}
@@ -40,7 +40,7 @@ func TestChecksumUpload(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "a.tgz"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		u := ChecksumUpload(&command.Recorder{}, dir, fsutil.DirFiles)
+		u := ChecksumUpload(dir, fsutil.DirFiles)
 		if err := u.Verify(); err == nil {
 			t.Fatal("done before the sums were written")
 		}
@@ -54,7 +54,6 @@ func TestChecksumUpload(t *testing.T) {
 }
 
 func TestSHA256Sums(t *testing.T) {
-	reply := func(command.Call) (string, error) { return "abc  a.tgz\ndef  metadata.yaml", nil }
 	write := func(t *testing.T, dir string, names ...string) {
 		t.Helper()
 		for _, n := range names {
@@ -63,59 +62,70 @@ func TestSHA256Sums(t *testing.T) {
 			}
 		}
 	}
+	line := func(name string) string {
+		return fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(name)), name)
+	}
 
-	t.Run("writes the runner's output with names relative to dir", func(t *testing.T) {
+	// Absolute paths would verify only on the machine that wrote them.
+	t.Run("writes sha256sum lines with names relative to dir", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "a.tgz", MetadataFileName)
-		rec := &command.Recorder{Reply: reply}
-		if err := SHA256Sums(rec, dir, fsutil.DirFiles); err != nil {
-			t.Fatalf("SHA256Sums: %v", err)
+		if err := os.Mkdir(filepath.Join(dir, "charts"), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		want := []command.Call{{Name: "sha256sum", Args: []string{"a.tgz", MetadataFileName}, Dir: dir}}
-		if diff := cmp.Diff(want, rec.Calls()); diff != "" {
-			t.Errorf("calls (-want +got):\n%s", diff)
+		write(t, dir, filepath.Join("charts", "index.yaml"))
+		if err := SHA256Sums(dir, fsutil.DirFiles); err != nil {
+			t.Fatalf("SHA256Sums: %v", err)
 		}
 		got, err := os.ReadFile(filepath.Join(dir, SumsFileName))
 		if err != nil {
 			t.Fatalf("reading sums: %v", err)
 		}
-		if string(got) != "abc  a.tgz\ndef  metadata.yaml" {
-			t.Errorf("sums file = %q, want the runner's output", got)
+		if diff := cmp.Diff(line("a.tgz")+line(MetadataFileName), string(got)); diff != "" {
+			t.Errorf("sums (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("escapes names the way sha256sum does", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, `a\b`, "c\rd")
+		if err := SHA256Sums(dir, fsutil.DirFiles); err != nil {
+			t.Fatalf("SHA256Sums: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, SumsFileName))
+		if err != nil {
+			t.Fatalf("reading sums: %v", err)
+		}
+		want := fmt.Sprintf("\\%x  a\\\\b\n\\%x  c\\rd\n", sha256.Sum256([]byte(`a\b`)), sha256.Sum256([]byte("c\rd")))
+		if diff := cmp.Diff(want, string(got)); diff != "" {
+			t.Errorf("sums (-want +got):\n%s", diff)
 		}
 	})
 
 	t.Run("replaces an earlier sums file without checksumming it", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "a.tgz", MetadataFileName)
+		write(t, dir, "a.tgz")
 		path := filepath.Join(dir, SumsFileName)
 		if err := os.WriteFile(path, []byte("stale"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		rec := &command.Recorder{Reply: reply}
-		if err := SHA256Sums(rec, dir, fsutil.DirFiles); err != nil {
+		if err := SHA256Sums(dir, fsutil.DirFiles); err != nil {
 			t.Fatalf("SHA256Sums: %v", err)
-		}
-		if calls := rec.Calls(); len(calls) != 1 || slices.Contains(calls[0].Args, SumsFileName) {
-			t.Errorf("calls = %v, want one leaving out %s", calls, SumsFileName)
 		}
 		got, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("reading sums: %v", err)
 		}
-		if string(got) == "stale" {
-			t.Error("the earlier sums file was kept")
+		if diff := cmp.Diff(line("a.tgz"), string(got)); diff != "" {
+			t.Errorf("sums (-want +got):\n%s", diff)
 		}
 	})
 
 	t.Run("fails with no files and leaves no sums file", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, SumsFileName)
-		rec := &command.Recorder{Reply: reply}
-		if err := SHA256Sums(rec, dir, fsutil.DirFiles); err == nil {
+		if err := SHA256Sums(dir, fsutil.DirFiles); err == nil {
 			t.Fatal("SHA256Sums with no files succeeded")
-		}
-		if len(rec.Calls()) != 0 {
-			t.Errorf("ran %v", rec.Calls())
 		}
 		if _, err := os.Stat(filepath.Join(dir, SumsFileName)); !os.IsNotExist(err) {
 			t.Errorf("stat sums file: %v, want it removed", err)
