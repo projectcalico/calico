@@ -804,7 +804,7 @@ func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID
 			targetGARPSeen: targetGARPSeen,
 		}
 		m.resetLocked(m.ipamReqs[id])
-	} else if currentLiveMigrationRole == proto.LiveMigrationRole_TARGET && !(targetGARPSeen || existingReq.targetGARPSeen) { //nolint:staticcheck // QF1001: this form reads more clearly
+	} else if currentLiveMigrationRole == proto.LiveMigrationRole_TARGET && !(targetGARPSeen || existingReq.targetGARPSeen) {
 		// Existing requirement isn't needed, remove it.
 		delete(m.ipamReqs, id)
 	} else {
