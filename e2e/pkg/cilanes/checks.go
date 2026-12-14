@@ -76,6 +76,9 @@ type CheckInputs struct {
 	// as ReadAudits returns.
 	Audits map[string]Audit
 
+	// Floors holds each set's committed count floor, as ReadFloors returns.
+	Floors map[string]int
+
 	// Specs is every spec the binary defines, as ListSpecs returns.
 	Specs []DefinedSpec
 }
@@ -92,6 +95,7 @@ func CheckLanes(in CheckInputs) ([]Problem, error) {
 	found := problemSet{}
 	checkUpstreamPatterns(tree, in.Specs, found)
 	checkLanesRunSpecs(in.Audits, found)
+	checkFloors(in.Audits, in.Floors, found)
 	checkSpecsRun(in.Specs, in.Audits, quarantinePatterns(tree), found)
 	return found.sorted(), nil
 }
