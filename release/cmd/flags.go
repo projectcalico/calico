@@ -344,6 +344,7 @@ var (
 	}
 	ciBaseURLFlag = &cliext.URLFlag{
 		Name:     "ci-url",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: ciCategory,
 		Usage:    "The CI base URL, used to build links to CI jobs. Without --ci-job-id, the link to the run itself.",
 		Sources:  cli.EnvVars("SEMAPHORE_ORGANIZATION_URL", "CI_WORKFLOW_URL"),
@@ -398,6 +399,7 @@ var (
 	}
 	imageScannerAPIFlag = &cliext.URLFlag{
 		Name:     "image-scanner-api",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The URL for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNER_API"),

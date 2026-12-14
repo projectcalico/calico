@@ -28,6 +28,7 @@ func TestURLFlag(t *testing.T) {
 		name    string
 		args    []string
 		env     string
+		trim    bool
 		want    string
 		wantErr string
 	}{
@@ -35,6 +36,8 @@ func TestURLFlag(t *testing.T) {
 		{name: "from args", args: []string{"--url", "https://iss.example.com"}, want: "https://iss.example.com"},
 		{name: "from env", env: "https://iss.example.com", want: "https://iss.example.com"},
 		{name: "trailing newline from env", env: "https://iss.example.com\n", wantErr: "invalid control character"},
+		{name: "trimmed newline from env", env: "https://iss.example.com\n", trim: true, want: "https://iss.example.com"},
+		{name: "trimmed spaces from args", args: []string{"--url", " https://iss.example.com/api "}, trim: true, want: "https://iss.example.com/api"},
 		{name: "no scheme", args: []string{"--url", "iss.example.com"}, wantErr: "needs a scheme and a host"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +45,7 @@ func TestURLFlag(t *testing.T) {
 			var got *url.URL
 			cmd := &cli.Command{
 				Name:  "test",
-				Flags: []cli.Flag{&URLFlag{Name: "url", Sources: cli.EnvVars("TEST_URL_FLAG")}},
+				Flags: []cli.Flag{&URLFlag{Name: "url", Sources: cli.EnvVars("TEST_URL_FLAG"), Config: cli.StringConfig{TrimSpace: tc.trim}}},
 				Action: func(_ context.Context, c *cli.Command) error {
 					got = URL(c, "url")
 					return nil
