@@ -124,6 +124,7 @@ func drainUpdates(m *liveMigrationMonitor) []routeModifierUpdate {
 type swapCall struct {
 	ips                               []cnet.IP
 	namespace, vmiName, targetPodName string
+	requireActiveEmpty                bool
 }
 
 // expectSwap replaces the monitor's swap function with a stub that records calls.
@@ -138,7 +139,7 @@ func expectSwap(m *liveMigrationMonitor) chan swapCall {
 		targetPodName string,
 		requireActiveEmpty bool,
 	) (bool, error) {
-		calls <- swapCall{ips, namespace, vmiName, targetPodName}
+		calls <- swapCall{ips, namespace, vmiName, targetPodName, requireActiveEmpty}
 		return true, nil
 	}
 	return calls
@@ -1474,6 +1475,34 @@ func TestVMINameTracking(t *testing.T) {
 		g.Expect(call.vmiName).To(Equal("my-vmi"))
 		g.Expect(call.targetPodName).To(Equal("virt-launcher-vm1-abc"))
 		g.Expect(call.ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5")}))
+		g.Expect(call.requireActiveEmpty).To(BeFalse())
+	})
+
+	t.Run("forced promotion when NO_ROLE overtakes the GARP report", func(t *testing.T) {
+		g := NewWithT(t)
+		m := newTestMonitor(t, testConvergenceTime)
+		calls := expectSwap(m)
+
+		wepIDWithNS := types.WorkloadEndpointID{
+			OrchestratorId: "k8s",
+			WorkloadId:     "test-ns/virt-launcher-vm1-abc",
+			EndpointId:     "ep-1",
+		}
+
+		m.OnUpdate(wepUpdateWithIPs(wepIDWithNS, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32"))
+		drainUpdates(m)
+		g.Expect(m.CompleteDeferredWork()).To(Succeed())
+
+		// The GARP goroutine has seen the GARP, but its report loses the race with the role
+		// change, so Target goes straight to TimeWait.
+		m.fsms[wepIDWithNS].garpDetectedAt = time.Now()
+		m.OnUpdate(wepUpdate(wepIDWithNS, proto.LiveMigrationRole_NO_ROLE))
+		drainUpdates(m)
+		g.Expect(m.CompleteDeferredWork()).To(Succeed())
+
+		call := awaitSwap(t, calls)
+		g.Expect(call.targetPodName).To(Equal("virt-launcher-vm1-abc"))
+		g.Expect(call.requireActiveEmpty).To(BeFalse(), "a GARP was seen, so promotion shouldn't wait for the active owner to be cleared")
 	})
 
 	t.Run("IPAM swap only called once when going Live then TimeWait", func(t *testing.T) {

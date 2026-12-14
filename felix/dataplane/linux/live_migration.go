@@ -526,6 +526,13 @@ func (f *liveMigrationFSM) handleInput(input liveMigrationInput) {
 		case liveMigrationStateTarget:
 			f.stopGARPDetection()
 			f.recordCompletion(input, next)
+
+			// A GARP proves that the migration succeeded, even if the role change overtook its
+			// report and we're not passing through Live.  stopGARPDetection has waited for the
+			// detection goroutine, so garpDetectedAt is safe to read.
+			if !f.garpDetectedAt.IsZero() {
+				f.monitor.reviewIPAMRequirement(f.id, true)
+			}
 		case liveMigrationStateTimeWait:
 			f.stopElevatedRoutingTimer()
 		}
