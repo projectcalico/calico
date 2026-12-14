@@ -117,8 +117,9 @@ run_lane() {
   local name="$1"
   shift
   local root="$work/$name"
-  mkdir -p "$root/.semaphore" "$root/cache"
+  mkdir -p "$root/.semaphore" "$root/.argoci" "$root/cache"
   cp -r "$vms_dir" "$root/.semaphore/vms"
+  cp "$vms_dir/../../.argoci/config.yaml" "$root/.argoci/"
   out="$root/out" log="$root/log" cache="$root/cache"
   : >"$log"
   rc=0
@@ -202,6 +203,7 @@ check "a lane without a pool size fails" [ "$rc" != 0 ]
 
 check "felix VMs get the default service account" lacks "--service-account" "$work/pass/log"
 check "felix VMs run no KVM guests" lacks "--nested-virtualization" "$work/pass/log"
+check "felix VMs boot an image family" lacks "--image " "$work/pass/log"
 
 kernel_jobs=$'load SUITE=load PARALLEL=4\nfull-6.12 SUITE=full KERNELS=6.12\nfull-c SUITE=full FOCUS=^([^T]|Test[^A-N])'
 run_lane kernels COMPONENT=bpf-kernels BATCH_MEMO_LANE= BATCH_MEMO_PREFIX= VM_POOL_SIZE=2 \
@@ -212,6 +214,9 @@ check "bpf-kernels VMs hold no credentials" has "--service-account=\( \|$\)" "$l
 check "bpf-kernels VMs are cleaned between jobs" has "clean-fv-vm" "$log"
 check "bpf-kernels hooks get no ssh agent" has "^env SSH_AUTH_SOCK=$" "$log"
 check "bpf-kernels VMs are probed with the image their jobs run" has "^env CLEAN_PROBE_IMAGE=calico/go-build$" "$log"
+go_build_image="ci-base-$(awk '$1 == "goBuildVersion:" { print $2 }' "$vms_dir/../../.argoci/config.yaml" | tr . -)"
+check "bpf-kernels VMs boot the ci-base image with the repo's go-build" \
+  has "--image $go_build_image --image-project unique-caldron-775" "$log"
 check "bpf-kernels: a job per line" [ "$(grep -o '"id"' "$log.jobs" | wc -l)" = 3 ]
 check "bpf-kernels: the load job's make" \
   has "\"bash\", \"-c\", \"make -C calico/felix -o ut-bpf-prereqs ut-bpf-kernels REPO_ROOT=\$HOME/calico 'SUITE=load' 'PARALLEL=4'\"" "$log.jobs"

@@ -86,6 +86,15 @@ EOF
     unset SSH_AUTH_SOCK
     # These VMs never get felix-test; every job runs go-build.
     export CLEAN_PROBE_IMAGE=calico/go-build
+    # ci-base boots with Docker and this go-build tag pulled, so no host pulls
+    # from Docker Hub; the image is named per tag, its family is not.
+    go_build_ver=$(awk '$1 == "goBuildVersion:" { print $2 }' "$repo_dir/.argoci/config.yaml")
+    if [ -z "$go_build_ver" ]; then
+      echo "run-vm-runner: no goBuildVersion in .argoci/config.yaml" >&2
+      exit 2
+    fi
+    VM_IMAGE="ci-base-$(echo "$go_build_ver" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9-]+/-/g')"
+    VM_IMAGE_PROJECT=unique-caldron-775
     # vm-runner drops a job that can't finish, and be collected, by the lane
     # deadline; that should be a config error here, not a lane of NOT-RUNs.
     timeout=${BPF_KERNEL_JOB_TIMEOUT_MINUTES:-45}
@@ -158,10 +167,14 @@ else
   disk="${VM_DISK_SIZE:-20GB}"
   # The step's last 15 minutes are left for collection and the epilogue.
   deadline="$(date -u -d "@$((start + (${FV_STEP_TIMEOUT_MINUTES:-135} - 15) * 60))" +%Y-%m-%dT%H:%M:%SZ)"
+  image=(--profile "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" \
+    --image-family "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}")
+  if [ -n "${VM_IMAGE:-}" ]; then
+    image=(--profile "$VM_IMAGE" --image "$VM_IMAGE" --image-project "$VM_IMAGE_PROJECT")
+  fi
   "$runner" run --jobs "$jobs_file" --prefix "$vm_prefix" \
     --vms "$VM_POOL_SIZE" --ondemand-cap "$(((VM_POOL_SIZE + 1) / 2))" \
-    --profile "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" \
-    --image-family "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" --disk-size-gb "${disk%GB}" \
+    "${image[@]}" --disk-size-gb "${disk%GB}" \
     --spot-types "$spot_types" --ondemand-types "$ondemand_types" \
     --regions "${REGION:-europe-west3} ${VM_FALLBACK_REGIONS:-}" \
     --startup-script "$my_dir/vm-bootstrap.sh" "${hooks[@]}" \
