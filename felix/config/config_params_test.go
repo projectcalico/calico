@@ -252,6 +252,27 @@ var _ = DescribeTable("Config parsing",
 
 	Entry("Netlink Timeout - default value", "NetlinkTimeoutSecs", "", time.Duration(10*time.Second), false),
 
+	// Durations: a positive value outside the range is clamped; a value <= 0
+	// either disables the feature or falls back to the default.
+	Entry("Seconds fractional", "RouteRefreshInterval", "2.5", 2500*time.Millisecond, false),
+	Entry("Seconds below min clamped", "RouteRefreshInterval", "0.000000001", time.Second, false),
+	Entry("Seconds zero disables", "RouteRefreshInterval", "0", time.Duration(0), false),
+	Entry("Seconds negative disables", "RouteRefreshInterval", "-5", time.Duration(0), false),
+	Entry("Seconds NaN uses default", "RouteRefreshInterval", "NaN", 90*time.Second, false),
+	Entry("Seconds huge clamped", "RouteRefreshInterval", "1e12", 10*365*24*time.Hour, false),
+	Entry("Seconds +Inf clamped", "RouteRefreshInterval", "+Inf", 10*365*24*time.Hour, false),
+	Entry("Seconds zero not allowed uses default", "NetlinkTimeoutSecs", "0", 10*time.Second, false),
+	Entry("Seconds negative not allowed uses default", "NetlinkTimeoutSecs", "-1", 10*time.Second, false),
+	Entry("Seconds tiny clamped", "NetlinkTimeoutSecs", "0.0000001", time.Second, false),
+	Entry("Seconds -Inf not allowed uses default", "FlowLogsFlushInterval", "-Inf", 300*time.Second, false),
+	Entry("Seconds above max clamped", "BPFKubeProxyMinSyncPeriod", "7200", time.Hour, false),
+	Entry("Seconds negative clamped to min", "BPFKubeProxyMinSyncPeriod", "-1", time.Duration(0), false),
+	Entry("Seconds in range", "UsageReportingIntervalSecs", "7200", 2*time.Hour, false),
+	Entry("Seconds below min clamped (usage)", "UsageReportingIntervalSecs", "0.001", time.Hour, false),
+	Entry("Seconds debug negative disables", "DebugPanicAfter", "-1", time.Duration(0), false),
+	Entry("Millis", "IptablesLockProbeIntervalMillis", "1.5", 1500*time.Microsecond, false),
+	Entry("Millis NaN uses default", "IptablesLockProbeIntervalMillis", "NaN", 50*time.Millisecond, false),
+
 	Entry("EndpointStatusPathPrefix - default value", "EndpointStatusPathPrefix", "", "/var/run/calico", false),
 
 	Entry("FelixHostname", "FelixHostname", "hostname", "hostname"),
@@ -372,6 +393,8 @@ var _ = DescribeTable("Config parsing",
 		"yes", true),
 	Entry("EndpointReportingDelaySecs", "EndpointReportingDelaySecs",
 		"10", 10*time.Second),
+	Entry("EndpointReportingDelaySecs above max", "EndpointReportingDelaySecs",
+		"7200", time.Hour),
 
 	Entry("MaxIpsetSize", "MaxIpsetSize", "12345", int(12345)),
 	Entry("IptablesMarkMask", "IptablesMarkMask", "0xf0f0", uint32(0xf0f0)),
