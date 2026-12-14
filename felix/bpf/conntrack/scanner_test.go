@@ -70,6 +70,20 @@ func TestConnLimitScannerSkipsNATEntriesQueuedForBPFCleaner(t *testing.T) {
 	}
 }
 
+// TestConnLimitScannerSkipsPurgedEntryFlaggedForRST checks an RST flag on a
+// purged entry does not bring its slot back.
+func TestConnLimitScannerSkipsPurgedEntryFlaggedForRST(t *testing.T) {
+	f := newConnLimitScanFixture(t)
+	f.addConn(40000)
+	purged := f.addConn(40001)
+
+	f.scan(mock.NewMockBPFCleaner(f.ctMap, f.ctCleanupMap), deleteKeyScanner{purged}, removedPodScanner(t, scanTestRemoteIP))
+
+	if n := f.currentCount(); n != 1 {
+		t.Errorf("current_count = %d after purging one of two connections, want 1", n)
+	}
+}
+
 // TestConnLimitScannerCountsQueuedEntryTheCleanerKeeps covers an entry that
 // traffic revives between queuing and the cleaner run.
 func TestConnLimitScannerCountsQueuedEntryTheCleanerKeeps(t *testing.T) {
@@ -123,22 +137,9 @@ func TestScannerFlagsRSTOnEntryQueuedForBPFCleaner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ipCh := make(chan string, 1)
-	wrs := conntrack.NewWorkloadRemoveScannerTCP(ipCh)
-	defer wrs.Stop()
-	ipCh <- scanTestPodIP.String()
-	deadline := time.Now().Add(5 * time.Second)
-	for wrs.NumIPsPending() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("workload removal never reached the scanner")
-		}
-		time.Sleep(time.Millisecond)
-	}
-
-	s := conntrack.NewScanner(ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
+	conntrack.NewScanner(ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
 		nil, "Disabled", ctCleanupMap, 4, revivingCleaner{},
-		deleteKeyScanner{k}, wrs)
-	s.Scan()
+		deleteKeyScanner{k}, removedPodScanner(t, scanTestPodIP)).Scan()
 
 	raw, err := ctMap.Get(k.AsBytes())
 	if err != nil {
@@ -147,6 +148,77 @@ func TestScannerFlagsRSTOnEntryQueuedForBPFCleaner(t *testing.T) {
 	if conntrack.ValueFromBytes(raw).Flags()&v4.FlagSendRST == 0 {
 		t.Error("revived entry to a removed workload is not flagged for RST")
 	}
+}
+
+// TestScannerRSTDoesNotRecreatePurgedEntry checks the RST flag write does not
+// bring back an entry the BPF cleaner purged in the same scan.
+func TestScannerRSTDoesNotRecreatePurgedEntry(t *testing.T) {
+	ctMap := mock.NewMockMap(conntrack.MapParams)
+	ctCleanupMap := mock.NewMockMap(cleanupv1.MapParams)
+	k := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40000, scanTestPodIP, 8055)
+	v := conntrack.NewValueNormal(0, 0, established(true), established(false))
+	if err := ctMap.Update(k.AsBytes(), v.AsBytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	conntrack.NewScanner(ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
+		nil, "Disabled", ctCleanupMap, 4, mock.NewMockBPFCleaner(ctMap, ctCleanupMap),
+		deleteKeyScanner{k}, removedPodScanner(t, scanTestPodIP)).Scan()
+
+	if ctMap.ContainsKey(k.AsBytes()) {
+		t.Error("RST flag write re-created the entry the BPF cleaner purged")
+	}
+}
+
+// TestScannerRSTKeepsStateOfRevivedEntry checks the RST flag lands on the
+// entry's current value, not the one read before traffic revived it.
+func TestScannerRSTKeepsStateOfRevivedEntry(t *testing.T) {
+	ctMap := mock.NewMockMap(conntrack.MapParams)
+	ctCleanupMap := mock.NewMockMap(cleanupv1.MapParams)
+	k := conntrack.NewKey(conntrack.ProtoTCP, scanTestRemoteIP, 40000, scanTestPodIP, 8055)
+	v := conntrack.NewValueNormal(0, 0, established(true), established(false))
+	if err := ctMap.Update(k.AsBytes(), v.AsBytes()); err != nil {
+		t.Fatal(err)
+	}
+	revived := conntrack.NewValueNormal(99, 0, established(true), established(false))
+	cleaner := revivingCleaner{revive: func() {
+		if err := ctMap.Update(k.AsBytes(), revived.AsBytes()); err != nil {
+			t.Fatal(err)
+		}
+	}}
+
+	conntrack.NewScanner(ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
+		nil, "Disabled", ctCleanupMap, 4, cleaner,
+		deleteKeyScanner{k}, removedPodScanner(t, scanTestPodIP)).Scan()
+
+	raw, err := ctMap.Get(k.AsBytes())
+	if err != nil {
+		t.Fatalf("revived entry is gone: %v", err)
+	}
+	got := conntrack.ValueFromBytes(raw)
+	if got.LastSeen() != 99 {
+		t.Errorf("last_seen = %d, want the revived 99", got.LastSeen())
+	}
+	if got.Flags()&v4.FlagSendRST == 0 {
+		t.Error("revived entry to a removed workload is not flagged for RST")
+	}
+}
+
+// removedPodScanner returns a workload removal scanner that has already taken
+// in the removal of the workload with this IP.
+func removedPodScanner(t *testing.T, ip net.IP) *conntrack.WorkloadRemoveScannerTCP {
+	ipCh := make(chan string, 1)
+	wrs := conntrack.NewWorkloadRemoveScannerTCP(ipCh)
+	t.Cleanup(wrs.Stop)
+	ipCh <- ip.String()
+	deadline := time.Now().Add(5 * time.Second)
+	for wrs.NumIPsPending() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("workload removal never reached the scanner")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return wrs
 }
 
 const scanTestPodIfIndex = 9
@@ -175,14 +247,14 @@ func newConnLimitScanFixture(t *testing.T) *connLimitScanFixture {
 	return f
 }
 
-func (f *connLimitScanFixture) scan(cleaner conntrack.Cleaner, before conntrack.EntryScanner) {
+func (f *connLimitScanFixture) scan(cleaner conntrack.Cleaner, before ...conntrack.EntryScanner) {
 	connLimit := conntrack.NewConnLimitScanner(f.qosMap, func() map[string]conntrack.ConnLimitPodInfo {
 		return map[string]conntrack.ConnLimitPodInfo{
 			string(scanTestPodIP): {IfIndex: scanTestPodIfIndex, HasIngressLimit: true},
 		}
 	}, qos.IPFamilyV4)
 	conntrack.NewScanner(f.ctMap, conntrack.KeyFromBytes, conntrack.ValueFromBytes,
-		nil, "Disabled", f.ctCleanupMap, 4, cleaner, before, connLimit).Scan()
+		nil, "Disabled", f.ctCleanupMap, 4, cleaner, append(before, connLimit)...).Scan()
 }
 
 func (f *connLimitScanFixture) addConn(remotePort uint16) conntrack.Key {
@@ -209,8 +281,8 @@ func established(opener bool) conntrack.Leg {
 	return conntrack.Leg{SynSeen: true, AckSeen: true, Opener: opener}
 }
 
-// deleteKeyScanner deletes the given keys. Like the liveness scanner, it hands
-// a NAT forward entry its reverse entry's last_seen.
+// deleteKeyScanner deletes the given keys. As in real NAT expiry, it hands a
+// NAT forward entry its reverse entry's last_seen.
 type deleteKeyScanner []conntrack.Key
 
 func (d deleteKeyScanner) Check(k conntrack.KeyInterface, v conntrack.ValueInterface, get conntrack.EntryGet) (conntrack.ScanVerdict, int64) {
@@ -229,10 +301,15 @@ func (d deleteKeyScanner) Check(k conntrack.KeyInterface, v conntrack.ValueInter
 }
 
 // revivingCleaner keeps every queued entry, as the real cleaner does once
-// traffic has bumped last_seen.
-type revivingCleaner struct{}
+// traffic has bumped last_seen. revive, if set, plays that traffic.
+type revivingCleaner struct {
+	revive func()
+}
 
-func (revivingCleaner) Run(...conntrack.RunOpt) (*conntrack.CleanupContext, error) {
+func (c revivingCleaner) Run(...conntrack.RunOpt) (*conntrack.CleanupContext, error) {
+	if c.revive != nil {
+		c.revive()
+	}
 	return &conntrack.CleanupContext{}, nil
 }
 

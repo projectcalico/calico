@@ -228,7 +228,8 @@ func (s *ConnLimitScanner) IterationEnd() {
 		return
 	}
 
-	// Scan defers this until after its last BPF cleaner run.
+	// This runs after the scan's last BPF cleaner run, so the re-read sees what
+	// the cleaner kept.
 	for _, k := range s.queued {
 		if v, err := s.get(k); err == nil {
 			s.count(k, v)
