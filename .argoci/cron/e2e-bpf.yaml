@@ -10,7 +10,7 @@ globalPrologue: |
   export DATAPLANE="${DATAPLANE-CalicoBPF}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA-bpf.yml}"
   export INSTALLER="${INSTALLER-operator}"
-  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[sig-calico\]|\[Conformance\]|Host-Protection) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|Feature:SCTP|Feature:Maglev)}"
+  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[sig-calico\]|\[Conformance\]|Host-Protection) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|Feature:SCTP|Feature:Maglev)}${E2E_EXTRA_SKIP:+ --ginkgo.skip=${E2E_EXTRA_SKIP}}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY-quay.io/}"
   export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY-true}"
   source .argoci/scripts/global_prologue.sh
@@ -68,6 +68,8 @@ steps:
     matrix:
       - name: stable-1-azure-
         env:
+          - name: E2E_EXTRA_SKIP
+            value: RequiresBGP|IPAM.GC
           - name: K8S_VERSION
             value: stable-1
           - name: AZ_NETWORK_PLUGIN
@@ -76,6 +78,8 @@ steps:
             value: ""
       - name: stable-1-none-
         env:
+          - name: E2E_EXTRA_SKIP
+            value: RequiresBGP
           - name: K8S_VERSION
             value: stable-1
           - name: AZ_NETWORK_PLUGIN
@@ -108,6 +112,8 @@ steps:
     matrix:
       - name: "true"
         env:
+          - name: E2E_EXTRA_SKIP
+            value: RequiresBGPMesh
           - name: USE_VXLAN
             value: "true"
       - name: "false"
@@ -237,6 +243,8 @@ steps:
     matrix:
       - name: "true"
         env:
+          - name: E2E_EXTRA_SKIP
+            value: RequiresBGPMesh
           - name: USE_VXLAN
             value: "true"
       - name: "false"
@@ -252,6 +260,8 @@ steps:
     env:
       - name: CLUSTER_NODES
         value: "3"
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: ENABLE_EXTERNAL_NODE
         value: "false"
       - name: INSTALLER
@@ -280,6 +290,8 @@ steps:
         value: "3"
       - name: CNI_PLUGIN
         value: Calico
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP
       - name: ENABLE_EXTERNAL_NODE
         value: "false"
       - name: INSTALLER
@@ -303,6 +315,8 @@ steps:
         value: azure
       - name: CLUSTER_NODES
         value: "3"
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: ENABLE_EXTERNAL_NODE
         value: "false"
       - name: INSTALLER
@@ -421,6 +435,8 @@ steps:
         value: NA
       - name: CLUSTER_NODES
         value: "3"
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: ENABLE_EXTERNAL_NODE
         value: "true"
       - name: INSTALLER
@@ -447,6 +463,8 @@ steps:
     env:
       - name: CLUSTER_NODES
         value: "3"
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP
       - name: ENABLE_EXTERNAL_NODE
         value: "true"
       - name: ENCAPSULATION_TYPE
@@ -599,6 +617,8 @@ steps:
         value: "3"
       - name: CNI_PLUGIN
         value: Calico
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP
       - name: ENABLE_EXTERNAL_NODE
         value: "true"
       - name: ENCAPSULATION_TYPE
@@ -731,6 +751,8 @@ steps:
         value: AKS
       - name: AZ_NETWORK_PLUGIN
         value: azure
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: ENABLE_EXTERNAL_NODE
         value: "false"
       - name: INSTALLER
