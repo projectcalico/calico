@@ -23,6 +23,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 
 	"github.com/projectcalico/calico/felix/bpf/conntrack/cleanupv1"
 	"github.com/projectcalico/calico/felix/bpf/conntrack/timeouts"
@@ -99,6 +100,18 @@ type EntryScanner interface {
 	Check(KeyInterface, ValueInterface, EntryGet) (ScanVerdict, int64)
 }
 
+// QueuedEntryScanner is an EntryScanner that must not judge an entry queued
+// for the BPF cleaner until the cleaner has run.
+type QueuedEntryScanner interface {
+	CheckQueued(KeyInterface, EntryGet)
+}
+
+// IncompleteScanAware is an EntryScanner that must not trust what it gathered
+// from a scan that stopped partway. IterationEnd still follows.
+type IncompleteScanAware interface {
+	ScanIncomplete()
+}
+
 // EntryScannerSynced is a scanner synchronized with the iteration start/end.
 type EntryScannerSynced interface {
 	EntryScanner
@@ -107,9 +120,10 @@ type EntryScannerSynced interface {
 }
 
 // Scanner iterates over a provided conntrack map and call a set of EntryScanner
-// functions on each entry in the order as they were passed to NewScanner. If
-// any of the EntryScanner returns ScanVerdictDelete, it deletes the entry, does
-// not call any other EntryScanner and continues the iteration.
+// functions on each entry in the order as they were passed to NewScanner.
+//
+// Deleted entries skip later EntryScanners. Queued ones may survive the BPF
+// cleaner, so they still reach CheckQueued or Check.
 //
 // It provides a delete-save iteration over the conntrack table for multiple
 // evaluation functions, to keep their implementation simpler.
@@ -273,6 +287,7 @@ func (s *Scanner) Scan() {
 	batchK := make([][]byte, 0, rstBatchSize)
 	batchV := make([][]byte, 0, rstBatchSize)
 	rstCount := 0
+	var queuedRST []KeyInterface
 
 	if s.ctCleanupMap != nil {
 		s.ctCleanupMap.Desired().DeleteAll()
@@ -302,7 +317,12 @@ func (s *Scanner) Scan() {
 			}
 		}
 
+		queued := false
 		for _, scanner := range s.scanners {
+			if qs, ok := scanner.(QueuedEntryScanner); ok && queued {
+				qs.CheckQueued(ctKey, s.get)
+				continue
+			}
 			verdict, ts := scanner.Check(ctKey, ctVal, s.get)
 			switch verdict {
 			case ScanVerdictOK:
@@ -313,6 +333,11 @@ func (s *Scanner) Scan() {
 			case ScanVerdictSendRST:
 				if ctVal.Flags()&v4.FlagSendRST != 0 {
 					// RST already set, no need to update.
+					continue
+				}
+				if queued {
+					// A batch write would re-create the entry if the cleaner purges it.
+					queuedRST = append(queuedRST, ctKey)
 					continue
 				}
 				updatedVal := ctVal.SetFlags(ctFlags | v4.FlagSendRST)
@@ -363,10 +388,11 @@ func (s *Scanner) Scan() {
 			// NAT entry has expired.
 			if ctVal.Type() != TypeNormal {
 				s.handleNATEntries(ctKey, ctVal, uint64(ts))
-				continue
+			} else {
+				dummy := s.versionHelper.dummyKey()
+				s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
 			}
-			dummy := s.versionHelper.dummyKey()
-			s.updateCleanupMap(ctKey, dummy, uint64(ts), uint64(ts))
+			queued = true
 		}
 		if s.bpfCleaner != nil && s.ctCleanupMap.Desired().Len() >= cleanupBatchSize {
 			cleaned += s.runBPFCleaner()
@@ -398,12 +424,18 @@ func (s *Scanner) Scan() {
 
 	if err != nil {
 		log.WithError(err).Warn("Failed to iterate over conntrack map")
+		for _, scanner := range s.scanners {
+			if ia, ok := scanner.(IncompleteScanAware); ok {
+				ia.ScanIncomplete()
+			}
+		}
 		s.conntrackCounterCleaned.Add(float64(cleaned))
 		return
 	}
 
 	// Run the bpf cleaner to process the remaining entries in the cleanup map.
 	cleaned += s.runBPFCleaner()
+	s.flagRSTOnSurvivors(queuedRST)
 
 	for rstCount > 0 {
 		applied, err := s.ctMap.BatchUpdate(batchK, batchV, 0)
@@ -468,6 +500,35 @@ func (s *Scanner) runBPFCleaner() int {
 		return int(cr.NumKVsCleaned)
 	}
 	return 0
+}
+
+// flagRSTOnSurvivors flags queued entries the BPF cleaner kept. Batch updates
+// reject BPF_EXIST, so each key is written alone.
+func (s *Scanner) flagRSTOnSurvivors(keys []KeyInterface) {
+	if len(keys) == 0 {
+		return
+	}
+	m, ok := s.ctMap.(maps.MapWithUpdateWithFlags)
+	if !ok {
+		log.Warn("Conntrack map cannot update existing entries only; not flagging RST on entries queued for cleanup.")
+		return
+	}
+	for _, k := range keys {
+		v, err := s.get(k)
+		if err != nil {
+			if !maps.IsNotExists(err) {
+				log.WithError(err).WithField("key", k).Warn("Failed to re-read conntrack entry to flag RST.")
+			}
+			continue
+		}
+		if v.Flags()&v4.FlagSendRST != 0 {
+			continue
+		}
+		v = v.SetFlags(v.Flags() | v4.FlagSendRST)
+		if err := m.UpdateWithFlags(k.AsBytes(), v.AsBytes(), unix.BPF_EXIST); err != nil && !maps.IsNotExists(err) {
+			log.WithError(err).WithField("key", k).Warn("Failed to flag conntrack entry for RST.")
+		}
+	}
 }
 
 func (s *Scanner) get(k KeyInterface) (ValueInterface, error) {
