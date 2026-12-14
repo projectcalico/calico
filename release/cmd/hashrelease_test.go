@@ -23,6 +23,7 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 )
 
@@ -265,6 +266,28 @@ func TestValidateHashreleasePublishFlags(t *testing.T) {
 			err := cmd.Run(context.Background(), append([]string{"publish"}, tc.args...))
 			if (err != nil) != tc.wantErr {
 				t.Errorf("validateHashreleasePublishFlags() = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestOnlyLatestOfLongLivedStreams(t *testing.T) {
+	for _, tc := range []struct {
+		stream       string
+		latest, want bool
+	}{
+		{stream: "master", latest: true, want: true},
+		{stream: "v3.24", latest: true, want: true},
+		{stream: "v3.24-1", latest: true, want: true},
+		{stream: "pr-14445", latest: true},
+		{stream: "my-hotfix", latest: true},
+		{stream: "v3.24"},
+	} {
+		t.Run(tc.stream, func(t *testing.T) {
+			rel := &hashreleaseserver.Hashrelease{Stream: tc.stream, Latest: tc.latest}
+			onlyLatestOfLongLivedStreams(rel)
+			if rel.Latest != tc.want {
+				t.Errorf("Latest = %v, want %v", rel.Latest, tc.want)
 			}
 		})
 	}

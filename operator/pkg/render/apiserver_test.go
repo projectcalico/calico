@@ -294,6 +294,22 @@ var _ = Describe("API server rendering tests (Calico)", func() {
 		}
 	})
 
+	It("should reference the pull secrets without rendering a copy of them", func() {
+		cfg.PullSecrets = []*corev1.Secret{{ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "tigera-operator"}}}
+		component, err := render.APIServer(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(component.ResolveImages(nil)).To(Succeed())
+		resources, _ := apiServerObjects(component)
+
+		// The Installation controller owns the copy in calico-system, so the API server must not render one.
+		_, err = rtest.GetResourceOfType[*corev1.Secret](resources, "pull-secret", render.APIServerNamespace)
+		Expect(err).To(HaveOccurred())
+
+		d, err := rtest.GetResourceOfType[*appsv1.Deployment](resources, "calico-apiserver", render.APIServerNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(d.Spec.Template.Spec.ImagePullSecrets).To(ConsistOf(corev1.LocalObjectReference{Name: "pull-secret"}))
+	})
+
 	It("should render an API server with custom configuration", func() {
 		expectedResources := []client.Object{
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "calico-apiserver", Namespace: "calico-system"}, TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}},

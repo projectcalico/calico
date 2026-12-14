@@ -908,22 +908,38 @@ func TestPushPrepBranch(t *testing.T) {
 }
 
 func TestPreHashreleaseValidate(t *testing.T) {
-	for branch, wantErr := range map[string]bool{
-		"master":                 false,
-		"release-v3.30":          false,
-		"release-v3.30-1":        false,
-		"release-v3.30.2":        false,
-		"release-v3.30-hotfix.1": false,
-		"build-v3.30.0":          true,
-		"feature-foo":            true,
+	for _, tc := range []struct {
+		branch         string
+		validateBranch bool
+		wantErr        string
+	}{
+		{branch: "master", validateBranch: true},
+		{branch: "release-v3.30", validateBranch: true},
+		{branch: "release-v3.30-1", validateBranch: true},
+		{branch: "release-v3.30.2", validateBranch: true},
+		{branch: "release-v3.30-hotfix.1", validateBranch: true},
+		{branch: "pr-14445", validateBranch: true},
+		{branch: "feature-foo", validateBranch: true},
+		{branch: "build-v3.30.0", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "hotfix-foo-v3.23", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "MASTER", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "HEAD", validateBranch: true, wantErr: "detached HEAD"},
+		{branch: "HEAD"},
 	} {
-		t.Run(branch, func(t *testing.T) {
-			f := newFakeRunner()
-			f.responses["git rev-parse --abbrev-ref HEAD"] = fakeResult{stdout: branch}
-			r := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: true}
-			err := r.PreHashreleaseValidate()
-			if got := err != nil && strings.Contains(err.Error(), "not on a release branch"); got != wantErr {
-				t.Errorf("PreHashreleaseValidate() = %v, want branch error %v", err, wantErr)
+		t.Run(fmt.Sprintf("%s validateBranch=%v", tc.branch, tc.validateBranch), func(t *testing.T) {
+			f := newFakeRunner().
+				on("git rev-parse --abbrev-ref HEAD", tc.branch, nil).
+				on("git describe", "v3.23.0-0.dev-3-gabcdef012345", nil)
+			m := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: tc.validateBranch}
+			err := m.PreHashreleaseValidate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("PreHashreleaseValidate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("PreHashreleaseValidate() = %v, want an error containing %q", err, tc.wantErr)
 			}
 		})
 	}
@@ -1168,6 +1184,7 @@ func TestRequireOnMainBranch(t *testing.T) {
 	}
 }
 
+// A release-branch look-alike would publish into that release's stream.
 // envForDir returns the environment of the first recorded make call in a
 // component directory.
 func (f *fakeRunner) envForDir(dir string) []string {
@@ -1325,45 +1342,50 @@ func TestFelixContentShipsOnlyTheBPFTool(t *testing.T) {
 	}
 }
 
-// A hashrelease archive reads manifests from the output dir, which is only
-// populated by collectManifests. buildManifests must run it before the tarball
-// is built, or the archive fails on a missing directory.
-func TestHashreleaseManifestsAreCollectedBeforeTheArchiveReadsThem(t *testing.T) {
-	root := t.TempDir()
-	out := filepath.Join(t.TempDir(), "upload")
-	if err := os.MkdirAll(filepath.Join(root, manifests.DirName), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	f := newFakeRunner()
-	m := &CalicoManager{
-		repoRoot:        root,
-		outputDir:       out,
-		manifests:       true,
-		isHashRelease:   true,
-		runner:          f,
-		imageRegistries: defaultRegistries,
-		calicoVersion:   testVersion(t, "v3.30.0"),
-		operatorVersion: "v1.40.0",
-		operatorImage:   "tigera/operator",
-	}
-	m.hashrelease.Source = out
-	if err := m.buildManifests(); err != nil {
-		t.Fatalf("buildManifests: %v", err)
-	}
-
-	// The archive reads the collected copy, so the copy has to happen while
-	// building the manifests rather than in a later pass.
-	gen := slices.IndexFunc(f.calls(), func(c string) bool { return strings.Contains(c, "gen-manifests") })
-	copied := slices.IndexFunc(f.calls(), func(c string) bool {
-		return strings.Contains(c, filepath.Join(out, manifests.DirName)) ||
-			strings.HasSuffix(c, out)
-	})
-	if gen < 0 || copied < 0 {
-		t.Fatalf("expected a manifest build and a copy, ran: %v", f.calls())
-	}
-	if copied < gen {
-		t.Errorf("manifests were copied before they were generated, ran: %v", f.calls())
+func TestBuildManifests(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		isHashRelease bool
+		wantCollected bool
+		wantGenerated bool
+	}{
+		// The hashrelease archive reads the manifests from the upload dir.
+		{name: "a hashrelease collects into the upload dir", isHashRelease: true, wantCollected: true, wantGenerated: true},
+		// A release ships the manifests in the archive instead.
+		{name: "a release does not collect", isHashRelease: false, wantCollected: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, manifests.DirName), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, manifests.DirName, "calico.yaml"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f := newFakeRunner()
+			m := &CalicoManager{
+				repoRoot:        root,
+				outputDir:       filepath.Join(t.TempDir(), "upload"),
+				manifests:       true,
+				isHashRelease:   tc.isHashRelease,
+				runner:          f,
+				imageRegistries: defaultRegistries,
+				calicoVersion:   testVersion(t, "v3.30.0"),
+				operatorVersion: "v1.40.0",
+				operatorImage:   "tigera/operator",
+			}
+			if err := m.buildManifests(); err != nil {
+				t.Fatalf("buildManifests: %v", err)
+			}
+			generated := slices.ContainsFunc(f.calls(), func(c string) bool { return strings.Contains(c, "gen-manifests") })
+			if generated != tc.wantGenerated {
+				t.Errorf("generated = %v, want %v, ran: %v", generated, tc.wantGenerated, f.calls())
+			}
+			_, err := os.Stat(filepath.Join(m.uploadDir(), manifests.DirName, "calico.yaml"))
+			if collected := err == nil; collected != tc.wantCollected {
+				t.Errorf("collected = %v, want %v (stat: %v)", collected, tc.wantCollected, err)
+			}
+		})
 	}
 }
 

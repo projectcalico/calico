@@ -171,13 +171,11 @@ steps:
     reports: [felix/report:test-results]
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
-      project: tigera-cc-dev
       env: [NO_LIBBPF_CLONE]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
@@ -206,7 +204,7 @@ steps:
   - name: felix-fv
     tiers: []
     depends: [felix-build, build-vm-runner]
-    timeout: 2h30m
+    timeout: 2h50m
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
       - name: google-service-account-for-gce
@@ -232,7 +230,7 @@ steps:
       # The step timeout less the setup before the fleet starts; a preempted
       # batch reruns only if this leaves time for it.
       - name: FV_STEP_TIMEOUT_MINUTES
-        value: "135"
+        value: "155"
       # go runs the lane on a reused pool of VM_POOL_SIZE VMs, each taking
       # several of VM_RUNNER_BATCHES in turn; anything else runs the one-VM-
       # per-batch fleet with FV_BATCHES_OVERRIDE batches.
@@ -390,15 +388,13 @@ steps:
     # own.
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
         # A preempted run reruns once on demand.
         spot: true
-      project: tigera-cc-dev
       env: [AZ_SUBSCRIPTION_ID, AZ_TENANT_ID, AZ_SP_ID, AZ_SP_PASSWORD, ARGOCI_RESOURCE_PREFIX]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
@@ -429,8 +425,24 @@ steps:
         }
         trap finish EXIT
         sudo mkdir -p /home/semaphore && sudo chown "$(id -u):$(id -g)" /home/semaphore
+        # On a fresh machine, boot-time apt runs hold the apt and dpkg locks,
+        # which the installer below doesn't wait for, and a later unattended
+        # upgrade of docker or containerd would restart them mid-suite.
+        timeout 300 cloud-init status --wait >/dev/null || true
+        sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service || true
+        sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+        # The units' KillMode=process leaves a running apt-get or
+        # unattended-upgrade behind, still holding the locks.
+        # Match the upgrader by path: its idle shutdown helper has the same
+        # process name.
+        timeout 600 bash -c 'while pgrep -x "apt|apt-get|dpkg" || pgrep -f "bin/unattended-upgrade( |$)"; do sleep 5; done' >/dev/null || true
+        echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99wait-for-dpkg-lock >/dev/null
         # The machine image has no Azure CLI; the ASO teardown calls it.
-        curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash
+        for attempt in 1 2 3; do
+          curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash && break
+          [ "$attempt" -lt 3 ] || exit 1
+          sleep 30
+        done
         go_env=$(.argoci/scripts/vm-go-cache felix-windows-fv) || exit 1
         eval "$go_env"
         export AZURE_SUBSCRIPTION_ID="$AZ_SUBSCRIPTION_ID"

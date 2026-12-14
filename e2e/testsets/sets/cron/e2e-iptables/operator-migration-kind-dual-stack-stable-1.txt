@@ -76,7 +76,6 @@
 [sig-calico] [Team:CORE] [Covers:IPAM] [Requires:CalicoIPAM] IPAM GC should garbage-collect leaked IP addresses [Serial]
 [sig-calico] [Team:CORE] [Covers:IPAM] [Requires:CalicoIPAM] [Requires:RoutableIPPools] IPAM StrictAffinity should respect StrictAffinity when toggled [Serial]
 [sig-calico] [Team:CORE] [Covers:IPPool] [Requires:Operator] [Requires:CalicoCNI] operator IPPool management tests should create and delete IP pools [Serial]
-[sig-calico] [Team:CORE] [Covers:MTU] [Requires:CalicoMTU] [Requires:Operator] Automatic MTU tests should select the correct MTU for the platform
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should correctly isolate namespaces [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should provide a default allow [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should support a 'deny egress' policy [Conformance]

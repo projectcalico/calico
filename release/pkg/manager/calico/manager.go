@@ -689,7 +689,13 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 	if err := r.checkBranch(func() error {
 		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
 		if err != nil {
-			return fmt.Errorf("failed to determine branch: %s", err)
+			return fmt.Errorf("failed to determine branch: %w", err)
+		}
+		if name == "HEAD" {
+			return fmt.Errorf("this is a detached HEAD; check out a branch instead")
+		}
+		if branch.HasOwnStream(name) {
+			return nil
 		}
 		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && name != defaults.Branch {
 			return fmt.Errorf("calico checkout is not on a release branch")
@@ -700,7 +706,7 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 	}
 	dirty, err := command.Git(r.runner).In(r.repoRoot).Dirty()
 	if err != nil {
-		return fmt.Errorf("failed to check if git is dirty: %s", err)
+		return fmt.Errorf("failed to check if git is dirty: %w", err)
 	}
 	if dirty {
 		errStack = errors.Join(errStack, fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before building the hashrelease"))

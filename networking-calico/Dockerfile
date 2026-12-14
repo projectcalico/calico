@@ -1,4 +1,7 @@
-# The versions come from the Makefile, which a native run installs from too.
+# check=skip=InvalidDefaultArgInFrom
+
+# The versions come from the Makefile, which a native run installs from too.  So these
+# ARGs deliberately have no defaults, and we skip the check that would warn about that.
 ARG ETCD_VERSION
 ARG PYTHON_VERSION
 

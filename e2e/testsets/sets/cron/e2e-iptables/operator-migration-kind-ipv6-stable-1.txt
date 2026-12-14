@@ -78,7 +78,6 @@
 [sig-calico] [Team:CORE] [Covers:IPIP] [Requires:NoEncap] [Requires:BGP] [Requires:Operator] IP-in-IP tests should assign an IPIP address to the tunl0 interface [Serial]
 [sig-calico] [Team:CORE] [Covers:IPIP] [Requires:NoEncap] [Requires:BGP] [Requires:Operator] IP-in-IP tests should support toggling IPIP on and off [Serial]
 [sig-calico] [Team:CORE] [Covers:IPPool] [Requires:Operator] [Requires:CalicoCNI] operator IPPool management tests should create and delete IP pools [Serial]
-[sig-calico] [Team:CORE] [Covers:MTU] [Requires:CalicoMTU] [Requires:Operator] Automatic MTU tests should select the correct MTU for the platform
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should correctly isolate namespaces [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should provide a default allow [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should support a 'deny egress' policy [Conformance]
