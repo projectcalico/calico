@@ -24,19 +24,41 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Load reads a config file and resolves its extends chain, returning a
-// fully merged Config. The extends chain is resolved relative to the
-// directory of each config file in the chain. Circular extends are detected
-// and reported as errors.
+// Load reads and validates one config file on its own. A file never pulls in
+// another; a lane composes its selection by naming every file it needs, which
+// LoadAll merges.
 func Load(path string) (*Config, error) {
-	return load(path, nil)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolving path %q: %w", path, err)
+	}
+
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading config %q: %w", absPath, err)
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parsing config %q: %w", absPath, err)
+	}
+
+	if err := validate(&cfg, absPath); err != nil {
+		return nil, err
+	}
+	if err := validateKind(&cfg, data, absPath); err != nil {
+		return nil, err
+	}
+	if err := validateResolved(&cfg, absPath); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }
 
-// LoadAll loads each config and merges them left to right, the same way an
-// extends list folds its parents, so naming several configs selects what one
-// config extending all of them would. The merged result is validated again,
-// because a rule such as "include sets both labels and name patterns" can be
-// broken by two files that each pass alone.
+// LoadAll loads each config and merges them left to right, which is the only
+// way configs combine. The merged result is validated again, because a rule
+// such as "include sets both labels and name patterns" can be broken by two
+// files that each pass alone.
 func LoadAll(paths []string) (*Config, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("no config paths given")
@@ -57,75 +79,8 @@ func LoadAll(paths []string) (*Config, error) {
 	return merged, nil
 }
 
-func load(path string, seen []string) (*Config, error) {
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return nil, fmt.Errorf("resolving path %q: %w", path, err)
-	}
-
-	for _, s := range seen {
-		if s == absPath {
-			return nil, fmt.Errorf("circular extends chain: %v -> %s", seen, absPath)
-		}
-	}
-	// Copy rather than append in place: sibling parents would otherwise share a
-	// backing array and write over each other's entry.
-	seen = append(append([]string(nil), seen...), absPath)
-
-	data, err := os.ReadFile(absPath)
-	if err != nil {
-		return nil, fmt.Errorf("reading config %q: %w", absPath, err)
-	}
-
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parsing config %q: %w", absPath, err)
-	}
-
-	if err := validate(&cfg, absPath); err != nil {
-		return nil, err
-	}
-	if err := validateKind(&cfg, data, absPath); err != nil {
-		return nil, err
-	}
-
-	if len(cfg.Extends) == 0 {
-		if len(cfg.Enable) > 0 {
-			return nil, fmt.Errorf("%s: enable[0] (%q) has no effect: this config extends nothing", absPath, cfg.Enable[0].Label)
-		}
-		if err := validateResolved(&cfg, absPath); err != nil {
-			return nil, err
-		}
-		return &cfg, nil
-	}
-
-	// Fold parents left-to-right, then append this config's own entries, so a
-	// later parent's exclusions stack onto an earlier one's scope.
-	inherited := &Config{}
-	for _, rel := range cfg.Extends {
-		parentPath := filepath.Join(filepath.Dir(absPath), rel)
-		parent, err := load(parentPath, seen)
-		if err != nil {
-			return nil, fmt.Errorf("loading parent %q of %q: %w", rel, absPath, err)
-		}
-		inherited = merge(inherited, parent)
-	}
-
-	for i, e := range cfg.Enable {
-		if !excludesLabel(inherited, e.Label) {
-			return nil, fmt.Errorf("%s: enable[%d] (%q) is not excluded by any config it extends", absPath, i, e.Label)
-		}
-	}
-
-	resolved := merge(inherited, &cfg)
-	if err := validateResolved(resolved, absPath); err != nil {
-		return nil, err
-	}
-	return resolved, nil
-}
-
-// validateResolved checks a config once its extends chain is folded in, for
-// rules a single file cannot decide on its own.
+// validateResolved checks a config, or several merged into one, for rules
+// that span the include and exclude sections.
 func validateResolved(cfg *Config, path string) error {
 	// Ginkgo intersects the label filter with the focus regex, so a config
 	// carrying both selects only specs matching both, never their union.
@@ -137,6 +92,7 @@ func validateResolved(cfg *Config, path string) error {
 	return nil
 }
 
+// excludesLabel reports whether cfg excludes the label exactly.
 func excludesLabel(cfg *Config, label string) bool {
 	for _, e := range cfg.Exclude.Labels {
 		if e.Label == label {
@@ -146,13 +102,11 @@ func excludesLabel(cfg *Config, label string) bool {
 	return false
 }
 
-// merge combines a parent and child config. The child's `enable` entries drop
-// matching labels from the inherited exclusions, which is the only way a lane
-// re-selects something a parent excluded. Its includes and excludes are appended
-// to the parent's, dropping repeats: with composition a shared
-// exclusion easily arrives by two routes, and `!Slow && !Slow` in the generated
-// label filter is the string an engineer reads when a lane selects the wrong
-// specs. First occurrence wins, so the earliest reason is the one kept.
+// merge appends child's includes, excludes and declarations to parent's,
+// dropping repeats. A shared exclusion easily arrives from two files, and
+// `!Slow && !Slow` in the generated label filter is the string an engineer reads
+// when a lane selects the wrong specs. First occurrence wins, so the earliest
+// reason is the one kept.
 func merge(parent, child *Config) *Config {
 	merged := &Config{
 		Include: IncludeList{
@@ -188,15 +142,10 @@ func merge(parent, child *Config) *Config {
 		}
 	}
 
-	enabled := map[string]bool{}
-	for _, e := range child.Enable {
-		enabled[e.Label] = true
-	}
-
 	seenLabel := map[string]bool{}
 	for _, src := range [][]ExcludeLabel{parent.Exclude.Labels, child.Exclude.Labels} {
 		for _, e := range src {
-			if seenLabel[e.Label] || enabled[e.Label] {
+			if seenLabel[e.Label] {
 				continue
 			}
 			seenLabel[e.Label] = true
@@ -261,15 +210,6 @@ func validate(cfg *Config, path string) error {
 	for i, entry := range cfg.Include.Labels {
 		if entry.Label == "" {
 			return fmt.Errorf("%s: include.labels[%d] must have a non-empty label expression", path, i)
-		}
-	}
-
-	for i, entry := range cfg.Enable {
-		if entry.Label == "" {
-			return fmt.Errorf("%s: enable[%d] must have a 'label' field", path, i)
-		}
-		if entry.Reason == "" {
-			return fmt.Errorf("%s: enable[%d] (%q) must have a 'reason'", path, i, entry.Label)
 		}
 	}
 

@@ -21,44 +21,62 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 )
 
-const (
-	policySuiteYAML = `
+var (
+	// networkPolicySuite is the suite the selection tests run, two include
+	// expressions OR'd together.
+	networkPolicySuite = configFile{path: "suite/policy.yaml", content: `
+kind: suite
 include:
   - sig-calico && (Covers:NetworkPolicy || Covers:TieredRBAC)
   - Conformance && sig-network
+`}
+
+	// slowPolicy is the CI-wide exclusion of Slow specs.
+	slowPolicy = configFile{path: "ci-base.yaml", content: `
+kind: policy
 exclude:
   labels:
     - label: Slow
       reason: "too slow for CI"
-`
+`}
 
-	calicoCNIYAML = `
+	// calicoCNICluster declares the capabilities of a Calico CNI cluster.
+	calicoCNICluster = configFile{path: "cluster/cni/calico.yaml", content: `
+kind: cluster
 provides:
   - CalicoCNI
   - CalicoIPAM
-`
+`}
 
-	bgpYAML = `
+	// bgpCluster adds BGP on top of a cluster that has the Calico CNI.
+	bgpCluster = configFile{path: "cluster/routing/bgp.yaml", content: `
+kind: cluster
 needs:
   - cni/calico.yaml
 provides:
   - BGP
-`
+`}
 
-	noCapabilitiesYAML = `
+	// noCapabilitiesCluster declares a cluster with no capabilities at all.
+	noCapabilitiesCluster = configFile{path: "cluster/cni/none.yaml", content: `
+kind: cluster
 provides: []
-`
+`}
 
-	eksYAML = `
+	// eksCluster is an EKS platform: it provides AWS and skips specs EKS cannot run.
+	eksCluster = configFile{path: "cluster/platform/eks.yaml", content: `
+kind: cluster
 provides:
   - AWS
 upstream:
   - group: "EKS control plane cannot reach the pod network"
     patterns:
       - 'DNS.for.services'
-`
+`}
 
-	quarantineYAML = `
+	// hostEndpointQuarantine drops a spec under a ticket and a date.
+	hostEndpointQuarantine = configFile{path: "quarantine/core-13670.yaml", content: `
+kind: quarantine
 exclude:
   namePatterns:
     - group: "Pods never reach Running on the host-endpoint lane"
@@ -66,31 +84,7 @@ exclude:
       quarantined: 2026-09-18
       patterns:
         - 'should.allow.traffic.to.a.host.endpoint'
-`
-
-	badCapabilityYAML = `
-provides:
-  - Calico-CNI
-`
-
-	badDateYAML = `
-exclude:
-  namePatterns:
-    - pattern: "x"
-      reason: "broken"
-      quarantined: 18/09/2026
-`
-
-	emptyNeedsYAML = `
-needs:
-  - ""
-`
-
-	badUpstreamYAML = `
-upstream:
-  - pattern: "("
-    reason: "bad regex"
-`
+`}
 )
 
 // selectionCase is a spec's labels and whether the lane should run it.
@@ -102,15 +96,7 @@ type selectionCase struct {
 // A spec runs only when the lane provides every capability it requires,
 // whichever fragment provides each one.
 func TestProvidesSelectsBySubset(t *testing.T) {
-	dir := t.TempDir()
-	cfg, err := LoadAll([]string{
-		writeFile(t, dir, "policy.yaml", policySuiteYAML),
-		writeFile(t, dir, "calico.yaml", calicoCNIYAML),
-		writeFile(t, dir, "bgp.yaml", bgpYAML),
-	})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, networkPolicySuite, slowPolicy, calicoCNICluster, bgpCluster)
 
 	checkSelection(t, cfg, []selectionCase{
 		{labels: []string{"sig-calico", "Covers:NetworkPolicy"}, runs: true},
@@ -125,13 +111,9 @@ func TestProvidesSelectsBySubset(t *testing.T) {
 }
 
 // Without provides anywhere, Requires: labels play no part in selection, so a
-// lane that hasn't moved to fragments selects exactly as before.
+// lane that declares no cluster fragments selects every spec its suite reaches.
 func TestNoProvidesIgnoresRequires(t *testing.T) {
-	dir := t.TempDir()
-	cfg, err := LoadAll([]string{writeFile(t, dir, "policy.yaml", policySuiteYAML)})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, networkPolicySuite, slowPolicy)
 	if cfg.Provides != nil {
 		t.Fatalf("Provides = %v, want nil when no config declares it", cfg.Provides)
 	}
@@ -143,14 +125,7 @@ func TestNoProvidesIgnoresRequires(t *testing.T) {
 
 // An empty provides is a lane with no capabilities, not one that never said.
 func TestEmptyProvidesDropsEverySpecWithRequirements(t *testing.T) {
-	dir := t.TempDir()
-	cfg, err := LoadAll([]string{
-		writeFile(t, dir, "policy.yaml", policySuiteYAML),
-		writeFile(t, dir, "none.yaml", noCapabilitiesYAML),
-	})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, networkPolicySuite, slowPolicy, noCapabilitiesCluster)
 
 	checkSelection(t, cfg, []selectionCase{
 		{labels: []string{"sig-calico", "Covers:NetworkPolicy"}, runs: true},
@@ -161,15 +136,7 @@ func TestEmptyProvidesDropsEverySpecWithRequirements(t *testing.T) {
 // Upstream gaps are skipped by name, alongside the exclude name patterns, and
 // needs is carried through the merge for the lane checks.
 func TestUpstreamAndNeedsMerge(t *testing.T) {
-	dir := t.TempDir()
-	cfg, err := LoadAll([]string{
-		writeFile(t, dir, "eks.yaml", eksYAML),
-		writeFile(t, dir, "bgp.yaml", bgpYAML),
-		writeFile(t, dir, "quarantine.yaml", quarantineYAML),
-	})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, eksCluster, bgpCluster, hostEndpointQuarantine)
 
 	flags, err := ToFlags(cfg)
 	if err != nil {
@@ -189,26 +156,39 @@ func TestUpstreamAndNeedsMerge(t *testing.T) {
 	}
 }
 
-func TestSelectionFieldsRejectBadValues(t *testing.T) {
-	dir := t.TempDir()
-	for name, bad := range map[string]badValueCase{
-		"capability.yaml": {content: badCapabilityYAML, wantErr: "must be a capability name"},
-		"date.yaml":       {content: badDateYAML, wantErr: "is not YYYY-MM-DD"},
-		"upstream.yaml":   {content: badUpstreamYAML, wantErr: "upstream[0]: invalid regex"},
-		"needs.yaml":      {content: emptyNeedsYAML, wantErr: "needs[0] is empty"},
-	} {
-		_, err := Load(writeFile(t, dir, name, bad.content))
-		if err == nil || !strings.Contains(err.Error(), bad.wantErr) {
-			t.Errorf("Load(%s) err = %v, want one containing %q", name, err, bad.wantErr)
-		}
-	}
-}
-
-// badValueCase is a config holding one bad value and the error it must cause,
+// Each selection field rejects its bad value with an error naming the field,
 // so a file failing for some other reason doesn't pass the test.
-type badValueCase struct {
-	content string
-	wantErr string
+func TestSelectionFieldsRejectBadValues(t *testing.T) {
+	checkKindCases(t, []kindCase{
+		{
+			path:    "cluster/cni/bad.yaml",
+			content: "kind: cluster\nprovides:\n  - Calico-CNI\n",
+			wantErr: "must be a capability name",
+		},
+		{
+			path:    "cluster/cni/good.yaml",
+			content: "kind: cluster\nprovides:\n  - CalicoCNI\n",
+		},
+		{
+			path:    "quarantine/bad.yaml",
+			content: "kind: quarantine\nexclude:\n  namePatterns:\n    - pattern: \"x\"\n      reason: \"broken\"\n      quarantined: 18/09/2026\n",
+			wantErr: "is not YYYY-MM-DD",
+		},
+		{
+			path:    "quarantine/good.yaml",
+			content: "kind: quarantine\nexclude:\n  namePatterns:\n    - pattern: \"x\"\n      reason: \"broken\"\n      quarantined: 2026-09-18\n",
+		},
+		{
+			path:    "cluster/platform/bad.yaml",
+			content: "kind: cluster\nupstream:\n  - pattern: \"(\"\n    reason: \"bad regex\"\n",
+			wantErr: "upstream[0]: invalid regex",
+		},
+		{
+			path:    "cluster/routing/bad.yaml",
+			content: "kind: cluster\nneeds:\n  - \"\"\n",
+			wantErr: "needs[0] is empty",
+		},
+	})
 }
 
 // checkSelection parses the config's label filter with Ginkgo's own parser
