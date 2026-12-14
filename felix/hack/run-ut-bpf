@@ -5,7 +5,7 @@
 #   ut   bin/bpf_ut.test (package felix/bpf/ut), objects from /usr/lib/calico/bpf
 set -e
 
-felix=$(cd "$(dirname "$0")/../.." && pwd)
+felix=$(cd "$(dirname "$0")/.." && pwd)
 run=${2:-}
 skip=${3:-}
 

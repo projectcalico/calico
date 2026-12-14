@@ -18,7 +18,7 @@
 set -u
 scripts_dir="$(cd "$(dirname "$0")" && pwd)"
 plan="$scripts_dir/felix-bpf-kernels-plan"
-kernels_list="$scripts_dir/../../felix/bpf/ut/kernels/kernels.list"
+kernels_list="$scripts_dir/../../felix/hack/bpf-kernels/kernels.list"
 fails=0
 
 check() {
@@ -74,7 +74,7 @@ is_612() {
 for p in felix/bpf-gpl/tc.c felix/bpf/polprog/pol_prog_builder.go felix/bpf/asm/asm.go \
   felix/bpf/hook/load.go felix/bpf/libbpf/libbpf.go felix/bpf/tc/attach.go felix/bpf/xdp/attach.go \
   felix/bpf/attach.go felix/bpf/bpf.go felix/bpf/bpf_syscall.go felix/bpf/bpf_syscall.h \
-  felix/bpf/ut/kernels/kernels.list metadata.mk; do
+  felix/hack/bpf-kernels/kernels.list metadata.mk; do
   plan_paths "$p"
   check "$p runs the matrix" is_matrix
 done

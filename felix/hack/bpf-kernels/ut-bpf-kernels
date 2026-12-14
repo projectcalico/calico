@@ -4,7 +4,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 here=$(cd "$(dirname "$0")" && pwd)
-felix=$(cd "$here/../../.." && pwd)
+felix=$(cd "$here/../.." && pwd)
 cache=$here/.cache
 reports=$felix/report/kernels
 # First, as anything can fail: a reused host still has the last job's reports.

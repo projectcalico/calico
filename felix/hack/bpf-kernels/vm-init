@@ -2,7 +2,7 @@
 # PID 1 of a kernel VM: sets up what a privileged container has, runs the suite, powers off.
 # KMATRIX_OUT, from the kernel command line, names the output dir holding vm.env.
 
-felix=$(cd "$(dirname "$0")/../../.." && pwd)
+felix=$(cd "$(dirname "$0")/../.." && pwd)
 out=$felix/$KMATRIX_OUT
 
 power_off() {
@@ -72,10 +72,10 @@ esac
 [ -n "${FOCUS:-}" ] && run=$FOCUS
 
 date +%s >"$out/started"
-[ -n "${MEMSAMPLE:-}" ] && "$felix/bpf/ut/kernels/memsample" "$out/mem.tsv" "$MEMSAMPLE" &
+[ -n "${MEMSAMPLE:-}" ] && "$felix/hack/bpf-kernels/memsample" "$out/mem.tsv" "$MEMSAMPLE" &
 for b in $bins; do
 	echo "kmatrix: running $b tests"
-	"$felix/bpf/ut/run-ut-bpf" "$b" "$run" "$SKIP" >"$out/$b.raw" 2>&1
+	"$felix/hack/run-ut-bpf" "$b" "$run" "$SKIP" >"$out/$b.raw" 2>&1
 	echo $? >"$out/$b.rc"
 done
 date +%s >"$out/done"
