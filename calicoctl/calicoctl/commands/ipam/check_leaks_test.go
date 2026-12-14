@@ -129,7 +129,9 @@ func runCheck(f checkFixture) (*IPAMChecker, []string) {
 		workloadEndpoints: &mockWorkloadEndpoints{weps: &internalapi.WorkloadEndpointList{Items: f.weps}},
 		kubeControllers:   &mockKubeControllersConfiguration{config: &apiv3.KubeControllersConfiguration{}},
 	}
-	backendClient := &mockBackendClient{}
+
+	// The longest cooldown the API allows keeps an address a fixture released a minute ago cooling.
+	backendClient := &mockBackendClient{ipamConfig: &model.IPAMConfig{IPCooldownSeconds: 1200}}
 	for _, b := range f.blocks {
 		backendClient.blocks.KVPairs = append(backendClient.blocks.KVPairs, &model.KVPair{
 			Key:   model.BlockKey{CIDR: netip.MustParsePrefix(b.CIDR.String())},

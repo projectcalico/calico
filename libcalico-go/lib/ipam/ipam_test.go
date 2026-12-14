@@ -3122,6 +3122,43 @@ var _ = testutils.E2eDatastoreDescribe("IPAM tests", testutils.DatastoreAll, fun
 				"orphaned allocation blocks": {},
 			}))
 		})
+
+		It("should count an address whose cooldown has ended as free, though the stored block still marks it released", func() {
+			ctx := context.Background()
+			Expect(bc.Clean()).To(Succeed())
+			deleteAllPools()
+			applyNode(bc, kc, host, nil)
+			applyPool("10.0.1.0/24", true, "")
+			Expect(ic.SetIPAMConfig(ctx, IPAMConfig{AutoAllocateBlocks: true, IPCooldownSeconds: 60})).To(Succeed())
+			for _, addr := range []string{"10.0.1.5", "10.0.1.6"} {
+				Expect(ic.AssignIP(ctx, AssignIPArgs{IP: cnet.MustParseIP(addr), Hostname: host})).To(Succeed())
+			}
+			_, _, err := ic.ReleaseIPs(ctx, ReleaseOptions{Address: "10.0.1.6"})
+			Expect(err).NotTo(HaveOccurred())
+
+			// Backdate the release past the cooldown, as though nothing had rewritten the block since.
+			kvp, err := bc.Get(ctx, model.BlockKey{CIDR: netip.MustParsePrefix("10.0.1.0/26")}, "")
+			Expect(err).NotTo(HaveOccurred())
+			block, ok := kvp.Value.(*model.AllocationBlock)
+			Expect(ok).To(BeTrue())
+			backdated := 0
+			for i := range block.Attributes {
+				if block.Attributes[i].ReleasedAt != nil {
+					block.Attributes[i].ReleasedAt = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+					backdated++
+				}
+			}
+			Expect(backdated).To(Equal(1))
+			_, err = bc.Update(ctx, kvp)
+			Expect(err).NotTo(HaveOccurred())
+
+			usage, err := ic.GetUtilization(ctx, GetUtilizationArgs{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rowsByPool(usage)).To(Equal(map[string]row{
+				"10.0.1.0/24":                {inUse: 1, blocks: []string{"10.0.1.0/26"}},
+				"orphaned allocation blocks": {},
+			}))
+		})
 	})
 
 	Describe("IPAM AutoAssign from different pools", func() {
