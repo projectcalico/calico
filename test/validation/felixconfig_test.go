@@ -322,7 +322,7 @@ func TestFelixConfiguration_Validation(t *testing.T) {
 	}
 }
 
-// The bounds come from the libcalico-go struct tags, which only the calicoctl
+// Most bounds come from the libcalico-go struct tags, which only the calicoctl
 // path enforced before they reached the schema.
 func TestFelixConfiguration_NumericBounds(t *testing.T) {
 	bounded := []struct {
@@ -348,15 +348,15 @@ func TestFelixConfiguration_NumericBounds(t *testing.T) {
 		{field: "vxlanPort", min: 1, max: 65535},
 		{field: "vxlanVNI", min: 1, max: 16777215},
 		{field: "deviceRouteProtocol", min: 0, max: 255},
-		{field: "maxIpsetSize", min: 1, max: 4294967295},
-		{field: "bpfMapSizeNATFrontend", min: 1, max: 4294967295},
-		{field: "bpfMapSizeNATBackend", min: 1, max: 4294967295},
-		{field: "bpfMapSizeNATAffinity", min: 1, max: 4294967295},
-		{field: "bpfMapSizeRoute", min: 1, max: 4294967295},
-		{field: "bpfMapSizeConntrack", min: 1, max: 4294967295},
-		{field: "bpfMapSizeConntrackCleanupQueue", min: 1, max: 4294967295},
-		{field: "bpfMapSizeIPSets", min: 1, max: 4294967295},
-		{field: "bpfMapSizeIfState", min: 1, max: 4294967295},
+		{field: "maxIpsetSize", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeNATFrontend", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeNATBackend", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeNATAffinity", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeRoute", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeConntrack", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeConntrackCleanupQueue", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeIPSets", min: 1024, max: 4294967295},
+		{field: "bpfMapSizeIfState", min: 128, max: 4294967295},
 		{field: "bpfMapSizePerCpuConntrack", min: 0, max: 4294967295},
 	}
 
@@ -542,6 +542,11 @@ func TestFelixConfiguration_IntegerRules(t *testing.T) {
 		{name: "vxlanMTU 68", spec: map[string]any{"vxlanMTU": int64(68)}},
 		{name: "vxlanMTU too small", spec: map[string]any{"vxlanMTU": int64(67)}, wantErr: "must be 0 (auto-detect) or at least 68"},
 		{name: "wireguardMTUV6 too small", spec: map[string]any{"wireguardMTUV6": int64(1279)}, wantErr: "must be 0 (auto-detect) or at least 1280"},
+
+		{name: "bpfMapSizePerCpuConntrack disabled", spec: map[string]any{"bpfMapSizePerCpuConntrack": int64(0)}},
+		{name: "bpfMapSizePerCpuConntrack 1", spec: map[string]any{"bpfMapSizePerCpuConntrack": int64(1)}, wantErr: "must be 0 (disabled) or at least 1024"},
+		{name: "bpfMapSizePerCpuConntrack 1023", spec: map[string]any{"bpfMapSizePerCpuConntrack": int64(1023)}, wantErr: "must be 0 (disabled) or at least 1024"},
+		{name: "bpfMapSizePerCpuConntrack 1024", spec: map[string]any{"bpfMapSizePerCpuConntrack": int64(1024)}},
 
 		{name: "vxlanSrcPort range", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(2000)}},
 		{name: "vxlanSrcPort both zero", spec: map[string]any{"vxlanSrcPortMin": int64(0), "vxlanSrcPortMax": int64(0)}},
