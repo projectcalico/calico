@@ -332,6 +332,11 @@ func (c *IPAMController) releaseAllocation(a *allocation) {
 		c.allocationState.release(a)
 	}
 
+	// A deleted node waits on addresses in its blocks that it doesn't own, so recheck the block's node once one goes.
+	if n := c.nodesByBlock[a.block]; n != "" && n != a.node() {
+		c.allocationState.markDirty(n, "address owned elsewhere released from its block")
+	}
+
 	// Remove from allocationsByBlock. The block-level map entry itself is
 	// cleaned up by callers when the entire block is deleted.
 	if allocs, ok := c.allocationsByBlock[a.block]; ok {
@@ -1069,6 +1074,14 @@ func (c *IPAMController) checkAllocations() ([]string, error) {
 				continue
 			}
 
+			// A stopped VM's address and an address borrowed by another node's pod outlive the
+			// node, and releasing affinity fails while they remain. Wait until they are freed.
+			if a := c.addressOwnedElsewhereInBlocksOf(cnode); a != nil {
+				log.WithField("calicoNode", cnode).WithFields(a.fields()).Info("Can't cleanup node yet - its blocks hold an address it doesn't own")
+				c.allocationState.markClean(cnode, "blocks hold addresses owned elsewhere")
+				continue
+			}
+
 			// Mark the node's tunnel addresses as confirmed leaks for GC.
 			for _, a := range tunnelAddresses {
 				a.markConfirmedLeak()
@@ -1088,9 +1101,24 @@ func (c *IPAMController) checkAllocations() ([]string, error) {
 	return nodesToRelease, nil
 }
 
+// addressOwnedElsewhereInBlocksOf returns an address in one of the node's affine blocks that the node doesn't own, or
+// nil when there is none. A stopped VM's address and an address another node borrowed are both filed away from the
+// block's node, and the block can't lose its affinity while either is allocated. Windows reserved addresses don't
+// count, since releasing the block's affinity frees them.
+func (c *IPAMController) addressOwnedElsewhereInBlocksOf(node string) *allocation {
+	for block := range c.blocksByNode[node] {
+		for _, a := range c.allocationsByBlock[block] {
+			if a.node() != node && !a.isWindowsReserved() {
+				return a
+			}
+		}
+	}
+	return nil
+}
+
 // checkStoppedVMAllocations checks the addresses of stopped VMs, which no node holds. Each is kept while its VM or a
 // standalone VMI exists, and released after the VM grace period once neither does. With no node behind them, a node
-// deletion neither skips that grace period nor waits on them.
+// deletion doesn't cut that grace period short, though the deleted node keeps its block affinities until they go.
 func (c *IPAMController) checkStoppedVMAllocations(allocations map[string]*allocation) {
 	for _, a := range allocations {
 		if c.allocationIsValid(a, true) {
