@@ -34,6 +34,8 @@ from networking_calico import datamodel_v1
 from networking_calico import datamodel_v2
 from networking_calico import datamodel_v3
 from networking_calico.agent.dhcp_agent import CalicoDhcpAgent
+from networking_calico.agent.dhcp_agent import copy_network
+from networking_calico.agent.dhcp_agent import empty_network
 from networking_calico.agent.dhcp_agent import FakePlugin
 from networking_calico.agent.linux.dhcp import DnsmasqRouted
 from networking_calico.common import config as calico_config
@@ -597,6 +599,22 @@ class TestDhcpAgent(base.BaseTestCase):
             datamodel_v2.subnet_dir("region-asia-central"),
         )
         calico_config._reset_globals()
+
+
+class TestNetworkModel(base.BaseTestCase):
+    # Neutron 2026.1's NetModel no longer falls back to tenant_id for project_id, so
+    # check that project_id is stored in the model itself.
+
+    def test_empty_network_has_project_id(self):
+        net = empty_network("net-1")
+        self.assertIn("project_id", net)
+        self.assertEqual(net.project_id, "calico")
+
+    def test_copy_network_keeps_project_id(self):
+        net = copy_network(empty_network("net-1"))
+        self.assertIn("project_id", net)
+        self.assertEqual(net.project_id, "calico")
+        self.assertEqual(net.id, "net-1")
 
 
 class TestDnsmasqRouted(base.BaseTestCase):

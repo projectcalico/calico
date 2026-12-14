@@ -21,14 +21,10 @@ import os
 import random
 import re
 import socket
-import sys
+import threading
 import time
 
 from etcd3gw.exceptions import Etcd3Exception
-
-import eventlet
-
-import greenlet
 
 from oslo_config import cfg
 
@@ -56,6 +52,9 @@ calico_config.register_options(cfg.CONF, additional_options=[elector_opt])
 
 
 ETCD_DELETE_ACTIONS = set(["delete", "expire", "compareAndDelete"])
+
+# How long Elector.stop() waits for the election thread to exit.
+STOP_TIMEOUT_SECS = 10
 
 
 class RestartElection(Exception):
@@ -106,17 +105,28 @@ class Elector(object):
 
         # Is this the master? To start with, no
         self._is_master.value = 0
-        self._greenlet = None
+
+        # Set by stop().  The election thread waits on this, rather than sleeping, so
+        # that stop() can wake it.
+        self._stop_event = threading.Event()
+        self._thread = None
 
     def start(self):
-        self._greenlet = eventlet.spawn(self._run)
-        return self._greenlet
+        # This is a stdlib thread, which is a green thread when eventlet has
+        # monkey-patched the process (Neutron before 2026.1), and a real OS thread
+        # otherwise.  It's a daemon thread so that it can't hold up process exit if
+        # stop() isn't called, or times out.
+        self._thread = threading.Thread(
+            target=self._run, name="calico-elector", daemon=True
+        )
+        self._thread.start()
+        return self._thread
 
     def _run(self):
         """Main election thread run routine.
 
         The slightly artificial split between this and _vote is mostly so that
-        we can easily catch and log any exception that takes out the greenlet.
+        we can easily catch and log any exception that takes out the thread.
         """
         try:
             while not self._stopped:
@@ -130,22 +140,25 @@ class Elector(object):
                 # retry.
                 retry_time = 1 + random.random()
                 LOG.info("Retrying leader election in %.1f seconds", retry_time)
-                eventlet.sleep(retry_time)
-        except ElectorStopped:
+                self._stop_event.wait(retry_time)
             LOG.info("Elector told to stop.")
-            raise
         except BaseException as e:
-            # Election greenlet failed. Log but reraise.
-            LOG.exception("Election greenlet exiting: %r", e)
-            # Kill (and so restart) the Neutron server as a whole.
-            # This is an unhandled situation, so we don't know what
-            # the situation is - but it is certain that the Calico
-            # driver does not function correctly once this leader
-            # election thread has died.  Hence our best option is to
-            # restart the whole Neutron server.
-            sys.exit(1)
-            # Just in case we're still here - reraise the exception.
-            raise
+            if self._stopped:
+                # We were told to stop while blocked in an etcd call, and that call
+                # has since failed; there's nothing wrong.
+                LOG.info("Elector told to stop (%r).", e)
+                return
+            # Election thread failed.
+            LOG.exception("Election thread exiting: %r", e)
+            # This is an unhandled situation, so we don't know what the situation is
+            # - but it is certain that the Calico driver does not function correctly
+            # once this leader election thread has died.  Hence our best option is to
+            # exit this process, so that its supervisor restarts it.  This must be
+            # os._exit() and not sys.exit(), because sys.exit() in a real thread
+            # only ends that thread.  os._exit() skips our finally clause, so step
+            # down first.
+            self._attempt_step_down()
+            os._exit(1)
         finally:
             self._attempt_step_down()
 
@@ -168,7 +181,7 @@ class Elector(object):
             # If the previous master was on this host, check whether its process is
             # still alive.  This recovers from the case where the previous master
             # was killed without running its step-down cleanup (e.g. SIGKILL, or
-            # the worker greenlet dying without unwinding) so the stale election
+            # the worker thread dying without unwinding) so the stale election
             # key would otherwise have to wait out the lease TTL before any node
             # could win.
             self._check_master_process(value)
@@ -327,7 +340,7 @@ class Elector(object):
                 # If there's a legacy election key, try to write that now too.
                 self._write_old_key(ttl_lease)
 
-                eventlet.sleep(self._interval)
+                self._stop_event.wait(self._interval)
         finally:
             LOG.info("Exiting master refresh loop, no longer the master")
             self._is_master.value = 0
@@ -375,26 +388,24 @@ class Elector(object):
             # will expire anyway.
             LOG.exception("Failed to step down as master.  Ignoring.")
 
-    def stop(self):
+    def stop(self, timeout=STOP_TIMEOUT_SECS):
+        """Stop the election thread and step down, if we're the master.
+
+        The thread can't be killed, so this tells it to stop and waits up to
+        ``timeout`` seconds for it to exit.  A master stops promptly, because it waits
+        on our stop event between lease refreshes.  A non-master may be blocked in an
+        etcd watch for up to ``2 * interval`` seconds, but has nothing to step down
+        from.  If the thread is still running after ``timeout``, we step down here
+        instead; that only deletes the election key if it still holds our ID.
+        """
         self._stopped = True
-        if self._greenlet and not self._greenlet.dead:
-            self._greenlet.kill(ElectorStopped(), None, None)
-            try:
-                # It should die very quickly.
-                eventlet.with_timeout(10, self._greenlet.wait)
-            except eventlet.Timeout:
-                # Looks like we've leaked the greenlet somehow.
-                LOG.error("Timeout while waiting for the greenlet to die.")
-                raise RuntimeError("Failed to kill Elector greenlet.")
-            except ElectorStopped:
-                pass  # Expected
-
-
-class ElectorStopped(greenlet.GreenletExit):
-    """ElectorStopped
-
-    Custom exception used to stop our Elector.  Used to distinguish our
-    kill() call from any other potential GreenletExit exception.
-    """
-
-    pass
+        self._stop_event.set()
+        if self._thread is None or self._thread is threading.current_thread():
+            return
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            LOG.warning(
+                "Election thread still running %ss after stop; stepping down here",
+                timeout,
+            )
+            self._attempt_step_down()
