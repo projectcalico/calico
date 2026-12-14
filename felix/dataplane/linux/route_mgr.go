@@ -29,6 +29,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
 
+	bpfnat "github.com/projectcalico/calico/felix/bpf/nat"
 	"github.com/projectcalico/calico/felix/dataplane/linux/dataplanedefs"
 	"github.com/projectcalico/calico/felix/ethtool"
 	"github.com/projectcalico/calico/felix/ip"
@@ -36,8 +37,11 @@ import (
 	"github.com/projectcalico/calico/felix/proto"
 	"github.com/projectcalico/calico/felix/routetable"
 	"github.com/projectcalico/calico/lib/logrusr"
+	"github.com/projectcalico/calico/libcalico-go/lib/health"
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
+
+const vniFilterHealthName = "VXLANVNIFilter"
 
 type routeManager struct {
 	// Our dependencies.
@@ -84,6 +88,8 @@ type routeManager struct {
 
 	// tunnelVNIs, if set, is the exact VNI filter of a VNI-filtering VXLAN device.
 	tunnelVNIs []uint32
+	// overlayVNIErr, if set, is why the overlay VNI is missing from tunnelVNIs.
+	overlayVNIErr error
 	// vniFilterSupported starts from feature detection and is cleared if the kernel drops the filter.
 	vniFilterSupported bool
 
@@ -710,7 +716,9 @@ func (m *routeManager) configureTunnelDevice(
 
 	// Checked every pass: other programs manage VNIs on the shared port and may remove ours.
 	if m.vniFilterSupported && !vniFilterDeferred {
-		if err := m.ensureVNIFilter(link); err != nil {
+		err := m.ensureVNIFilter(link)
+		m.reportVNIFilterHealth(err)
+		if err != nil {
 			return fmt.Errorf("failed to set VNI filter: %w", err)
 		}
 	}
@@ -762,6 +770,34 @@ func (m *routeManager) reportTunnelIfindex(ifindex int) {
 	if m.onTunnelIfindex != nil {
 		m.onTunnelIfindex(m.tunnelDevice, ifindex)
 	}
+}
+
+// registerVNIFilterHealth makes Felix non-ready while the VNI filter is incomplete; the kernel
+// then drops that VNI's traffic from other nodes while everything else looks healthy.
+func (m *routeManager) registerVNIFilterHealth() {
+	if m.overlayVNIErr != nil {
+		m.logCtx.WithError(m.overlayVNIErr).WithField("VXLANVNI", m.dpConfig.RulesConfig.VXLANVNI).Error(
+			"Invalid VXLANVNI; VXLAN traffic between nodes will fail until VXLANVNI is changed.")
+	}
+	if m.dpConfig.HealthAggregator == nil {
+		return
+	}
+	m.dpConfig.HealthAggregator.RegisterReporter(vniFilterHealthName, &health.HealthReport{Ready: true}, 0)
+	m.reportVNIFilterHealth(nil)
+}
+
+func (m *routeManager) reportVNIFilterHealth(err error) {
+	if m.dpConfig.HealthAggregator == nil {
+		return
+	}
+	if m.overlayVNIErr != nil {
+		err = m.overlayVNIErr
+	}
+	report := &health.HealthReport{Ready: err == nil}
+	if err != nil {
+		report.Detail = err.Error()
+	}
+	m.dpConfig.HealthAggregator.Report(vniFilterHealthName, report)
 }
 
 // vniFilterDropped reports whether want asks for a VNI filter that the kernel left off got.
@@ -823,13 +859,28 @@ func (m *routeManager) ensureVNIFilter(link netlink.Link) error {
 		}
 		m.logCtx.WithField("vni", vni).Info("Adding VNI to tunnel device filter")
 		if err := m.nlHandle.BridgeVniAdd(link, vni); errors.Is(err, syscall.EEXIST) {
-			return fmt.Errorf("VNI %d is already used by another VXLAN device on port %d; "+
-				"change VXLANVNI or the other device's VNI: %w", vni, m.dpConfig.RulesConfig.VXLANPort, err)
+			return m.vniInUseError(vni, err)
 		} else if err != nil {
 			return fmt.Errorf("failed to add VNI %d: %w", vni, err)
 		}
 	}
 	return nil
+}
+
+// vniInUseError suggests changing VXLANVNI only for the VNI that it controls.
+func (m *routeManager) vniInUseError(vni uint32, err error) error {
+	port := m.dpConfig.RulesConfig.VXLANPort
+	switch vni {
+	case bpfnat.NodePortVXLANTunnelVNI:
+		return fmt.Errorf("VNI %d, reserved by the eBPF dataplane for NodePort forwarding, is already used by "+
+			"another VXLAN device on port %d; change the other device's VNI or port: %w", vni, port, err)
+	case uint32(m.dpConfig.RulesConfig.VXLANVNI):
+		return fmt.Errorf("VNI %d is already used by another VXLAN device on port %d; "+
+			"change VXLANVNI or the other device's VNI: %w", vni, port, err)
+	default:
+		return fmt.Errorf("VNI %d is already used by another VXLAN device on port %d; "+
+			"change the other device's VNI or port: %w", vni, port, err)
+	}
 }
 
 // allDesired reports whether every VNI in [start, end] is desired; a range longer than the set cannot be.
