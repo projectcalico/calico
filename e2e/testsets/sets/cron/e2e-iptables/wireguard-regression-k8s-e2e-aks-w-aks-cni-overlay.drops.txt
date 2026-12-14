@@ -21,6 +21,17 @@
 [sig-calico] [Team:CORE] [Covers:Datapath] [Requires:RapidClientImage] Packet Size Verification with different packet sizes using UDP and TCP pod to pod, same node	Requires:RapidClientImage not provided
 [sig-calico] [Team:CORE] [Covers:Datapath] [Requires:RapidClientImage] Packet Size Verification with different packet sizes using UDP and TCP pod to service, different nodes	Requires:RapidClientImage not provided
 [sig-calico] [Team:CORE] [Covers:Datapath] [Requires:RapidClientImage] Packet Size Verification with different packet sizes using UDP and TCP pod to service, same node	Requires:RapidClientImage not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0-2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0-2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0C2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0C2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0N2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1-2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1C2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath ingress-2-1 ApplyOnForward=true, ingress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] egress-2N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
 [sig-calico] [Team:CORE] [Covers:Host-Protection] host endpoint tests doNotTrack policy should deny connections from specified source addresses in a doNotTrack deny policy (DoS mitigation) [Requires:ExternalNode] [Requires:DoNotTrack] [Serial]	Requires:ExternalNode not provided
 [sig-calico] [Team:CORE] [Covers:HostPorts] [Requires:HostPorts] HostPorts tests with host port resources active on :8080 should support Pod HostPorts [Conformance] [Serial]	Requires:HostPorts not provided
 [sig-calico] [Team:CORE] [Covers:IPAM] [Requires:CalicoIPAM] IPAM GC should garbage-collect leaked IP addresses [Serial]	Requires:CalicoIPAM not provided
