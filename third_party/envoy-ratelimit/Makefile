@@ -11,7 +11,7 @@ ENVOY_RATELIMIT_VERSION=3dfe2f9ad8ec4c8d4b037f2a955d3a50609c3b7e
 
 # This tree's go.mod needs a newer Go than GO_VERSION. "+auto" sets a floor
 # and moves higher only when go.mod asks.
-EXTRA_DOCKER_ARGS += -e GOTOOLCHAIN=go1.26.11+auto
+EXTRA_DOCKER_ARGS += -e GOTOOLCHAIN=go1.26.12+auto
 
 ##############################################################################
 # Include lib.Makefile before anything else
