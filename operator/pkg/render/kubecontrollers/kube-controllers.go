@@ -389,6 +389,13 @@ func KubeControllersRoleCommonRules(cfg *KubeControllersConfiguration) []rbacv1.
 			ResourceNames: []string{"calico-node"},
 		},
 		{
+			// The node controller watches the calico-node DaemonSets to learn which nodes calico-node
+			// runs on. Without this, its DaemonSet cache never syncs and the node controller never starts.
+			APIGroups: []string{"apps"},
+			Resources: []string{"daemonsets"},
+			Verbs:     []string{"list", "watch"},
+		},
+		{
 			// The policy name migrator needs to be able to CRUD Calico NetworkPolicies.
 			APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
 			Resources: []string{

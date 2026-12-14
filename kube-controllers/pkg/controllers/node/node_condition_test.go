@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
@@ -43,10 +44,14 @@ const (
 
 var _ = Describe("nodeConditionController", func() {
 	var (
-		ctrl       *nodeConditionController
-		fakeClient *fake.Clientset
-		podIndexer cache.Indexer
-		nodeStore  cache.Store
+		ctrl           *nodeConditionController
+		fakeClient     *fake.Clientset
+		podIndexer     cache.Indexer
+		nodeStore      cache.Store
+		daemonSetStore cache.Store
+
+		// daemonSetsSynced stands in for the DaemonSet informer's sync state.
+		daemonSetsSynced bool
 	)
 
 	// syncNode reconciles one node and returns it as held by the API server afterwards.
@@ -90,14 +95,19 @@ var _ = Describe("nodeConditionController", func() {
 		nodeStore = nodeInformer.GetIndexer()
 		podIndexer = podInformer.GetIndexer()
 
+		// No calico-node DaemonSet unless a spec adds one, which reads as Calico uninstalled.
+		daemonSetIndexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+		daemonSetStore = daemonSetIndexer
+		daemonSetsSynced = true
+
 		ctrl = &nodeConditionController{
-			k8sClientset:         fakeClient,
-			nodeLister:           v1lister.NewNodeLister(nodeInformer.GetIndexer()),
-			podIndexer:           podIndexer,
-			workqueue:            workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-			gracePeriod:          notReadyGracePeriod,
-			unmanagedGracePeriod: unmanagedGracePeriod,
-			nowFn:                time.Now,
+			k8sClientset: fakeClient,
+			nodeLister:   v1lister.NewNodeLister(nodeInformer.GetIndexer()),
+			podIndexer:   podIndexer,
+			workqueue:    workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+			gracePeriod:  notReadyGracePeriod,
+			daemonSets:   calicoNodeDaemonSets{indexer: daemonSetIndexer, hasSynced: func() bool { return daemonSetsSynced }},
+			nowFn:        time.Now,
 		}
 	})
 
@@ -121,8 +131,8 @@ var _ = Describe("nodeConditionController", func() {
 		})
 
 		It("leaves a node with no calico-node pod alone", func() {
-			// Windows, virtual-kubelet and Fargate nodes are skipped by the DaemonSet's node
-			// selector, so Calico has nothing to say about their networking.
+			// Virtual-kubelet and Fargate nodes are skipped by the DaemonSet's node affinity, so
+			// Calico has nothing to say about their networking.
 			addNode(node("windows-node"))
 
 			Expect(syncNode("windows-node").Status.Conditions).To(BeEmpty())
@@ -233,80 +243,231 @@ var _ = Describe("nodeConditionController", func() {
 		})
 	})
 
-	Describe("a node whose calico-node pod is gone entirely", func() {
-		var now time.Time
-
-		// markedOldNode is a day-old node that Calico marked down and tainted, as preStop leaves
-		// it when its calico-node pod is deleted.
-		markedOldNode := func() *v1.Node {
-			marked := nodeWithCondition(testNodeName, v1.ConditionTrue, nodestatus.NetworkDownReason)
-			marked.CreationTimestamp = metav1.NewTime(now.Add(-24 * time.Hour))
+	Describe("a node with no calico-node pod", func() {
+		// markedNode is a node Calico marked down and tainted, as admission or preStop leaves it.
+		markedNode := func(name string, nodeLabels map[string]string) *v1.Node {
+			marked := nodeWithCondition(name, v1.ConditionTrue, nodestatus.NetworkDownReason)
+			marked.Labels = nodeLabels
 			marked.Spec.Taints = []v1.Taint{{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}}
 			return marked
 		}
 
-		BeforeEach(func() {
-			now = time.Now()
-			ctrl.nowFn = func() time.Time { return now }
-		})
+		// expectHeld checks the node still has Calico's condition and taint.
+		expectHeld := func(node *v1.Node) {
+			GinkgoHelper()
+			Expect(networkUnavailable(node)).To(Equal(v1.ConditionTrue))
+			Expect(nodestatus.HasNetworkReadyTaint(node)).To(BeTrue())
+		}
 
-		It("releases a node it had marked once the pod stays gone, so an uninstall doesn't strand it", func() {
-			// Calico uninstalled, or the node drained: the DaemonSet replaces a deleted pod
-			// within seconds, so a sustained absence means Calico is gone from this node.
-			addNode(markedOldNode())
+		// expectReleased checks Calico's condition and taint are both gone from the node.
+		expectReleased := func(node *v1.Node) {
+			GinkgoHelper()
+			Expect(networkUnavailable(node)).To(Equal(v1.ConditionFalse))
+			Expect(nodestatus.HasNetworkReadyTaint(node)).To(BeFalse())
+		}
+
+		addDaemonSet := func(ds *appsv1.DaemonSet) {
+			GinkgoHelper()
+			Expect(daemonSetStore.Add(ds)).To(Succeed())
+		}
+
+		It("keeps a node calico-node targets tainted however many times it syncs", func() {
+			// kube-controller-manager down, or a pod slow to schedule: the node fails closed.
+			addDaemonSet(calicoNodeDaemonSet("calico-node"))
+			addNode(markedNode(testNodeName, nil))
+
 			sync()
-
-			now = now.Add(unmanagedGracePeriod + time.Second)
-			released := sync()
-			Expect(networkUnavailable(released)).To(Equal(v1.ConditionFalse))
-			Expect(nodestatus.HasNetworkReadyTaint(released)).To(BeFalse())
+			expectHeld(sync())
 		})
 
-		It("keeps an old node marked while its deleted pod is being replaced", func() {
-			// The node's age says nothing about how long its pod has been gone. A rolling update
-			// deletes the pod on a day-old node, and preStop's condition has to survive the gap.
-			addNode(markedOldNode())
+		It("releases every node once no calico-node DaemonSet exists, so an uninstall doesn't strand them", func() {
+			addNode(markedNode(testNodeName, nil))
 
-			held := sync()
-			Expect(networkUnavailable(held)).To(Equal(v1.ConditionTrue))
-			Expect(nodestatus.HasNetworkReadyTaint(held)).To(BeTrue())
+			expectReleased(sync())
 		})
 
-		It("starts the wait over when a pod comes and goes again", func() {
-			addNode(markedOldNode())
-			sync()
+		It("releases nothing until the DaemonSets are listed", func() {
+			// A cache that hasn't listed yet is empty, which would otherwise read as an uninstall.
+			daemonSetsSynced = false
+			addNode(markedNode(testNodeName, nil))
 
-			// A replacement pod shows up inside the window, then goes too.
-			now = now.Add(unmanagedGracePeriod - time.Minute)
-			pod := calicoNodePod("calico-node-xyz", testNodeName, notReady, withinGrace)
-			addPod(pod)
-			sync()
-			Expect(podIndexer.Delete(pod)).To(Succeed())
-
-			now = now.Add(2 * time.Minute)
-			Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue), "the second absence is only two minutes old")
+			expectHeld(sync())
 		})
 
-		It("leaves the admission taint on a new node still waiting for its first pod", func() {
-			fresh := node(testNodeName)
-			fresh.CreationTimestamp = metav1.NewTime(now)
-			fresh.Spec.Taints = []v1.Taint{{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}}
-			addNode(fresh)
+		It("releases a virtual-kubelet node that the DaemonSet's node affinity excludes", func() {
+			addDaemonSet(withVirtualKubeletExcluded(calicoNodeDaemonSet("calico-node")))
+			addNode(markedNode("virtual-node", map[string]string{"type": "virtual-kubelet"}))
+			addNode(markedNode(testNodeName, nil))
 
-			Expect(nodestatus.HasNetworkReadyTaint(sync())).To(BeTrue())
+			expectReleased(syncNode("virtual-node"))
+			expectHeld(sync())
+		})
+
+		It("releases a node the DaemonSet's nodeSelector doesn't match", func() {
+			ds := calicoNodeDaemonSet("calico-node")
+			ds.Spec.Template.Spec.NodeSelector = map[string]string{v1.LabelOSStable: "linux"}
+			addDaemonSet(ds)
+			addNode(markedNode("windows-node", map[string]string{v1.LabelOSStable: "windows"}))
+			addNode(markedNode(testNodeName, map[string]string{v1.LabelOSStable: "linux"}))
+
+			expectReleased(syncNode("windows-node"))
+			expectHeld(sync())
+		})
+
+		It("releases a node with a NoExecute taint calico-node doesn't tolerate", func() {
+			ds := calicoNodeDaemonSet("calico-node")
+			ds.Spec.Template.Spec.Tolerations = []v1.Toleration{{Key: "dedicated", Operator: v1.TolerationOpEqual, Value: "infra"}}
+			addDaemonSet(ds)
+
+			gpu := markedNode("gpu-node", nil)
+			gpu.Spec.Taints = append(gpu.Spec.Taints, v1.Taint{Key: "dedicated", Value: "gpu", Effect: v1.TaintEffectNoExecute})
+			addNode(gpu)
+			infra := markedNode("infra-node", nil)
+			infra.Spec.Taints = append(infra.Spec.Taints, v1.Taint{Key: "dedicated", Value: "infra", Effect: v1.TaintEffectNoExecute})
+			addNode(infra)
+
+			expectReleased(syncNode("gpu-node"))
+			expectHeld(syncNode("infra-node"))
+		})
+
+		It("still targets a node carrying only Calico's taint and the not-ready taint", func() {
+			// The template tolerates neither. The DaemonSet controller adds the not-ready toleration
+			// itself, and calico-node has to land on a node with Calico's taint to clear it.
+			ds := calicoNodeDaemonSet("calico-node")
+			ds.Spec.Template.Spec.Tolerations = nil
+			addDaemonSet(ds)
+			notReadyNode := markedNode(testNodeName, nil)
+			notReadyNode.Spec.Taints = append(notReadyNode.Spec.Taints, v1.Taint{Key: v1.TaintNodeNotReady, Effect: v1.TaintEffectNoExecute})
+			addNode(notReadyNode)
+
+			expectHeld(sync())
+		})
+
+		It("ignores DaemonSets that don't run calico-node", func() {
+			other := calicoNodeDaemonSet("kube-proxy")
+			other.Spec.Template.Spec.Containers = []v1.Container{{Name: "kube-proxy"}}
+			addDaemonSet(other)
+			addNode(markedNode(testNodeName, nil))
+
+			expectReleased(sync())
+		})
+
+		It("counts the Windows DaemonSet by name, since its containers aren't called calico-node", func() {
+			windows := calicoNodeDaemonSet(calicoNodeWindowsDaemonSetName)
+			windows.Spec.Template.Spec.Containers = []v1.Container{{Name: "felix"}, {Name: "node"}}
+			windows.Spec.Template.Spec.NodeSelector = map[string]string{v1.LabelOSStable: "windows"}
+			addDaemonSet(windows)
+			addNode(markedNode("windows-node", map[string]string{v1.LabelOSStable: "windows"}))
+
+			expectHeld(syncNode("windows-node"))
+		})
+
+		It("releases a node once a label change moves it out of the DaemonSet's reach", func() {
+			addDaemonSet(withVirtualKubeletExcluded(calicoNodeDaemonSet("calico-node")))
+			before := markedNode(testNodeName, nil)
+			addNode(before)
+			expectHeld(sync())
+
+			// Relabel the node in both the cache and the API server, as the informer would see it.
+			after := before.DeepCopy()
+			after.Labels = map[string]string{"type": "virtual-kubelet"}
+			Expect(nodeStore.Update(after)).To(Succeed())
+			ctrl.enqueueNodeIfSchedulingChanged(before, after)
+			Expect(ctrl.workqueue.Len()).To(Equal(1))
+
+			expectReleased(sync())
+		})
+
+		It("keeps a node tainted when a label change moves it into the DaemonSet's reach", func() {
+			addDaemonSet(withVirtualKubeletExcluded(calicoNodeDaemonSet("calico-node")))
+			addNode(markedNode("virtual-node", map[string]string{"type": "virtual-kubelet"}))
+			expectReleased(syncNode("virtual-node"))
+
+			// The relabeled node waits for its pod, so the taint stays.
+			relabeled, err := fakeClient.CoreV1().Nodes().Get(context.Background(), "virtual-node", metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			relabeled.Labels = nil
+			relabeled.Spec.Taints = []v1.Taint{{Key: nodestatus.NetworkReadyTaintKey, Effect: v1.TaintEffectNoSchedule}}
+			_, err = fakeClient.CoreV1().Nodes().Update(context.Background(), relabeled, metav1.UpdateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(nodeStore.Update(relabeled)).To(Succeed())
+
+			Expect(nodestatus.HasNetworkReadyTaint(syncNode("virtual-node"))).To(BeTrue())
 		})
 
 		It("writes nothing on a node Calico never touched", func() {
-			// A Windows or Fargate node never gets a pod, so it takes the release path. It
-			// carries no Calico condition and no Calico taint, so there is nothing to write.
-			windows := node("windows-node")
-			windows.CreationTimestamp = metav1.NewTime(now.Add(-24 * time.Hour))
-			addNode(windows)
-			syncNode("windows-node")
+			// A node with no Calico condition and no Calico taint has nothing to release.
+			addNode(node("fargate-node"))
 
-			now = now.Add(unmanagedGracePeriod + time.Second)
-			Expect(syncNode("windows-node").Status.Conditions).To(BeEmpty())
+			Expect(syncNode("fargate-node").Status.Conditions).To(BeEmpty())
 			Expect(fakeClient.Actions()).NotTo(ContainElement(HaveField("Verb", "patch")))
+		})
+	})
+
+	Describe("queueing nodes", func() {
+		It("queues a node whose labels change", func() {
+			before := node(testNodeName)
+			after := before.DeepCopy()
+			after.Labels = map[string]string{"type": "virtual-kubelet"}
+
+			ctrl.enqueueNodeIfSchedulingChanged(before, after)
+			Expect(ctrl.workqueue.Len()).To(Equal(1))
+		})
+
+		It("queues a node whose taints change", func() {
+			before := node(testNodeName)
+			after := before.DeepCopy()
+			after.Spec.Taints = []v1.Taint{{Key: "dedicated", Effect: v1.TaintEffectNoExecute}}
+
+			ctrl.enqueueNodeIfSchedulingChanged(before, after)
+			Expect(ctrl.workqueue.Len()).To(Equal(1))
+		})
+
+		It("ignores a status-only node update, such as a heartbeat", func() {
+			before := node(testNodeName)
+			after := before.DeepCopy()
+			after.Status.Conditions = []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}
+
+			ctrl.enqueueNodeIfSchedulingChanged(before, after)
+			Expect(ctrl.workqueue.Len()).To(BeZero())
+		})
+
+		It("queues every node when a calico-node DaemonSet's spec changes", func() {
+			addNode(node("node-a"))
+			addNode(node("node-b"))
+			before := calicoNodeDaemonSet("calico-node")
+			after := before.DeepCopy()
+			after.Generation++
+
+			ctrl.enqueueAllNodesIfDaemonSetSpecChanged(before, after)
+			Expect(ctrl.workqueue.Len()).To(Equal(2))
+		})
+
+		It("ignores a DaemonSet status update, which every pod readiness change causes", func() {
+			addNode(node(testNodeName))
+			before := calicoNodeDaemonSet("calico-node")
+			after := before.DeepCopy()
+			after.Status.NumberReady++
+
+			ctrl.enqueueAllNodesIfDaemonSetSpecChanged(before, after)
+			Expect(ctrl.workqueue.Len()).To(BeZero())
+		})
+
+		It("queues every node when a calico-node DaemonSet is deleted, even through a tombstone", func() {
+			addNode(node(testNodeName))
+			tombstone := cache.DeletedFinalStateUnknown{Key: "kube-system/calico-node", Obj: calicoNodeDaemonSet("calico-node")}
+
+			ctrl.enqueueAllNodesForDaemonSet(tombstone)
+			Expect(ctrl.workqueue.Len()).To(Equal(1))
+		})
+
+		It("ignores DaemonSets that don't run calico-node", func() {
+			addNode(node(testNodeName))
+			other := calicoNodeDaemonSet("kube-proxy")
+			other.Spec.Template.Spec.Containers = []v1.Container{{Name: "kube-proxy"}}
+
+			ctrl.enqueueAllNodesForDaemonSet(other)
+			Expect(ctrl.workqueue.Len()).To(BeZero())
 		})
 	})
 
@@ -526,4 +687,34 @@ func networkUnavailable(node *v1.Node) v1.ConditionStatus {
 		}
 	}
 	return ""
+}
+
+// calicoNodeDaemonSet returns a calico-node DaemonSet that, like the operator's, tolerates every
+// taint and selects every node. Specs narrow it from there.
+func calicoNodeDaemonSet(name string) *appsv1.DaemonSet {
+	return &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kube-system", Generation: 1},
+		Spec: appsv1.DaemonSetSpec{
+			Template: v1.PodTemplateSpec{
+				Spec: v1.PodSpec{
+					HostNetwork: true,
+					Containers:  []v1.Container{{Name: "calico-node"}},
+					Tolerations: []v1.Toleration{{Operator: v1.TolerationOpExists}},
+				},
+			},
+		},
+	}
+}
+
+// withVirtualKubeletExcluded adds the operator's node affinity that keeps calico-node off AKS
+// virtual nodes.
+func withVirtualKubeletExcluded(ds *appsv1.DaemonSet) *appsv1.DaemonSet {
+	ds.Spec.Template.Spec.Affinity = &v1.Affinity{NodeAffinity: &v1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &v1.NodeSelector{
+			NodeSelectorTerms: []v1.NodeSelectorTerm{{
+				MatchExpressions: []v1.NodeSelectorRequirement{{Key: "type", Operator: v1.NodeSelectorOpNotIn, Values: []string{"virtual-kubelet"}}},
+			}},
+		},
+	}}
+	return ds
 }

@@ -14598,7 +14598,8 @@ rules:
       - create
       - update
       - delete
-  # Needed for migration controller to watch calico-node and calico-typha status.
+  # Needed for migration controller to watch calico-node and calico-typha status, and for the node
+  # controller to learn which nodes the calico-node DaemonSets run on.
   - apiGroups: ["apps"]
     resources:
       - daemonsets

@@ -30,10 +30,13 @@ const calicoNodeContainerName = "calico-node"
 // IsCalicoNodePod reports whether the pod is a calico-node pod managed by a DaemonSet. It works
 // on both full pods and the slimmed-down copies PodTransformer puts in the kube-controllers cache.
 func IsCalicoNodePod(pod *v1.Pod) bool {
-	if !ownedByDaemonSet(pod) {
-		return false
-	}
-	for _, container := range pod.Spec.Containers {
+	return ownedByDaemonSet(pod) && RunsCalicoNode(&pod.Spec)
+}
+
+// RunsCalicoNode reports whether a pod spec, a running pod's or a DaemonSet's template, has the
+// calico-node container. Windows calico-node splits it into felix, node and confd, so it says no there.
+func RunsCalicoNode(spec *v1.PodSpec) bool {
+	for _, container := range spec.Containers {
 		if container.Name == calicoNodeContainerName {
 			return true
 		}

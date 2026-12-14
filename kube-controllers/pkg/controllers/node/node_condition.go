@@ -18,10 +18,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -44,9 +47,9 @@ const (
 	// calicoNodePodsByNodeIndex indexes calico-node pods by node name.
 	calicoNodePodsByNodeIndex = "calicoNodePodsByNode"
 
-	// unmanagedGracePeriod is how long a node goes with no calico-node pod at all before we
-	// treat Calico as gone from it. Long enough to outlast a new node waiting for its first pod.
-	unmanagedGracePeriod = 5 * time.Minute
+	// daemonSetSyncRetry is how soon a node with no calico-node pod is looked at again while the
+	// DaemonSet cache is still listing.
+	daemonSetSyncRetry = 5 * time.Second
 )
 
 // nodeConditionController keeps the NetworkUnavailable condition, and optionally the
@@ -58,8 +61,11 @@ type nodeConditionController struct {
 	podIndexer   cache.Indexer
 	workqueue    workqueue.TypedRateLimitingInterface[string]
 
-	gracePeriod          time.Duration
-	unmanagedGracePeriod time.Duration
+	gracePeriod time.Duration
+
+	// daemonSets says which nodes calico-node is meant to run on, so a node with no pod can be told
+	// apart as waiting for one or never getting one.
+	daemonSets calicoNodeDaemonSets
 
 	// manageTaint controls whether we add the network-ready taint alongside the condition.
 	// Removal is unconditional, so turning the feature off drains the taint.
@@ -69,35 +75,33 @@ type nodeConditionController struct {
 	// worker touches it, so it needs no lock.
 	warnedBackendRefs map[string]bool
 
-	// podlessSince holds when this worker first saw each node with no calico-node pod. The
-	// cache forgets a deleted pod, so this is the only record of how long it has been gone.
-	podlessSince map[string]time.Time
-
 	nowFn func() time.Time
 }
 
-// newNodeConditionController builds the controller and registers its pod and node event handlers.
-func newNodeConditionController(k8sClientset kubernetes.Interface, nodeInformer, podInformer cache.SharedIndexInformer) *nodeConditionController {
+// newNodeConditionController builds the controller and registers its pod, node and DaemonSet event
+// handlers. daemonSetInformer covers the namespace calico-node runs in.
+func newNodeConditionController(k8sClientset kubernetes.Interface, nodeInformer, podInformer, daemonSetInformer cache.SharedIndexInformer) *nodeConditionController {
 	ctrl := &nodeConditionController{
-		k8sClientset:         k8sClientset,
-		nodeLister:           v1lister.NewNodeLister(nodeInformer.GetIndexer()),
-		podIndexer:           podInformer.GetIndexer(),
-		workqueue:            workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		gracePeriod:          notReadyGracePeriod,
-		unmanagedGracePeriod: unmanagedGracePeriod,
-		manageTaint:          nodestatus.AddNetworkReadyTaintEnabled(),
-		nowFn:                time.Now,
+		k8sClientset: k8sClientset,
+		nodeLister:   v1lister.NewNodeLister(nodeInformer.GetIndexer()),
+		podIndexer:   podInformer.GetIndexer(),
+		workqueue:    workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+		gracePeriod:  notReadyGracePeriod,
+		daemonSets:   newCalicoNodeDaemonSets(daemonSetInformer),
+		manageTaint:  nodestatus.AddNetworkReadyTaintEnabled(),
+		nowFn:        time.Now,
 	}
 	indexers := cache.Indexers{calicoNodePodsByNodeIndex: nodeNameOfCalicoNodePod}
 	if err := podInformer.AddIndexers(indexers); err != nil {
 		log.WithError(err).Fatal("Failed to index calico-node pods by node")
 	}
-	ctrl.registerHandlers(nodeInformer, podInformer)
+	ctrl.registerHandlers(nodeInformer, podInformer, daemonSetInformer)
 	return ctrl
 }
 
-// registerHandlers queues a node for sync on any calico-node pod event, and on node add or delete.
-func (c *nodeConditionController) registerHandlers(nodeInformer, podInformer cache.SharedIndexInformer) {
+// registerHandlers queues a node for sync on any calico-node pod event, on node add or delete, and
+// when a node's labels or taints change. A calico-node DaemonSet change queues every node.
+func (c *nodeConditionController) registerHandlers(nodeInformer, podInformer, daemonSetInformer cache.SharedIndexInformer) {
 	podHandlers := cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(obj any) { c.enqueuePod(obj) },
 		UpdateFunc: func(_, obj any) { c.enqueuePod(obj) },
@@ -109,10 +113,87 @@ func (c *nodeConditionController) registerHandlers(nodeInformer, podInformer cac
 
 	nodeHandlers := cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(obj any) { c.enqueueNode(obj) },
+		UpdateFunc: c.enqueueNodeIfSchedulingChanged,
 		DeleteFunc: func(obj any) { c.enqueueNode(obj) },
 	}
 	if _, err := nodeInformer.AddEventHandler(nodeHandlers); err != nil {
 		log.WithError(err).Fatal("Failed to watch nodes for the node condition controller")
+	}
+
+	daemonSetHandlers := cache.ResourceEventHandlerFuncs{
+		AddFunc:    c.enqueueAllNodesForDaemonSet,
+		UpdateFunc: c.enqueueAllNodesIfDaemonSetSpecChanged,
+		DeleteFunc: c.enqueueAllNodesForDaemonSet,
+	}
+	if _, err := daemonSetInformer.AddEventHandler(daemonSetHandlers); err != nil {
+		log.WithError(err).Fatal("Failed to watch DaemonSets for the node condition controller")
+	}
+}
+
+// enqueueNodeIfSchedulingChanged queues a node whose labels or taints changed, since either can move
+// it into or out of the set of nodes calico-node runs on. Other node updates, such as the status
+// heartbeats, would only add churn.
+func (c *nodeConditionController) enqueueNodeIfSchedulingChanged(oldObj, newObj any) {
+	oldNode, oldOK := oldObj.(*v1.Node)
+	newNode, newOK := newObj.(*v1.Node)
+	if !oldOK || !newOK {
+		log.WithFields(log.Fields{"old": fmt.Sprintf("%T", oldObj), "new": fmt.Sprintf("%T", newObj)}).Warn("Node informer sent an update that isn't a node")
+		return
+	}
+
+	// If the labels and taints are unchanged, which nodes calico-node runs on is unchanged too.
+	if maps.Equal(oldNode.Labels, newNode.Labels) && equality.Semantic.DeepEqual(oldNode.Spec.Taints, newNode.Spec.Taints) {
+		return
+	}
+	c.workqueue.Add(newNode.Name)
+}
+
+// enqueueAllNodesForDaemonSet queues every node when a calico-node DaemonSet appears or goes away,
+// since that changes which nodes calico-node runs on, cluster-wide.
+func (c *nodeConditionController) enqueueAllNodesForDaemonSet(obj any) {
+	// A delete the informer missed arrives as a tombstone wrapping the last DaemonSet it saw.
+	ds, ok := obj.(*appsv1.DaemonSet)
+	if tombstone, isTombstone := obj.(cache.DeletedFinalStateUnknown); isTombstone {
+		ds, ok = tombstone.Obj.(*appsv1.DaemonSet)
+	}
+	if !ok {
+		log.WithField("type", fmt.Sprintf("%T", obj)).Warn("DaemonSet informer sent an object that isn't a DaemonSet")
+		return
+	}
+
+	// Other DaemonSets in the namespace, such as csi-node-driver, say nothing about calico-node.
+	if !isCalicoNodeDaemonSet(ds) {
+		return
+	}
+	c.enqueueAllNodes()
+}
+
+// enqueueAllNodesIfDaemonSetSpecChanged queues every node when a calico-node DaemonSet's spec
+// changes. Its status changes with every pod readiness change, which must not requeue the cluster.
+func (c *nodeConditionController) enqueueAllNodesIfDaemonSetSpecChanged(oldObj, newObj any) {
+	oldDS, oldOK := oldObj.(*appsv1.DaemonSet)
+	newDS, newOK := newObj.(*appsv1.DaemonSet)
+	if !oldOK || !newOK {
+		log.WithFields(log.Fields{"old": fmt.Sprintf("%T", oldObj), "new": fmt.Sprintf("%T", newObj)}).Warn("DaemonSet informer sent an update that isn't a DaemonSet")
+		return
+	}
+
+	// The API server bumps the generation only when the spec changes, so an equal one means status alone moved.
+	if oldDS.Generation == newDS.Generation {
+		return
+	}
+	c.enqueueAllNodesForDaemonSet(newDS)
+}
+
+// enqueueAllNodes queues every node in the cache.
+func (c *nodeConditionController) enqueueAllNodes() {
+	nodes, err := c.nodeLister.List(labels.Everything())
+	if err != nil {
+		log.WithError(err).Error("Failed to list nodes after a calico-node DaemonSet change")
+		return
+	}
+	for _, node := range nodes {
+		c.workqueue.Add(node.Name)
 	}
 }
 
@@ -194,7 +275,7 @@ func (c *nodeConditionController) processNextItem() bool {
 func (c *nodeConditionController) handleErr(err error, nodeName string) {
 	if err != nil {
 		// Keep retrying with backoff rather than dropping the node. Nothing resyncs it periodically,
-		// and node updates aren't watched, so a dropped node would keep a stale condition or taint.
+		// so a dropped node would keep a stale condition or taint until its next event.
 		log.WithError(err).WithField("node", nodeName).Error("Failed to sync node network status")
 		c.workqueue.AddRateLimited(nodeName)
 		return
@@ -209,9 +290,8 @@ func (c *nodeConditionController) handleErr(err error, nodeName string) {
 func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string) error {
 	node, err := c.nodeLister.Get(nodeName)
 	if err != nil {
-		// The node is gone, so forget when it lost its pod.
+		// The node is gone, so there is nothing to mark or clear.
 		if kerrors.IsNotFound(err) {
-			delete(c.podlessSince, nodeName)
 			return nil
 		}
 		return err
@@ -224,7 +304,6 @@ func (c *nodeConditionController) syncNode(ctx context.Context, nodeName string)
 	if len(pods) == 0 {
 		return c.syncNodeWithoutPod(ctx, node)
 	}
-	delete(c.podlessSince, nodeName)
 
 	if !calicoOwnsNetworking(pods) {
 		// Another CNI provides pod networking here, so NetworkUnavailable is not ours to set.
@@ -333,33 +412,24 @@ func (c *nodeConditionController) untilClearExpires(node *v1.Node) time.Duration
 	return 0
 }
 
-// syncNodeWithoutPod handles a node with no calico-node pod, where there is nothing to observe.
-// Waiting out unmanagedGracePeriod from when the pod was first seen missing separates a new node
-// or a pod being replaced from a node Calico has stopped managing. A restart of this process
-// starts the wait again rather than releasing early.
+// syncNodeWithoutPod handles a node with no calico-node pod, where there is no readiness to read. A
+// node calico-node is meant to run on keeps its taint and condition until its pod is up, however
+// long that takes. Any other node, or every node once Calico is uninstalled, is cleared at once.
 func (c *nodeConditionController) syncNodeWithoutPod(ctx context.Context, node *v1.Node) error {
-	now := c.nowFn()
-	since, seen := c.podlessSince[node.Name]
-
-	// First sighting with no pod: start the clock here.
-	if !seen {
-		if c.podlessSince == nil {
-			c.podlessSince = map[string]time.Time{}
-		}
-		c.podlessSince[node.Name] = now
-		since = now
-	}
-
-	// A new node's pod is on the way, or the DaemonSet is replacing a deleted one. The
-	// admission-time taint and preStop's condition have to survive until calico-node is back.
-	if remaining := c.unmanagedGracePeriod - now.Sub(since); remaining > 0 {
-		c.workqueue.AddAfter(node.Name, remaining)
+	// Until the DaemonSets are listed, an empty cache would look like Calico uninstalled.
+	if !c.daemonSets.hasSynced() {
+		c.workqueue.AddAfter(node.Name, daemonSetSyncRetry)
 		return nil
 	}
 
-	// The DaemonSet controller replaces a deleted pod within seconds, so a sustained absence
-	// means Calico is gone from this node. Clear what Calico wrote, or an uninstall leaves every
-	// marked node unschedulable.
+	// calico-node will run here, so the admission-time taint and any condition preStop set stay
+	// until its pod is Ready. A pod event queues the node again.
+	if c.daemonSets.runOn(node) {
+		log.WithField("node", node.Name).Debug("Waiting for a calico-node pod")
+		return nil
+	}
+
+	// calico-node never runs here, so nothing else will ever clear what Calico wrote.
 	return c.markAvailable(ctx, node)
 }
 
