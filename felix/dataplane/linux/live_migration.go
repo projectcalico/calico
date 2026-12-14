@@ -114,16 +114,16 @@ type liveMigrationMonitor struct {
 	newGARPHandle   func(string) (garpHandle, error)
 	convergenceTime time.Duration
 
-	// IPAM reconciliation for local KubeVirt VM WEPs.  The happy path is to reconcile IPAM
-	// attributes for a migrated VM's IPs as soon as that VM becomes active on its new node
-	// (i.e. where this Felix is running).  But it's possible for reconciliation to fail
-	// transiently, and so need retrying, or to be interrupted by a Felix restart - which means
-	// we lose the context of a migration having just happened.  Hence we check and reconcile
-	// IPAM for all local KubeVirt VM WEPs that are _not_ still migration targets, as well as
-	// for those that we know have just become active.  This tracking is independent of live
-	// migration FSM state because it needs to continue after FSM state has been deleted, or
-	// when FSM state was lost by a Felix restart.
-	ipamDirty                set.Set[types.WorkloadEndpointID]
+	// The following fields relate to IPAM reconciliation for local KubeVirt VM WEPs.  The happy
+	// path is to reconcile IPAM attributes for a migrated VM's IPs as soon as that VM becomes
+	// active on its new node (i.e. where this Felix is running).  But it's possible for
+	// reconciliation to fail transiently, and so need retrying, or to be interrupted by a Felix
+	// restart - which means we lose the context of a migration having just happened.  Hence we
+	// check and reconcile IPAM for all local KubeVirt VM WEPs that are _not_ still migration
+	// targets, as well as for those that we know have just become active.  This tracking is
+	// independent of live migration FSM state because it needs to continue after FSM state has
+	// been deleted, or when FSM state was lost by a Felix restart.
+	ipamReviewNeeded         set.Set[types.WorkloadEndpointID]
 	ipamClient               ipam.Interface
 	ensureActiveVMOwnerAttrs func(
 		ctx context.Context,
@@ -174,7 +174,7 @@ func newLiveMigrationMonitor(convergenceTime time.Duration, ipamClient ipam.Inte
 		},
 		convergenceTime: convergenceTime,
 
-		ipamDirty:                set.New[types.WorkloadEndpointID](),
+		ipamReviewNeeded:         set.New[types.WorkloadEndpointID](),
 		ipamClient:               ipamClient,
 		ensureActiveVMOwnerAttrs: vmipam.EnsureActiveVMOwnerAttrs,
 		initialBackoff:           100 * time.Millisecond,
@@ -270,7 +270,7 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 			if vmiName != wepData.vmiName {
 				// VMI name changing.
 				wepData.vmiName = vmiName
-				m.ipamDirty.Add(id)
+				m.ipamReviewNeeded.Add(id)
 			}
 		}
 		if ips := parseWEPIPs(msg.Endpoint); len(ips) > 0 {
@@ -279,14 +279,14 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 			}) {
 				// IPS changing.
 				wepData.ips = ips
-				m.ipamDirty.Add(id)
+				m.ipamReviewNeeded.Add(id)
 			}
 		}
 		oldRole := wepData.role
 		wepData.role = msg.Endpoint.LiveMigrationRole
 		if wepData.role != oldRole {
 			// Live migration role changing.
-			m.ipamDirty.Add(id)
+			m.ipamReviewNeeded.Add(id)
 		}
 		m.wepData[id] = wepData
 		m.checkForMigrationUIDChange(id, wepData.role, msg.Endpoint.LiveMigrationUid)
@@ -303,7 +303,7 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 	case *proto.WorkloadEndpointRemove:
 		id := types.ProtoToWorkloadEndpointID(msg.GetId())
 		delete(m.wepData, id)
-		m.ipamDirty.Add(id)
+		m.ipamReviewNeeded.Add(id)
 		m.executeFSM(id, liveMigrationInputDeleted, "")
 	}
 }
@@ -760,10 +760,10 @@ func isGARPOrRARP(packet gopacket.Packet) bool {
 
 func (m *liveMigrationMonitor) CompleteDeferredWork() error {
 	// Review WEPs that have changed in the current update cycle.
-	for id := range m.ipamDirty.All() {
+	for id := range m.ipamReviewNeeded.All() {
 		m.reviewIPAMRequirement(id, false)
 	}
-	m.ipamDirty.Clear()
+	m.ipamReviewNeeded.Clear()
 	return nil
 }
 
