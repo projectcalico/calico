@@ -16,7 +16,6 @@ package ipam
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"testing"
 
@@ -32,53 +31,57 @@ func TestCountPoolSpace(t *testing.T) {
 		pool                      string
 		reservations              []string
 		blocks                    []string
-		wantCapacity              int
-		wantReserved              int
-		wantAvailableOutsideBlock int
+		wantCapacity              string
+		wantReserved              string
+		wantAvailableOutsideBlock string
 	}{
 		{
 			name:                      "no reservations and no blocks",
 			pool:                      "10.0.0.0/24",
-			wantCapacity:              256,
-			wantAvailableOutsideBlock: 256,
+			wantCapacity:              "256",
+			wantReserved:              "0",
+			wantAvailableOutsideBlock: "256",
 		},
 		{
 			name:                      "one reservation",
 			pool:                      "10.0.0.0/24",
 			reservations:              []string{"10.0.0.32/30"},
-			wantCapacity:              256,
-			wantReserved:              4,
-			wantAvailableOutsideBlock: 252,
+			wantCapacity:              "256",
+			wantReserved:              "4",
+			wantAvailableOutsideBlock: "252",
 		},
 		{
 			// The nested and duplicated CIDRs must not be counted more than once.
 			name:                      "overlapping reservations",
 			pool:                      "10.0.0.0/24",
 			reservations:              []string{"10.0.0.0/25", "10.0.0.5/32", "10.0.0.64/26", "10.0.0.0/25"},
-			wantCapacity:              256,
-			wantReserved:              128,
-			wantAvailableOutsideBlock: 128,
+			wantCapacity:              "256",
+			wantReserved:              "128",
+			wantAvailableOutsideBlock: "128",
 		},
 		{
-			name:         "reservation covering the whole pool",
-			pool:         "10.0.0.0/24",
-			reservations: []string{"10.0.0.0/16"},
-			wantCapacity: 256,
-			wantReserved: 256,
+			name:                      "reservation covering the whole pool",
+			pool:                      "10.0.0.0/24",
+			reservations:              []string{"10.0.0.0/16"},
+			wantCapacity:              "256",
+			wantReserved:              "256",
+			wantAvailableOutsideBlock: "0",
 		},
 		{
 			name:                      "reservation outside the pool",
 			pool:                      "10.0.0.0/24",
 			reservations:              []string{"192.168.0.0/24", "fd00::/120"},
-			wantCapacity:              256,
-			wantAvailableOutsideBlock: 256,
+			wantCapacity:              "256",
+			wantReserved:              "0",
+			wantAvailableOutsideBlock: "256",
 		},
 		{
 			name:                      "blocks carved from the pool",
 			pool:                      "10.0.0.0/24",
 			blocks:                    []string{"10.0.0.0/26", "10.0.0.64/26"},
-			wantCapacity:              256,
-			wantAvailableOutsideBlock: 128,
+			wantCapacity:              "256",
+			wantReserved:              "0",
+			wantAvailableOutsideBlock: "128",
 		},
 		{
 			// The reservation is inside a block, so it does not reduce the space
@@ -87,34 +90,34 @@ func TestCountPoolSpace(t *testing.T) {
 			pool:                      "10.0.0.0/24",
 			reservations:              []string{"10.0.0.32/30"},
 			blocks:                    []string{"10.0.0.0/26"},
-			wantCapacity:              256,
-			wantReserved:              4,
-			wantAvailableOutsideBlock: 192,
+			wantCapacity:              "256",
+			wantReserved:              "4",
+			wantAvailableOutsideBlock: "192",
 		},
 		{
 			name:                      "reservation outside every block",
 			pool:                      "10.0.0.0/24",
 			reservations:              []string{"10.0.0.128/25"},
 			blocks:                    []string{"10.0.0.0/26"},
-			wantCapacity:              256,
-			wantReserved:              128,
-			wantAvailableOutsideBlock: 64,
+			wantCapacity:              "256",
+			wantReserved:              "128",
+			wantAvailableOutsideBlock: "64",
 		},
 		{
 			name:                      "IPv6 pool",
 			pool:                      "fd00::/120",
 			reservations:              []string{"fd00::/126"},
-			wantCapacity:              256,
-			wantReserved:              4,
-			wantAvailableOutsideBlock: 252,
+			wantCapacity:              "256",
+			wantReserved:              "4",
+			wantAvailableOutsideBlock: "252",
 		},
 		{
-			// Bigger than validation allows, but the counts must saturate rather
-			// than wrap if one ever gets this far.
-			name:                      "pool too big for an int",
-			pool:                      "fd00::/8",
-			wantCapacity:              math.MaxInt,
-			wantAvailableOutsideBlock: math.MaxInt,
+			name:                      "IPv6 pool too big for an int",
+			pool:                      "fd11:1::/48",
+			reservations:              []string{"fd11:1::/64"},
+			wantCapacity:              "1208925819614629174706176", // 2^80
+			wantReserved:              "18446744073709551616",      // 2^64
+			wantAvailableOutsideBlock: "1208907372870555465154560", // 2^80 - 2^64
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,14 +135,14 @@ func TestCountPoolSpace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("countPoolSpace returned an error: %v", err)
 			}
-			if capacity != tc.wantCapacity {
-				t.Errorf("capacity = %d, want %d", capacity, tc.wantCapacity)
+			if capacity.String() != tc.wantCapacity {
+				t.Errorf("capacity = %v, want %v", capacity, tc.wantCapacity)
 			}
-			if reserved != tc.wantReserved {
-				t.Errorf("reserved = %d, want %d", reserved, tc.wantReserved)
+			if reserved.String() != tc.wantReserved {
+				t.Errorf("reserved = %v, want %v", reserved, tc.wantReserved)
 			}
-			if availableOutsideBlocks != tc.wantAvailableOutsideBlock {
-				t.Errorf("availableOutsideBlocks = %d, want %d", availableOutsideBlocks, tc.wantAvailableOutsideBlock)
+			if availableOutsideBlocks.String() != tc.wantAvailableOutsideBlock {
+				t.Errorf("availableOutsideBlocks = %v, want %v", availableOutsideBlocks, tc.wantAvailableOutsideBlock)
 			}
 
 			// The exported entry point skips the block arithmetic, but its reserved
@@ -149,8 +152,8 @@ func TestCountPoolSpace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NumReservedIPsInCIDR returned an error: %v", err)
 			}
-			if numReserved != tc.wantReserved {
-				t.Errorf("NumReservedIPsInCIDR = %d, want %d", numReserved, tc.wantReserved)
+			if numReserved.String() != tc.wantReserved {
+				t.Errorf("NumReservedIPsInCIDR = %v, want %v", numReserved, tc.wantReserved)
 			}
 		})
 	}

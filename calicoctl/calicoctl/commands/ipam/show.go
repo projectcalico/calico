@@ -17,6 +17,7 @@ package ipam
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"sort"
@@ -219,14 +220,14 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 	// covers; an IP allocated before it was reserved falls into both, so the
 	// percentages need not add up to 100.  FREE counts the IPs that are neither,
 	// which is why it comes from the library rather than being derived here.
-	genRow := func(kind, cidr string, capacity, inUse, reserved, free int) table.Row {
-		withPercentage := func(n int) string {
-			return fmt.Sprintf("%.5g (%.f%%)", float64(n), 100*float64(n)/float64(capacity))
+	genRow := func(kind, cidr string, capacity, inUse, reserved, free float64) table.Row {
+		withPercentage := func(n float64) string {
+			return fmt.Sprintf("%.5g (%.f%%)", n, 100*n/capacity)
 		}
 		return table.Row{
 			kind,
 			cidr,
-			fmt.Sprintf("%.5g", float64(capacity)),
+			fmt.Sprintf("%.5g", capacity),
 			withPercentage(inUse),
 			withPercentage(reserved),
 			withPercentage(free),
@@ -236,13 +237,13 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 		var blockRows []table.Row
 		for _, blockUse := range poolUse.Blocks {
 			blockRows = append(blockRows, genRow("Block", blockUse.CIDR.String(),
-				blockUse.Capacity, blockUse.InUse, blockUse.Reserved, blockUse.Available))
+				float64(blockUse.Capacity), float64(blockUse.InUse), float64(blockUse.Reserved), float64(blockUse.Available)))
 		}
 		if ones, _ := poolUse.CIDR.Mask.Size(); ones > 0 {
 			// Only show the IP Pool row for a real IP Pool and not for the orphaned
 			// block case.
 			t.AppendRow(genRow("IP Pool", poolUse.CIDR.String(),
-				poolUse.Capacity, poolUse.InUse, poolUse.Reserved, poolUse.Available))
+				bigToFloat(poolUse.Capacity), float64(poolUse.InUse), bigToFloat(poolUse.Reserved), bigToFloat(poolUse.Available)))
 		}
 		if showBlocks {
 			t.AppendRows(blockRows)
@@ -251,6 +252,11 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 	t.Render()
 
 	return nil
+}
+
+func bigToFloat(n *big.Int) float64 {
+	f, _ := new(big.Float).SetInt(n).Float64()
+	return f
 }
 
 func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {

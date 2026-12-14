@@ -20,6 +20,7 @@ import (
 	"iter"
 	"maps"
 	"math"
+	"math/big"
 	"net"
 	"slices"
 	"strings"
@@ -828,7 +829,8 @@ func (c *IPAMController) updateReservedMetrics() {
 			log.WithError(err).Warnf("Unable to count reserved IPs in IP Pool %s", poolName)
 			continue
 		}
-		poolReservedGauge.With(prometheus.Labels{"ippool": poolName}).Set(float64(numReserved))
+		reserved, _ := new(big.Float).SetInt(numReserved).Float64()
+		poolReservedGauge.With(prometheus.Labels{"ippool": poolName}).Set(reserved)
 	}
 }
 
