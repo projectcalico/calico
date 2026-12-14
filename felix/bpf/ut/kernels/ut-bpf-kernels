@@ -7,6 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 felix=$(cd "$here/../../.." && pwd)
 cache=$here/.cache
 reports=$felix/report/kernels
+# First, as anything can fail: a reused host still has the last job's reports.
+rm -rf "$reports" && mkdir -p "$reports"
 SUITE=${SUITE:-load}
 PARALLEL=${PARALLEL:-1}
 VM_CPU=${VM_CPU:-2}
@@ -113,7 +115,6 @@ infra() {
 }
 
 rootfs=$(build_rootfs)
-rm -rf "$reports" && mkdir -p "$reports"
 trap 'wait' EXIT
 for entry in "${entries[@]}"; do
 	read -r name ref suites netkit jith exclude <<<"$entry"
