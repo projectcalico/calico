@@ -16,6 +16,7 @@ package validation_test
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -341,6 +342,22 @@ func TestFelixConfiguration_NumericBounds(t *testing.T) {
 		{field: "wireguardRoutingRulePriority", min: 1, max: 32765},
 		{field: "bpfMaglevMaxEndpointsPerService", min: 1, max: 3000},
 		{field: "bpfMaglevMaxServices", min: 1, max: 3000},
+		{field: "metadataPort", min: 0, max: 65535},
+		{field: "healthPort", min: 0, max: 65535},
+		{field: "prometheusMetricsPort", min: 0, max: 65535},
+		{field: "vxlanPort", min: 1, max: 65535},
+		{field: "vxlanVNI", min: 0, max: 16777215},
+		{field: "deviceRouteProtocol", min: 0, max: 255},
+		{field: "maxIpsetSize", min: 1, max: 4294967295},
+		{field: "bpfMapSizeNATFrontend", min: 1, max: 4294967295},
+		{field: "bpfMapSizeNATBackend", min: 1, max: 4294967295},
+		{field: "bpfMapSizeNATAffinity", min: 1, max: 4294967295},
+		{field: "bpfMapSizeRoute", min: 1, max: 4294967295},
+		{field: "bpfMapSizeConntrack", min: 1, max: 4294967295},
+		{field: "bpfMapSizeConntrackCleanupQueue", min: 1, max: 4294967295},
+		{field: "bpfMapSizeIPSets", min: 1, max: 4294967295},
+		{field: "bpfMapSizeIfState", min: 1, max: 4294967295},
+		{field: "bpfMapSizePerCpuConntrack", min: 0, max: 4294967295},
 	}
 
 	newConfig := func(field string, value int64) *unstructured.Unstructured {
@@ -432,6 +449,114 @@ func TestFelixConfiguration_RegexpFields(t *testing.T) {
 		})
 		t.Run(field+" invalid regexp", func(t *testing.T) {
 			expectCreateFails(t, newConfig(field, "eth["), "error parsing regexp")
+		})
+	}
+}
+
+// notADuration is how CEL reports a string that duration() can't parse.
+const notADuration = "type conversion error from 'string' to 'google.protobuf.Duration'"
+
+// TestFelixConfiguration_Durations feeds raw strings to the duration fields. A
+// typed object can't carry a string that metav1.Duration fails to decode, and a
+// stored object like that breaks every client that lists FelixConfigurations.
+func TestFelixConfiguration_Durations(t *testing.T) {
+	for _, tc := range []struct {
+		field, value string
+		wantErr      string
+	}{
+		{field: "routeRefreshInterval", value: "90s"},
+		{field: "routeRefreshInterval", value: "1m30s"},
+		{field: "routeRefreshInterval", value: "1.5s"},
+		{field: "routeRefreshInterval", value: "250ms"},
+		{field: "routeRefreshInterval", value: "0s"},
+		{field: "routeRefreshInterval", value: "-1s", wantErr: "must be a non-negative duration"},
+		{field: "routeRefreshInterval", value: "5", wantErr: notADuration},
+		{field: "routeRefreshInterval", value: `1\x5s`, wantErr: notADuration},
+		{field: "routeRefreshInterval", value: "", wantErr: notADuration},
+
+		{field: "netlinkTimeout", value: "10s"},
+		{field: "netlinkTimeout", value: "0s", wantErr: "must be a positive duration"},
+		{field: "usageReportingInterval", value: "0s", wantErr: "must be a positive duration"},
+		{field: "flowLogsFlushInterval", value: "0s", wantErr: "must be a positive duration"},
+		{field: "endpointReportingDelay", value: "0s", wantErr: "must be a positive duration"},
+
+		{field: "bpfKubeProxyMinSyncPeriod", value: "0s"},
+		{field: "bpfKubeProxyMinSyncPeriod", value: "1h"},
+		{field: "bpfKubeProxyMinSyncPeriod", value: "61m", wantErr: "must be a duration between 0s and 1h"},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			checkFelixConfigSpec(t, map[string]any{tc.field: tc.value}, tc.wantErr)
+		})
+	}
+
+	t.Run("healthTimeoutOverrides", func(t *testing.T) {
+		checkFelixConfigSpec(t, map[string]any{
+			"healthTimeoutOverrides": []any{map[string]any{"name": "CalculationGraph", "timeout": "-1s"}},
+		}, "must be a non-negative duration")
+	})
+}
+
+// TestFelixConfiguration_AllDurationsValidated makes sure a new duration field
+// can't be added without a rule that rejects an undecodable value.
+func TestFelixConfiguration_AllDurationsValidated(t *testing.T) {
+	durationType := reflect.TypeFor[*metav1.Duration]()
+	specType := reflect.TypeFor[v3.FelixConfigurationSpec]()
+	for i := range specType.NumField() {
+		f := specType.Field(i)
+		if f.Type != durationType {
+			continue
+		}
+		jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		t.Run(jsonName, func(t *testing.T) {
+			checkFelixConfigSpec(t, map[string]any{jsonName: "5"}, notADuration)
+		})
+	}
+}
+
+// checkFelixConfigSpec creates a FelixConfiguration with the given raw spec and
+// checks that it is rejected with wantErr, or accepted if wantErr is empty.
+func checkFelixConfigSpec(t *testing.T, spec map[string]any, wantErr string) {
+	t.Helper()
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "projectcalico.org/v3",
+		"kind":       "FelixConfiguration",
+		"metadata":   map[string]any{"name": uniqueName("felixconfig")},
+		"spec":       spec,
+	}}
+	if wantErr == "" {
+		expectCreateSucceeds(t, obj)
+		return
+	}
+	expectCreateFails(t, obj, wantErr)
+}
+
+func TestFelixConfiguration_IntegerRules(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		spec    map[string]any
+		wantErr string
+	}{
+		{name: "bpfExportBufferSizeMB zero", spec: map[string]any{"bpfExportBufferSizeMB": int64(0)}, wantErr: "greater than or equal to 1"},
+
+		{name: "vxlanMTU auto", spec: map[string]any{"vxlanMTU": int64(0)}},
+		{name: "vxlanMTU 68", spec: map[string]any{"vxlanMTU": int64(68)}},
+		{name: "vxlanMTU too small", spec: map[string]any{"vxlanMTU": int64(67)}, wantErr: "must be 0 (auto-detect) or at least 68"},
+		{name: "wireguardMTUV6 too small", spec: map[string]any{"wireguardMTUV6": int64(1279)}, wantErr: "must be 0 (auto-detect) or at least 1280"},
+
+		{name: "vxlanSrcPort range", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(2000)}},
+		{name: "vxlanSrcPort both zero", spec: map[string]any{"vxlanSrcPortMin": int64(0), "vxlanSrcPortMax": int64(0)}},
+		{name: "vxlanSrcPortMin only", spec: map[string]any{"vxlanSrcPortMin": int64(1000)}, wantErr: "must both be set or both be unset"},
+		{name: "vxlanSrcPortMax only", spec: map[string]any{"vxlanSrcPortMax": int64(1000)}, wantErr: "must both be set or both be unset"},
+		{name: "vxlanSrcPort inverted", spec: map[string]any{"vxlanSrcPortMin": int64(2000), "vxlanSrcPortMax": int64(1000)}, wantErr: "must be less than vxlanSrcPortMax"},
+		{name: "vxlanSrcPort equal", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(1000)}, wantErr: "must be less than vxlanSrcPortMax"},
+
+		{name: "iptablesMarkMask default", spec: map[string]any{"iptablesMarkMask": int64(0xffff0000)}},
+		{name: "iptablesMarkMask 5 bits", spec: map[string]any{"iptablesMarkMask": int64(0x8000000f)}},
+		{name: "iptablesMarkMask 4 bits", spec: map[string]any{"iptablesMarkMask": int64(0xf)}, wantErr: "must have at least 5 bits set"},
+		{name: "nftablesMarkMask zero", spec: map[string]any{"nftablesMarkMask": int64(0)}, wantErr: "must have at least 5 bits set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFelixConfigSpec(t, tc.spec, tc.wantErr)
 		})
 	}
 }

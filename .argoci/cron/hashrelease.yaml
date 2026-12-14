@@ -1,0 +1,23 @@
+# Nightly master hashrelease. A run whose commit is already published exits
+# without building.
+version: condensed
+generateName: hashrelease-nightly-
+extends: .argoci/promotions/hashrelease.yaml
+
+schedule: 0 0 * * 1-5
+timeout: 6h
+
+notifications:
+  slack:
+    channel: ci-notifications-os
+    when: failure
+    includeFailedSteps: true
+
+defaults:
+  env:
+    - name: BUILD_CONTAINER_IMAGES
+      value: "true"
+    - name: ARCHIVE_IMAGES
+      value: "true"
+    - name: PUBLISH_IMAGES
+      value: "true"

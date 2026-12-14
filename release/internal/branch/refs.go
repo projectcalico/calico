@@ -70,7 +70,46 @@ func IsBuildBranch(branch string) bool {
 
 // branchStream returns the stream a branch publishes to when the branch, not
 // the version, decides it.
-var branchStream = func(branch string) (string, bool) { return "", false }
+var branchStream = ownBranchStream
+
+// ownBranchStream gives every branch but master and the release branches its own
+// stream, so a PR or hotfix hashrelease never moves a release stream's latest.
+func ownBranchStream(branch string) (string, bool) {
+	if branch == defaults.Branch {
+		return "", false
+	}
+	// Any "<prefix>-vX.Y..." branch is a release branch, as PublishStream reads it.
+	if i := strings.LastIndex(branch, "-v"); i > 0 {
+		if _, ok := ParseReleaseBranch(branch[:i], branch); ok {
+			return "", false
+		}
+	}
+	// A name that would read as master's or a release stream gets no stream of its own.
+	stream := branchStreamName(branch)
+	if stream == "" || stream == defaults.Branch || streamRe.MatchString(stream) {
+		return "", false
+	}
+	return stream, true
+}
+
+// HasOwnStream reports whether branch publishes to a stream of its own rather
+// than to a release stream it could move the latest of.
+func HasOwnStream(branch string) bool {
+	_, ok := branchStream(branch)
+	return ok
+}
+
+// IsLongLivedStream reports whether stream is master's or a release stream.
+func IsLongLivedStream(stream string) bool {
+	return stream == defaults.Branch || streamRe.MatchString(stream)
+}
+
+var streamUnsafeRe = regexp.MustCompile(`[^a-z0-9.-]+`)
+
+// branchStreamName makes branch safe to use in file paths and URLs.
+func branchStreamName(branch string) string {
+	return strings.Trim(streamUnsafeRe.ReplaceAllString(strings.ToLower(branch), "-"), "-.")
+}
 
 // PublishStream returns the stream a build of v on branch publishes to.
 func PublishStream(branch string, v version.Version) string {

@@ -18,6 +18,7 @@
 [sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:OpenShift] Istio OpenShift Platform Configuration should deploy Istio with correct OpenShift platform configuration [Serial]	Requires:Istio, Requires:OpenShift not provided
 [sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:Operator] Istio Ambient Mode should allow UDP traffic to bypass ztunnel while Calico enforces UDP policy [Serial]	Requires:Istio not provided
 [sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:Operator] Istio Ambient Mode should encrypt traffic with ambient mode and enforce Calico NetworkPolicy [Requires:AmbientPolicy] [Serial]	Requires:AmbientPolicy, Requires:Istio not provided
+[sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:Operator] Istio Ambient Mode should restore baseline connectivity after Istio ambient mode is disabled [Serial]	Requires:Istio not provided
 [sig-calico] [Team:CORE] [Covers:KubeVirt] [Requires:KubeVirt] KubeVirt IP persistence should assign static IP and MAC via annotation and preserve them across migration	Requires:KubeVirt not provided
 [sig-calico] [Team:CORE] [Covers:KubeVirt] [Requires:KubeVirt] KubeVirt IP persistence should preserve VM IP across VMI recreation (reboot)	Requires:KubeVirt not provided
 [sig-calico] [Team:CORE] [Covers:KubeVirt] [Requires:KubeVirt] KubeVirt IP persistence should preserve VM IP across pod recreation	Requires:KubeVirt not provided
