@@ -7445,6 +7445,31 @@ spec:
                         - Disabled
                       type: string
                   type: object
+                networkReadyTaint:
+                  description: |-
+                    NetworkReadyTaint configures tainting nodes with node.projectcalico.org/network-not-ready:NoSchedule
+                    until Calico networking is ready on them, so workloads don't schedule onto a node Calico can't serve
+                    yet. Left unset, nodes are not tainted.
+                  properties:
+                    failurePolicy:
+                      default: Fail
+                      description: |-
+                        FailurePolicy decides whether a registering node is refused (Fail) or joins untainted (Ignore)
+                        when the admission policy that taints it fails to evaluate.
+                      enum:
+                        - Fail
+                        - Ignore
+                      type: string
+                    state:
+                      default: Disabled
+                      description:
+                        State turns the taint on or off, and turning it off
+                        removes the taint from nodes that carry it.
+                      enum:
+                        - Enabled
+                        - Disabled
+                      type: string
+                  type: object
                 nodeMetricsPort:
                   description: |-
                     NodeMetricsPort specifies which port calico/node serves prometheus metrics on. By default, metrics are not enabled.

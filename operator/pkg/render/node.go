@@ -661,6 +661,13 @@ func (c *nodeComponent) nodeRole() *rbacv1.ClusterRole {
 				Verbs:     []string{"get", "list", "watch"},
 			},
 			{
+				// calico-node removes the network-ready taint once it is ready. It does so even with the
+				// taint disabled, so turning the feature off drains taints already on nodes.
+				APIGroups: []string{""},
+				Resources: []string{"nodes"},
+				Verbs:     []string{"update"},
+			},
+			{
 				// Most IPAM resources need full CRUD permissions so we can allocate and
 				// release IP addresses for pods.
 				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
