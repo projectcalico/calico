@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -1879,7 +1880,11 @@ func enableScan(t *testing.T, m *CalicoManager) *scanLog {
 	}))
 	t.Cleanup(srv.Close)
 	m.imageScanning = true
-	m.imageScanningConfig = imagescanner.Config{APIURL: srv.URL, Token: "token", Scanner: "scanner"}
+	apiURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.imageScanningConfig = imagescanner.Config{APIURL: apiURL, Token: "token", Scanner: "scanner"}
 	m.components = map[string]registry.Component{"calico": {Image: "calico", Version: m.calicoVersion.String()}}
 	m.tmpDir = t.TempDir()
 	return scans
