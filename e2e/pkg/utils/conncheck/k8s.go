@@ -61,7 +61,9 @@ func (s *PodServer) create(ctx context.Context, f *framework.Framework) (*v1.Pod
 				},
 			}
 		} else {
-			args = []string{"netexec", fmt.Sprintf("--http-port=%d", port)}
+			// netexec also binds UDP 8081 by default, so a second container in a host-networked server would
+			// fail to start. No spec uses that UDP server, so turn it off.
+			args = []string{"netexec", fmt.Sprintf("--http-port=%d", port), "--udp-port=-1"}
 		}
 
 		probePath := "/clientip"
