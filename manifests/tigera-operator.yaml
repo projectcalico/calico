@@ -845,6 +845,8 @@ spec:
           args:
             # Configure tigera-operator to manage installation of the necessary CRDs.
             - -manage-crds=true
+            # Default to false: helm upgrade --reuse-values from a release older than zapDevel leaves
+            # it unset, and the operator rejects an empty -zap-devel flag.
             - -zap-devel=false
           volumeMounts:
             - name: var-lib-calico
