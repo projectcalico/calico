@@ -11,7 +11,7 @@
 .argoci/cron/e2e-bpf.yaml | bpf-mini-scale-runs | (scale-test) | -
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aks-w-aks-cni [azr-aks] | cron/e2e-bpf/bpf-run-matrix-aks-w-aks-cni-azr-aks | 208
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aks-w-calico-cni | cron/e2e-bpf/bpf-run-matrix-aks-w-calico-cni | 211
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [false] | cron/e2e-bpf/bpf-run-matrix-aws-encap-false | 219
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [false] | cron/e2e-bpf/bpf-run-matrix-aws-encap-false | 221
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-encap [true] | cron/e2e-bpf/bpf-run-matrix-aws-encap-true | 219
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kops-rhel8-2 | cron/e2e-bpf/bpf-run-matrix-aws-kops-rhel8-2 | 211
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-kubeadm-dual-stack [dual-calicobpf] | cron/e2e-bpf/bpf-run-matrix-aws-kubeadm-dual-stack-dual-calicobpf | 222
