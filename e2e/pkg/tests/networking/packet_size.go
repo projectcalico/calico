@@ -190,7 +190,7 @@ var _ = describe.CalicoDescribe(
 				}
 
 				extClient := externalnode.MustNewClient()
-				requireExternalNodeIPs(extClient, extFamilies)
+				extClient.RequireAddresses(extFamilies...)
 				ct.Deploy()
 				DeferCleanup(ct.Stop)
 

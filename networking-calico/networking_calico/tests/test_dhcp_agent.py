@@ -17,10 +17,11 @@ import logging
 import socket
 from collections import namedtuple
 
-import eventlet
-
 import mock
 
+from neutron.agent.dhcp import agent as dhcp_agent_module
+from neutron.agent.dhcp.agent import DhcpAgent
+from neutron.agent.dhcp.agent import NetworkCache
 from neutron.agent.dhcp_agent import register_options
 from neutron.agent.linux import dhcp
 from neutron.tests import base
@@ -74,7 +75,7 @@ class TestImportIsolation(base.BaseTestCase):
     must not call ``eventlet.monkey_patch()``.
 
     Module-level ``monkey_patch()`` was the cause of an indefinite hang
-    in ``tox -e py38`` -- subunit's runner ended up parked in
+    in the unit-test tox run -- subunit's runner ended up parked in
     epoll_wait() on an empty FD set because every test process inherited
     the patched interpreter via this module's import.  The patch is now
     confined to the production wrapper at
@@ -108,6 +109,15 @@ class TestDhcpAgent(base.BaseTestCase):
         self.mock_makedirs = self.mock_makedirs_p.start()
         self.hostname = socket.gethostname()
         cfg.CONF.host = self.hostname
+
+        # Neutron's NetworkCache starts a looping call to clean up deleted ports.  From
+        # Neutron 2026.1 that runs in a real, non-daemon thread, which nothing here
+        # stops, and which would then keep the test process from exiting.
+        looping_call_p = mock.patch.object(
+            dhcp_agent_module.loopingcall, "FixedIntervalLoopingCall"
+        )
+        looping_call_p.start()
+        self.addCleanup(looping_call_p.stop)
 
     def test_mainline(self):
         # Create the DHCP agent.
@@ -403,11 +413,13 @@ class TestDhcpAgent(base.BaseTestCase):
         # EtcdWatcher.start throw an exception.
         loop_fn.side_effect = Exception("from test_kill_agent")
 
-        # Create the DHCP agent and allow it to start the SubnetWatcher loop.
+        # Create the DHCP agent and run the SubnetWatcher loop, which should re-raise
+        # the exception.
         agent = CalicoDhcpAgent()
         agent.etcd._stopped = False
-        eventlet.spawn(agent.etcd.subnet_watcher.start)
-        eventlet.sleep(0.2)
+        self.assertRaisesRegex(
+            Exception, "from test_kill_agent", agent.etcd.subnet_watcher.start
+        )
 
         # Check that exception handling caused the endpoint watcher to be
         # marked as stopped.
@@ -499,6 +511,34 @@ class TestDhcpAgent(base.BaseTestCase):
                 make_endpoint_name("endpoint-1"),
             )
             call_driver.assert_not_called()
+
+    def test_creates_cache_when_base_init_does_not(self):
+        # From Neutron 2026.1, DhcpAgent.__init__ leaves the network cache, process
+        # monitor and DHCP version to init_host().  Simulate that with earlier Neutron.
+        real_init = DhcpAgent.__init__
+
+        def init_without_cache(agent, *args, **kwargs):
+            real_init(agent, *args, **kwargs)
+            for name in ["cache", "_process_monitor", "dhcp_version"]:
+                agent.__dict__.pop(name, None)
+
+            # Earlier Neutron's __init__ also populates the cache; forget that, so we
+            # can check that CalicoDhcpAgent does it.
+            CalicoDhcpAgent._populate_networks_cache.reset_mock()
+
+        with mock.patch.object(
+            DhcpAgent, "__init__", init_without_cache
+        ), mock.patch.object(
+            DnsmasqRouted, "check_version", return_value="2.90"
+        ), mock.patch.object(
+            CalicoDhcpAgent, "_populate_networks_cache"
+        ) as m_populate:
+            agent = CalicoDhcpAgent()
+
+        self.assertIsInstance(agent.cache, NetworkCache)
+        self.assertIsNotNone(agent._process_monitor)
+        self.assertEqual(agent.dhcp_version, "2.90")
+        m_populate.assert_called_once_with()
 
     def test_invalid_subnet_data(self):
         # Create the DHCP agent.

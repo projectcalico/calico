@@ -20,14 +20,6 @@ import (
 	"github.com/onsi/gomega"
 )
 
-// Blank entries stand for a node with no tunnel IP; they and unparseable entries
-// must be dropped rather than become bad CIDRs in the policy.
-func TestIngressHostCIDRs(t *testing.T) {
-	g := gomega.NewWithT(t)
-	got := ingressHostCIDRs([]string{"10.0.0.1", "", "fd00::1", "10.0.0.1", "not-an-ip", "192.168.5.1"})
-	g.Expect(got).To(gomega.Equal([]string{"10.0.0.1/32", "fd00::1/128", "192.168.5.1/32"}))
-}
-
 // IPv6's header is 20 bytes bigger, so every sample window must sit 20 bytes
 // lower for the same MTU, or the IPv6 samples straddle the boundary off-centre.
 func TestGeneratePacketLengthsShiftsForIPv6Header(t *testing.T) {

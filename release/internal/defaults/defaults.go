@@ -21,8 +21,7 @@ const (
 	Branch           = "master"
 )
 
-// Fallbacks for values metadata.mk does not set. A repo with other values
-// sets them in an init().
+// Fallbacks for values metadata.mk does not set.
 var (
 	ProductSlug         = "calico"
 	ProductName         = "Calico"

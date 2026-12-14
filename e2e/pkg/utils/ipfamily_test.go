@@ -45,3 +45,11 @@ func TestFamilySizes(t *testing.T) {
 	g.Expect(IPv4.HeaderBytes()).To(gomega.Equal(20))
 	g.Expect(IPv6.HeaderBytes()).To(gomega.Equal(40))
 }
+
+// Blank entries stand for a node with no tunnel IP; they and unparseable entries
+// must be dropped rather than become bad CIDRs in the policy.
+func TestHostCIDRs(t *testing.T) {
+	g := gomega.NewWithT(t)
+	got := HostCIDRs([]string{"10.0.0.1", "", "fd00::1", "10.0.0.1", "not-an-ip", "192.168.5.1"})
+	g.Expect(got).To(gomega.Equal([]string{"10.0.0.1/32", "fd00::1/128", "192.168.5.1/32"}))
+}
