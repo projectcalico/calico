@@ -4,11 +4,13 @@
 package charttest
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/gruntwork-io/terratest/modules/helm"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -111,4 +113,61 @@ func renderChartResource(t *testing.T, options *helm.Options, templatePath strin
 	}
 	helm.UnmarshalK8SYaml(t, output, &into)
 	return nil
+}
+
+func TestOperatorZapDevelFlag(t *testing.T) {
+	t.Run("renders false by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		args, err := renderOperatorArgs(t, &helm.Options{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=false"))
+	})
+
+	// Guards the default against overriding a value the user set.
+	t.Run("renders true when enabled", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"zapDevel": "true"},
+		}
+
+		args, err := renderOperatorArgs(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=true"))
+	})
+
+	// helm upgrade --reuse-values from a release older than zapDevel renders without the key,
+	// and the operator exits on an empty -zap-devel flag.
+	t.Run("renders false when the key is missing", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"zapDevel": "null"},
+		}
+
+		args, err := renderOperatorArgs(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=false"))
+	})
+}
+
+// renderOperatorArgs renders the operator Deployment and returns the tigera-operator container's arguments,
+// so a test can check the flags the operator starts with.
+func renderOperatorArgs(t *testing.T, options *helm.Options) ([]string, error) {
+	// Render directly rather than through renderChartResource, which asserts with the global Gomega.
+	chartDir, err := filepath.Abs("../tigera-operator")
+	if err != nil {
+		return nil, err
+	}
+	output, err := helm.RenderTemplateE(t, options, chartDir, "tigera-operator", []string{"templates/tigera-operator/02-tigera-operator.yaml"})
+	if err != nil {
+		return nil, err
+	}
+	var deploy appsv1.Deployment
+	helm.UnmarshalK8SYaml(t, output, &deploy)
+	for _, c := range deploy.Spec.Template.Spec.Containers {
+		if c.Name == "tigera-operator" {
+			return c.Args, nil
+		}
+	}
+	return nil, fmt.Errorf("no tigera-operator container in the rendered Deployment")
 }
