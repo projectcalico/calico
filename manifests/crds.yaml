@@ -3016,6 +3016,12 @@ spec:
                   maximum: 4294967295
                   minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must have at least 5 bits set
+                      reason: FieldValueInvalid
+                      rule:
+                        "[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648].filter(b,
+                        (self / b) % 2 == 1).size() >= 5"
                 iptablesNATOutgoingInterfaceFilter:
                   description: |-
                     This parameter can be used to limit the host interfaces on which Calico will apply SNAT to traffic leaving a
@@ -3375,6 +3381,12 @@ spec:
                   maximum: 4294967295
                   minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must have at least 5 bits set
+                      reason: FieldValueInvalid
+                      rule:
+                        "[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648].filter(b,
+                        (self / b) % 2 == 1).size() >= 5"
                 nftablesMode:
                   default: Auto
                   description: |-

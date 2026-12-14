@@ -39,8 +39,6 @@ import (
 // from here; the test fails if an entry goes stale.
 var knownAPIFelixMismatches = map[string]string{
 	// Felix stops on every node.
-	"IptablesMarkMask":         "API allows masks with fewer than 2 bits set",
-	"NftablesMarkMask":         "API allows masks with fewer than 2 bits set",
 	"DataplaneDriver":          "API allows any string; Felix needs an executable on PATH",
 	"InterfacePrefix":          "API allows any string; Felix needs a list of interface names",
 	"MetadataAddr":             "API allows any string; Felix needs a hostname or IPv4 address",

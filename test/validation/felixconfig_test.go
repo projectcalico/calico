@@ -549,6 +549,11 @@ func TestFelixConfiguration_IntegerRules(t *testing.T) {
 		{name: "vxlanSrcPortMax only", spec: map[string]any{"vxlanSrcPortMax": int64(1000)}, wantErr: "must both be set or both be unset"},
 		{name: "vxlanSrcPort inverted", spec: map[string]any{"vxlanSrcPortMin": int64(2000), "vxlanSrcPortMax": int64(1000)}, wantErr: "must be less than vxlanSrcPortMax"},
 		{name: "vxlanSrcPort equal", spec: map[string]any{"vxlanSrcPortMin": int64(1000), "vxlanSrcPortMax": int64(1000)}, wantErr: "must be less than vxlanSrcPortMax"},
+
+		{name: "iptablesMarkMask default", spec: map[string]any{"iptablesMarkMask": int64(0xffff0000)}},
+		{name: "iptablesMarkMask 5 bits", spec: map[string]any{"iptablesMarkMask": int64(0x8000000f)}},
+		{name: "iptablesMarkMask 4 bits", spec: map[string]any{"iptablesMarkMask": int64(0xf)}, wantErr: "must have at least 5 bits set"},
+		{name: "nftablesMarkMask zero", spec: map[string]any{"nftablesMarkMask": int64(0)}, wantErr: "must have at least 5 bits set"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkFelixConfigSpec(t, tc.spec, tc.wantErr)
