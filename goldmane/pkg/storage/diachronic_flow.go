@@ -387,16 +387,15 @@ func (d *DiachronicFlow) aggregateWindow(f *types.Flow, w *Window) {
 	f.NumConnectionsCompleted += w.NumConnectionsCompleted
 	f.NumConnectionsLive += w.NumConnectionsLive
 
-	// Merge labels. We use the intersection of the labels across all windows.
-	if f.SourceLabels.Value() != "" {
-		f.SourceLabels = intersection(f.SourceLabels, w.SourceLabels)
-	} else {
+	// Merge labels. We use the intersection of the labels across all windows. Only the first window
+	// leaves EndTime at 0. Empty labels can't mark it, because windows with no labels in common
+	// intersect to empty.
+	if f.EndTime == 0 {
 		f.SourceLabels = w.SourceLabels
-	}
-	if f.DestLabels.Value() != "" {
-		f.DestLabels = intersection(f.DestLabels, w.DestLabels)
-	} else {
 		f.DestLabels = w.DestLabels
+	} else {
+		f.SourceLabels = intersection(f.SourceLabels, w.SourceLabels)
+		f.DestLabels = intersection(f.DestLabels, w.DestLabels)
 	}
 
 	// Update the flow's start and end times.

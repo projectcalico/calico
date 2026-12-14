@@ -47,3 +47,31 @@ func TestGetMetadataAggregatesCronJobRuns(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkGetMetadata(b *testing.B) {
+	for _, bc := range []struct {
+		desc, workloadID, generateName string
+		labels                         map[string]string
+	}{
+		{"deployment", "ns1/web-7d9f8b6c5d-abcde", "web-7d9f8b6c5d-", map[string]string{
+			"app": "web", "pod-template-hash": "7d9f8b6c5d",
+		}},
+		{"cronjob", "ns1/report-sync-29935418-x7k2p", "report-sync-29935418-", map[string]string{
+			"app": "report-sync", "batch.kubernetes.io/job-name": "report-sync-29935418", "job-name": "report-sync-29935418",
+			"batch.kubernetes.io/controller-uid": "0b6f5c1e-8d2a-4c3b-9e7f-1a2b3c4d5e6f", "controller-uid": "0b6f5c1e-8d2a-4c3b-9e7f-1a2b3c4d5e6f",
+		}},
+	} {
+		ed := &calc.RemoteEndpointData{CommonEndpointData: calc.CalculateCommonEndpointData(
+			model.WorkloadEndpointKey{Hostname: "node-1", OrchestratorID: "k8s", WorkloadID: bc.workloadID, EndpointID: "eth0"},
+			&model.WorkloadEndpoint{GenerateName: bc.generateName, Labels: uniquelabels.Make(bc.labels)},
+		)}
+		b.Run(bc.desc, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := GetMetadata(ed, [16]byte{}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

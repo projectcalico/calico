@@ -14,27 +14,40 @@
 
 package names
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
-// JobNameLabel is set by the Job controller on every pod it creates.
-const JobNameLabel = "batch.kubernetes.io/job-name"
-
-// CronJobs name each Job <cronjob>-<scheduled time in minutes since epoch>.
-var cronJobRun = regexp.MustCompile(`^(.+)-\d{8,}$`)
+// cronJobRunDigits is the fewest digits in the run number a CronJob adds to each Job's name: the
+// scheduled time in minutes since epoch, which has had 8 digits since 1989. Shorter numbers in a Job
+// name, like a year, are kept.
+const cronJobRunDigits = 8
 
 // AggregatedPodName is the name flow logs record for a pod. Code that matches pods to flows must use it.
 //
-// jobName is the pod's JobNameLabel value, or "". Each CronJob run is a new Job, which would otherwise
-// give every run its own name. Indexed Jobs put the pod's index after the Job name in generateName.
+// jobName is the pod's batchv1.JobNameLabel value, or "". Each CronJob run is a new Job, which would
+// otherwise give every run its own name. Indexed Jobs put the pod's index after the Job name in
+// generateName.
 func AggregatedPodName(name, generateName, jobName string) string {
 	if generateName == "" {
 		return name
 	}
-	if m := cronJobRun.FindStringSubmatch(jobName); m != nil && strings.HasPrefix(generateName, jobName+"-") {
-		return m[1] + "-*"
+	if cronJob, ok := cronJobOf(jobName); ok && strings.HasPrefix(generateName, jobName) &&
+		strings.HasPrefix(generateName[len(jobName):], "-") {
+		return cronJob + "-*"
 	}
 	return generateName + "*"
+}
+
+// cronJobOf returns jobName without the run number a CronJob adds to each Job's name. Any other Job
+// whose name ends in cronJobRunDigits or more digits loses them too.
+func cronJobOf(jobName string) (string, bool) {
+	i := strings.LastIndexByte(jobName, '-')
+	if i < 1 || len(jobName)-i-1 < cronJobRunDigits {
+		return "", false
+	}
+	for _, c := range jobName[i+1:] {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	return jobName[:i], true
 }
