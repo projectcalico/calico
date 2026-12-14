@@ -89,7 +89,6 @@ const (
 )
 
 const cleanupBatchSize int = 1000
-const rstBatchSize int = 10
 
 // EntryGet is a function prototype provided to EntryScanner in case it needs to
 // evaluate other entries to make a verdict
@@ -103,12 +102,14 @@ type EntryScanner interface {
 // QueuedEntryScanner is an EntryScanner that must not judge an entry queued
 // for the BPF cleaner until the cleaner has run.
 type QueuedEntryScanner interface {
+	EntryScanner
 	CheckQueued(KeyInterface, EntryGet)
 }
 
 // IncompleteScanAware is an EntryScanner that must not trust what it gathered
 // from a scan that stopped partway. IterationEnd still follows.
 type IncompleteScanAware interface {
+	EntryScanner
 	ScanIncomplete()
 }
 
@@ -284,9 +285,6 @@ func (s *Scanner) Scan() {
 	cleaned := 0
 	maglevEntriesToLocal, maglevEntriesToRemote := 0, 0
 
-	batchK := make([][]byte, 0, rstBatchSize)
-	batchV := make([][]byte, 0, rstBatchSize)
-	rstCount := 0
 	var queuedRST []KeyInterface
 
 	if s.ctCleanupMap != nil {
@@ -336,32 +334,10 @@ func (s *Scanner) Scan() {
 					continue
 				}
 				if queued {
-					// A batch write would re-create the entry if the cleaner purges it.
+					// Flagging before the cleaner runs would re-create the entry if it purges it.
 					queuedRST = append(queuedRST, ctKey)
-					continue
-				}
-				updatedVal := ctVal.SetFlags(ctFlags | v4.FlagSendRST)
-				batchK = append(batchK, ctKey.AsBytes())
-				batchV = append(batchV, updatedVal.AsBytes())
-				rstCount++
-				if rstCount == rstBatchSize {
-					if debug {
-						log.Debugf("Updating RST flag on %d conntrack entries in batch.", len(batchK))
-					}
-					applied, err := s.ctMap.BatchUpdate(batchK, batchV, 0)
-					if err != nil {
-						applied++
-					}
-					rstCount = rstBatchSize - applied
-					if rstCount == 0 {
-						batchK = batchK[:0]
-						batchV = batchV[:0]
-					} else {
-						// Some entries in the batch failed to update. Remove the successfully updated entries from the batch and keep the rest for the next iteration.
-						batchK = batchK[applied:]
-						batchV = batchV[applied:]
-					}
-
+				} else {
+					s.flagRST(ctKey)
 				}
 				continue
 			}
@@ -429,26 +405,14 @@ func (s *Scanner) Scan() {
 				ia.ScanIncomplete()
 			}
 		}
+		s.flagRST(queuedRST...)
 		s.conntrackCounterCleaned.Add(float64(cleaned))
 		return
 	}
 
 	// Run the bpf cleaner to process the remaining entries in the cleanup map.
 	cleaned += s.runBPFCleaner()
-	s.flagRSTOnSurvivors(queuedRST)
-
-	for rstCount > 0 {
-		applied, err := s.ctMap.BatchUpdate(batchK, batchV, 0)
-		if err != nil {
-			applied++
-		}
-		batchK = batchK[applied:]
-		batchV = batchV[applied:]
-		rstCount -= applied
-	}
-
-	batchK = nil
-	batchV = nil
+	s.flagRST(queuedRST...)
 
 	log.WithField("value", maglevEntriesToLocal).Debug("Setting local maglev conntrack entries gauge")
 	s.conntrackGaugeMaglevToLocalBackend.Set(float64(maglevEntriesToLocal))
@@ -502,15 +466,15 @@ func (s *Scanner) runBPFCleaner() int {
 	return 0
 }
 
-// flagRSTOnSurvivors flags queued entries the BPF cleaner kept. Batch updates
-// reject BPF_EXIST, so each key is written alone.
-func (s *Scanner) flagRSTOnSurvivors(keys []KeyInterface) {
+// flagRST flags entries still in the map, on a freshly read value. Batch
+// updates reject BPF_EXIST.
+func (s *Scanner) flagRST(keys ...KeyInterface) {
 	if len(keys) == 0 {
 		return
 	}
 	m, ok := s.ctMap.(maps.MapWithUpdateWithFlags)
 	if !ok {
-		log.Warn("Conntrack map cannot update existing entries only; not flagging RST on entries queued for cleanup.")
+		log.Warn("Conntrack map cannot update existing entries only; not flagging RST on removed workloads' connections.")
 		return
 	}
 	for _, k := range keys {

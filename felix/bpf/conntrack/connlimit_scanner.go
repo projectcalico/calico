@@ -71,6 +71,11 @@ type connLimitQoSMap interface {
 	BatchUpdate(ks, vs [][]byte, flags uint64) (int, error)
 }
 
+var (
+	_ QueuedEntryScanner  = (*ConnLimitScanner)(nil)
+	_ IncompleteScanAware = (*ConnLimitScanner)(nil)
+)
+
 type ConnLimitScanner struct {
 	qosMap     connLimitQoSMap
 	getPodInfo ConnLimitPodInfoProvider

@@ -1167,6 +1167,7 @@ func (pc *PersistentConnection) Start() error {
 	}
 
 	timedOut := time.After(timeout)
+waitReady:
 	for {
 		err = pc.Runtime.ExecMayFail("stat", loopFile)
 		if err != nil {
@@ -1174,6 +1175,11 @@ func (pc *PersistentConnection) Start() error {
 		}
 		select {
 		case <-timedOut:
+			// Killing a connection that just became ready can RST it, holding its
+			// connlimit slot.
+			if pc.Runtime.ExecMayFail("stat", loopFile) != nil {
+				break waitReady
+			}
 			pc.abandon(runCmd, loopFile)
 			return fmt.Errorf("failed to wait for test-connection to be ready, the loop file did not disappear")
 		case <-time.After(time.Second):
