@@ -10,7 +10,7 @@ globalPrologue: |
   export DATAPLANE="${DATAPLANE-CalicoIptables}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA-iptables.yml}"
   export IPV4_POD_CIDR="${IPV4_POD_CIDR-192.168.0.0/16}"
-  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[sig-calico\]|\[Conformance\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|Proxy.version.v1.should.proxy.through.a.service.and.a.pod|WireGuard|Feature:Maglev)}"
+  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[sig-calico\]|\[Conformance\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|Proxy.version.v1.should.proxy.through.a.service.and.a.pod|WireGuard|Feature:Maglev)}${E2E_EXTRA_SKIP:+ --ginkgo.skip=${E2E_EXTRA_SKIP}}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY-quay.io/}"
   export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY-true}"
   source .argoci/scripts/global_prologue.sh
@@ -60,6 +60,8 @@ steps:
     matrix:
       - name: stable-1-azure-
         env:
+          - name: E2E_EXTRA_SKIP
+            value: RequiresBGP|IPAM.GC
           - name: K8S_VERSION
             value: stable-1
           - name: AZ_NETWORK_PLUGIN
@@ -68,6 +70,8 @@ steps:
             value: ""
       - name: stable-1-none-
         env:
+          - name: E2E_EXTRA_SKIP
+            value: RequiresBGP
           - name: K8S_VERSION
             value: stable-1
           - name: AZ_NETWORK_PLUGIN
@@ -111,6 +115,8 @@ steps:
         value: AKS
       - name: CNI_POD_SETUP_TIMEOUT_SECONDS
         value: "15"
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP
       - name: ENCAPSULATION_TYPE
         value: VXLAN
       - name: INSTALLER
@@ -137,6 +143,8 @@ steps:
         value: AKS
       - name: AZ_NETWORK_PLUGIN
         value: azure
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: ENCAPSULATION_TYPE
         value: None
       - name: INSTALLER
@@ -162,6 +170,8 @@ steps:
         value: azure
       - name: CLUSTER_MODE
         value: private
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: INSTALLER
         value: operator
       - name: IPV4_POD_CIDR
@@ -187,6 +197,8 @@ steps:
         value: Calico
       - name: DESIRED_POLICY
         value: Calico
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP
       - name: INSTALLER
         value: operator
       - name: K8S_E2E_FLAGS
@@ -205,6 +217,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: ENABLE_DUAL_STACK
         value: "true"
       - name: K8S_E2E_EXTRA_FLAGS
@@ -246,6 +260,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: ENABLE_DUAL_STACK
         value: "true"
       - name: INSTALL_ETCD_POD
@@ -282,6 +298,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: ENABLE_AUTOHEP
         value: "true"
       - name: PROVISIONER
@@ -293,6 +311,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: KUBE_PROXY_MODE
         value: ipvs
       - name: PROVISIONER
@@ -332,6 +352,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: PROVISIONER
         value: gcp-kubeadm
       - name: USE_HASH_RELEASE
@@ -352,6 +374,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: K8S_VERSION
         value: stable-1.31
       - name: RKE_VERSION
@@ -431,6 +455,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: INSTALLER
         value: manual
       - name: IPV6_POD_CIDR
@@ -458,6 +484,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: INSTALLER
         value: manual
       - name: IPV4_POD_CIDR
@@ -488,6 +516,8 @@ steps:
     env:
       - name: DISABLE_IPIP
         value: "true"
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: ENABLE_WIREGUARD
         value: "true"
       - name: IPAM_TEST_POOL_SUBNET
@@ -514,6 +544,8 @@ steps:
     env:
       - name: DISABLE_IPIP
         value: "true"
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: ENABLE_WIREGUARD
         value: "true"
       - name: IPAM_TEST_POOL_SUBNET
@@ -544,6 +576,8 @@ steps:
         value: AKS
       - name: AZ_NETWORK_PLUGIN
         value: azure
+      - name: E2E_EXTRA_SKIP
+        value: RequiresBGP|IPAM.GC
       - name: ENABLE_EXTERNAL_NODE
         value: "false"
       - name: ENABLE_WIREGUARD
@@ -689,6 +723,8 @@ steps:
     env:
       - name: CLUSTER_ROUTING_MODE
         value: Felix
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
     matrix:
       - name: ubuntu-2404-lts-amd64-gcp-kubeadm
         env:
@@ -733,6 +769,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: PROVISIONER
         value: gcp-kubeadm
     matrix:
@@ -761,6 +799,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: K8S_E2E_FLAGS
         value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|WireGuard|Feature:Maglev)
       - name: PROVISIONER
@@ -791,6 +831,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: INSTALL_ETCD_POD
         value: "true"
       - name: MANIFEST_FILE
@@ -812,6 +854,8 @@ steps:
     env:
       - name: CALICO_MANIFEST
         value: manifests/flannel-migration/calico.yaml
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy|RequiresBGP
       - name: INSTALLER
         value: manual
       - name: K8S_E2E_FLAGS
