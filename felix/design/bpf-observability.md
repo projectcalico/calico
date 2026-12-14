@@ -317,7 +317,8 @@ on connection close.
   both endpoints agreed on — either FIN bit — which the fast path has
   already accounted for; nothing else. An entry the same scan queues for
   the BPF cleaner is counted only if it is still in the map once the
-  cleaner has run.
+  cleaner has run. A scan whose map walk fails leaves `current_count`
+  unchanged.
 
 **An RST releases no slot.** One RST is a single packet from either
 side, so a pod holding only `CAP_NET_RAW` could forge one per

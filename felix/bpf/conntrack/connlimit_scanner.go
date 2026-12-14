@@ -85,6 +85,7 @@ type ConnLimitScanner struct {
 	skipThisRun bool
 	queued      []KeyInterface
 	get         EntryGet
+	incomplete  bool
 }
 
 // NewConnLimitScanner creates a new ConnLimitScanner. family must be either
@@ -116,6 +117,7 @@ func (s *ConnLimitScanner) IterationStart() {
 	s.podInfo = s.getPodInfo()
 	s.counts = make(map[connlimitKey]uint32)
 	s.queued = s.queued[:0]
+	s.incomplete = false
 }
 
 // Check satisfies EntryScanner. For each active TCP CT entry, it counts the
@@ -142,6 +144,12 @@ func (s *ConnLimitScanner) CheckQueued(ctKey KeyInterface, get EntryGet) {
 	}
 	s.queued = append(s.queued, ctKey)
 	s.get = get
+}
+
+// ScanIncomplete keeps the previous counts. A stale count holds slots; a
+// partial one frees slots live connections still hold.
+func (s *ConnLimitScanner) ScanIncomplete() {
+	s.incomplete = true
 }
 
 func (s *ConnLimitScanner) count(ctKey KeyInterface, ctVal ValueInterface) {
@@ -212,6 +220,11 @@ func (s *ConnLimitScanner) IterationEnd() {
 		return
 	}
 	if len(s.podInfo) == 0 {
+		return
+	}
+	if s.incomplete {
+		log.Warn("ConnLimitScanner: conntrack walk failed; leaving counts unchanged until the next full scan.")
+		s.queued = s.queued[:0]
 		return
 	}
 
