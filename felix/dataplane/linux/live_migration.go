@@ -861,8 +861,8 @@ func (m *liveMigrationMonitor) resetLocked(id types.WorkloadEndpointID, ipamReq 
 }
 
 // ipamReconciliationWorker runs on its own goroutine, so that IPAM calls never block the dataplane
-// main loop.  There are several, so that a promotion after a GARP, which routing to the migrated VM
-// is waiting for, doesn't queue behind a slow call for another pod.
+// main loop.  There are multiple, so that IPAM promotion after a GARP doesn't queue behind a slow
+// call for another pod.
 func (m *liveMigrationMonitor) ipamReconciliationWorker() {
 	defer m.ipamLoopWG.Done()
 	for {
