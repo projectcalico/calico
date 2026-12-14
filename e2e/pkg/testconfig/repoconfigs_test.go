@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/cilanes"
 	"github.com/projectcalico/calico/e2e/pkg/testconfig"
 )
@@ -117,6 +118,19 @@ func TestConfigsCoverKnownAreas(t *testing.T) {
 		}
 		if bad := unknownAreas(exprs); len(bad) > 0 {
 			t.Errorf("Covers: areas not in area.All: %v", bad)
+		}
+	})
+}
+
+// TestConfigsProvideDefinedCapabilities checks every provides entry against
+// the capabilities e2e/pkg/capability defines. A typo otherwise makes a lane
+// quietly drop every spec that requires the capability it meant.
+func TestConfigsProvideDefinedCapabilities(t *testing.T) {
+	eachConfig(t, func(t *testing.T, rel string, cfg *testconfig.Config) {
+		for _, p := range cfg.Provides {
+			if !slices.Contains(capability.All, capability.Capability(p)) {
+				t.Errorf("provides %q, which e2e/pkg/capability does not define", p)
+			}
 		}
 	})
 }

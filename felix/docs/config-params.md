@@ -410,10 +410,10 @@ Sets the rate limit burst of hitting a Log action when LogActionRateLimit is ena
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_LogActionRateLimitBurst` |
-| Encoding (env var/config file) | Integer: [0,2<sup>63</sup>-1], [9999,2<sup>63</sup>-1] |
+| Encoding (env var/config file) | Integer: [0,9999] |
 | Default value (above encoding) | `5` |
 | `FelixConfiguration` field | `logActionRateLimitBurst` (YAML) `LogActionRateLimitBurst` (Go API) |
-| `FelixConfiguration` schema | Integer: [0,2<sup>63</sup>-1], [9999,2<sup>63</sup>-1] |
+| `FelixConfiguration` schema | Integer: [0,9999] |
 | Default value (YAML) | `5` |
 
 ### `LogConnectionTransitions` (config file) / `logConnectionTransitions` (YAML)
@@ -802,10 +802,10 @@ used to identify the owner of the route.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DeviceRouteProtocol` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,255] |
 | Default value (above encoding) | `3` |
 | `FelixConfiguration` field | `deviceRouteProtocol` (YAML) `DeviceRouteProtocol` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,255] |
 | Default value (YAML) | `3` |
 
 ### `DeviceRouteSourceAddress` (config file) / `deviceRouteSourceAddress` (YAML)
@@ -1049,7 +1049,7 @@ The rescan can be disabled by setting the interval to 0.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_InterfaceRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `interfaceRefreshInterval` (YAML) `InterfaceRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1140,7 +1140,7 @@ IP is added.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_LocalSubnetL2ReachabilityRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `120` (2m0s) |
 | `FelixConfiguration` field | `localSubnetL2ReachabilityRefreshInterval` (YAML) `LocalSubnetL2ReachabilityRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1261,7 +1261,7 @@ routes, rules, and other kernel objects.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NetlinkTimeoutSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s |
 | Default value (above encoding) | `10` (10s) |
 | `FelixConfiguration` field | `netlinkTimeout` (YAML) `NetlinkTimeout` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1351,7 +1351,7 @@ Set to 0 to disable route refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_RouteRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `routeRefreshInterval` (YAML) `RouteRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1485,7 +1485,7 @@ Set to 0 to disable the periodic refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IpsetsRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `ipsetsRefreshInterval` (YAML) `IpsetsRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1577,7 +1577,7 @@ number with at least 8 bits set, none of which clash with any other mark bits in
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IptablesMarkMask` |
-| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 2 bits set, example: <code>0xffff0000</code> |
+| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 5 bits set, example: <code>0xffff0000</code> |
 | Default value (above encoding) | `0xffff0000` |
 | `FelixConfiguration` field | `iptablesMarkMask` (YAML) `IptablesMarkMask` (Go API) |
 | `FelixConfiguration` schema | `integer` |
@@ -1630,7 +1630,7 @@ to reduce Felix CPU usage.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IptablesRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `180` (3m0s) |
 | `FelixConfiguration` field | `iptablesRefreshInterval` (YAML) `IptablesRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1658,10 +1658,10 @@ if using the nftables backend.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_MaxIpsetSize` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `1048576` |
 | `FelixConfiguration` field | `maxIpsetSize` (YAML) `MaxIpsetSize` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `1048576` |
 | Notes | Required. | 
 
@@ -1723,7 +1723,7 @@ number with at least 8 bits set, none of which clash with any other mark bits in
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NftablesMarkMask` |
-| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 2 bits set, example: <code>0xffff0000</code> |
+| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 5 bits set, example: <code>0xffff0000</code> |
 | Default value (above encoding) | `0xffff0000` |
 | `FelixConfiguration` field | `nftablesMarkMask` (YAML) `NftablesMarkMask` (Go API) |
 | `FelixConfiguration` schema | `integer` |
@@ -1737,7 +1737,7 @@ Controls the interval at which Felix periodically refreshes the nftables rules.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NftablesRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `180` (3m0s) |
 | `FelixConfiguration` field | `nftablesRefreshInterval` (YAML) `NftablesRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1984,10 +1984,10 @@ In BPF mode, controls the buffer size used for sending BPF events to felix.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFExportBufferSizeMB` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,2<sup>63</sup>-1] |
 | Default value (above encoding) | `1` |
 | `FelixConfiguration` field | `bpfExportBufferSizeMB` (YAML) `BPFExportBufferSizeMB` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,2<sup>63</sup>-1] |
 | Default value (YAML) | `1` |
 | Notes | Required. | 
 
@@ -2158,7 +2158,7 @@ batching up more work.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFKubeProxyMinSyncPeriod` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at most 1h0m0s |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `bpfKubeProxyMinSyncPeriod` (YAML) `BPFKubeProxyMinSyncPeriod` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2253,10 +2253,10 @@ an entry for each active connection. Warning: changing the size of the conntrack
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeConntrack` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `512000` |
 | `FelixConfiguration` field | `bpfMapSizeConntrack` (YAML) `BPFMapSizeConntrack` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `512000` |
 | Notes | Required. | 
 
@@ -2268,10 +2268,10 @@ for cleanup. This should be big enough to hold all the NAT entries that expire w
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeConntrackCleanupQueue` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `100000` |
 | `FelixConfiguration` field | `bpfMapSizeConntrackCleanupQueue` (YAML) `BPFMapSizeConntrackCleanupQueue` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `100000` |
 | Notes | Required. | 
 
@@ -2301,10 +2301,10 @@ such as "all()" can result in large numbers of entries (one entry per endpoint i
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeIPSets` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `1048576` |
 | `FelixConfiguration` field | `bpfMapSizeIPSets` (YAML) `BPFMapSizeIPSets` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `1048576` |
 | Notes | Required. | 
 
@@ -2316,10 +2316,10 @@ for each device (host + workloads) on a host.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeIfState` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `1000` |
 | `FelixConfiguration` field | `bpfMapSizeIfState` (YAML) `BPFMapSizeIfState` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `1000` |
 | Notes | Required. | 
 
@@ -2331,10 +2331,10 @@ enable that feature.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATAffinity` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `65536` |
 | `FelixConfiguration` field | `bpfMapSizeNATAffinity` (YAML) `BPFMapSizeNATAffinity` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `65536` |
 | Notes | Required. | 
 
@@ -2347,10 +2347,10 @@ more than the size of the number of services.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATBackend` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `262144` |
 | `FelixConfiguration` field | `bpfMapSizeNATBackend` (YAML) `BPFMapSizeNATBackend` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `262144` |
 | Notes | Required. | 
 
@@ -2363,10 +2363,10 @@ external IP and each port in each service.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATFrontend` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `65536` |
 | `FelixConfiguration` field | `bpfMapSizeNATFrontend` (YAML) `BPFMapSizeNATFrontend` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `65536` |
 | Notes | Required. | 
 
@@ -2380,10 +2380,10 @@ conntrack map can cause disruption.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizePerCPUConntrack` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,4294967295] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `bpfMapSizePerCpuConntrack` (YAML) `BPFMapSizePerCPUConntrack` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,4294967295] |
 | Default value (YAML) | `0` |
 
 ### `BPFMapSizeRoute` (config file) / `bpfMapSizeRoute` (YAML)
@@ -2395,10 +2395,10 @@ tunnel IPs).
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeRoute` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,4294967295] |
 | Default value (above encoding) | `262144` |
 | `FelixConfiguration` field | `bpfMapSizeRoute` (YAML) `BPFMapSizeRoute` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,4294967295] |
 | Default value (YAML) | `262144` |
 | Notes | Required. | 
 
@@ -2511,7 +2511,7 @@ by the OpenStack integration.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_EndpointReportingDelaySecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), clamped to the range 100ms to 1h0m0s |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `endpointReportingDelay` (YAML) `EndpointReportingDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2590,7 +2590,7 @@ Must be non-zero in OpenStack deployments.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_ReportingIntervalSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `30` (30s) |
 | `FelixConfiguration` field | `reportingInterval` (YAML) `ReportingInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2648,7 +2648,7 @@ disable XDP refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_XDPRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `xdpRefreshInterval` (YAML) `XDPRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2678,10 +2678,10 @@ MTU of the host's interfaces.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANMTU` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [68,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `vxlanMTU` (YAML) `VXLANMTU` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [68,65535] |
 | Default value (YAML) | `0` |
 
 ### `VXLANMTUV6` (config file) / `vxlanMTUV6` (YAML)
@@ -2692,10 +2692,10 @@ MTU of the host's interfaces.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANMTUV6` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [1280,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `vxlanMTUV6` (YAML) `VXLANMTUV6` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [1280,65535] |
 | Default value (YAML) | `0` |
 
 ### `VXLANPort` (config file) / `vxlanPort` (YAML)
@@ -2705,10 +2705,10 @@ The UDP port number to use for VXLAN traffic.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANPort` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,65535] |
 | Default value (above encoding) | `4789` |
 | `FelixConfiguration` field | `vxlanPort` (YAML) `VXLANPort` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,65535] |
 | Default value (YAML) | `4789` |
 
 ### `VXLANSrcPortMax` (config file) / `vxlanSrcPortMax` (YAML)
@@ -2750,10 +2750,10 @@ in use on your system.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANVNI` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,16777215] |
 | Default value (above encoding) | `4096` |
 | `FelixConfiguration` field | `vxlanVNI` (YAML) `VXLANVNI` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,16777215] |
 | Default value (YAML) | `4096` |
 
 ## <a id="overlay-ip-in-ip">Overlay: IP-in-IP
@@ -2780,10 +2780,10 @@ MTU of the host's interfaces.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IpInIpMtu` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [68,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `ipipMTU` (YAML) `IPIPMTU` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [68,65535] |
 | Default value (YAML) | `0` |
 
 ## <a id="overlay-wireguard">Overlay: Wireguard
@@ -2862,10 +2862,10 @@ Controls the listening port used by IPv4 Wireguard.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardListeningPort` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,65535] |
 | Default value (above encoding) | `51820` |
 | `FelixConfiguration` field | `wireguardListeningPort` (YAML) `WireguardListeningPort` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,65535] |
 | Default value (YAML) | `51820` |
 
 ### `WireguardListeningPortV6` (config file) / `wireguardListeningPortV6` (YAML)
@@ -2875,10 +2875,10 @@ Controls the listening port used by IPv6 Wireguard.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardListeningPortV6` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,65535] |
 | Default value (above encoding) | `51821` |
 | `FelixConfiguration` field | `wireguardListeningPortV6` (YAML) `WireguardListeningPortV6` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,65535] |
 | Default value (YAML) | `51821` |
 
 ### `WireguardMTU` (config file) / `wireguardMTU` (YAML)
@@ -2888,10 +2888,10 @@ Controls the MTU on the IPv4 Wireguard interface. See Configuring MTU.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardMTU` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [68,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `wireguardMTU` (YAML) `WireguardMTU` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [68,65535] |
 | Default value (YAML) | `0` |
 
 ### `WireguardMTUV6` (config file) / `wireguardMTUV6` (YAML)
@@ -2901,10 +2901,10 @@ Controls the MTU on the IPv6 Wireguard interface. See Configuring MTU.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardMTUV6` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [1280,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `wireguardMTUV6` (YAML) `WireguardMTUV6` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [1280,65535] |
 | Default value (YAML) | `0` |
 
 ### `WireguardPersistentKeepAlive` (config file) / `wireguardKeepAlive` (YAML)
@@ -2914,7 +2914,7 @@ Controls Wireguard PersistentKeepalive option. Set 0 to disable.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardPersistentKeepAlive` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at most 18h12m15s |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `wireguardKeepAlive` (YAML) `WireguardPersistentKeepAlive` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2927,10 +2927,10 @@ Controls the priority value to use for the Wireguard routing rule.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardRoutingRulePriority` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,32765] |
 | Default value (above encoding) | `99` |
 | `FelixConfiguration` field | `wireguardRoutingRulePriority` (YAML) `WireguardRoutingRulePriority` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,32765] |
 | Default value (YAML) | `99` |
 
 ### `WireguardThreadingEnabled` (config file) / `wireguardThreadingEnabled` (YAML)
@@ -2974,7 +2974,7 @@ Configures the interval at which Felix exports flow logs.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_FlowLogsFlushInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s |
 | Default value (above encoding) | `300` (5m0s) |
 | `FelixConfiguration` field | `flowLogsFlushInterval` (YAML) `FlowLogsFlushInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3127,7 +3127,7 @@ Unsupported diagnostic setting, used when testing Felix.  Not exposed in `FelixC
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugPanicAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 
 ### `DebugPort` (config file) / `debugPort` (YAML)
@@ -3152,7 +3152,7 @@ This is useful in tests of the watchdog system only!
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateCalcGraphHangAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateCalcGraphHangAfter` (YAML) `DebugSimulateCalcGraphHangAfter` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3176,7 +3176,7 @@ simulating a heavily loaded system for test purposes only.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateDataplaneApplyDelay` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateDataplaneApplyDelay` (YAML) `DebugSimulateDataplaneApplyDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3190,7 +3190,7 @@ This is useful in tests of the watchdog system only!
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateDataplaneHangAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateDataplaneHangAfter` (YAML) `DebugSimulateDataplaneHangAfter` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3232,7 +3232,7 @@ Controls the interval at which Felix makes reports.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_UsageReportingIntervalSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1h0m0s |
 | Default value (above encoding) | `86400` (24h0m0s) |
 | `FelixConfiguration` field | `usageReportingInterval` (YAML) `UsageReportingInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |

@@ -49,6 +49,13 @@ type Spec struct {
 	Labels []string
 }
 
+// SkipText returns the text a name pattern is matched against, the way
+// --ginkgo.skip and --ginkgo.focus see the spec: its suite, a space, then the
+// spec text.
+func (s Spec) SkipText() string {
+	return s.Suite + " " + s.Text
+}
+
 // IncludeOnly returns a config that keeps this one's include section and
 // nothing else: what the suites select before any lane drops a spec.
 func (c *Config) IncludeOnly() *Config {
@@ -178,7 +185,7 @@ func patternRule(reason string, e NamePatternEntry) (dropRule, error) {
 	return dropRule{
 		reason: reason,
 		matches: func(s Spec) bool {
-			text := s.Suite + " " + s.Text
+			text := s.SkipText()
 			for _, re := range res {
 				if re.MatchString(text) {
 					return true
