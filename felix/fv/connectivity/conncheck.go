@@ -1194,7 +1194,13 @@ func (pc *PersistentConnection) Start() error {
 // loop file argument.
 func (pc *PersistentConnection) abandon(runCmd *exec.Cmd, loopFile string) {
 	if err := pc.Runtime.ExecMayFail("pkill", "-9", "-f", loopFile); err != nil {
-		log.WithError(err).WithField("loopfile", loopFile).Info("No test-connection to kill; it may have exited already")
+		// pkill exits 1 when nothing matched; anything else may leave the client running.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			log.WithField("loopfile", loopFile).Info("No test-connection to kill; it may have exited already")
+		} else {
+			log.WithError(err).WithField("loopfile", loopFile).Warn("Failed to kill test-connection; it may still connect later")
+		}
 	}
 	_ = runCmd.Process.Kill()
 	_ = runCmd.Wait()
