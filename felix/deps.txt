@@ -102,7 +102,7 @@ github.com/onsi/gomega v1.42.1
 github.com/opencontainers/go-digest v1.0.0
 github.com/openshift/custom-resource-status v1.1.2
 github.com/pelletier/go-toml v1.9.5
-github.com/pelletier/go-toml/v2 v2.2.4
+github.com/pelletier/go-toml/v2 v2.4.3
 github.com/pkg/errors v0.9.1
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 github.com/projectcalico/calico
@@ -126,9 +126,9 @@ github.com/vishvananda/netlink v1.3.1
 github.com/vishvananda/netns v0.0.5
 github.com/x448/float16 v0.8.4
 github.com/zeebo/xxh3 v1.1.0
-go.etcd.io/etcd/api/v3 v3.7.0
-go.etcd.io/etcd/client/pkg/v3 v3.7.0
-go.etcd.io/etcd/client/v3 v3.7.0
+go.etcd.io/etcd/api/v3 v3.7.4
+go.etcd.io/etcd/client/pkg/v3 v3.7.4
+go.etcd.io/etcd/client/v3 v3.7.4
 go.opentelemetry.io/otel v1.47.0
 go.opentelemetry.io/otel/trace v1.47.0
 go.uber.org/multierr v1.11.0
@@ -136,10 +136,10 @@ go.uber.org/zap v1.28.0
 go.yaml.in/yaml/v2 v2.4.4
 go.yaml.in/yaml/v3 v3.0.5
 go4.org/netipx v0.0.0-20231129151722-fdeea329fbba
-golang.org/x/crypto v0.59.0
+golang.org/x/crypto v0.60.0
 golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f
 golang.org/x/mod v0.43.0
-golang.org/x/net v0.63.0
+golang.org/x/net v0.64.0
 golang.org/x/oauth2 v0.38.0
 golang.org/x/sync v0.25.0
 golang.org/x/sys v0.50.0
