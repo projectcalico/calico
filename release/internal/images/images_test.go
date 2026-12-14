@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -1550,8 +1551,12 @@ func scanServer(t *testing.T) (*ScanRequest, *scanLog) {
 		_, _ = w.Write([]byte(`{"results_link": "http://example.com/results"}`))
 	}))
 	t.Cleanup(srv.Close)
+	apiURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &ScanRequest{
-		Config:    imagescanner.Config{APIURL: srv.URL, Token: "token", Scanner: "scanner"},
+		Config:    imagescanner.Config{APIURL: apiURL, Token: "token", Scanner: "scanner"},
 		Images:    []string{"quay.io/calico/node:" + testVersion},
 		OutputDir: t.TempDir(),
 	}, scans
