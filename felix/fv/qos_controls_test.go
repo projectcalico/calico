@@ -804,8 +804,8 @@ var _ = infrastructure.DatastoreDescribe(
 						}()
 
 						// iperf3's UDP server replies to the first datagram, so conntrack
-						// marks the flow ESTABLISHED, which is the state the host endpoint
-						// forward chain used to accept before the workload chain ran.
+						// marks the flow ESTABLISHED. Established packets must still reach the
+						// workload chain's packet rate rule after the host endpoint forward chain.
 						By("Running a UDP iperf3 client on workload 1 with no packet rate limit")
 						baselineRate, _, err := retryIperf3Client(w[1], 5, 5*time.Second, "-c", w[0].IP, "-u", "-l1000", "-b10M", "-t5", "-J")
 						Expect(err).NotTo(HaveOccurred())
@@ -836,7 +836,6 @@ var _ = infrastructure.DatastoreDescribe(
 				})
 
 				Context("With connection limits", func() {
-
 					It("should limit connections correctly (connlimit counter)", func() {
 						const numConnections = 4
 						pcs := make([]*connectivity.PersistentConnection, numConnections)
