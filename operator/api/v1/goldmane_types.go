@@ -40,7 +40,10 @@ type GoldmaneSpec struct {
 	// MetricsPort configures the port that Goldmane uses to serve Prometheus metrics.
 	// When set to a non-zero value, Goldmane will expose a /metrics endpoint on the given port.
 	// Set to zero to disable metrics. If omitted, metrics are disabled.
+	// The port must not be one Goldmane already listens on (7443 or 8080).
 	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	MetricsPort *int32 `json:"metricsPort,omitempty"`
 }
 
