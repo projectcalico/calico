@@ -41,6 +41,10 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
 )
 
+// hepServerPort is where servers listen. RKE2 ingress holds port 80, and OpenShift pods can't bind it
+// as non-root. OpenShift on AWS only opens 9000-9999 between nodes, so use a free port there.
+const hepServerPort = 9876
+
 // hepScenario defines a single host endpoint datapath test scenario.
 type hepScenario struct {
 	name string
@@ -306,6 +310,7 @@ var _ = describe.CalicoDescribe(
 			serverName := utils.GenerateRandomName("hep-srv")
 			serverOpts := []conncheck.ServerOption{
 				conncheck.WithNodePortService(),
+				conncheck.WithPorts(hepServerPort),
 				conncheck.WithServerPodCustomizer(conncheck.WithNodeName(dstNode)),
 			}
 			if s.dstHostNetworked {
@@ -340,9 +345,9 @@ var _ = describe.CalicoDescribe(
 			for _, fam := range families {
 				switch s.accessType {
 				case "podIP":
-					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(80)
+					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(hepServerPort)
 				case "clusterIP":
-					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(80)
+					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(hepServerPort)
 					if s.dstHostNetworked {
 						expectSNAT = true
 					}
@@ -580,7 +585,7 @@ func hepBuildGNP(name string, order float64, applyOnForward bool, direction stri
 		Action:   action,
 		Protocol: protocolTCP(),
 		Destination: v3.EntityRule{
-			Ports: []numorstring.Port{numorstring.SinglePort(80)},
+			Ports: []numorstring.Port{numorstring.SinglePort(hepServerPort)},
 		},
 	}
 

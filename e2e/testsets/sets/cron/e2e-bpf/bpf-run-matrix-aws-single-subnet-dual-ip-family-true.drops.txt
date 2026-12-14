@@ -11,8 +11,18 @@
 [sig-calico] [Team:CORE] [Covers:BGPPeer] [Requires:BGP] [Requires:Operator] [Requires:V3CRDs] Route reflectors should support graceful transition to route reflectors [Disruptive] [Serial]	Requires:V3CRDs not provided
 [sig-calico] [Team:CORE] [Covers:BGPPeer] [Requires:BGP] [Requires:Operator] [Requires:V3CRDs] Route reflectors should support in-cluster route reflectors [Disruptive] [Serial]	Requires:V3CRDs not provided
 [sig-calico] [Team:CORE] [Covers:BGPPeer] [Requires:BGP] [Requires:Operator] [Requires:V3CRDs] [Requires:IPv4] BGP export tests should not export pools with export disabled [Serial]	Requires:V3CRDs not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0-2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0-2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0C2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0C2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0N2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1-2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1C2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath ingress-2-1 ApplyOnForward=true, ingress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
 [sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] egress-2N2 ApplyOnForward=false, egress [Serial]	Requires:Xtables not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] egress-2N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:Xtables not provided
+[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] egress-2N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode, Requires:Xtables not provided
 [sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] ingress-2N2 ApplyOnForward=false, ingress [Serial]	Requires:Xtables not provided
 [sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] ingress-2N2 ApplyOnForward=true, ingress [Serial]	Requires:Xtables not provided
 [sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:OpenShift] Istio OpenShift Platform Configuration should deploy Istio with correct OpenShift platform configuration [Serial]	Requires:Istio, Requires:OpenShift not provided
