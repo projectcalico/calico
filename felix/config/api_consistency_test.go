@@ -26,7 +26,7 @@ import (
 
 	calicoapi "github.com/projectcalico/api"
 	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
-	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/projectcalico/calico/felix/config"

@@ -387,7 +387,6 @@ func TestFelixConfiguration_IntegerRules(t *testing.T) {
 		{name: "vxlanMTU too small", spec: map[string]any{"vxlanMTU": int64(67)}, wantErr: "must be 0 (auto-detect) or at least 68"},
 		{name: "wireguardMTUV6 too small", spec: map[string]any{"wireguardMTUV6": int64(1279)}, wantErr: "must be 0 (auto-detect) or at least 1280"},
 
-
 		{name: "iptablesMarkMask default", spec: map[string]any{"iptablesMarkMask": int64(0xffff0000)}},
 		{name: "iptablesMarkMask 5 bits", spec: map[string]any{"iptablesMarkMask": int64(0x8000000f)}},
 		{name: "iptablesMarkMask 4 bits", spec: map[string]any{"iptablesMarkMask": int64(0xf)}, wantErr: "must have at least 5 bits set"},
