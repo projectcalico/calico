@@ -276,11 +276,9 @@ type InstallationSpec struct {
 	// +optional
 	NetworkPolicy *NetworkPolicySpec `json:"networkPolicy,omitempty"`
 
-	// NetworkReadyTaint configures tainting nodes with node.projectcalico.org/network-not-ready:NoSchedule
-	// until Calico networking is ready on them, so workloads don't schedule onto a node Calico can't serve
-	// yet. Every new node is tainted, so a node calico-node never runs on, such as a virtual-kubelet or
-	// Fargate node, stays unschedulable for about five minutes after joining. Left unset, nodes are not
-	// tainted.
+	// NetworkReadyTaint keeps new nodes tainted node.projectcalico.org/network-not-ready:NoSchedule until
+	// Calico networking is ready. A node calico-node never runs on, such as a virtual-kubelet or Fargate
+	// node, stays tainted about five minutes. Unset means no taint.
 	// +optional
 	NetworkReadyTaint *NetworkReadyTaint `json:"networkReadyTaint,omitempty"`
 }
