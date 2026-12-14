@@ -2417,8 +2417,11 @@ spec:
                     is read from the Linux kernel sysctl net.ipv4.ipfrag_time (which defaults to 30
                     seconds).
                     [Default: unset - read from net.ipv4.ipfrag_time]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 bpfIPFragmentReassemblyEnabled:
                   description: |-
                     BPFIPFragmentReassemblyEnabled controls whether Felix loads the BPF program that
@@ -2454,8 +2457,11 @@ spec:
                     BPFKubeProxyMinSyncPeriod, in BPF mode, controls the minimum time between updates to the dataplane for Felix's
                     embedded kube-proxy.  Lower values give reduced set-up latency.  Higher values reduce Felix CPU usage by
                     batching up more work.  [Default: 1s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a duration between 0s and 1h, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s') && duration(self) <= duration('1h')
                 bpfL3IfacePattern:
                   description: |-
                     BPFL3IfacePattern is a regular expression that allows to list tunnel devices like wireguard or vxlan (i.e., L3 devices)
@@ -2641,6 +2647,10 @@ spec:
                     DataplaneWatchdogTimeout is the readiness/liveness timeout used for Felix's (internal) dataplane driver.
                     Deprecated: replaced by the generic HealthTimeoutOverrides.
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 debugDisableLogDropping:
                   description: |-
                     DebugDisableLogDropping disables the dropping of log messages when the log buffer is full.  This can
@@ -2667,20 +2677,29 @@ spec:
                   description: |-
                     DebugSimulateCalcGraphHangAfter is used to simulate a hang in the calculation graph after the specified duration.
                     This is useful in tests of the watchdog system only!
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 debugSimulateDataplaneApplyDelay:
                   description: |-
                     DebugSimulateDataplaneApplyDelay adds an artificial delay to every dataplane operation.  This is useful for
                     simulating a heavily loaded system for test purposes only.
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 debugSimulateDataplaneHangAfter:
                   description: |-
                     DebugSimulateDataplaneHangAfter is used to simulate a hang in the dataplane after the specified duration.
                     This is useful in tests of the watchdog system only!
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 defaultEndpointToHostAction:
                   description: |-
                     DefaultEndpointToHostAction controls what happens to traffic that goes from a workload endpoint to the host
@@ -2718,8 +2737,11 @@ spec:
                   description: |-
                     EndpointReportingDelay is the delay before Felix reports endpoint status to the datastore. This is only used
                     by the OpenStack integration. [Default: 1s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 endpointReportingEnabled:
                   description: |-
                     EndpointReportingEnabled controls whether Felix reports endpoint status to the datastore. This is only used
@@ -2834,8 +2856,11 @@ spec:
                   description:
                     FlowLogsFlushInterval configures the interval at which
                     Felix exports flow logs.
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 flowLogsGoldmaneIncludeIPs:
                   description: |-
                     FlowLogsGoldmaneIncludeIPs controls whether flow data sent to Goldmane (and the local flow
@@ -2935,6 +2960,10 @@ spec:
                         type: string
                       timeout:
                         type: string
+                        x-kubernetes-validations:
+                          - message: must be a non-negative duration, such as 90s or 1m30s
+                            reason: FieldValueInvalid
+                            rule: duration(self) >= duration('0s')
                     required:
                       - name
                       - timeout
@@ -2960,8 +2989,11 @@ spec:
                   description: |-
                     InterfaceRefreshInterval is the period at which Felix rescans local interfaces to verify their state.
                     The rescan can be disabled by setting the interval to 0.
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 ipForwarding:
                   description: |-
                     IPForwarding controls whether Felix sets the host sysctls to enable IP forwarding.  IP forwarding is required
@@ -2986,8 +3018,11 @@ spec:
                   description: |-
                     IpsetsRefreshInterval controls the period at which Felix re-checks all IP sets to look for discrepancies.
                     Set to 0 to disable the periodic refresh. [Default: 90s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 iptablesBackend:
                   description: |-
                     IptablesBackend controls which backend of iptables will be used. The default is `Auto`.
@@ -3018,8 +3053,11 @@ spec:
                   description: |-
                     IptablesLockProbeInterval configures the interval between attempts to claim
                     the xtables lock.  Shorter intervals are more responsive but use more CPU.  [Default: 50ms]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 iptablesMangleAllowAction:
                   description: |-
                     IptablesMangleAllowAction controls what happens to traffic that is accepted by a Felix policy chain in the
@@ -3051,8 +3089,11 @@ spec:
                     to the dataplane that it schedules an extra read back in order to check the write was not
                     clobbered by another process. This should only occur if another application on the system
                     doesn't respect the iptables lock. [Default: 1s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 iptablesRefreshInterval:
                   description: |-
                     IptablesRefreshInterval is the period at which Felix re-checks the IP sets
@@ -3061,8 +3102,11 @@ spec:
                     other refresh intervals as a workaround for a Linux kernel bug that was fixed in kernel
                     version 4.11. If you are using v4.11 or greater you may want to set this to, a higher value
                     to reduce Felix CPU usage. [Default: 10s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 ipv4ElevatedRoutePriority:
                   description: |-
                     Route Priority value for an elevated priority Calico-programmed IPv4 route.  Note, higher
@@ -3146,8 +3190,11 @@ spec:
                     LiveMigrationRouteConvergenceTime is the time to keep elevated route priority after a
                     VM live migration completes.  This allows routes to converge across the cluster before
                     reverting to normal priority. [Default: 30s]
-                  pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 localSubnetL2Reachability:
                   description: |-
                     LocalSubnetL2Reachability controls whether Felix automatically responds to
@@ -3168,6 +3215,10 @@ spec:
                     to disable periodic re-announcement, leaving only the one-shot announce when an
                     IP is added. [Default: 120s]
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 logActionRateLimit:
                   description: |-
                     LogActionRateLimit sets the rate of hitting a Log action. The value must be in the format "N/unit",
@@ -3319,8 +3370,11 @@ spec:
                   description: |-
                     NetlinkTimeout is the timeout when talking to the kernel over the netlink protocol, used for programming
                     routes, rules, and other kernel objects. [Default: 10s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 nftablesFilterAllowAction:
                   description: |-
                     NftablesFilterAllowAction controls the nftables action that Felix uses to represent the "allow" policy verdict
@@ -3391,6 +3445,10 @@ spec:
                     "NftablesRefreshInterval controls the interval at which
                     Felix periodically refreshes the nftables rules. [Default: 90s]"
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 nodeSelector:
                   description: |-
                     NodeSelector is an optional label selector that restricts this FelixConfiguration
@@ -3518,14 +3576,20 @@ spec:
                   description: |-
                     ReportingInterval is the interval at which Felix reports its status into the datastore or 0 to disable.
                     Must be non-zero in OpenStack deployments. [Default: 30s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 reportingTTL:
                   description:
                     "ReportingTTL is the time-to-live setting for process-wide
                     status reports. [Default: 90s]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 requireMTUFile:
                   description: |-
                     RequireMTUFile specifies whether mtu file is required to start the felix.
@@ -3536,8 +3600,11 @@ spec:
                     RouteRefreshInterval is the period at which Felix re-checks the routes
                     in the dataplane to ensure that no other process has accidentally broken Calico's rules.
                     Set to 0 to disable route refresh. [Default: 90s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 routeSource:
                   description: |-
                     RouteSource configures where Felix gets its routing information.
@@ -3622,14 +3689,20 @@ spec:
                   description:
                     "UsageReportingInitialDelay controls the minimum delay
                     before Felix makes a report. [Default: 300s]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 usageReportingInterval:
                   description:
                     "UsageReportingInterval controls the interval at which
                     Felix makes reports. [Default: 86400s]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 useInternalDataplaneDriver:
                   description: |-
                     UseInternalDataplaneDriver, if true, Felix will use its internal dataplane programming logic.  If false, it
@@ -3717,8 +3790,11 @@ spec:
                   description:
                     "WireguardPersistentKeepAlive controls Wireguard PersistentKeepalive
                     option. Set 0 to disable. [Default: 0]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 wireguardListeningPort:
                   description:
                     "WireguardListeningPort controls the listening port used
@@ -3775,8 +3851,11 @@ spec:
                     XDPRefreshInterval is the period at which Felix re-checks all XDP state to ensure that no
                     other process has accidentally broken Calico's BPF maps or attached programs. Set to 0 to
                     disable XDP refresh. [Default: 90s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
               type: object
               x-kubernetes-validations:
                 - message: routeTableRange and routeTableRanges cannot both be set

@@ -232,6 +232,8 @@ type FelixConfigurationSpec struct {
 
 	// DataplaneWatchdogTimeout is the readiness/liveness timeout used for Felix's (internal) dataplane driver.
 	// Deprecated: replaced by the generic HealthTimeoutOverrides.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DataplaneWatchdogTimeout *metav1.Duration `json:"dataplaneWatchdogTimeout,omitempty" configv1timescale:"seconds"`
 
 	// IPv6Support controls whether Felix enables support for IPv6 (if supported by the in-use dataplane).
@@ -241,13 +243,13 @@ type FelixConfigurationSpec struct {
 	// in the dataplane to ensure that no other process has accidentally broken Calico's rules.
 	// Set to 0 to disable route refresh. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	RouteRefreshInterval *metav1.Duration `json:"routeRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// InterfaceRefreshInterval is the period at which Felix rescans local interfaces to verify their state.
 	// The rescan can be disabled by setting the interval to 0.
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	InterfaceRefreshInterval *metav1.Duration `json:"interfaceRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// IptablesRefreshInterval is the period at which Felix re-checks the IP sets
@@ -257,7 +259,7 @@ type FelixConfigurationSpec struct {
 	// version 4.11. If you are using v4.11 or greater you may want to set this to, a higher value
 	// to reduce Felix CPU usage. [Default: 10s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IptablesRefreshInterval *metav1.Duration `json:"iptablesRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// IptablesPostWriteCheckInterval is the period after Felix has done a write
@@ -265,13 +267,13 @@ type FelixConfigurationSpec struct {
 	// clobbered by another process. This should only occur if another application on the system
 	// doesn't respect the iptables lock. [Default: 1s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IptablesPostWriteCheckInterval *metav1.Duration `json:"iptablesPostWriteCheckInterval,omitempty" configv1timescale:"seconds" confignamev1:"IptablesPostWriteCheckIntervalSecs"`
 
 	// IptablesLockProbeInterval configures the interval between attempts to claim
 	// the xtables lock.  Shorter intervals are more responsive but use more CPU.  [Default: 50ms]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IptablesLockProbeInterval *metav1.Duration `json:"iptablesLockProbeInterval,omitempty" configv1timescale:"milliseconds" confignamev1:"IptablesLockProbeIntervalMillis"`
 
 	// FeatureDetectOverride is used to override feature detection based on auto-detected platform
@@ -291,7 +293,7 @@ type FelixConfigurationSpec struct {
 	// IpsetsRefreshInterval controls the period at which Felix re-checks all IP sets to look for discrepancies.
 	// Set to 0 to disable the periodic refresh. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IpsetsRefreshInterval *metav1.Duration `json:"ipsetsRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
@@ -310,13 +312,13 @@ type FelixConfigurationSpec struct {
 	// other process has accidentally broken Calico's BPF maps or attached programs. Set to 0 to
 	// disable XDP refresh. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	XDPRefreshInterval *metav1.Duration `json:"xdpRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// NetlinkTimeout is the timeout when talking to the kernel over the netlink protocol, used for programming
 	// routes, rules, and other kernel objects. [Default: 10s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	NetlinkTimeout *metav1.Duration `json:"netlinkTimeout,omitempty" configv1timescale:"seconds" confignamev1:"NetlinkTimeoutSecs"`
 
 	// MetadataAddr is the IP address or domain name of the server that can answer VM queries for
@@ -520,12 +522,12 @@ type FelixConfigurationSpec struct {
 	// ReportingInterval is the interval at which Felix reports its status into the datastore or 0 to disable.
 	// Must be non-zero in OpenStack deployments. [Default: 30s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	ReportingInterval *metav1.Duration `json:"reportingInterval,omitempty" configv1timescale:"seconds" confignamev1:"ReportingIntervalSecs"`
 
 	// ReportingTTL is the time-to-live setting for process-wide status reports. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	ReportingTTL *metav1.Duration `json:"reportingTTL,omitempty" configv1timescale:"seconds" confignamev1:"ReportingTTLSecs"`
 
 	// EndpointReportingEnabled controls whether Felix reports endpoint status to the datastore. This is only used
@@ -535,7 +537,7 @@ type FelixConfigurationSpec struct {
 	// EndpointReportingDelay is the delay before Felix reports endpoint status to the datastore. This is only used
 	// by the OpenStack integration. [Default: 1s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	EndpointReportingDelay *metav1.Duration `json:"endpointReportingDelay,omitempty" configv1timescale:"seconds" confignamev1:"EndpointReportingDelaySecs"`
 
 	// EndpointStatusPathPrefix is the path to the directory where endpoint status will be written. Endpoint status
@@ -644,12 +646,12 @@ type FelixConfigurationSpec struct {
 
 	// UsageReportingInitialDelay controls the minimum delay before Felix makes a report. [Default: 300s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	UsageReportingInitialDelay *metav1.Duration `json:"usageReportingInitialDelay,omitempty" configv1timescale:"seconds" confignamev1:"UsageReportingInitialDelaySecs"`
 
 	// UsageReportingInterval controls the interval at which Felix makes reports. [Default: 86400s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	UsageReportingInterval *metav1.Duration `json:"usageReportingInterval,omitempty" configv1timescale:"seconds" confignamev1:"UsageReportingIntervalSecs"`
 
 	// NATPortRange specifies the range of ports that is used for port mapping when doing outgoing NAT. When unset the default behavior of the
@@ -739,19 +741,19 @@ type FelixConfigurationSpec struct {
 	// DebugSimulateCalcGraphHangAfter is used to simulate a hang in the calculation graph after the specified duration.
 	// This is useful in tests of the watchdog system only!
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DebugSimulateCalcGraphHangAfter *metav1.Duration `json:"debugSimulateCalcGraphHangAfter,omitempty" configv1timescale:"seconds"`
 
 	// DebugSimulateDataplaneHangAfter is used to simulate a hang in the dataplane after the specified duration.
 	// This is useful in tests of the watchdog system only!
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DebugSimulateDataplaneHangAfter *metav1.Duration `json:"debugSimulateDataplaneHangAfter,omitempty" configv1timescale:"seconds"`
 
 	// DebugSimulateDataplaneApplyDelay adds an artificial delay to every dataplane operation.  This is useful for
 	// simulating a heavily loaded system for test purposes only.
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DebugSimulateDataplaneApplyDelay *metav1.Duration `json:"debugSimulateDataplaneApplyDelay,omitempty" configv1timescale:"seconds"`
 
 	// DebugHost is the host IP or hostname to bind the debug port to.  Only used
@@ -806,6 +808,8 @@ type FelixConfigurationSpec struct {
 	NFTablesFlowTableDataIfacePattern string `json:"nftablesFlowTableDataIfacePattern,omitempty" validate:"omitempty,regexp"`
 
 	// NftablesRefreshInterval controls the interval at which Felix periodically refreshes the nftables rules. [Default: 90s]
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	NftablesRefreshInterval *metav1.Duration `json:"nftablesRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// NftablesFilterAllowAction controls the nftables action that Felix uses to represent the "allow" policy verdict
@@ -897,7 +901,7 @@ type FelixConfigurationSpec struct {
 	// seconds).
 	// [Default: unset - read from net.ipv4.ipfrag_time]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	BPFIPFragTimeout *metav1.Duration `json:"bpfIPFragTimeout,omitempty" configv1timescale:"seconds"`
 
 	// BPFLogFilters is a map of key=values where the value is
@@ -982,7 +986,7 @@ type FelixConfigurationSpec struct {
 	// embedded kube-proxy.  Lower values give reduced set-up latency.  Higher values reduce Felix CPU usage by
 	// batching up more work.  [Default: 1s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('1h')",message="must be a duration between 0s and 1h, such as 90s or 1m30s",reason=FieldValueInvalid
 	BPFKubeProxyMinSyncPeriod *metav1.Duration `json:"bpfKubeProxyMinSyncPeriod,omitempty" validate:"omitempty" configv1timescale:"seconds"`
 
 	// BPFKubeProxyHealthzPort, in BPF mode, controls the port that Felix's embedded kube-proxy health check server binds to.
@@ -1135,7 +1139,7 @@ type FelixConfigurationSpec struct {
 
 	// FlowLogsFlushInterval configures the interval at which Felix exports flow logs.
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	FlowLogsFlushInterval *metav1.Duration `json:"flowLogsFlushInterval,omitempty" configv1timescale:"seconds"`
 
 	// When FlowLogsCollectorDebugTrace is set to true, enables the logs in the collector to be
@@ -1209,7 +1213,7 @@ type FelixConfigurationSpec struct {
 	// VM live migration completes.  This allows routes to converge across the cluster before
 	// reverting to normal priority. [Default: 30s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	LiveMigrationRouteConvergenceTime *metav1.Duration `json:"liveMigrationRouteConvergenceTime,omitempty" configv1timescale:"seconds"`
 
 	// WireguardEnabled controls whether Wireguard is enabled for IPv4 (encapsulating IPv4 traffic over an IPv4 underlay network). [Default: false]
@@ -1256,7 +1260,7 @@ type FelixConfigurationSpec struct {
 
 	// WireguardPersistentKeepAlive controls Wireguard PersistentKeepalive option. Set 0 to disable. [Default: 0]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	WireguardPersistentKeepAlive *metav1.Duration `json:"wireguardKeepAlive,omitempty"`
 
 	// AWSSrcDstCheck controls whether Felix will try to change the "source/dest check" setting on the EC2 instance
@@ -1307,6 +1311,8 @@ type FelixConfigurationSpec struct {
 	// to disable periodic re-announcement, leaving only the one-shot announce when an
 	// IP is added. [Default: 120s]
 	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	LocalSubnetL2ReachabilityRefreshInterval *metav1.Duration `json:"localSubnetL2ReachabilityRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// WindowsManageFirewallRules configures whether or not Felix will program Windows Firewall rules (to allow inbound access to its own metrics ports). [Default: Disabled]
@@ -1373,7 +1379,9 @@ type FelixConfigurationSpec struct {
 }
 
 type HealthTimeoutOverride struct {
-	Name    string          `json:"name"`
+	Name string `json:"name"`
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	Timeout metav1.Duration `json:"timeout"`
 }
 
