@@ -14,7 +14,11 @@
 
 package names
 
-import "strings"
+import (
+	"strings"
+
+	k8snames "k8s.io/apiserver/pkg/storage/names"
+)
 
 // cronJobRunDigits is the fewest digits in the run number a CronJob adds to each Job's name: the
 // scheduled time in minutes since epoch, which has had 8 digits since 1989. Shorter numbers in a Job
@@ -30,11 +34,31 @@ func AggregatedPodName(name, generateName, jobName string) string {
 	if generateName == "" {
 		return name
 	}
-	if cronJob, ok := cronJobOf(jobName); ok && strings.HasPrefix(generateName, jobName) &&
-		strings.HasPrefix(generateName[len(jobName):], "-") {
+	if cronJob, ok := cronJobOf(jobName); ok && createdByJob(generateName, jobName) {
 		return cronJob + "-*"
 	}
 	return generateName + "*"
+}
+
+// createdByJob reports whether generateName is one the Job controller gives jobName's pods. For an
+// Indexed Job, the controller cuts the Job name so that <job name>-<index>- fits in MaxGeneratedNameLength.
+func createdByJob(generateName, jobName string) bool {
+	if strings.HasPrefix(generateName, jobName) && strings.HasPrefix(generateName[len(jobName):], "-") {
+		return true
+	}
+	if len(generateName) != k8snames.MaxGeneratedNameLength || !strings.HasSuffix(generateName, "-") {
+		return false
+	}
+	i := strings.LastIndexByte(generateName[:len(generateName)-1], '-')
+	if i < 0 || i == len(generateName)-2 {
+		return false
+	}
+	for _, c := range generateName[i+1 : len(generateName)-1] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return strings.HasPrefix(jobName, generateName[:i])
 }
 
 // cronJobOf returns jobName without the run number a CronJob adds to each Job's name. Any other Job
