@@ -18,6 +18,7 @@ package charts
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -136,9 +137,10 @@ func (c Chart) Version() string {
 	return Version(c.ProductVersion, c.ChartVersion)
 }
 
-// Ref names the chart as pushed to one registry.
+// Ref names the chart as pushed to one registry. helm push tags it with the
+// Chart.yaml version, which is the product version.
 func (c Chart) Ref(reg, name string) string {
-	return unit{chart: name, registry: reg}.repo() + ":" + c.Version()
+	return unit{chart: name, registry: reg}.repo() + ":" + c.ProductVersion
 }
 
 // FileName is the file one chart is packaged into.
@@ -176,12 +178,14 @@ type IndexOptions struct {
 func IndexUpload(o IndexOptions) distribution.Upload {
 	h := o.Handler.At(DirName, "") // empty element to ensure trailing slash
 	h.CachePolicy = distribution.MutableCachePolicy
+	src := IndexFilePath(IndexDir(o.OutputDir))
 	return distribution.Upload{
 		Name:     IndexStep,
-		Source:   IndexFilePath(IndexDir(o.OutputDir)),
+		Source:   src,
 		Skip:     o.Skip,
 		Requires: []string{images.Step, github.ReleaseStep},
 		Handler:  h,
+		Verify:   func() error { return h.Uploaded(context.Background(), src) },
 	}
 }
 

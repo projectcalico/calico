@@ -76,7 +76,7 @@ func Guardian(cfg *GuardianConfiguration) Component {
 	}
 }
 
-// GuardianPolicy renders the OSS guardian network policy. A variant may replace it
+// GuardianPolicy renders the default guardian network policy. A variant may replace it
 // with its own. The error return is always nil, and is kept for callers.
 func GuardianPolicy(cfg *GuardianConfiguration) (Component, error) {
 	return &guardianPolicyComponent{cfg: cfg}, nil
@@ -129,23 +129,22 @@ type GuardianConfiguration struct {
 // GuardianRenderData is the variant-specific Guardian input a controller extension
 // computes during reconcile and stashes in Inputs.Extension. The
 // clusterconnection controller reads it back to fill GuardianConfiguration without
-// depending on the extension: when present it carries the enterprise values
-// (the management-cluster version and the license-gated egress policy flag) and
-// signals that the controller should not create the OSS Guardian client keypair.
+// depending on the extension: when present it carries the managed cluster version
+// and the egress policy flag, and signals that the controller should not create
+// the default Guardian client keypair.
 // It lives in render so the controller can read it generically.
 type GuardianRenderData struct {
-	// Version is the managed cluster version reported by ClusterInformation
-	// (CNXVersion for Enterprise, CalicoVersion for the OSS default).
+	// Version is the managed cluster version reported by ClusterInformation.
 	Version string
 
 	// IncludeEgressNetworkPolicy enables the domain-based egress rules in the
-	// Guardian policy, gated on an Enterprise license feature.
+	// Guardian policy.
 	IncludeEgressNetworkPolicy bool
 }
 
 // GuardianRenderDataFromInputs returns the GuardianRenderData a controller
 // extension stashed in the render inputs, and whether it was present. Absent
-// means the OSS path: the controller applies its own defaults.
+// means the controller applies its own defaults.
 func GuardianRenderDataFromInputs(ri Inputs) (GuardianRenderData, bool) {
 	data, ok := ri.Extension.(GuardianRenderData)
 	return data, ok
@@ -451,8 +450,8 @@ func ossNetworkPolicy(cfg *GuardianConfiguration) *v3.NetworkPolicy {
 	})
 
 	// Guardian's tunnel destination is the management cluster, whose address is
-	// environment-specific and often a hostname. OSS policy can't express a
-	// domain-based egress rule, so Pass and let the cluster's default posture
+	// environment-specific and often a hostname. This policy has no domain-based
+	// egress rule to match it, so Pass and let the cluster's default posture
 	// govern the tunnel (and the management cluster's queries back to Goldmane).
 	egressRules = append(egressRules, v3.Rule{Action: v3.Pass})
 

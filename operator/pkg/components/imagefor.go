@@ -50,10 +50,17 @@ var ImageKeys = []string{
 	ImageKeyIstioPilot, ImageKeyIstioInstallCNI, ImageKeyIstioZTunnel, ImageKeyIstioProxyv2,
 }
 
+// defaultImageSetPrefix starts the name of the ImageSet for the images this build ships.
+const defaultImageSetPrefix = "calico"
+
 // Build is what a variant supplies about the images it ships.
 type Build struct {
 	Images  []Component
 	Release string
+
+	// ImageSetPrefix starts the name of the ImageSet that pins these images, which is
+	// "<prefix>-<release>". Empty means the prefix for the images this build ships.
+	ImageSetPrefix string
 }
 
 var (
@@ -63,6 +70,9 @@ var (
 
 	// buildRelease is the release those images are tagged at.
 	buildRelease string
+
+	// buildImageSetPrefix starts the name of the ImageSet for those images.
+	buildImageSetPrefix string
 )
 
 // RegisterBuild declares the images the running variant supplies, and panics on an
@@ -83,15 +93,16 @@ func RegisterBuild(b Build) {
 
 	buildImages = byImage(b.Images)
 	buildRelease = b.Release
+	buildImageSetPrefix = b.ImageSetPrefix
 }
 
 // UseBuild registers b and returns a function restoring what was there, for tests
 // that render one variant while the suite covers both.
 func UseBuild(b Build) func() {
-	prevImages, prevRelease := buildImages, buildRelease
+	prevImages, prevRelease, prevPrefix := buildImages, buildRelease, buildImageSetPrefix
 	RegisterBuild(b)
 	return func() {
-		buildImages, buildRelease = prevImages, prevRelease
+		buildImages, buildRelease, buildImageSetPrefix = prevImages, prevRelease, prevPrefix
 	}
 }
 
@@ -101,6 +112,20 @@ func BuildRelease() string {
 		return buildRelease
 	}
 	return CalicoRelease
+}
+
+// ImageSetName is the name of the ImageSet that pins the running variant's images.
+func ImageSetName() string {
+	return fmt.Sprintf("%s-%s", ImageSetPrefix(), BuildRelease())
+}
+
+// ImageSetPrefix starts the name of every ImageSet for the running variant's images,
+// whatever release it pins. An ImageSet without it belongs to another variant.
+func ImageSetPrefix() string {
+	if buildImageSetPrefix != "" {
+		return buildImageSetPrefix
+	}
+	return defaultImageSetPrefix
 }
 
 // KnownImage reports whether name is an image this build ships, spelled the way an

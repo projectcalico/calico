@@ -945,7 +945,7 @@ value:
 		}
 		gatewayComp, gatewayCompErr := GatewayAPIImplementationComponent(&GatewayAPIImplementationConfig{
 			Scheme:            testScheme(),
-			Installation:      &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise},
+			Installation:      &operatorv1.InstallationSpec{},
 			GatewayAPI:        &operatorv1.GatewayAPI{Spec: operatorv1.GatewayAPISpec{GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}}}},
 			PullSecrets:       []*corev1.Secret{pullSecret},
 			GatewayNamespaces: []string{"tigera-gateway"},
@@ -969,7 +969,7 @@ value:
 	})
 
 	It("should deploy a single envoy-gateway controller in calico-system", func() {
-		installation := &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise}
+		installation := &operatorv1.InstallationSpec{}
 		gatewayAPI := &operatorv1.GatewayAPI{
 			Spec: operatorv1.GatewayAPISpec{
 				GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}},
@@ -1038,7 +1038,7 @@ value:
 	It("should not render any v3 NetworkPolicy when IncludeV3NetworkPolicy is false", func() {
 		gatewayComp, err := GatewayAPIImplementationComponent(&GatewayAPIImplementationConfig{
 			Scheme:       testScheme(),
-			Installation: &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise},
+			Installation: &operatorv1.InstallationSpec{},
 			GatewayAPI: &operatorv1.GatewayAPI{
 				Spec: operatorv1.GatewayAPISpec{
 					GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}},
@@ -1055,7 +1055,7 @@ value:
 	})
 
 	It("should queue the legacy tigera-gateway install for cleanup on every reconcile", func() {
-		installation := &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise}
+		installation := &operatorv1.InstallationSpec{}
 		gatewayAPI := &operatorv1.GatewayAPI{
 			Spec: operatorv1.GatewayAPISpec{
 				GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}},

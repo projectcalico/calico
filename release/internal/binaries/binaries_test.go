@@ -470,8 +470,12 @@ func TestBuilt(t *testing.T) {
 	prev, prevBuilt, prevArch := archived, builtSources, archBinaries
 	archived = testArchived
 	builtSources = testArchived
-	archBinaries = func(repoRoot, arch string) []string {
-		return []string{filepath.Join(sourceDir(repoRoot, "alpha"), "alpha-linux-"+arch)}
+	archBinaries = func(repoRoot string, arches []string) []string {
+		out := make([]string, 0, len(arches))
+		for _, arch := range arches {
+			out = append(out, filepath.Join(sourceDir(repoRoot, "alpha"), "alpha-linux-"+arch))
+		}
+		return out
 	}
 	t.Cleanup(func() { archived, builtSources, archBinaries = prev, prevBuilt, prevArch })
 

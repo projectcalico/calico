@@ -105,8 +105,7 @@ func (s settings) collect(b Builder) error {
 	return nil
 }
 
-// BuildE2E ships the config archive beside the binaries; scheduled lanes fetch
-// the pair.
+// BuildE2E builds the e2e binaries and packages their configs beside them.
 func BuildE2E(repoRoot, version string, arches []string, outputDir string, opts ...BuildOption) error {
 	if err := Build(repoRoot, version, []Builder{E2E(arches, E2EDir(outputDir))}, opts...); err != nil {
 		return err
@@ -140,10 +139,8 @@ func Built(repoRoot string, arches []string) error {
 			errs = append(errs, fmt.Errorf("%s: %w", src.Name(), err))
 		}
 	}
-	for _, arch := range arches {
-		for _, path := range archBinaries(repoRoot, arch) {
-			errs = append(errs, fsutil.FilePresent(path))
-		}
+	for _, path := range archBinaries(repoRoot, arches) {
+		errs = append(errs, fsutil.FilePresent(path))
 	}
 	return errors.Join(errs...)
 }
@@ -157,8 +154,7 @@ func E2EBuilt(arches []string, outputDir string) error {
 	return archives.DirSource{Label: E2EComponent, From: E2EDir(outputDir), Filter: e2eShipped}.Present()
 }
 
-// E2EShipped pairs the binaries with the config archive, which BuildE2E writes
-// and the scheduled lanes fetch alongside them.
+// E2EShipped pairs the binaries with the config archive that BuildE2E writes.
 func E2EShipped(arches []string, outputDir string) error {
 	if err := E2EBuilt(arches, outputDir); err != nil {
 		return err

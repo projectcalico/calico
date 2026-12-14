@@ -146,6 +146,27 @@ func buildImages(r command.CommandRunner, dir string, vars []string) ([]string, 
 	return strings.Fields(out), nil
 }
 
+// Arches returns the arches in want that the Makefile in dir builds. A Makefile
+// that sets ARCHES itself overrides the ones a release asks for, but only when
+// vars pass ARCHES as env.
+func Arches(r command.CommandRunner, dir string, want, vars []string) ([]string, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	out, err := command.Make(r, dir).Print("valid-arches", command.WithEnv(vars...))
+	if err != nil {
+		return nil, fmt.Errorf("reading arches in %s: %w", dir, err)
+	}
+	built := strings.Fields(out)
+	var got []string
+	for _, arch := range want {
+		if slices.Contains(built, arch) {
+			got = append(got, arch)
+		}
+	}
+	return got, nil
+}
+
 // Variant is one kind of image and the directories that ship it.
 type Variant struct {
 	Name        string
@@ -503,23 +524,23 @@ func (c Image) env() []string {
 	return vars
 }
 
-func (s settings) runUnits(units []unit) error {
-	_, err := steps.Go(units, s.runUnitOnly)
-	return err
+// runUnits returns the units that finished. A failed unit can leave some of
+// its tags pushed, so only a finished one may count as published.
+func (s settings) runUnits(units []unit) ([]unit, error) {
+	ok, err := steps.Go(units, func(u unit) (bool, error) {
+		if err := s.runUnit(u); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	var finished []unit
+	for i, u := range units {
+		if ok[i] {
+			finished = append(finished, u)
+		}
+	}
+	return finished, err
 }
-
-// runUnitOnly adapts runUnit to forEachUnit, which wants a result per unit.
-func (s settings) runUnitOnly(u unit) (unitDone, error) {
-	return unitDone{}, s.runUnit(u)
-}
-
-// forEachUnit runs fn over every unit at once: each shells out to make or
-// reaches a registry, so the work is I/O the machine can overlap. Results keep
-// the units' order. Every error is collected rather than only the first, which
-// is why this is not errgroup: one component failing must not hide the rest.
-
-// unitDone is the result of a unit that produces nothing to collect.
-type unitDone struct{}
 
 func (s settings) runUnit(u unit) error {
 	log := s.Logger().WithFields(logrus.Fields{"variant": u.variant, "component": u.dir, "target": u.target})
@@ -764,8 +785,12 @@ func (c Image) unitTags(u unit) ([]string, error) {
 	if u.variant == WindowsVariant {
 		return []string{prefix + c.Version}, nil
 	}
+	arches, err := Arches(c.Runner(), filepath.Join(c.RepoRoot, u.dir), c.Arches, u.env)
+	if err != nil {
+		return nil, err
+	}
 	tags := []string{prefix + c.Version}
-	for _, arch := range c.Arches {
+	for _, arch := range arches {
 		tags = append(tags, fmt.Sprintf("%s%s-%s", prefix, c.Version, arch))
 	}
 	return tags, nil

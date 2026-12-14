@@ -28,22 +28,25 @@ import (
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
 )
 
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant operatorv1.ProductVariant = "Extended"
+
 var _ = Describe("Options", func() {
 	Describe("acceptsVariant", func() {
 		It("accepts only Calico when the caller named no variants", func() {
 			opts := Options{}
 			Expect(opts.acceptsVariant(operatorv1.Calico)).To(BeTrue())
-			Expect(opts.acceptsVariant(operatorv1.CalicoEnterprise)).To(BeFalse())
+			Expect(opts.acceptsVariant(extendedVariant)).To(BeFalse())
 		})
 
 		It("accepts every variant the caller named", func() {
-			opts := Options{Variants: []operatorv1.ProductVariant{operatorv1.Calico, operatorv1.CalicoEnterprise}}
+			opts := Options{Variants: []operatorv1.ProductVariant{operatorv1.Calico, extendedVariant}}
 			Expect(opts.acceptsVariant(operatorv1.Calico)).To(BeTrue())
-			Expect(opts.acceptsVariant(operatorv1.CalicoEnterprise)).To(BeTrue())
+			Expect(opts.acceptsVariant(extendedVariant)).To(BeTrue())
 		})
 
 		It("rejects a variant missing from a non-empty list", func() {
-			opts := Options{Variants: []operatorv1.ProductVariant{operatorv1.CalicoEnterprise}}
+			opts := Options{Variants: []operatorv1.ProductVariant{extendedVariant}}
 			Expect(opts.acceptsVariant(operatorv1.Calico)).To(BeFalse())
 		})
 	})
@@ -59,13 +62,13 @@ var _ = Describe("Options", func() {
 		})
 
 		It("rejects a name nobody registered", func() {
-			_, ok := Options{}.imageSet("listenterprise")
+			_, ok := Options{}.imageSet("listextra")
 			Expect(ok).To(BeFalse())
 		})
 
 		It("serves a name the caller registered", func() {
 			extra := []components.Component{{Version: "1.2.3"}}
-			cmpnts, ok := Options{Images: map[string][]components.Component{"listenterprise": extra}}.imageSet("listenterprise")
+			cmpnts, ok := Options{Images: map[string][]components.Component{"listextra": extra}}.imageSet("listextra")
 			Expect(ok).To(BeTrue())
 			Expect(cmpnts).To(Equal(extra))
 		})

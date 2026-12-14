@@ -1,0 +1,17 @@
+a:
+  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: |-
+    text
+  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: |-
+    text
+  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk:
+    |-
+    text
+  long: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  sq: 'it''s a \\path'
+  dq: "tab\there"
+  dq2: "say 'hi'"
+  sq2: 'say "hi"'
+  list:
+    - "x"
+    - plain item that is
+      folded onto two lines

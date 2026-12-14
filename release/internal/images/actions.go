@@ -41,7 +41,7 @@ func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 
 	units := s.units(s.env())
 	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Building container images")
-	if err := s.runUnits(units); err != nil {
+	if _, err := s.runUnits(units); err != nil {
 		return err
 	}
 	s.Logger().Info("Finished building container images")
@@ -51,6 +51,47 @@ func Build(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 		}
 	}
 	return nil
+}
+
+// Built skips Windows images: their tars are named by git describe, which a
+// later tag changes.
+func Built(repoRoot, version string, variants []Variant, opts ...BuildOption) error {
+	s, err := newSettings(buildStep, repoRoot, version, StandardVariants(variants), opts)
+	if err != nil {
+		return err
+	}
+	_, err = steps.Go(s.units(s.env()), s.unitBuilt)
+	return err
+}
+
+func (s settings) unitBuilt(u unit) (bool, error) {
+	names, err := s.imageNames(u)
+	if err != nil {
+		return false, err
+	}
+	tags, err := s.unitTags(u)
+	if err != nil {
+		return false, err
+	}
+	if len(s.Arches) > 0 && !slices.Contains(tags, tags[0]+"-amd64") {
+		// Only an amd64 build gets the bare version tag, which unitTags lists first.
+		tags = tags[1:]
+	}
+	var missing []string
+	for _, reg := range s.Registries {
+		for _, name := range names {
+			for _, tag := range tags {
+				ref := fmt.Sprintf("%s/%s:%s", reg, name, tag)
+				if _, err := s.docker([]string{"image", "inspect", "--format", "{{.Id}}", ref}); err != nil {
+					missing = append(missing, ref)
+				}
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return false, s.Errorf("%w", &MissingError{Images: missing})
+	}
+	return true, nil
 }
 
 // Archive returns a contributor per image directory, so the release archive
@@ -181,11 +222,11 @@ func Publish(repoRoot, version string, variants []Variant, recordsDir string, co
 		return nil
 	}
 	s.Logger().WithFields(logrus.Fields{"images": len(units), "arches": s.Arches}).Info("Publishing container images")
-	publishErr := s.runUnits(units)
+	finished, publishErr := s.runUnits(units)
 
 	// Record before reporting a failure: a partial publish is exactly the run
 	// whose record decides what a resume still has to do.
-	if err := record(s, units); err != nil {
+	if err := record(s, finished); err != nil {
 		return errors.Join(depErr, publishErr, err)
 	}
 	if err := errors.Join(depErr, publishErr); err != nil {
@@ -194,6 +235,44 @@ func Publish(repoRoot, version string, variants []Variant, recordsDir string, co
 	s.Logger().Info("Finished publishing container images")
 
 	sendImagesToISS(s, unscanned)
+	return nil
+}
+
+// Published is read-only: it checks the registries against what Publish
+// recorded, so a tag pushed by another run does not count.
+func Published(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, repoRoot, version, variants, opts)
+	if err != nil {
+		return err
+	}
+	return s.recorded(PublishStep, recordsDir, resolve, s.units(publishEnv(s)))
+}
+
+func (s settings) recorded(step, recordsDir string, resolve registry.DigestResolver, units []unit) error {
+	if len(s.Registries) == 0 {
+		return s.Errorf("no registries to check")
+	}
+	if resolve == nil {
+		return s.Errorf("no digest resolver given")
+	}
+	s.resolve = resolve
+	var err error
+	if s.recordedRefs, err = outputs.ReadRefs(recordsDir, step); err != nil {
+		return s.Errorf("read recorded image refs: %w", err)
+	}
+	done, err := steps.Go(units, s.unitStateAgainst(registry.DigestsByRepo(s.recordedRefs)))
+	if err != nil {
+		return s.Errorf("%w", err)
+	}
+	var missing []string
+	for i, u := range units {
+		if !done[i] {
+			missing = append(missing, u.variant+"/"+u.dir)
+		}
+	}
+	if len(missing) > 0 {
+		return s.Errorf("not recorded: %s", strings.Join(missing, ", "))
+	}
 	return nil
 }
 
@@ -260,6 +339,21 @@ func Resolve(repoRoot, version string, variants []Variant, recordsDir string, re
 
 	sendImagesToISS(s, unscanned)
 	return nil
+}
+
+// Resolved is read-only. Like Resolve, it needs only the first registry's
+// release tag.
+func Resolved(repoRoot, version string, variants []Variant, recordsDir string, resolve registry.DigestResolver, opts ...ResolveOption) error {
+	s, err := newSettings(ResolveStep, repoRoot, version, variants, opts)
+	if err != nil {
+		return err
+	}
+	units := s.units(s.env())
+	if len(s.Registries) > 0 {
+		s.Registries = s.Registries[:1]
+	}
+	s.Arches = nil
+	return s.recorded(ResolveStep, recordsDir, resolve, units)
 }
 
 func (s settings) runDependencies() (unscanned []string, err error) {

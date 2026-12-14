@@ -1,7 +1,7 @@
 !!! GENERATED FILE, DO NOT EDIT !!!
 Run 'make gen-deps-files' to regenerate.
 
-go 1.27.4
+go 1.27.5
 cel.dev/cel-go v0.33.4
 cel.dev/expr v0.26.0
 github.com/Masterminds/semver/v3 v3.5.0
@@ -22,7 +22,7 @@ github.com/go-logfmt/logfmt v0.6.1
 github.com/go-logr/logr v1.4.4
 github.com/go-openapi/jsonpointer v1.0.3
 github.com/go-openapi/jsonreference v1.0.3
-github.com/go-openapi/swag v0.28.0
+github.com/go-openapi/swag v0.29.2
 github.com/go-openapi/swag/conv v0.29.3
 github.com/go-openapi/swag/jsonutils v0.29.3
 github.com/go-openapi/swag/pools v0.29.3

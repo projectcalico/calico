@@ -37,10 +37,21 @@ func WithDerive(derive Modifier) DecorateOption {
 	return func(d *decoratedComponent) { d.derive = derive }
 }
 
-// Decorate wraps base so modify runs over its rendered objects. An Installation
-// asking for a different variant gets base untouched.
-func Decorate(base render.Component, ri render.Inputs, variant operatorv1.ProductVariant, modify Modifier, opts ...DecorateOption) render.Component {
-	if ri.Installation == nil || !sameProduct(ri.Installation.Variant, variant) {
+// VariantMatcher reports whether an Installation's variant is one an extension
+// decorates. An extension whose product has several spellings matches all of them.
+type VariantMatcher func(operatorv1.ProductVariant) bool
+
+// Is matches exactly one variant value, for an extension whose product has one spelling.
+func Is(variant operatorv1.ProductVariant) VariantMatcher {
+	return func(v operatorv1.ProductVariant) bool { return v == variant }
+}
+
+// Decorate wraps base so modify runs over its rendered objects, but only for an
+// Installation whose variant matches; any other gets base untouched. The matcher accepts
+// every spelling of the extension's product, so a respelled Installation stays decorated.
+func Decorate(base render.Component, ri render.Inputs, matches VariantMatcher, modify Modifier, opts ...DecorateOption) render.Component {
+	// No Installation, or one asking for another product, renders the base unchanged.
+	if ri.Installation == nil || !matches(ri.Installation.Variant) {
 		return base
 	}
 	d := &decoratedComponent{Component: base, modify: modify}
@@ -48,13 +59,6 @@ func Decorate(base render.Component, ri render.Inputs, variant operatorv1.Produc
 		o(d)
 	}
 	return d
-}
-
-// sameProduct reports whether two variant values name the same product. Enterprise has
-// two spellings: TigeraSecureEnterprise is a deprecated alias for CalicoEnterprise, and
-// an Installation using either has to reach the same extension.
-func sameProduct(a, b operatorv1.ProductVariant) bool {
-	return a == b || (a.IsEnterprise() && b.IsEnterprise())
 }
 
 // decoratedComponent renders its base component and runs the modifier over the

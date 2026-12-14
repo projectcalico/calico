@@ -177,41 +177,6 @@ func TestCanBuildValidation(t *testing.T) {
 			wantErr:   "no image registries specified",
 			expectErr: true,
 		},
-		{
-			name: "hashrelease ocp-bundle requires manifests",
-			opts: append(requiredOpts(),
-				IsHashRelease(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-			),
-			wantErr:   "cannot build OCP bundle without manifests",
-			expectErr: true,
-		},
-		{
-			name: "hashrelease manifests off + ocp-bundle off passes the cross-flag check",
-			opts: append(requiredOpts(),
-				IsHashRelease(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-				WithOCPBundle(false),
-			),
-			// PreHashreleaseValidate runs after canBuildValidation's gates
-			// and may error on its own preconditions; we only assert that
-			// the manifests/ocp-bundle gate above doesn't fire here.
-		},
-		{
-			name: "non-hashrelease build with manifests off is allowed by canBuildValidation",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-			),
-		},
 	}
 	// Substrings owned by canBuildValidation. Errors from downstream
 	// validators (PreHashreleaseValidate / PreReleaseValidate) may surface
@@ -220,7 +185,6 @@ func TestCanBuildValidation(t *testing.T) {
 		"no calico version specified",
 		"no operator version specified",
 		"no image registries specified",
-		"cannot build OCP bundle without manifests",
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

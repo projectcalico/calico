@@ -48,7 +48,7 @@ var (
 	retryInterval = 100 * time.Millisecond
 )
 
-var _ = Describe("IPAM garbage collection FV tests with short leak grace period", Ordered, ContinueOnFailure, func() {
+var _ = Describe("IPAM garbage collection FV tests with short leak grace period", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd              *containers.Container
 		controller        *containers.Container
@@ -576,7 +576,7 @@ var _ = Describe("IPAM garbage collection FV tests with short leak grace period"
 	})
 })
 
-var _ = Describe("IPAM garbage collection FV tests with long leak grace period", Ordered, ContinueOnFailure, func() {
+var _ = Describe("IPAM garbage collection FV tests with long leak grace period", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd              *containers.Container
 		controller        *containers.Container

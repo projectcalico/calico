@@ -93,9 +93,6 @@ var _ = Describe("whisker controller tests", func() {
 				Name:       "default",
 				Generation: 2,
 			},
-			Status: operatorv1.InstallationStatus{
-				Variant: operatorv1.CalicoEnterprise,
-			},
 			Spec: operatorv1.InstallationSpec{
 				ControlPlaneReplicas: &replicas,
 				Variant:              operatorv1.Calico,
@@ -448,7 +445,7 @@ var _ = Describe("whisker controller tests", func() {
 })
 
 // trimIngressGateway stands in for a variant that does not serve whisker's own
-// gateway. The Enterprise version of this lives in pkg/enterprise/whisker.
+// gateway.
 type trimIngressGateway struct {
 	extensions.WhiskerExtension
 }

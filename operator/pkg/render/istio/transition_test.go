@@ -56,11 +56,7 @@ var _ = Describe("Istio CA signer transition", func() {
 		oldRoot, newRoot = newTestCert("old", nil, true), newTestCert("new", nil, true)
 		current, desired = rootCA(oldRoot), rootCA(newRoot)
 		now = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
-		wait = istio.SignerTransitionWait()
-	})
-
-	It("waits one ztunnel certificate TTL, ztunnel's default while the operator renders no SECRET_TTL", func() {
-		Expect(istio.SignerTransitionWait()).To(Equal(24 * time.Hour))
+		wait = istio.SignerTransitionWait
 	})
 
 	Describe("StepSignerTransition", func() {
@@ -109,7 +105,7 @@ var _ = Describe("Istio CA signer transition", func() {
 			intermediate := newTestCert("intermediate", oldRoot, true)
 			desired, err := istio.LoadCA(map[string][]byte{istio.CACertKey: intermediate.certPEM, istio.CAKeyKey: intermediate.keyPEM, istio.RootCertKey: oldRoot.certPEM})
 			Expect(err).NotTo(HaveOccurred())
-			s := istio.StepSignerTransition(istio.TransitionInput{Current: current, Desired: desired, DesiredSource: istio.CASourceOperatorManaged, Now: now, Wait: wait})
+			s := istio.StepSignerTransition(istio.TransitionInput{Current: current, Desired: desired, DesiredSource: istio.CASourceSecret, Now: now, Wait: wait})
 			Expect(s.Signer).To(BeIdenticalTo(desired))
 			Expect(s.Transition).To(BeNil())
 		})
@@ -289,7 +285,7 @@ var _ = Describe("Istio CA signer transition", func() {
 					deadline := now.Add(time.Hour)
 					s := istio.StepSignerTransition(istio.TransitionInput{
 						Current: current, CurrentSource: istio.CASourceOperatorManaged,
-						Desired: third, DesiredSource: istio.CASourceOperatorManaged,
+						Desired: third, DesiredSource: istio.CASourceSecret,
 						Recorded: istio.TransitionState{Phase: istio.TransitionAwaitExpiry, Deadline: deadline, Retiring: retiring, Incoming: current.Roots},
 						Rolled:   true, Now: now, Wait: wait,
 					})
@@ -304,7 +300,7 @@ var _ = Describe("Istio CA signer transition", func() {
 				It("starts the next transition at phase 1 as soon as the old root is dropped", func() {
 					s := istio.StepSignerTransition(istio.TransitionInput{
 						Current: current, CurrentSource: istio.CASourceOperatorManaged,
-						Desired: third, DesiredSource: istio.CASourceOperatorManaged,
+						Desired: third, DesiredSource: istio.CASourceSecret,
 						Recorded: istio.TransitionState{Phase: istio.TransitionAwaitExpiry, Deadline: now, Retiring: retiring, Incoming: current.Roots},
 						Rolled:   true, Now: now, Wait: wait,
 					})

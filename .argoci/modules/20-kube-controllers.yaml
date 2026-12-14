@@ -1,40 +1,66 @@
-# kube-controllers CI, per API group.
+# kube-controllers CI, per API group. The unit tests run in a pod; the specs
+# labelled "docker", which run etcd, an API server and the calico image in
+# containers, run on a VM.
 version: condensed-module
 
 defaults:
   timeout: 1h
-  services:
-    - docker
 
 steps:
   - name: kube-controllers-ci
+    useGoBuild: true
     env:
-      - name: CALICO_IMAGE_TAR
-        value: /cache/calico-image/calico.tar
-      - name: CALICO_BUILD_DIR
-        value: /cache/calico-build
-      - name: BUILD_CACHE_GROUP
-        value: calico
-    requests: {cpu: 5750m, memory: 5.5Gi}
-    depends: [build-calico-image, check-go]
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 5500m, memory: 4Gi}
+    goCache: read
     matrix:
       - name: crd-v1
         env:
-          - name: KC_TARGET
-            value: ci-no-prereqs
-      # The v3 API group is covered by the unit tests alone: the FVs underneath
-      # `ci` exercise the backend, which the group does not reach.
+          - name: TARGETS
+            value: ci-ut
       - name: v3
         env:
-          - name: KC_TARGET
-            value: ut-no-prereqs
+          - name: TARGETS
+            value: ut
+          - name: CALICO_API_GROUP
+            value: projectcalico.org/v3
+    commands: |
+      cd kube-controllers
+      # The other half of the docker split would otherwise be reported as cases.
+      trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
+      make ${TARGETS}
+    reports: [kube-controllers/report:test-results]
+
+  - name: kube-controllers-fv
+    depends: [build-calico-image, check-go]
+    matrix:
+      - name: crd-v1
+      - name: v3
+        env:
           - name: CALICO_API_GROUP
             value: projectcalico.org/v3
     cache:
-      - {name: calico-build, mode: read, path: /cache/calico-build}
       - {name: calico-image, mode: read, path: /cache/calico-image}
-    commands: |
-      .argoci/scripts/load-cached-images calico
-      cd kube-controllers
-      make ${KC_TARGET}
+    checkout: true
+    goCache: read
     reports: [kube-controllers/report:test-results]
+    runOnVM:
+      createVM:
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
+        machineTypes: [e2-standard-2, n2d-standard-2, n2-standard-2, c2d-standard-2]
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+      put:
+        - /cache/calico-image/calico.tar:calico-build/calico.tar
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache kube-controllers-fv) || exit 1
+        eval "$go_env"
+        export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        .argoci/scripts/load-cached-images calico
+        cd kube-controllers
+        trap 'python3 ../hack/strip-skipped-tests.py ./report/*.xml 2>/dev/null || true' EXIT
+        make fv-no-prereqs

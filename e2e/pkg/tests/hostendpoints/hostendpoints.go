@@ -412,7 +412,6 @@ var _ = describe.CalicoDescribe(
 					}
 				}
 
-				// The GlobalNetworkSet needed to list the source addresses needed by the following GNP
 				globalNetworkSetDOS := &v3.GlobalNetworkSet{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "dos-mitigation",
@@ -421,9 +420,7 @@ var _ = describe.CalicoDescribe(
 						},
 					},
 					Spec: v3.GlobalNetworkSetSpec{
-						Nets: []string{
-							fmt.Sprintf("%s/32", extClient.IP()),
-						},
+						Nets: extClient.SourceCIDRsFor(serverHostIP),
 					},
 				}
 

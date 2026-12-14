@@ -119,10 +119,6 @@ func (w *Window) Contains(t int64) bool {
 	return t >= w.start && t <= w.end
 }
 
-func (w *Window) inRange(startGte, startLt int64) bool {
-	return (startGte == 0 || w.start >= startGte) && (startLt == 0 || w.end <= startLt)
-}
-
 func NewDiachronicFlow(k *types.FlowKey, id int64) *DiachronicFlow {
 	return &DiachronicFlow{
 		ID:  id,
@@ -295,23 +291,61 @@ func (d *DiachronicFlow) appendWindow(flow *types.Flow, start, end int64) {
 
 // Aggregate aggregates the statistics from the DiachronicFlow into a new Flow object over the specified time range.
 func (d *DiachronicFlow) Aggregate(startGte, startLt int64) *types.Flow {
-	if !d.Within(startGte, startLt) {
-		return nil
-	}
-
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	ws := d.windowsWithin(startGte, startLt)
+	if len(ws) == 0 {
+		return nil
+	}
 	f := newAggregateFlow(d)
 	var mask windowSet
-	for i := range d.windows {
-		if w := &d.windows[i]; w.inRange(startGte, startLt) {
-			d.aggregateWindow(f, w)
-			mask.set(bitIndex(w.start, w.end))
-		}
+	for i := range ws {
+		w := &ws[i]
+		d.aggregateWindow(f, w)
+		mask.set(bitIndex(w.start, w.end))
 	}
 	f.SourceIps, f.DestIps = d.ipsMatching(&mask)
 	return f
+}
+
+// Within reports whether the flow has a window lying wholly in [startGte, startLt), a zero bound
+// being open, and if so returns the StartTime that Aggregate would give it, without building the
+// flow. A flow seen only in the current bucket is not within a range ending at the current time,
+// since that bucket's window ends after it; the flow appears once the bucket closes.
+func (d *DiachronicFlow) Within(startGte, startLt int64) (int64, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ws := d.windowsWithin(startGte, startLt)
+	if len(ws) == 0 {
+		if logrus.IsLevelEnabled(logrus.DebugLevel) {
+			logrus.WithFields(d.Key.Fields()).WithFields(logrus.Fields{
+				"startGte": startGte,
+				"startLt":  startLt,
+			}).Debug("DiachronicFlow does not have data for time range")
+		}
+		return 0, false
+	}
+
+	return ws[0].start, true
+}
+
+// windowsWithin returns the windows that start at or after startGte and end by startLt, a zero
+// bound being open. A window that starts in the range but ends after startLt, like the current
+// bucket's when startLt is the current time, holds partial data and is left out. Callers must
+// hold mu.
+func (d *DiachronicFlow) windowsWithin(startGte, startLt int64) []Window {
+	lo, hi := 0, len(d.windows)
+	if startGte != 0 {
+		lo = sort.Search(hi, func(i int) bool { return d.windows[i].start >= startGte })
+	}
+
+	// Windows don't overlap, so they are sorted by end as well as by start.
+	if startLt != 0 {
+		hi = lo + sort.Search(hi-lo, func(i int) bool { return d.windows[lo+i].end > startLt })
+	}
+	return d.windows[lo:hi]
 }
 
 // bucketWindow returns a copy of the window for the given bucket. A bucket maps to exactly one
@@ -320,10 +354,8 @@ func (d *DiachronicFlow) bucketWindow(startGte, startLt int64) (Window, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	for i := range d.windows {
-		if d.windows[i].inRange(startGte, startLt) {
-			return d.windows[i], true
-		}
+	if ws := d.windowsWithin(startGte, startLt); len(ws) > 0 {
+		return ws[0], true
 	}
 	return Window{}, false
 }
@@ -377,7 +409,7 @@ func (d *DiachronicFlow) aggregateWindow(f *types.Flow, w *Window) {
 }
 
 func (d *DiachronicFlow) Matches(filter *proto.Filter, startGte, startLt int64) bool {
-	if !d.Within(startGte, startLt) {
+	if _, ok := d.Within(startGte, startLt); !ok {
 		return false
 	}
 	if filter == nil {
@@ -386,34 +418,70 @@ func (d *DiachronicFlow) Matches(filter *proto.Filter, startGte, startLt int64) 
 	return types.Matches(filter, &d.Key)
 }
 
-func (d *DiachronicFlow) Within(startGte, startLt int64) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	// Go through each window and return true if any of them
-	// fall within the start and end time.
-	for _, w := range d.windows {
-		if (startGte == 0 || w.start >= startGte) &&
-			(startLt == 0 || w.start < startLt) {
-			return true
-		}
-	}
-
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		logrus.WithFields(d.Key.Fields()).WithFields(logrus.Fields{
-			"startGte": startGte,
-			"startLt":  startLt,
-		}).Debug("DiachronicFlow does not have data for time range")
-	}
-	return false
-}
-
 // intersection returns the intersection of two comma-separated label sets stored as unique handles.
 func intersection(a unique.Handle[string], b unique.Handle[string]) unique.Handle[string] {
 	if a == b {
 		return a
 	}
-	return unique.Make(sortedCSVIntersection(a.Value(), b.Value()))
+
+	// If every label in one set is also in the other, that set is the intersection, so we return
+	// its handle instead of building and interning a new string.
+	av, bv := a.Value(), b.Value()
+	aWithinB, bWithinA := sortedCSVSubsets(av, bv)
+	if aWithinB {
+		// Every label in a is also in b, so a is the intersection.
+		return a
+	}
+	if bWithinA {
+		// Every label in b is also in a, so b is the intersection.
+		return b
+	}
+
+	// Each set has labels the other lacks, so we build the intersection.
+	return unique.Make(sortedCSVIntersection(av, bv))
+}
+
+// sortedCSVSubsets reports whether every element of a is in b, and whether every element of b is
+// in a, for two sorted, comma-separated strings. It walks them together like sortedCSVIntersection,
+// but stops as soon as each has an element the other lacks, and builds nothing.
+func sortedCSVSubsets(a, b string) (bool, bool) {
+	aHasExtra, bHasExtra := false, false
+	aPos, bPos := 0, 0
+	for aPos < len(a) && bPos < len(b) {
+		// Find where each side's next element ends: at the next comma, or the end of the string.
+		aLen := strings.IndexByte(a[aPos:], ',')
+		if aLen == -1 {
+			aLen = len(a) - aPos
+		}
+		bLen := strings.IndexByte(b[bPos:], ',')
+		if bLen == -1 {
+			bLen = len(b) - bPos
+		}
+
+		// Both lists are sorted, so whichever element is smaller is missing from the other list.
+		switch strings.Compare(a[aPos:aPos+aLen], b[bPos:bPos+bLen]) {
+		case 0:
+			// Both sides have this element.
+			aPos += aLen + 1
+			bPos += bLen + 1
+		case -1:
+			// Only a has this element.
+			aHasExtra = true
+			aPos += aLen + 1
+		case 1:
+			// Only b has this element.
+			bHasExtra = true
+			bPos += bLen + 1
+		}
+
+		// Once each side has an element the other lacks, neither can bLen a subset.
+		if aHasExtra && bHasExtra {
+			return false, false
+		}
+	}
+
+	// Whatever is left of either string after the walk has no match in the other.
+	return !aHasExtra && aPos >= len(a), !bHasExtra && bPos >= len(b)
 }
 
 // sortedCSVIntersection computes the intersection of two sorted, comma-separated strings

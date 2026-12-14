@@ -62,14 +62,16 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/dns"
 	"github.com/projectcalico/calico/operator/pkg/extensions"
 	"github.com/projectcalico/calico/operator/pkg/render"
-	"github.com/projectcalico/calico/operator/pkg/render/common/rbacmanagement"
 	"github.com/projectcalico/calico/operator/pkg/render/common/secret"
 	"github.com/projectcalico/calico/operator/pkg/tls"
 	"github.com/projectcalico/calico/operator/pkg/tls/certificatemanagement"
 	"github.com/projectcalico/calico/operator/test"
 )
 
-var errMismatchedError = fmt.Errorf("installation spec.kubernetesProvider 'DockerEnterprise' does not match auto-detected value 'OpenShift'")
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant operator.ProductVariant = "Extended"
+
+var errMismatchedError = fmt.Errorf("installation spec.kubernetesProvider '%s' does not match auto-detected value 'OpenShift'", operator.ProviderDockerEE)
 
 type fakeNamespaceMigration struct{ needsMigration bool }
 
@@ -558,7 +560,7 @@ var _ = Describe("Testing core-controller installation", func() {
 			})
 			It("should succeed if other variant imageset exists", func() {
 				imageSet := &operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{Name: "enterprise-versiondoesntmatter"},
+					ObjectMeta: metav1.ObjectMeta{Name: "other-versiondoesntmatter"},
 				}
 				Expect(c.Create(ctx, imageSet)).ToNot(HaveOccurred())
 
@@ -598,7 +600,7 @@ var _ = Describe("Testing core-controller installation", func() {
 		})
 	})
 
-	Context("Docker Enterprise defaults", func() {
+	Context("Docker EE defaults", func() {
 		It("Sets the default ipv4 autodetection method to skipInterface", func() {
 			installation := &operator.Installation{
 				Spec: operator.InstallationSpec{
@@ -1207,33 +1209,6 @@ var _ = Describe("Testing core-controller installation", func() {
 			Expect(initContainer.Env).To(ContainElements(
 				corev1.EnvVar{Name: "CALICO_CGROUP_PATH", Value: customPath},
 			))
-		})
-
-		// The feature is Enterprise only, so the gate is not read on Calico.
-		It("should ignore the RBAC management UI feature gate for Calico", func() {
-			cr.Spec.Variant = operator.Calico
-			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
-			Expect(c.Create(ctx, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      rbacmanagement.ConfigMapName,
-					Namespace: common.CalicoNamespace,
-				},
-				Data: map[string]string{rbacmanagement.ConfigMapKey: "true"},
-			})).NotTo(HaveOccurred())
-
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-			Expect(err).ShouldNot(HaveOccurred())
-
-			d := &appsv1.Deployment{}
-			Expect(c.Get(ctx, client.ObjectKey{
-				Name: "calico-kube-controllers", Namespace: common.CalicoNamespace,
-			}, d)).ShouldNot(HaveOccurred())
-			container := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-kube-controllers")
-			Expect(container).NotTo(BeNil())
-			Expect(container.Env).NotTo(ContainElement(WithTransform(
-				func(env corev1.EnvVar) string { return env.Value },
-				ContainSubstring("rbacsync"),
-			)))
 		})
 
 		It("should Reconcile with default config", func() {
@@ -2499,7 +2474,7 @@ var _ = Describe("allNodesRunTargetVersion", func() {
 		Entry("migration pending alongside a DaemonSet", install(operator.Calico, targetVersion), true, true, false),
 		Entry("DaemonSet running, no version reported yet", install("", ""), false, true, false),
 		Entry("version upgrade in flight", install(operator.Calico, "v3.31.7"), false, true, false),
-		Entry("variant change in flight", install(operator.CalicoEnterprise, targetVersion), false, true, false),
+		Entry("variant change in flight", install(extendedVariant, targetVersion), false, true, false),
 		Entry("target version rolled out", install(operator.Calico, targetVersion), false, true, true),
 	)
 })
@@ -2878,7 +2853,7 @@ var _ = Describe("updateMutatingAdmissionPolicies", func() {
 			},
 		}
 
-		installation.Spec.Variant = operator.CalicoEnterprise
+		installation.Spec.Variant = extendedVariant
 
 		Expect(r.updateMutatingAdmissionPolicies(ctx, installation, log, admission.PolicySetV3CRDs)).NotTo(HaveOccurred())
 		Expect(componentHandler.objectsToCreate).To(BeEmpty())
@@ -3152,7 +3127,7 @@ var _ = Describe("updateValidatingAdmissionPolicies", func() {
 			},
 		}
 
-		installation.Spec.Variant = operator.CalicoEnterprise
+		installation.Spec.Variant = extendedVariant
 
 		Expect(r.updateValidatingAdmissionPolicies(ctx, installation, log, admission.PolicySetV3CRDs)).NotTo(HaveOccurred())
 		Expect(componentHandler.objectsToCreate).To(BeEmpty())

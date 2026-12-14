@@ -2118,6 +2118,29 @@ func TestNATAffinity(t *testing.T) {
 	})
 	expectMark(tcdefs.MarkSeen)
 	resetCTMap(ctMap)
+
+	// A concurrent refresh on another CPU can leave a timestamp later than
+	// the program's own now. Such an entry is fresh: it must be used as is,
+	// not taken as expired and overwritten with a new selection.
+	affEntry = nat.NewAffinityValue(uint64(bpf.KTimeNanos()+int64(time.Minute)),
+		nat.NewNATBackendValue(natIP2, natPort2))
+	err = natAffMap.Update(affKey.AsBytes(), affEntry.AsBytes())
+	Expect(err).NotTo(HaveOccurred())
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+
+		aff, err := nat.LoadAffinityMap(natAffMap)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aff).To(HaveLen(1))
+		Expect(aff).To(HaveKey(affKey))
+		Expect(aff[affKey]).To(Equal(affEntry))
+	})
+	expectMark(tcdefs.MarkSeen)
+	resetCTMap(ctMap)
 }
 
 // expectRecentKTime checks that a timestamp written by the BPF dataplane with
@@ -2190,6 +2213,30 @@ func TestNATAffinityV6(t *testing.T) {
 		// Go representation matches the C struct layout, including the
 		// padding that aligns the 64-bit timestamp.
 		expectRecentKTime(affEntry.Timestamp())
+	}, withIPv6())
+	expectMark(tcdefs.MarkSeen)
+
+	// An entry stamped later than the program's now, as a concurrent refresh
+	// on another CPU leaves it, is fresh and must not be overwritten.
+	affKey := nat.NewAffinityKeyV6(ipv6.SrcIP, natKey)
+	affEntry := nat.NewAffinityValueV6(uint64(bpf.KTimeNanos()+int64(time.Minute)),
+		nat.NewNATBackendValueV6(natIP, natPort))
+	err = affinityMapV6.Update(affKey.AsBytes(), affEntry.AsBytes())
+	Expect(err).NotTo(HaveOccurred())
+
+	resetCTMapV6(ctMapV6)
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+
+		aff, err := nat.LoadAffinityMapV6(affinityMapV6)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aff).To(HaveLen(1))
+		Expect(aff).To(HaveKey(affKey))
+		Expect(aff[affKey]).To(Equal(affEntry))
 	}, withIPv6())
 	expectMark(tcdefs.MarkSeen)
 }

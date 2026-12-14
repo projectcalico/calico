@@ -38,7 +38,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam"
 )
 
-var _ = Describe("IP pool lifecycle FV", func() {
+var _ = Describe("IP pool lifecycle FV", Label("docker"), func() {
 	var (
 		etcd              *containers.Container
 		kubectrl          *containers.Container

@@ -246,13 +246,20 @@ func TestOperatorCommand(t *testing.T) {
 		t.Cleanup(func() { commandRunner, pinForPublish, registryDigestResolver = prevRunner, prevPin, prevResolve })
 
 		cfg := &Config{RepoRootDir: t.TempDir(), OutputDir: filepath.Join(t.TempDir(), "upload")}
+		// Reading a variant's arches changes nothing, so it does not count.
 		publish := func() int {
-			before := len(r.args())
+			before := len(r.Calls())
 			cmd := &cli.Command{Flags: freshFlags(operatorPublishFlags), Action: operatorPublishAction(cfg)}
 			if err := cmd.Run(context.Background(), []string{"publish", "--hashrelease"}); err != nil {
 				t.Fatalf("publish: %v", err)
 			}
-			return len(r.args()) - before
+			n := 0
+			for _, c := range r.Calls()[before:] {
+				if _, ok := replyArches(c); !ok {
+					n++
+				}
+			}
+			return n
 		}
 		if n := publish(); n == 0 {
 			t.Fatal("first publish ran nothing")

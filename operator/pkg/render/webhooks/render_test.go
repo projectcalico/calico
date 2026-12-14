@@ -92,7 +92,7 @@ var _ = Describe("Webhooks rendering tests", func() {
 
 		rtest.ExpectResources(resources, expectedResources)
 
-		// Verify the Calico (non-enterprise) variant uses the combined calico/calico image with Command set.
+		// The webhooks run from the combined calico image, selected by Command.
 		dep := rtest.GetResource(resources, webhooks.WebhooksName, common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
 		Expect(dep.Spec.Template.Spec.Containers).To(HaveLen(1))
 		Expect(dep.Spec.Template.Spec.Containers[0].Image).To(Equal(
@@ -122,8 +122,7 @@ var _ = Describe("Webhooks rendering tests", func() {
 			Verbs:     []string{"list", "watch", "update"},
 		}))
 
-		// The audit-logging webhook targets the Enterprise-only /audit endpoint, so it must not
-		// be registered on Calico OSS.
+		// The audit-logging webhook is not registered by the core render.
 		vwc, err := rtest.GetResourceOfType[*admissionregistrationv1.ValidatingWebhookConfiguration](resources, "api.projectcalico.org", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(vwc.Webhooks).To(ConsistOf(

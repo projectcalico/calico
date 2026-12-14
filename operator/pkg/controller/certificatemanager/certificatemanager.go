@@ -170,7 +170,7 @@ func Create(cli client.Client, installation *operatorv1.InstallationSpec, cluste
 
 	var certificateManagementEnabled bool
 	if installation != nil {
-		imageSet, err := imageset.GetImageSet(context.Background(), cli, installation.Variant)
+		imageSet, err := imageset.GetImageSet(context.Background(), cli)
 		if err != nil {
 			return nil, err
 		}

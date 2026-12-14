@@ -38,13 +38,16 @@ func TestRingDedup(t *testing.T) {
 		name       string
 		firstNode  string
 		secondNode string
-		bumpEnd    bool
+		bumpStart  bool
+		endDelta   int64
 		wantFactor int64
 	}{
 		{name: "same node replays the same emission", firstNode: "node-a", secondNode: "node-a", wantFactor: 1},
 		{name: "a second node reports the same flow", firstNode: "node-a", secondNode: "node-b", wantFactor: 2},
-		{name: "the same node reports a later emission", firstNode: "node-a", secondNode: "node-a", bumpEnd: true, wantFactor: 2},
+		{name: "the same node reports a later emission", firstNode: "node-a", secondNode: "node-a", endDelta: 1, wantFactor: 2},
+		{name: "the same node reports an emission that starts later in the bucket", firstNode: "node-a", secondNode: "node-a", bumpStart: true, wantFactor: 2},
 		{name: "no reporting node is named", wantFactor: 2},
+		{name: "an emission longer than the dedup key holds is not taken for a shorter one", firstNode: "node-a", secondNode: "node-a", endDelta: 1 << 16, wantFactor: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ring := newDedupRing()
@@ -53,9 +56,10 @@ func TestRingDedup(t *testing.T) {
 			ring.AddFlow(storage.FlowFromNode{Flow: flow, Node: tc.firstNode})
 
 			second := *flow
-			if tc.bumpEnd {
-				second.EndTime++
+			if tc.bumpStart {
+				second.StartTime++
 			}
+			second.EndTime += tc.endDelta
 			ring.AddFlow(storage.FlowFromNode{Flow: &second, Node: tc.secondNode})
 
 			require.Equal(t, tc.wantFactor*dedupBytesIn, ringBytesIn(t, ring))

@@ -43,7 +43,7 @@ func checkReadiness(containerName string) error {
 		"/usr/bin/calico", "health", "--port=9099", "--type=readiness").Run()
 }
 
-var _ = Describe("[etcd] kube-controllers health check FV tests", func() {
+var _ = Describe("[etcd] kube-controllers health check FV tests", Label("docker"), func() {
 	var (
 		etcd              *containers.Container
 		kubeControllers   *containers.Container
@@ -147,7 +147,7 @@ var _ = Describe("[etcd] kube-controllers health check FV tests", func() {
 	})
 })
 
-var _ = Describe("kube-controllers metrics and pprof FV tests", func() {
+var _ = Describe("kube-controllers metrics and pprof FV tests", Label("docker"), func() {
 	var (
 		etcd             *containers.Container
 		kubectrls        *containers.Container
@@ -278,7 +278,7 @@ var _ = Describe("kube-controllers metrics and pprof FV tests", func() {
 	})
 })
 
-var _ = Describe("[kdd] kube-controllers health check FV tests", func() {
+var _ = Describe("[kdd] kube-controllers health check FV tests", Label("docker"), func() {
 	var (
 		etcd              *containers.Container
 		kubeControllers   *containers.Container
