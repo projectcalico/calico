@@ -20,6 +20,7 @@ import (
 	"os"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -40,6 +41,33 @@ const (
 	NetworkDownShutdown  = "Calico is shutting down on this node"
 	NetworkDownUnhealthy = "Calico node health checks are failing on this node"
 )
+
+// NetworkAvailableCondition is the NetworkUnavailable=False condition Calico writes once it is up
+// on a node. Every Calico writer builds its condition here, because OwnsNetworkUnavailable
+// recognizes Calico's conditions by the reason this sets.
+func NetworkAvailableCondition() corev1.NodeCondition {
+	return networkCondition(corev1.ConditionFalse, NetworkReadyReason, NetworkReadyMessage)
+}
+
+// NetworkUnavailableCondition is the NetworkUnavailable=True condition Calico writes when it is
+// down on a node. The message says why, NetworkDownShutdown or NetworkDownUnhealthy, and shows up
+// in `kubectl describe node`.
+func NetworkUnavailableCondition(message string) corev1.NodeCondition {
+	return networkCondition(corev1.ConditionTrue, NetworkDownReason, message)
+}
+
+// networkCondition stamps a NetworkUnavailable condition with the current time.
+func networkCondition(status corev1.ConditionStatus, reason, message string) corev1.NodeCondition {
+	now := metav1.Now()
+	return corev1.NodeCondition{
+		Type:               corev1.NodeNetworkUnavailable,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		LastTransitionTime: now,
+		LastHeartbeatTime:  now,
+	}
+}
 
 // AddNetworkReadyTaintEnabled reports whether the operator asked us to add the network-ready taint.
 func AddNetworkReadyTaintEnabled() bool {

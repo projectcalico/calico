@@ -131,7 +131,7 @@ func TestRemoveNetworkReadyTaintTimesOut(t *testing.T) {
 func TestSetNodeNetworkUnavailableCondition(t *testing.T) {
 	client := fake.NewSimpleClientset(taintedNode())
 
-	err := SetNodeNetworkUnavailableCondition(context.Background(), client, "node-a", false, nodestatus.NetworkReadyReason, nodestatus.NetworkReadyMessage, time.Second)
+	err := SetNodeNetworkUnavailableCondition(context.Background(), client, "node-a", nodestatus.NetworkAvailableCondition(), time.Second)
 	if err != nil {
 		t.Fatalf("SetNodeNetworkUnavailableCondition: %v", err)
 	}

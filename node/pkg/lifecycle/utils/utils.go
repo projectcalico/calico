@@ -185,32 +185,12 @@ func WriteNodeConfig(nodeName string) {
 // node is still coming up.
 const retryInterval = time.Second
 
-// SetNodeNetworkUnavailableCondition sets the Kubernetes NetworkUnavailable node condition to
-// value, retrying until timeout.
+// SetNodeNetworkUnavailableCondition writes the Kubernetes NetworkUnavailable node condition,
+// retrying until timeout. Build the condition with nodestatus.NetworkAvailableCondition or
+// NetworkUnavailableCondition, so kube-controllers recognizes it as Calico's.
 // https://kubernetes.io/docs/concepts/architecture/nodes/#condition
-func SetNodeNetworkUnavailableCondition(
-	ctx context.Context,
-	clientset kubernetes.Interface,
-	nodeName string,
-	value bool,
-	reason string,
-	message string,
-	timeout time.Duration,
-) error {
-	log.Infof("Setting NetworkUnavailable to %t", value)
-
-	status := kapiv1.ConditionFalse
-	if value {
-		status = kapiv1.ConditionTrue
-	}
-	condition := kapiv1.NodeCondition{
-		Type:               kapiv1.NodeNetworkUnavailable,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		LastTransitionTime: metav1.Now(),
-		LastHeartbeatTime:  metav1.Now(),
-	}
+func SetNodeNetworkUnavailableCondition(ctx context.Context, clientset kubernetes.Interface, nodeName string, condition kapiv1.NodeCondition, timeout time.Duration) error {
+	log.Infof("Setting NetworkUnavailable to %s", condition.Status)
 
 	raw, err := json.Marshal(&[]kapiv1.NodeCondition{condition})
 	if err != nil {

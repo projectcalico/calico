@@ -379,15 +379,7 @@ func markNetworkAvailable(ctx context.Context, clientset kubernetes.Interface, k
 		// Another CNI owns networking here, so the condition is not ours to set. The taint still
 		// has to go: admission tainted the node and nothing else will clear it.
 		log.Info("Calico is not managing networking, skipping the NetworkUnavailable condition")
-	} else if err := utils.SetNodeNetworkUnavailableCondition(
-		ctx,
-		clientset,
-		k8sNodeName,
-		false,
-		nodestatus.NetworkReadyReason,
-		nodestatus.NetworkReadyMessage,
-		30*time.Second,
-	); err != nil {
+	} else if err := utils.SetNodeNetworkUnavailableCondition(ctx, clientset, k8sNodeName, nodestatus.NetworkAvailableCondition(), 30*time.Second); err != nil {
 		log.WithError(err).Error("Unable to set NetworkUnavailable to False")
 		return err
 	}

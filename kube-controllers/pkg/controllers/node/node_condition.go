@@ -405,18 +405,9 @@ func (c *nodeConditionController) markUnavailable(ctx context.Context, node *v1.
 
 // patchCondition sets NetworkUnavailable to True or False, with Calico's reason and message.
 func (c *nodeConditionController) patchCondition(ctx context.Context, nodeName string, unavailable bool) error {
-	condition := v1.NodeCondition{
-		Type:               v1.NodeNetworkUnavailable,
-		Status:             v1.ConditionFalse,
-		Reason:             nodestatus.NetworkReadyReason,
-		Message:            nodestatus.NetworkReadyMessage,
-		LastTransitionTime: metav1.Now(),
-		LastHeartbeatTime:  metav1.Now(),
-	}
+	condition := nodestatus.NetworkAvailableCondition()
 	if unavailable {
-		condition.Status = v1.ConditionTrue
-		condition.Reason = nodestatus.NetworkDownReason
-		condition.Message = nodestatus.NetworkDownUnhealthy
+		condition = nodestatus.NetworkUnavailableCondition(nodestatus.NetworkDownUnhealthy)
 	}
 
 	raw, err := json.Marshal(&[]v1.NodeCondition{condition})
