@@ -554,25 +554,29 @@ func (ec *EndpointLookupsCache) removeEndpointWithDelay(key model.EndpointKey) {
 	// mark the endpoint to be deleted and attach a timer to delegate the actual deletion
 	ec.markedForDeletion[key] = true
 
-	endpointDeletionTimer := ec.clock.AfterFunc(ec.deletionDelay, func() { ec.removeEndpoint(key) })
-	ec.endpointDeletionTimers[key] = endpointDeletionTimer
+	var timer clock.Timer
+	timer = ec.clock.AfterFunc(ec.deletionDelay, func() {
+		ec.epMutex.Lock()
+		defer ec.epMutex.Unlock()
+		// Stop() can't recall a timer that has already fired, so this may run
+		// after the endpoint was re-added, or re-added and deleted again under
+		// a new timer. timer was assigned under epMutex, so it is safe to read.
+		if ec.endpointDeletionTimers[key] != timer {
+			return
+		}
+		ec.removeEndpoint(key)
+	})
+	ec.endpointDeletionTimers[key] = timer
 }
 
-// removeEndpoint removes all EndpointData that were previously marked for deletion
-// captures all IPs and removes all correspondoing IP to EndpointData mapping as well.
+// removeEndpoint removes the endpoint and its IP mappings once its deletion delay has passed.
+//
+// This method isn't safe to be used concurrently and the caller should acquire the
+// EndpointLookupsCache.epMutex before calling this method.
 func (ec *EndpointLookupsCache) removeEndpoint(key model.EndpointKey) {
-	ec.epMutex.Lock()
-	defer ec.epMutex.Unlock()
-
 	// update ip mapping to remove all endpoints
 	currentEndpointData, ok := ec.lookupEndpoint(key)
 	if !ok {
-		return
-	}
-
-	// If the endpoint has not been marked for deletion ignore it as it may have been
-	// updated before the deletion timer has been triggered.
-	if !ec.markedForDeletion[key] {
 		return
 	}
 

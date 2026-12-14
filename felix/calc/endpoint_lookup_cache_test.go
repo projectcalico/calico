@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	. "github.com/projectcalico/calico/felix/calc"
@@ -331,6 +332,56 @@ var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 		Expect(ed.Key()).To(Equal(keys[2]))
 	})
 
+	DescribeTable("should not let a deletion timer that fired before it was stopped remove the re-added endpoint",
+		func(deleteAgain bool) {
+			clk := &heldTimerClock{FakeClock: fakeClock}
+			ec = NewEndpointLookupsCache(WithDeletionDelay(testDeletionDelay), WithClock(clk))
+			var addrB [16]byte
+			copy(addrB[:], remoteWlEp1.IPv4Nets[0].IP.To16())
+			add := api.Update{
+				KVPair:     model.KVPair{Key: remoteWlEpKey1, Value: &remoteWlEp1},
+				UpdateType: api.UpdateTypeKVNew,
+			}
+			del := api.Update{
+				KVPair:     model.KVPair{Key: remoteWlEpKey1},
+				UpdateType: api.UpdateTypeKVDeleted,
+			}
+
+			By("adding an endpoint and then deleting it")
+			ec.OnUpdate(add)
+			ec.OnUpdate(del)
+			Expect(clk.callbacks).To(HaveLen(1))
+			firstCallback := clk.callbacks[0]
+
+			By("re-adding the endpoint after its deletion timer has fired")
+			ec.OnUpdate(add)
+			if deleteAgain {
+				ec.OnUpdate(del)
+				Expect(clk.callbacks).To(HaveLen(2))
+			}
+
+			By("running the first timer's callback, which was waiting for the lock")
+			firstCallback()
+
+			By("checking the endpoint is still there")
+			Expect(ec.GetEndpointKeys()).To(ConsistOf(remoteWlEpKey1))
+			ed, ok := ec.GetEndpoint(addrB)
+			Expect(ok).To(BeTrue())
+			Expect(ed.Key()).To(Equal(remoteWlEpKey1))
+			Expect(ec.IsEndpointDeleted(ed)).To(Equal(deleteAgain))
+
+			if deleteAgain {
+				By("running the second timer's callback")
+				clk.callbacks[1]()
+				Expect(ec.GetEndpointKeys()).To(BeEmpty())
+				_, ok = ec.GetEndpoint(addrB)
+				Expect(ok).To(BeFalse())
+			}
+		},
+		Entry("re-added", false),
+		Entry("re-added and deleted again", true),
+	)
+
 	It("should process local endpoints correctly with no staged policies and one tier per ingress and egress", func() {
 		By("adding a host endpoint with ingress policies in tier1 and egress policies in tier default")
 		p1k := model.PolicyKey{Name: "tier1.pol1", Kind: v3.KindGlobalNetworkPolicy}
@@ -577,6 +628,20 @@ var _ = Describe("EndpointLookupsCache tests: endpoints", func() {
 		Entry("egress", false),
 	)
 })
+
+// heldTimerClock hands out timers that never run their callbacks; the test runs
+// them itself. That lets it run a callback after its timer was stopped, as
+// happens when a timer fires just before Stop() and its callback then waits
+// for epMutex.
+type heldTimerClock struct {
+	*clocktesting.FakeClock
+	callbacks []func()
+}
+
+func (c *heldTimerClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	c.callbacks = append(c.callbacks, f)
+	return c.FakeClock.AfterFunc(d, func() {})
+}
 
 var _ = Describe("EndpointLookupsCache tests: concurrency", func() {
 	It("should keep IP mappings intact for readers while endpoints churn", func() {
