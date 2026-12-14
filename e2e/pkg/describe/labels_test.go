@@ -176,10 +176,14 @@ func TestSpecsWithoutRequirementsFindsOnlyTheUndeclared(t *testing.T) {
 		{name: "no decorators", body: `describe.CalicoDescribe("a", func() { It("x", func() {}) })`, undeclared: 1},
 		{name: "requires on the suite", body: `describe.CalicoDescribe(describe.Requires(capability.BGP), "a", func() { It("x", func() {}) })`, undeclared: 0},
 		{name: "runs anywhere on the suite", body: `describe.CalicoDescribe(describe.RunsAnywhere(), "a", func() { It("x", func() {}) })`, undeclared: 0},
-		{name: "requires on an inner container", body: `describe.CalicoDescribe("a", func() {
-			framework.Context("b", describe.Requires(capability.BGP), func() { It("x", func() {}) })
-			It("y", func() {})
-		})`, undeclared: 1},
+		{
+			name: "requires on an inner container",
+			body: `describe.CalicoDescribe("a", func() {
+				framework.Context("b", describe.Requires(capability.BGP), func() { It("x", func() {}) })
+				It("y", func() {})
+			})`,
+			undeclared: 1,
+		},
 		{name: "requires on the spec itself", body: `describe.CalicoDescribe("a", func() { framework.It("x", describe.Requires(capability.BGP), func() {}) })`, undeclared: 0},
 		{name: "conformance", body: `describe.CalicoDescribe(framework.WithConformance(), "a", func() { It("x", func() {}) })`, undeclared: 0},
 		{name: "slow conformance", body: `describe.CalicoDescribe(framework.WithConformance(), framework.WithSlow(), "a", func() { It("x", func() {}) })`, undeclared: 1},
@@ -223,6 +227,8 @@ func parseSources(t *testing.T, root string, keep func(rel string) bool) []parse
 		if err != nil {
 			return err
 		}
+
+		// Only production Go files are scanned: directories and test files are skipped.
 		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
@@ -230,6 +236,8 @@ func parseSources(t *testing.T, root string, keep func(rel string) bool) []parse
 		if err != nil {
 			return err
 		}
+
+		// Skip files the caller excluded, such as the describe package itself.
 		if !keep(filepath.ToSlash(rel)) {
 			return nil
 		}
@@ -269,6 +277,8 @@ func directLabelCalls(f *ast.File) []token.Pos {
 		if !ok {
 			return true
 		}
+
+		// Flag the call if it is one of the label-defining functions of its package.
 		pkg, name := calledName(call)
 		if slices.Contains(labelDefiners[pkg], name) {
 			found = append(found, call.Pos())
