@@ -151,6 +151,9 @@ func PodTransformer(podControllerEnabled bool) cache.TransformFunc {
 			// The creation time stands in for the Ready transition on a pod that has never reported one.
 			p.CreationTimestamp = pod.CreationTimestamp
 
+			// A terminating pod may still report Ready, so the controller needs to see that it is going.
+			p.DeletionTimestamp = pod.DeletionTimestamp
+
 			p.Spec.Containers = []v1.Container{
 				{
 					Name: calicoNodeContainerName,

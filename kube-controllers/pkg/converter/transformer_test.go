@@ -105,6 +105,15 @@ var _ = Describe("PodTransformer", func() {
 			Expect(out.Status.Conditions).To(ConsistOf(v1.PodCondition{Type: v1.PodReady, Status: v1.ConditionTrue}))
 		})
 
+		It("keeps the deletion time for a calico-node pod", func() {
+			// A terminating pod can still report Ready, and the node condition controller must
+			// not count it.
+			pod := calicoNodePod()
+			deleted := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+			pod.DeletionTimestamp = &deleted
+			Expect(transform(false, pod).DeletionTimestamp).To(Equal(&deleted))
+		})
+
 		It("keeps the creation time for a calico-node pod", func() {
 			// The node condition controller times its grace period from the creation time when
 			// the pod has no Ready condition yet.

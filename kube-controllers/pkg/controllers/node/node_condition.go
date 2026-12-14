@@ -468,13 +468,23 @@ func calicoOwnsNetworking(pods []*v1.Pod) bool {
 	return true
 }
 
-// anyPodReady reports whether at least one of the pods has its Ready condition True.
+// anyPodReady reports whether at least one of the pods is Ready and not shutting down. A
+// terminating pod can still report Ready after its preStop marked the node down, and counting it
+// would clear that shutdown condition.
 func anyPodReady(pods []*v1.Pod) bool {
 	for _, pod := range pods {
-		for _, cond := range pod.Status.Conditions {
-			if cond.Type == v1.PodReady && cond.Status == v1.ConditionTrue {
-				return true
-			}
+		if pod.DeletionTimestamp == nil && reportsReady(pod) {
+			return true
+		}
+	}
+	return false
+}
+
+// reportsReady reports whether the pod's own Ready condition is True, terminating or not.
+func reportsReady(pod *v1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == v1.PodReady {
+			return cond.Status == v1.ConditionTrue
 		}
 	}
 	return false
@@ -492,6 +502,12 @@ func notReadySince(pods []*v1.Pod) time.Time {
 				since = cond.LastTransitionTime.Time
 				break
 			}
+		}
+
+		// A pod that was Ready until it was deleted stopped counting at deletion, so a restart
+		// gets the full grace period from then.
+		if pod.DeletionTimestamp != nil && reportsReady(pod) {
+			since = pod.DeletionTimestamp.Time
 		}
 		if since.After(latest) {
 			latest = since

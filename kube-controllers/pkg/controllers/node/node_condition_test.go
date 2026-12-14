@@ -371,6 +371,33 @@ var _ = Describe("nodeConditionController", func() {
 		})
 	})
 
+	Describe("a calico-node pod shutting down", func() {
+		It("keeps the shutdown condition while a terminating pod still reports Ready", func() {
+			// preStop marked the node down, but kubelet hasn't flipped Ready yet. Counting the pod
+			// as Ready here would clear the condition calico-node just wrote.
+			addNode(nodeWithCondition(testNodeName, v1.ConditionTrue, nodestatus.NetworkDownReason))
+			addPod(terminatingPod("calico-node-xyz", testNodeName, time.Hour, withinGrace))
+
+			Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue))
+		})
+
+		It("marks a node whose pod has been terminating past the grace period", func() {
+			addNode(node(testNodeName))
+			addPod(terminatingPod("calico-node-xyz", testNodeName, time.Hour, pastGrace))
+
+			Expect(networkUnavailable(sync())).To(Equal(v1.ConditionTrue))
+		})
+
+		It("times the grace period from deletion, not from the pod's last Ready transition", func() {
+			// The pod has been Ready for an hour, so timing from its Ready transition would mark
+			// the node the moment a restart begins.
+			addNode(node(testNodeName))
+			addPod(terminatingPod("calico-node-xyz", testNodeName, time.Hour, withinGrace))
+
+			Expect(sync().Status.Conditions).To(BeEmpty())
+		})
+	})
+
 	Describe("managing the taint", func() {
 		It("adds the taint alongside the condition when the feature is on", func() {
 			ctrl.manageTaint = true
@@ -463,6 +490,15 @@ func calicoNodePod(name, nodeName string, isReady bool, since time.Duration) *v1
 			},
 		},
 	}
+}
+
+// terminatingPod is a calico-node pod that has been Ready for readyFor and was deleted deletedAgo,
+// still reporting Ready because kubelet hasn't caught up with the shutdown.
+func terminatingPod(name, nodeName string, readyFor, deletedAgo time.Duration) *v1.Pod {
+	pod := calicoNodePod(name, nodeName, ready, readyFor)
+	deleted := metav1.NewTime(time.Now().Add(-deletedAgo))
+	pod.DeletionTimestamp = &deleted
+	return pod
 }
 
 // policyOnlyPod is a calico-node pod on a node where another CNI provides pod networking.
