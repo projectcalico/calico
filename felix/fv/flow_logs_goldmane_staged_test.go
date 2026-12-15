@@ -331,6 +331,19 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 			// Wait for felix to see and program some expected nflog entries, and for the cluster IP to appear.
 			Eventually(getRuleFunc(tc.Felixes[0], "APE0|gnp/default.ep1-1-allow-all"), "10s", "1s").ShouldNot(HaveOccurred())
 			Eventually(getRuleFunc(tc.Felixes[1], "APE0|gnp/default.ep1-1-allow-all"), "10s", "1s").Should(HaveOccurred())
+			// Felix 1 must enforce every policy its expected flows name before any traffic runs: a packet
+			// that beats a policy update is logged with the older policy set, as an extra flow.
+			for _, prefix := range []string{
+				"API0|np/default/tier1.np1-1",
+				"PPI1|np/default/tier1.np1-1",
+				"PPE0|np/default/tier1.np1-1",
+				"DPE1|np/default/tier1.np1-1",
+				"DPI0|np/default/tier2.np2-4",
+				"DPE0|gnp/tier2.gnp2-2",
+				"API0|np/default/default.np3-3",
+			} {
+				Eventually(getRuleFunc(tc.Felixes[1], prefix), "10s", "1s").ShouldNot(HaveOccurred())
+			}
 			// When policies are programmed, make sure no staged policy is programmed. Staged policies must be skipped.
 			Consistently(func() error {
 				for _, f := range tc.Felixes {
@@ -354,6 +367,12 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 
 			bpfWaitForGlobalNetworkPolicy(tc.Felixes[0], ep1_1.InterfaceName, "ingress", "default.ep1-1-allow-all")
 			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_2.InterfaceName, "ingress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_2.InterfaceName, "ingress", "default", "default.np3-3")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_2.InterfaceName, "egress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_1.InterfaceName, "ingress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_1.InterfaceName, "egress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_3.InterfaceName, "ingress", "default", "tier2.np2-4")
+			bpfWaitForGlobalNetworkPolicy(tc.Felixes[1], ep2_3.InterfaceName, "egress", "tier2.gnp2-2")
 
 			// When policies are programmed, make sure no staged policy is programmed. Staged policies must be skipped.
 			Consistently(func() error {
