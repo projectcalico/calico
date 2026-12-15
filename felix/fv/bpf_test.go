@@ -477,7 +477,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			Expect(err).NotTo(HaveOccurred())
 			return policy
 		}
-		_ = bt.updatePolicy
 
 		bpfSingleNodeTests(bt)
 
@@ -569,7 +568,6 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			bt.externalClient = infrastructure.RunExtClientWithOpts(bt.infra, "ext-client", infrastructure.ExtClientOpts{
 				IPv6Enabled: bt.testOpts.ipv6,
 			})
-			_ = bt.externalClient
 
 			err := bt.infra.AddDefaultDeny()
 			Expect(err).NotTo(HaveOccurred())
