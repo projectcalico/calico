@@ -264,7 +264,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ do-not-track policy tests; 
 		if BPFMode() {
 			Describe("with a custom map size", func() {
 				BeforeEach(func() {
-					newRtSize := 1000
+					newRtSize := 1500
 					newNATFeSize := 2000
 					newNATBeSize := 3000
 					newNATAffSize := 4000
