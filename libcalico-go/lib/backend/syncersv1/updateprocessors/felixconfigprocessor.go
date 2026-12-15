@@ -62,6 +62,10 @@ func protoPortSliceToString(value any) any {
 	}
 	parts := make([]string, len(pps))
 	for i, pp := range pps {
+		protocol := strings.ToLower(pp.Protocol)
+		if protocol == "" {
+			protocol = "tcp"
+		}
 		if pp.Net != "" {
 			// An invalid net is passed through unbracketed so that Felix's own
 			// config validation rejects it.
@@ -70,12 +74,12 @@ func protoPortSliceToString(value any) any {
 				log.WithError(err).Error("Unable to parse CIDR to sync FelixConfiguration data in v1 format")
 			}
 			if err == nil && ip.Version() == 6 {
-				parts[i] = fmt.Sprintf("%s:[%s]:%d", strings.ToLower(pp.Protocol), pp.Net, pp.Port)
+				parts[i] = fmt.Sprintf("%s:[%s]:%d", protocol, pp.Net, pp.Port)
 			} else {
-				parts[i] = fmt.Sprintf("%s:%s:%d", strings.ToLower(pp.Protocol), pp.Net, pp.Port)
+				parts[i] = fmt.Sprintf("%s:%s:%d", protocol, pp.Net, pp.Port)
 			}
 		} else {
-			parts[i] = fmt.Sprintf("%s:%d", strings.ToLower(pp.Protocol), pp.Port)
+			parts[i] = fmt.Sprintf("%s:%d", protocol, pp.Port)
 		}
 	}
 	return strings.Join(parts, ",")

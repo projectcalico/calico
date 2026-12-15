@@ -298,6 +298,29 @@ var _ = Describe("Test the generic configuration update processor and the concre
 		)
 	})
 
+	It("should default an empty failsafe port protocol to tcp", func() {
+		cc := updateprocessors.NewFelixConfigUpdateProcessor()
+		res := apiv3.NewFelixConfiguration()
+		res.Spec.FailsafeInboundHostPorts = &[]apiv3.ProtoPort{
+			{Port: 22},
+			{Port: 179, Net: "10.0.0.0/8"},
+		}
+		expected := map[string]any{
+			"FailsafeInboundHostPorts": "tcp:22,tcp:10.0.0.0/8:179",
+		}
+		kvps, err := cc.Process(&model.KVPair{
+			Key:   perNodeFelixKey,
+			Value: res,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		checkExpectedConfigs(
+			kvps,
+			isNodeFelixConfig,
+			numFelixConfigs,
+			expected,
+		)
+	})
+
 	It("should handle HealthTimeoutOVerrides", func() {
 		cc := updateprocessors.NewFelixConfigUpdateProcessor()
 		By("converting a per-node felix KVPair with certain values and checking for the correct number of fields")
