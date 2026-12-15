@@ -20,7 +20,6 @@ import (
 	"io"
 	"net"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +94,7 @@ func newTestMonitor(t *testing.T, convergenceTime time.Duration) *liveMigrationM
 			stopFSMGoroutines(fsm)
 		}
 		m.stopIPAMReconciliation()
-		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer", "ipamReconciliationWorker"} {
+		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer", "ipamReconciliationWorker", "promoteAfterGARP"} {
 			if goroutineRunningIn(fn) {
 				t.Errorf("%s goroutine still running after stopping all FSMs", fn)
 			}
@@ -1708,57 +1707,6 @@ func TestIPAMRequirementFollowsVMINameChange(t *testing.T) {
 	Eventually(lastVMIName).Should(Equal("new-vmi"))
 }
 
-func TestGARPPromotionNotBlockedBySlowCall(t *testing.T) {
-	RegisterTestingT(t)
-	m := newTestMonitor(t, testConvergenceTime)
-
-	slowPod := types.WorkloadEndpointID{
-		OrchestratorId: "k8s",
-		WorkloadId:     "test-ns/virt-launcher-vm2-abc",
-		EndpointId:     "eth0",
-	}
-	release := make(chan struct{})
-	defer close(release)
-	var lock sync.Mutex
-	var promotedPods []string
-	m.ensureActiveVMOwnerAttrs = func(
-		ctx context.Context,
-		ipamClient ipam.Interface,
-		ips []cnet.IP,
-		namespace string,
-		vmiName string,
-		targetPodName string,
-		requireActiveEmpty bool,
-	) (bool, error) {
-		if targetPodName == "virt-launcher-vm2-abc" {
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-			return false, nil
-		}
-		lock.Lock()
-		defer lock.Unlock()
-		promotedPods = append(promotedPods, targetPodName)
-		return true, nil
-	}
-	promoted := func() []string {
-		lock.Lock()
-		defer lock.Unlock()
-		return slices.Clone(promotedPods)
-	}
-
-	// Occupy one worker with a call that doesn't return until the test ends.
-	m.OnUpdate(wepUpdateWithIPs(slowPod, proto.LiveMigrationRole_NO_ROLE, "", "vm2", "10.0.0.6/32"))
-	Expect(m.CompleteDeferredWork()).To(Succeed())
-
-	m.OnUpdate(wepUpdateWithIPs(vmPodID, proto.LiveMigrationRole_TARGET, "", "vm1", "10.0.0.5/32"))
-	Expect(m.CompleteDeferredWork()).To(Succeed())
-	m.reviewIPAMRequirement(vmPodID, true)
-
-	Eventually(promoted).Should(Equal([]string{"virt-launcher-vm1-tgt"}))
-}
-
 // fakeIPAMOwners models the IPAM owners of a VM pod's IPs, with the semantics of
 // vmipam.EnsureActiveVMOwnerAttrs.  notVMAllocation models IPs that the CNI plugin didn't allocate
 // to the VM, which the real function skips.
@@ -1920,16 +1868,48 @@ func TestVMOwnerReconciler(t *testing.T) {
 
 	t.Run("keeps retrying a promotion after transient errors", func(t *testing.T) {
 		RegisterTestingT(t)
-		owners := &fakeIPAMOwners{active: src, alternate: tgt, failures: 8}
+		owners := &fakeIPAMOwners{alternate: tgt, failures: 8}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+
+		Eventually(owners.owners).Should(Equal([2]string{tgt, ""}))
+		_, promote := owners.calls()
+		Expect(promote).To(Equal(9))
+	})
+
+	t.Run("tries a promotion after the GARP only once", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt, failures: 1}
 		m := newVMOwnerTestMonitor(t, owners)
 
 		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
 		m.OnGARPDetected(vmPodID)
 		drainUpdates(m)
 
-		Eventually(owners.owners).Should(Equal([2]string{tgt, src}))
+		Eventually(func() int { e, _ := owners.calls(); return e }).Should(Equal(1))
+		Consistently(func() int { e, _ := owners.calls(); return e }, "100ms").Should(Equal(1))
+		Expect(owners.owners()).To(Equal([2]string{src, tgt}))
+	})
+
+	t.Run("falls back to the reconciler when the promotion after the GARP fails", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt, failures: 1}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
+		m.OnGARPDetected(vmPodID)
+		drainUpdates(m)
+		Eventually(func() int { e, _ := owners.calls(); return e }).Should(Equal(1))
+
+		// Once the migration completes, the reconciler waits for the source's CNI DEL.
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+		Consistently(owners.owners, "100ms").Should(Equal([2]string{src, tgt}))
+
+		owners.set("", tgt)
+		Eventually(owners.owners).Should(Equal([2]string{tgt, ""}))
 		ensure, _ := owners.calls()
-		Expect(ensure).To(Equal(9))
+		Expect(ensure).To(Equal(1), "only the attempt after the GARP should force promotion")
 	})
 
 	t.Run("checks a VM pod whose IPs are not VM allocations only once", func(t *testing.T) {

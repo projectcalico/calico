@@ -115,15 +115,14 @@ type liveMigrationMonitor struct {
 	newGARPHandle   func(string) (garpHandle, error)
 	convergenceTime time.Duration
 
-	// The following fields relate to IPAM reconciliation for local KubeVirt VM WEPs.  The happy
-	// path is to reconcile IPAM attributes for a migrated VM's IPs as soon as that VM becomes
-	// active on its new node (i.e. where this Felix is running).  But it's possible for
-	// reconciliation to fail transiently, and so need retrying, or to be interrupted by a Felix
-	// restart - which means we lose the context of a migration having just happened.  Hence we
-	// check and reconcile IPAM for all local KubeVirt VM WEPs that are _not_ still migration
-	// targets, as well as for those that we know have just become active.  This tracking is
-	// independent of live migration FSM state because it needs to continue after FSM state has
-	// been deleted, or when FSM state was lost by a Felix restart.
+	// The following fields relate to IPAM owner promotion for local KubeVirt VM WEPs.  The happy
+	// path is a single attempt to promote a migrated VM's pod as soon as we see the VM's GARP on
+	// its new node (i.e. where this Felix is running).  But that attempt can fail, or be
+	// interrupted by a Felix restart - which means we lose the context of a migration having just
+	// happened.  Hence we also reconcile IPAM for all local KubeVirt VM WEPs that are _not_ still
+	// migration targets, retrying until each is the active owner or can't become it.  This
+	// tracking is independent of live migration FSM state because it needs to continue after FSM
+	// state has been deleted, or when FSM state was lost by a Felix restart.
 	ipamReviewNeeded         set.Set[types.WorkloadEndpointID]
 	ipamClient               ipam.Interface
 	ensureActiveVMOwnerAttrs func(
@@ -142,24 +141,19 @@ type liveMigrationMonitor struct {
 	ipamReqs       map[types.WorkloadEndpointID]*ipamRequirement
 	generation     int
 
-	// ipamQueue is created, and its workers started, by the first requirement, so that tests can
-	// set the backoff first.  ipamStopped, guarded by ipamReqLock, stops that happening after
-	// stopIPAMReconciliation, so that ipamLoopWG.Add never races with its Wait.
+	// ipamQueue is created, and its worker started, by the first requirement, so that tests can
+	// set the backoff first.  ipamStopped, guarded by ipamReqLock, stops IPAM goroutines starting
+	// after stopIPAMReconciliation, so that ipamWG.Add never races with its Wait.
 	ipamQueue   workqueue.TypedRateLimitingInterface[types.WorkloadEndpointID]
 	ipamStopped bool
-	ipamLoopWG  sync.WaitGroup
+	ipamWG      sync.WaitGroup
 }
 
-// ipamWorkers is the number of goroutines making IPAM calls.  The queue never gives the same WEP
-// to two of them at once.
-const ipamWorkers = 2
-
 type ipamRequirement struct {
-	vmiName        string
-	namespace      string
-	podName        string
-	ips            []cnet.IP
-	targetGARPSeen bool
+	vmiName   string
+	namespace string
+	podName   string
+	ips       []cnet.IP
 
 	generation int
 }
@@ -530,8 +524,8 @@ func (f *liveMigrationFSM) handleInput(input liveMigrationInput) {
 			// A GARP proves that the migration succeeded, even if the role change overtook its
 			// report and we're not passing through Live.  stopGARPDetection has waited for the
 			// detection goroutine, so garpDetectedAt is safe to read.
-			if !f.garpDetectedAt.IsZero() {
-				f.monitor.reviewIPAMRequirement(f.id, true)
+			if input == liveMigrationInputGARPDetected || !f.garpDetectedAt.IsZero() {
+				f.monitor.promoteAfterGARP(f.id)
 			}
 		case liveMigrationStateTimeWait:
 			f.stopElevatedRoutingTimer()
@@ -543,8 +537,6 @@ func (f *liveMigrationFSM) handleInput(input liveMigrationInput) {
 			f.routeReporter = nil
 		case liveMigrationStateTarget:
 			f.startGARPDetection()
-		case liveMigrationStateLive:
-			f.monitor.reviewIPAMRequirement(f.id, true)
 		case liveMigrationStateTimeWait:
 			f.startElevatedRoutingTimer()
 		}
@@ -768,21 +760,68 @@ func isGARPOrRARP(packet gopacket.Packet) bool {
 func (m *liveMigrationMonitor) CompleteDeferredWork() error {
 	// Review WEPs that have changed in the current update cycle.
 	for id := range m.ipamReviewNeeded.All() {
-		m.reviewIPAMRequirement(id, false)
+		m.reviewIPAMRequirement(id)
 	}
 	m.ipamReviewNeeded.Clear()
 	return nil
 }
 
-func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID, targetGARPSeen bool) {
+// promoteAfterGARP makes one attempt to promote the VM pod to active owner of its IPs, without
+// waiting for the source pod's CNI DEL as the reconciliation loop does: a GARP proves that the VM
+// is running here.  Reaching the migrated VM through BPF NodePort forwarding or WireGuard depends
+// on the promotion, because routes to IPs not affine to their block follow the active owner.  If
+// the attempt fails, the reconciliation loop takes over once the WEP is no longer a target.
+func (m *liveMigrationMonitor) promoteAfterGARP(id types.WorkloadEndpointID) {
+	wepData, exists := m.wepData[id]
+	if !exists || wepData.vmiName == "" || len(wepData.ips) == 0 {
+		return
+	}
+	namespace, podName, ok := strings.Cut(id.WorkloadId, "/")
+	if !ok {
+		logrus.Warnf("Can't parse workload ID %q of VM pod", id.WorkloadId)
+		return
+	}
+	logCtx := logrus.WithFields(logrus.Fields{
+		"id":        id,
+		"vmiName":   wepData.vmiName,
+		"namespace": namespace,
+		"podName":   podName,
+	})
+
+	m.ipamReqLock.Lock()
+	defer m.ipamReqLock.Unlock()
+	if m.ipamStopped {
+		return
+	}
+	m.ipamWG.Add(1)
+	go func() {
+		defer m.ipamWG.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), m.callTimeout)
+		defer cancel()
+
+		promoted, err := m.ensureActiveVMOwnerAttrs(ctx, m.ipamClient, wepData.ips, namespace, wepData.vmiName, podName, false)
+		switch {
+		case err != nil:
+			logCtx.WithError(err).Warn("Failed to promote live-migrated VM pod to active IPAM owner")
+		case promoted:
+			logCtx.Info("Promoted live-migrated VM pod to active IPAM owner")
+		default:
+			logCtx.Debug("Live-migrated VM pod is already the active IPAM owner")
+		}
+	}()
+}
+
+func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID) {
 	m.ipamReqLock.Lock()
 	defer m.ipamReqLock.Unlock()
 
 	// No IPAM reconciliation is needed for a WEP that isn't a KubeVirt VM or has no IPs.  A
 	// removed WEP has no wepData, so it lands here too, and must drop any requirement it had:
-	// otherwise the worker could promote a pod that no longer exists.
+	// otherwise the worker could promote a pod that no longer exists.  Nor is it needed for a
+	// migration target, which may yet be cancelled.
 	wepData, exists := m.wepData[id]
-	if !exists || wepData.vmiName == "" || len(wepData.ips) == 0 {
+	if !exists || wepData.vmiName == "" || len(wepData.ips) == 0 ||
+		wepData.role == proto.LiveMigrationRole_TARGET {
 		delete(m.ipamReqs, id)
 		return
 	}
@@ -794,60 +833,37 @@ func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID
 		return
 	}
 
-	currentLiveMigrationRole := wepData.role
 	existingReq := m.ipamReqs[id]
 	if existingReq == nil {
-		if currentLiveMigrationRole == proto.LiveMigrationRole_TARGET && !targetGARPSeen {
-			// No existing requirement, and WEP is still a target; nothing needed.
-			return
-		}
-
-		// We should reconcile IPAM for this WEP.
 		m.ipamReqs[id] = &ipamRequirement{
-			vmiName:        wepData.vmiName,
-			namespace:      namespace,
-			podName:        podName,
-			ips:            wepData.ips,
-			targetGARPSeen: targetGARPSeen,
+			vmiName:   wepData.vmiName,
+			namespace: namespace,
+			podName:   podName,
+			ips:       wepData.ips,
 		}
 		m.resetLocked(id, m.ipamReqs[id])
-	} else if currentLiveMigrationRole == proto.LiveMigrationRole_TARGET && !(targetGARPSeen || existingReq.targetGARPSeen) {
-		// Existing requirement isn't needed, remove it.
-		delete(m.ipamReqs, id)
-	} else {
-		// Might need to update the existing requirement.
-		updated := false
+		return
+	}
 
-		if targetGARPSeen && !existingReq.targetGARPSeen {
-			// Not sure this case can occur, because it requires a VM WEP that is now a target
-			// but was previously not a target.  But it's easy enough to say what should happen:
-			// the WEP is now live on this node, so its IPAM attributes should be reconciled
-			// asap.
-			existingReq.targetGARPSeen = true
-			updated = true
-		}
-
-		if existingReq.vmiName != wepData.vmiName {
-			existingReq.vmiName = wepData.vmiName
-			updated = true
-		}
-
-		if !slices.EqualFunc(existingReq.ips, wepData.ips, func(a, b cnet.IP) bool {
-			return a.Equal(b.IP)
-		}) {
-			existingReq.ips = wepData.ips
-			updated = true
-		}
-
-		if updated {
-			m.resetLocked(id, existingReq)
-		}
+	updated := false
+	if existingReq.vmiName != wepData.vmiName {
+		existingReq.vmiName = wepData.vmiName
+		updated = true
+	}
+	if !slices.EqualFunc(existingReq.ips, wepData.ips, func(a, b cnet.IP) bool {
+		return a.Equal(b.IP)
+	}) {
+		existingReq.ips = wepData.ips
+		updated = true
+	}
+	if updated {
+		m.resetLocked(id, existingReq)
 	}
 }
 
 // resetLocked queues a new or changed requirement for an immediate attempt, with its backoff reset.
-// The new generation tells a worker that is already calling IPAM for the old version not to act on
-// that result; the queue runs the requirement again once that worker is done with it.
+// The new generation tells the worker, if it is already calling IPAM for the old version, not to
+// act on that result; the queue runs the requirement again once the worker is done with it.
 func (m *liveMigrationMonitor) resetLocked(id types.WorkloadEndpointID, ipamReq *ipamRequirement) {
 	m.generation++
 	ipamReq.generation = m.generation
@@ -858,20 +874,17 @@ func (m *liveMigrationMonitor) resetLocked(id types.WorkloadEndpointID, ipamReq 
 		m.ipamQueue = workqueue.NewTypedRateLimitingQueue(
 			workqueue.NewTypedItemExponentialFailureRateLimiter[types.WorkloadEndpointID](
 				m.initialBackoff, m.maxBackoff))
-		for range ipamWorkers {
-			m.ipamLoopWG.Add(1)
-			go m.ipamReconciliationWorker()
-		}
+		m.ipamWG.Add(1)
+		go m.ipamReconciliationWorker()
 	}
 	m.ipamQueue.Forget(id)
 	m.ipamQueue.Add(id)
 }
 
 // ipamReconciliationWorker runs on its own goroutine, so that IPAM calls never block the dataplane
-// main loop.  There are multiple, so that IPAM promotion after a GARP doesn't queue behind a slow
-// call for another pod.
+// main loop.
 func (m *liveMigrationMonitor) ipamReconciliationWorker() {
-	defer m.ipamLoopWG.Done()
+	defer m.ipamWG.Done()
 	for {
 		id, shutdown := m.ipamQueue.Get()
 		if shutdown {
@@ -882,9 +895,9 @@ func (m *liveMigrationMonitor) ipamReconciliationWorker() {
 	}
 }
 
-// stopIPAMReconciliation stops the reconciliation goroutines, if they started, and waits for them
-// to exit.  Felix doesn't call it, because the monitor lives as long as the dataplane; tests do, so
-// that no goroutine outlives its test.
+// stopIPAMReconciliation stops the IPAM goroutines, if any are running, and waits for them to exit.
+// Felix doesn't call it, because the monitor lives as long as the dataplane; tests do, so that no
+// goroutine outlives its test.
 func (m *liveMigrationMonitor) stopIPAMReconciliation() {
 	m.ipamReqLock.Lock()
 	m.ipamStopped = true
@@ -892,7 +905,7 @@ func (m *liveMigrationMonitor) stopIPAMReconciliation() {
 		m.ipamQueue.ShutDown()
 	}
 	m.ipamReqLock.Unlock()
-	m.ipamLoopWG.Wait()
+	m.ipamWG.Wait()
 }
 
 func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID) {
@@ -920,7 +933,7 @@ func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID
 	ctx, cancel := context.WithTimeout(context.Background(), m.callTimeout)
 	defer cancel()
 
-	promoted, err := m.ensureActiveVMOwnerAttrs(ctx, m.ipamClient, req.ips, req.namespace, req.vmiName, req.podName, !req.targetGARPSeen)
+	promoted, err := m.ensureActiveVMOwnerAttrs(ctx, m.ipamClient, req.ips, req.namespace, req.vmiName, req.podName, true)
 
 	m.handleReconciliationResult(logCtx, id, &req, promoted, err)
 }
@@ -944,10 +957,8 @@ func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, 
 
 	switch {
 	case err == nil:
-		if promoted && req.targetGARPSeen {
-			logCtx.Info("Promoted live-migrated VM pod to active IPAM owner")
-		} else if promoted {
-			logCtx.Info("Promoted VM pod to active IPAM owner after a missed live migration completion")
+		if promoted {
+			logCtx.Info("Promoted VM pod to active IPAM owner after its previous owner was cleared")
 		} else {
 			logCtx.Debug("VM pod is already the active IPAM owner")
 		}
@@ -958,15 +969,11 @@ func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, 
 		logCtx.WithError(err).Debug("VM pod is waiting for the active IPAM owner to be cleared")
 		m.ipamQueue.AddRateLimited(id)
 	case errors.Is(err, vmipam.ErrAlternateOwnerMismatch):
-		if req.targetGARPSeen {
-			logCtx.WithError(err).Warn("Cannot promote live-migrated VM pod to active IPAM owner")
-		} else {
-			// The pod is neither active nor alternate owner, and another pod of the same VM is
-			// the alternate owner.  For a pod that isn't a migration target, that is unusual -
-			// for example, a re-migration away began before a missed completion was seen - and
-			// leaves the VM's address owned by a pod it may not be running in.
-			logCtx.WithError(err).Info("VM pod is not an IPAM owner to promote")
-		}
+		// The pod is neither active nor alternate owner, and another pod of the same VM is the
+		// alternate owner.  For a pod that isn't a migration target, that is unusual - for
+		// example, a re-migration away began before a missed completion was seen - and leaves the
+		// VM's address owned by a pod it may not be running in.
+		logCtx.WithError(err).Info("VM pod is not an IPAM owner to promote")
 		delete(m.ipamReqs, id)
 		m.ipamQueue.Forget(id)
 	default:
