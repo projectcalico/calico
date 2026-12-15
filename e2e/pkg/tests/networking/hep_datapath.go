@@ -15,6 +15,7 @@
 package networking
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -26,6 +27,7 @@ import (
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	numorstring "github.com/projectcalico/api/pkg/lib/numorstring"
 	"github.com/sirupsen/logrus"
+	operatorv1 "github.com/tigera/operator/api/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +40,41 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
 )
+
+// hepServerPort is where servers listen. RKE2 ingress holds port 80, and OpenShift pods can't bind it
+// as non-root. OpenShift on AWS only opens 9000-9999 between nodes, so use a free port there.
+const hepServerPort = 9876
+
+// wireGuardDevice returns the IPv4 WireGuard device when Felix encrypts IPv4, or "" otherwise. With
+// Calico CNI, pod traffic between nodes leaves on that device instead of the pool's tunnel, so host
+// endpoint policy has to sit there to see it.
+func wireGuardDevice(cli ctrlclient.Client) string {
+	// A provider CNI routes pods itself, and AKS with its own CNI passes these specs without the swap.
+	if inst := utils.GetInstallation(cli); inst != nil {
+		cni := inst.Spec.CNI
+		if inst.Status.Computed != nil && inst.Status.Computed.CNI != nil {
+			cni = inst.Status.Computed.CNI
+		}
+		if cni != nil && cni.Type != operatorv1.PluginCalico {
+			return ""
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	felixConfig := &v3.FelixConfiguration{}
+	err := cli.Get(ctx, ctrlclient.ObjectKey{Name: "default"}, felixConfig)
+	if apierrors.IsNotFound(err) {
+		return ""
+	}
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "reading the default FelixConfiguration")
+
+	// Felix names the device wireguard.cali unless the configuration overrides it.
+	if !ptr.Deref(felixConfig.Spec.WireguardEnabled, false) {
+		return ""
+	}
+	return cmp.Or(felixConfig.Spec.WireguardInterfaceName, "wireguard.cali")
+}
 
 // hepScenario defines a single host endpoint datapath test scenario.
 type hepScenario struct {
@@ -226,6 +263,12 @@ var _ = describe.CalicoDescribe(
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
 			encapIface = detectEncapInterface(cli)
+
+			// WireGuard carries pod traffic between nodes on its own device, ahead of any pool tunnel.
+			// VPP runs WireGuard inside VPP, so there's no Linux device to put a host endpoint on.
+			if wg := wireGuardDevice(cli); wg != "" && !dp.IsVPP() {
+				encapIface = wg
+			}
 			logrus.Infof("Encap interface: %q", encapIface)
 		})
 
@@ -285,6 +328,7 @@ var _ = describe.CalicoDescribe(
 			serverOpts := []conncheck.ServerOption{
 				conncheck.WithEchoServer(),
 				conncheck.WithNodePortService(),
+				conncheck.WithPorts(hepServerPort),
 				conncheck.WithServerPodCustomizer(conncheck.WithNodeName(dstNode)),
 			}
 			if s.dstHostNetworked {
@@ -318,10 +362,10 @@ var _ = describe.CalicoDescribe(
 			expectSNAT := false
 			switch s.accessType {
 			case "podIP":
-				target = conncheck.NewTarget(server.Pod().Status.PodIP, conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(80)
+				target = conncheck.NewTarget(server.Pod().Status.PodIP, conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(hepServerPort)
 			case "clusterIP":
 				// TODO: Also test IPv6 ClusterIP on dual-stack clusters.
-				target = server.ClusterIPv4(clientIPOpt).Port(80)
+				target = server.ClusterIPv4(clientIPOpt).Port(hepServerPort)
 				if s.dstHostNetworked {
 					expectSNAT = true
 				}
@@ -546,7 +590,7 @@ func hepBuildGNP(name string, order float64, applyOnForward bool, direction stri
 		Action:   action,
 		Protocol: protocolTCP(),
 		Destination: v3.EntityRule{
-			Ports: []numorstring.Port{numorstring.SinglePort(80)},
+			Ports: []numorstring.Port{numorstring.SinglePort(hepServerPort)},
 		},
 	}
 
