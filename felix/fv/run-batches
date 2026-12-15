@@ -21,6 +21,12 @@
 : ${PRIVATE_KEY:=$(pwd)/private.key}
 : ${GINKGO_ARGS:=}
 : ${GINKGO_FOCUS:=.*}
+: ${GINKGO_SKIP:=}
+# Only when set: an empty regex would match, and so skip, every spec.
+skip_args=()
+if [ -n "${GINKGO_SKIP}" ]; then
+  skip_args=(--ginkgo.skip="${GINKGO_SKIP}")
+fi
 
 mkdir -p cwlogs
 export FV_CWLOGDIR=$(pwd)/cwlogs
@@ -35,6 +41,7 @@ for batch in ${FV_BATCHES_TO_RUN}; do
       --ginkgo.silence-skips \
       --ginkgo.slow-spec-threshold=${FV_SLOW_SPEC_THRESH} \
       --ginkgo.focus="${GINKGO_FOCUS}" \
+      "${skip_args[@]}" \
       ${GINKGO_ARGS}
     status=$?
     echo "Test batch $batch completed with status $status"

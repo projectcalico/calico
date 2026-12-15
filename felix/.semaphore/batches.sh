@@ -114,6 +114,7 @@ run_batch() {
           FV_EXTRA_REPORT_SUFFIX="$FV_EXTRA_REPORT_SUFFIX"
           FELIX_FV_BPFATTACHTYPE="$FELIX_FV_BPFATTACHTYPE"
           GINKGO_FOCUS="${FV_FOCUS}"
+          GINKGO_SKIP="${FV_SKIP:-}"
           FV_NUM_BATCHES="$num_fv_batches"
           FV_BATCHES_TO_RUN="$batch"
           check-wireguard

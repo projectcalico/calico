@@ -1,0 +1,16 @@
+# Kernel matrix for `make ut-bpf-kernels`. One kernel per line, whitespace separated:
+#   name  image:tag@sha256  suites  netkit  jitharden  exclude
+# suites:    comma list of load, full
+# netkit:    yes = netkit tests must run (EXPECT_NETKIT=1)
+# jitharden: yes = run with bpf_jit_harden=2; kernel needs CONFIG_BPF_JIT_ALWAYS_ON=y
+# exclude:   Go -test.skip regex (no spaces), or - for none
+6.1   quay.io/lvh-images/kernel-images:6.1-20261021.083220@sha256:79114d438d90be446331314013838338fb3446afb930eeaae4f5296a4b8f9e99   load       no   no  -
+6.6   quay.io/lvh-images/kernel-images:6.6-20261021.083220@sha256:065fc45dad38d3674fa58a44d43fbe292bfb09df886791449b38e2d25db9c5fb   load,full  no   no  -
+6.12  quay.io/lvh-images/kernel-images:6.12-20261021.083220@sha256:572ee8996319ec4f50ce3f4ba2a8725279bb2a220b480f1310ffa5bd54ceeee9  load,full  yes  no  -
+6.18  quay.io/lvh-images/kernel-images:6.18-20261021.083220@sha256:23a5385d4c401e6c4cbc947310583b7d359157801f47fd44c37781001be10fd0  load,full  yes  no  -
+7.2   quay.io/lvh-images/kernel-images:7.2-20261021.083220@sha256:bf63595a91e8a7e9ed1d14e8446a9b2f4f72edaefe52b90f0c028b29e3eabbd8   load,full  yes  no  -
+# RHEL 9.7 (5.14 with backports): TCX backported, no netkit. Has CONFIG_BPF_JIT_ALWAYS_ON=y.
+rhel9.7      quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load,full  no   no   -
+rhel9.7-jit  quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load       no   yes  -
+# Below the 5.17 floor: survey only, never in a default run.
+5.15  quay.io/lvh-images/kernel-images:5.15-20261021.083220@sha256:be84356a19b430e7d702b7720e141fd293f811753a2dd03984a89716d8561e58  survey     no   no  -
