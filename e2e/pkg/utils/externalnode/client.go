@@ -137,6 +137,31 @@ func (e *Client) AddressesOf(f utils.IPFamily) ([]string, error) {
 	return e.intIPs, nil
 }
 
+// RequireAddresses fails up front on a missing family, which would otherwise look like a policy or dataplane bug.
+func (e *Client) RequireAddresses(families ...utils.IPFamily) []string {
+	var ips []string
+	for _, fam := range families {
+		got, err := e.AddressesOf(fam)
+		if err != nil {
+			framework.Failf("could not read external node %s's %s addresses: %v", e.extIP, fam, err)
+		}
+		if len(got) == 0 {
+			framework.Failf("external node %s has no %s address, but pods get %s addresses", e.extIP, fam, fam)
+		}
+		ips = append(ips, got...)
+	}
+	return ips
+}
+
+// SourceCIDRsFor returns host CIDRs for all addresses in target's family; a multi-IP node (e.g. AWS) may use any.
+func (e *Client) SourceCIDRsFor(target string) []string {
+	fam, ok := utils.FamilyOf(target)
+	if !ok {
+		framework.Failf("target %q is not an IP", target)
+	}
+	return utils.HostCIDRs(e.RequireAddresses(fam))
+}
+
 // addrProbe lists global addresses only: loopback and link-local addresses never
 // leave the node, so policy can't see them as a source.
 var addrProbe = []string{"ip", "-o", "addr", "show", "scope", "global"}
