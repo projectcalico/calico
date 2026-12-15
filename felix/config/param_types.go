@@ -575,6 +575,9 @@ func (p *PortListParam) Parse(raw string) (any, error) {
 			// Grab the IPv6 network
 			startIndex := strings.Index(portStr, "[")
 			endIndex := strings.Index(portStr, "]:")
+			if endIndex < startIndex {
+				return nil, p.parseFailed(raw, "IPv6 networks should be <protocol>:[<net>]:<number>")
+			}
 			netStr = portStr[startIndex+1 : endIndex]
 
 			// Remove the IPv6 network value from portStr

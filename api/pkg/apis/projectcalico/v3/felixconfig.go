@@ -634,21 +634,23 @@ type FelixConfigurationSpec struct {
 	// This determines how the server validates client certificates. Default is "NoClientCert".
 	PrometheusMetricsClientAuth *PrometheusMetricsClientAuthType `json:"prometheusMetricsClientAuth,omitempty" validate:"omitempty,oneof=RequireAndVerifyClientCert RequireAnyClientCert VerifyClientCertIfGiven NoClientCert"`
 
-	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
 	// allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
 	// it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
 	// use the value "[]". The default value allows ssh access, DHCP, BGP, etcd and the Kubernetes API.
 	// [Default: tcp:22, udp:68, tcp:179, tcp:2379, tcp:2380, tcp:5473, tcp:6443, tcp:6666, tcp:6667 ]
+	// +kubebuilder:validation:MaxItems=1000
 	FailsafeInboundHostPorts *[]ProtoPort `json:"failsafeInboundHostPorts,omitempty"`
 
-	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
 	// will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
 	// to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
 	// use the value "[]". The default value opens etcd's standard ports to ensure that Felix does not get cut off from etcd
 	// as well as allowing DHCP, DNS, BGP and the Kubernetes API.
 	// [Default: udp:53, udp:67, tcp:179, tcp:2379, tcp:2380, tcp:5473, tcp:6443, tcp:6666, tcp:6667 ]
+	// +kubebuilder:validation:MaxItems=1000
 	FailsafeOutboundHostPorts *[]ProtoPort `json:"failsafeOutboundHostPorts,omitempty"`
 
 	// KubeNodePortRanges holds list of port ranges used for service node ports. Only used if felix detects kube-proxy running in ipvs mode.
@@ -1464,14 +1466,23 @@ func (r RouteTableRanges) NumDesignatedTables() int {
 	return len
 }
 
-// ProtoPort is combination of protocol, port, and CIDR. Protocol and port must be specified.
+// ProtoPort is combination of protocol, port, and CIDR. Port must be specified.
 type ProtoPort struct {
+	// MaxLength only bounds the CEL rule's cost.  It is longer than any valid
+	// value so that an invalid protocol such as "SCTP" gets the rule's message
+	// rather than "Too long", which would also skip the rule.
+
+	// Protocol is TCP or UDP, matched case-insensitively. Defaults to TCP if not specified.
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']",message="protocol must be TCP or UDP",reason=FieldValueInvalid
 	Protocol string `json:"protocol,omitempty"`
 	// +kubebuilder:validation:Minimum:=1
 	// +kubebuilder:validation:Maximum:=65535
 	Port uint16 `json:"port"`
 	// +optional
-	Net string `json:"net,omitempty"`
+	// +kubebuilder:validation:MaxLength=49
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || isCIDR(self) || isIP(self)",message="net must be an IP address or CIDR",reason=FieldValueInvalid
+	Net string `json:"net,omitempty" validate:"omitempty,cidr"`
 }
 
 // +kubebuilder:validation:Pattern=`^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$`

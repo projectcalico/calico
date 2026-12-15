@@ -884,7 +884,7 @@ Entries must be IPv4 CIDRs or IPv4 addresses.
 
 ### `FailsafeInboundHostPorts` (config file) / `failsafeInboundHostPorts` (YAML)
 
-A list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+A list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
 allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
 cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
 it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
@@ -902,7 +902,7 @@ use the value "[]". The default value allows ssh access, DHCP, BGP, etcd and the
 
 ### `FailsafeOutboundHostPorts` (config file) / `failsafeOutboundHostPorts` (YAML)
 
-A list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+A list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
 will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
 cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
 to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
