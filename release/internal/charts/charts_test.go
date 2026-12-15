@@ -17,12 +17,15 @@ package charts
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -142,8 +145,30 @@ func testChart(t *testing.T) Chart {
 		ProductVersion: "v3.30.0",
 		Names:          []string{"chart-one", "chart-two"},
 		BaseDir:        filepath.Join(dir, "output"),
-		RepoURL:        testRepoURL,
+		RepoURL:        serveIndex(t, nil),
 	}
+}
+
+// serveIndex answers request n with statuses[n] when there is one, else the index.
+func serveIndex(t *testing.T, gets *atomic.Int32, statuses ...int) string {
+	t.Helper()
+	if gets == nil {
+		gets = &atomic.Int32{}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(gets.Add(1)) - 1
+		if r.URL.Path != "/"+indexFileName {
+			http.NotFound(w, r)
+			return
+		}
+		if n < len(statuses) && statuses[n] != http.StatusOK {
+			w.WriteHeader(statuses[n])
+			return
+		}
+		_, _ = w.Write([]byte("entries:"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 func writeCharts(t *testing.T, c Chart, names ...string) {
@@ -242,13 +267,15 @@ func TestBuildRestoresTreeWhenBuildFails(t *testing.T) {
 // Building the index reaches the network; packaging charts must not.
 func TestBuildDoesNotBuildTheIndex(t *testing.T) {
 	c := testChart(t)
+	var gets atomic.Int32
+	c.RepoURL = serveIndex(t, &gets)
 	writeCharts(t, c, c.Names...)
 	f := newFakeRunner(nil)
 
 	if err := Build(c, WithRunner(f)); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if len(f.callsTo("curl")) != 0 {
+	if gets.Load() != 0 {
 		t.Error("expected a build not to download the index")
 	}
 	if len(f.callsTo(helmBinary)) != 0 {
@@ -307,13 +334,12 @@ func TestBuildWithoutLogsDirCapturesInMemory(t *testing.T) {
 	}
 }
 
-const (
-	testRepoURL  = "https://example.test/charts"
-	testChartURL = "https://example.test/download/v3.30.0"
-)
+const testChartURL = "https://example.test/download/v3.30.0"
 
 func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 	c := testChart(t)
+	var gets atomic.Int32
+	c.RepoURL = serveIndex(t, &gets)
 	writeCharts(t, c, c.Names...)
 	f := newFakeRunner(nil)
 	indexDir := filepath.Join(t.TempDir(), "index")
@@ -323,12 +349,8 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	curls := f.callsTo("curl")
-	if len(curls) != 1 {
-		t.Fatalf("expected the published index to be downloaded once, got %d", len(curls))
-	}
-	if !slices.Contains(curls[0].Args, testRepoURL+"/"+indexFileName) {
-		t.Errorf("expected the repo index url to be fetched, got %v", curls[0].Args)
+	if got := gets.Load(); got != 1 {
+		t.Fatalf("expected the published index to be downloaded once, got %d", got)
 	}
 
 	helms := f.callsTo(helmBinary)
@@ -345,7 +367,7 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 	if !slices.Contains(helms[0].Args, testChartURL) {
 		t.Error("expected the index to point at the chart url")
 	}
-	if slices.Contains(helms[0].Args, testRepoURL) {
+	if slices.Contains(helms[0].Args, c.RepoURL) {
 		t.Error("expected the repo url not to be used as the download url")
 	}
 	// helm indexes a whole directory, so it must be pointed at one holding
@@ -422,6 +444,34 @@ func TestBuildIndexRejectsMissingLocations(t *testing.T) {
 			if err := Build(c, WithRunner(newFakeRunner(nil)),
 				WithIndex(tc.chartURL, tc.indexDir, t.TempDir())); err == nil {
 				t.Fatal("expected an index build missing a location to be rejected")
+			}
+		})
+	}
+}
+
+func TestDownloadIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+		wantGets int32
+		wantErr  bool
+	}{
+		{"retries a failed download", []int{http.StatusBadGateway}, 2, false},
+		{"fails once the retry fails", []int{http.StatusBadGateway, http.StatusNotFound}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testChart(t)
+			var gets atomic.Int32
+			c.RepoURL = serveIndex(t, &gets, tc.statuses...)
+			writeCharts(t, c, c.Names...)
+
+			err := Build(c, WithRunner(newFakeRunner(nil)),
+				WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir()))
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Build: %v, want error %v", err, tc.wantErr)
+			}
+			if got := gets.Load(); got != tc.wantGets {
+				t.Errorf("downloads = %d, want %d", got, tc.wantGets)
 			}
 		})
 	}
