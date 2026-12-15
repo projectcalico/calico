@@ -36,6 +36,7 @@
 #include "fib.h"
 #include "globals.h"
 #include "icmp.h"
+#include "icmp_ct.h"
 #include "ip_addr.h"
 #include "jump.h"
 #include "log.h"
@@ -1837,11 +1838,13 @@ static CALI_BPF_INLINE void calico_tc_skb_accepted(struct cali_tc_ctx *ctx)
 
 	ctx->state->fwd.reason = CALI_REASON_UNKNOWN;
 
-	// Set the dport to 0, to make sure conntrack entries for icmp is proper as we use
-	// dport to hold icmp type and code
+	/* Policy is done with the ICMP type and code in dport, so the ports become
+	 * the conntrack key's.
+	 */
 	if (state->ip_proto == IPPROTO_ICMP_46 && !ct_related) {
-		state->dport = 0;
-		state->post_nat_dport = 0;
+		icmp_ct_ports(state->icmp_type, state->icmp_code, state->sport,
+				&state->sport, &state->dport);
+		state->post_nat_dport = state->dport;
 	}
 
 	bool via_host_stack = update_fib_mark(ctx, &seen_mark);
