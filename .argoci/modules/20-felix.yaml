@@ -349,6 +349,8 @@ steps:
         - ^felix/iptables/
         - ^felix/generictables/
         - ^felix/rules/
+        # Where BPF mode picks and programs the iptables backend.
+        - ^felix/dataplane/linux/
         - ^felix/fv/run-batches$
         - ^felix/\.semaphore/
         - ^\.semaphore/vms/
@@ -389,12 +391,10 @@ steps:
     requests: {cpu: 7000m, memory: 4Gi}
     # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan
     # picks the full matrix or 6.12 alone from these.
+    # The BPF UTs import much of Felix; this step is the only PR run of them.
     changes: &bpf-kernels-changes
+      dependsOn: [felix]
       in:
-        - ^felix/bpf-gpl/
-        - ^felix/bpf/
-        - ^felix/hack/
-        - ^felix/Makefile$
         - ^lib\.Makefile$
         # The go-build image is every kernel VM's rootfs.
         - ^metadata\.mk$
@@ -422,8 +422,8 @@ steps:
   - name: felix-bpf-kernels
     depends: [felix-bpf-kernels-build, build-vm-runner]
     changes: *bpf-kernels-changes
-    # Above FV_STEP_TIMEOUT_MINUTES, which counts from vm-runner's start.
-    timeout: 1h
+    # Above a scheduled run's FV_STEP_TIMEOUT_MINUTES, which counts from vm-runner's start.
+    timeout: 1h40m
     requests: {cpu: 500m, memory: 1Gi}
     secretBundles:
       - name: google-service-account-for-gce
@@ -457,6 +457,10 @@ steps:
       export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
       (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz)
       export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz
+      # Scheduled runs add the jitharden jobs, about four waves on the pool.
+      if [ "${CI_GIT_REF_TYPE:-}" = NIGHTLY ]; then
+        export FV_STEP_TIMEOUT_MINUTES=85
+      fi
       BPF_KERNEL_JOBS="$(.argoci/scripts/felix-bpf-kernels-plan)" || exit 1
       export BPF_KERNEL_JOBS
       echo "$BPF_KERNEL_JOBS"
