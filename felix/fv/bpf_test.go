@@ -168,27 +168,24 @@ func bpfProgPinDir() string {
 	return bpfdefs.TcxPinDir
 }
 
-// bpfTestContext is the per-variant state that describeBPFTests' specs share.
+// bpfTestContext is what describeBPFTests' specs share: config fixed per variant, plus per-spec state.
 type bpfTestContext struct {
+	bpfTestConfig
+	*bpfSpecState
+}
+
+// bpfTestConfig is set while the spec tree is built and stays fixed for the variant.
+type bpfTestConfig struct {
 	testOpts                 bpfTestOptions
 	testIfTCP                bool
 	testIfNotUDPUConnected   bool
 	family                   string
-	infra                    infrastructure.DatastoreInfra
-	tc                       infrastructure.TopologyContainers
-	calicoClient             client.Interface
-	cc                       *Checker
-	externalClient           *containers.Container
-	deadWorkload             *workload.Workload
-	options                  infrastructure.TopologyOptions
 	numericProto             uint8
 	containerIP              func(c *containers.Container) string
 	felixIP                  func(f int) string
 	ipMask                   func() string
 	createPolicy             func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy
 	updatePolicy             func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy
-	w                        [][2]*workload.Workload
-	hostW                    []*workload.Workload
 	clusterIP                string
 	extIP                    string
 	excludeSvcIP             string
@@ -199,8 +196,21 @@ type bpfTestContext struct {
 	setupCluster             func(numNodes int)
 	createPolicyAllowRegular func() *api.GlobalNetworkPolicy
 	nodePortTestService      func(extLocal, intLocal bool) *v1.Service
-	pol                      *api.GlobalNetworkPolicy
-	k8sClient                *kubernetes.Clientset
+}
+
+// bpfSpecState is reset before every spec so nothing leaks between specs.
+type bpfSpecState struct {
+	infra          infrastructure.DatastoreInfra
+	tc             infrastructure.TopologyContainers
+	calicoClient   client.Interface
+	cc             *Checker
+	externalClient *containers.Container
+	deadWorkload   *workload.Workload
+	options        infrastructure.TopologyOptions
+	w              [][2]*workload.Workload
+	hostW          []*workload.Workload
+	pol            *api.GlobalNetworkPolicy
+	k8sClient      *kubernetes.Clientset
 }
 
 func describeBPFTests(opts ...bpfTestOpt) bool {
@@ -270,6 +280,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 		}
 
 		BeforeEach(func() {
+			bt.bpfSpecState = &bpfSpecState{}
+
 			iOpts := []infrastructure.CreateOption{}
 			if bt.testOpts.ipv6 {
 				iOpts = append(iOpts,
@@ -460,7 +472,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						log.Infof("[%d]SendRecvMap: %+v", i, dumpSendRecvMap(felix))
 					}
 				}
-				bt.externalClient.Exec("ip", "route", "show", "cached")
+				if bt.externalClient != nil {
+					bt.externalClient.Exec("ip", "route", "show", "cached")
+				}
 			}
 		})
 
