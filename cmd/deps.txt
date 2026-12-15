@@ -589,6 +589,7 @@ local:typha/pkg/validator/v1
 local:webhooks/pkg/clusterinfo
 local:webhooks/pkg/rbac
 local:webhooks/pkg/utils
+local:webhooks/pkg/validation
 local:webhooks/pkg/webhook
 local:whisker-backend/cmd/whiskerbackend
 local:whisker-backend/pkg/apis/v1

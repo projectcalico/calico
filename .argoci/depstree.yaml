@@ -635,6 +635,7 @@ components:
       - ^webhooks/pkg/clusterinfo/[^/]*\.go$
       - ^webhooks/pkg/rbac/[^/]*\.go$
       - ^webhooks/pkg/utils/[^/]*\.go$
+      - ^webhooks/pkg/validation/[^/]*\.go$
       - ^webhooks/pkg/webhook/[^/]*\.go$
       - ^whisker-backend/cmd/whiskerbackend/[^/]*\.go$
       - ^whisker-backend/pkg/apis/v1/[^/]*\.go$
