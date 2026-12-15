@@ -119,18 +119,16 @@ func decode(kind string, raw []byte) (client.Object, error) {
 // validationErrors runs Calico's validator on the object and returns the fields it rejects. An error that isn't a
 // field validation error comes back as a single field named for the kind, so it still reaches the user.
 func validationErrors(obj client.Object) []cerrors.ErroredField {
-	// If the validator accepts the object, there are no errors to report.
-	err := validator.Validate(obj)
-	if err == nil {
-		return nil
-	}
-
 	// The validator reports field errors as an ErrorValidation. Anything else is wrapped so it isn't dropped.
-	var verr cerrors.ErrorValidation
-	if errors.As(err, &verr) {
-		return verr.ErroredFields
+	err := validator.Validate(obj)
+	if err != nil {
+		var verr cerrors.ErrorValidation
+		if errors.As(err, &verr) {
+			return verr.ErroredFields
+		}
+		return []cerrors.ErroredField{{Name: obj.GetObjectKind().GroupVersionKind().Kind, Reason: err.Error()}}
 	}
-	return []cerrors.ErroredField{{Name: obj.GetObjectKind().GroupVersionKind().Kind, Reason: err.Error()}}
+	return nil
 }
 
 // withoutErrorsIn returns the errors in problems that aren't also in stored. Two errors match when they name the same
