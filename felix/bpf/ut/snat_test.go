@@ -50,6 +50,8 @@ func TestSNATHostServiceRemotePod(t *testing.T) {
 	natBEMap := nat.BackendMap()
 	err = natBEMap.EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+	defer resetMap(natMap)
+	defer resetMap(natBEMap)
 
 	err = natMap.Update(
 		nat.NewNATKey(ipv4.DstIP, uint16(udp.DstPort), uint8(ipv4.Protocol)).AsBytes(),

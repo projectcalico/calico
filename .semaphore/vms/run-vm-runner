@@ -17,8 +17,8 @@
 #
 # Runs a lane on a reused VM pool.  It reads the same env, and leaves the same
 # artifacts and memo entries, as the one-VM-per-batch runner, so the epilogue
-# can't tell which ran.  VM_POOL_SIZE sets the
-# pool; COMPONENT picks felix's FV batches or node's kind test.
+# can't tell which ran.  VM_POOL_SIZE sets the pool; COMPONENT picks felix's
+# FV batches, node's kind test or the BPF kernel matrix's BPF_KERNEL_JOBS_FILE.
 
 set -eo pipefail
 
@@ -79,6 +79,43 @@ case "${COMPONENT:-felix}" in
 EOF
     hooks=(--setup "$my_dir/configure-test-vm" --snapshot "$my_dir/snapshot-test-vm")
     ;;
+  bpf-kernels)
+    # QEMU needs KVM inside the VM, and the PR's code runs there.
+    export VM_NESTED_VIRTUALIZATION=true VM_NO_CREDENTIALS=true
+    # Every hook ssh-es with -A; no agent may reach a VM running PR code.
+    unset SSH_AUTH_SOCK
+    # These VMs never get felix-test; every job runs go-build.
+    export CLEAN_PROBE_IMAGE=calico/go-build
+    # ci-base boots with Docker and this go-build tag pulled, so no host pulls
+    # from Docker Hub; the image is named per tag, its family is not.
+    go_build_ver=$(awk '$1 == "goBuildVersion:" { print $2 }' "$repo_dir/.argoci/config.yaml")
+    if [ -z "$go_build_ver" ]; then
+      echo "run-vm-runner: no goBuildVersion in .argoci/config.yaml" >&2
+      exit 2
+    fi
+    VM_IMAGE="ci-base-$(echo "$go_build_ver" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9-]+/-/g')"
+    VM_IMAGE_PROJECT=unique-caldron-775
+    # felix-bpf-kernels-plan writes the jobs.
+    if [ ! -f "${BPF_KERNEL_JOBS_FILE:-}" ]; then
+      echo "run-vm-runner: BPF_KERNEL_JOBS_FILE names no jobs file" >&2
+      exit 2
+    fi
+    cp "$BPF_KERNEL_JOBS_FILE" "$jobs_file"
+    timeout=$(grep -o '"timeoutMinutes": *[0-9]*' "$jobs_file" | grep -o '[0-9]*$' | sort -n | tail -1)
+    if [ -z "$timeout" ]; then
+      echo "run-vm-runner: $BPF_KERNEL_JOBS_FILE names no jobs" >&2
+      exit 2
+    fi
+    # A job that can't finish and be collected by the deadline is a config error, not a NOT-RUN.
+    window=$((${FV_STEP_TIMEOUT_MINUTES:-135} - 15))
+    if [ $((timeout + 5 + 10)) -gt "$window" ]; then
+      echo "run-vm-runner: a job's timeoutMinutes, $timeout, leaves no time to create a VM and collect" \
+        "the job before the deadline, $window minutes in; raise FV_STEP_TIMEOUT_MINUTES" >&2
+      exit 2
+    fi
+    all_batches=()
+    hooks=(--setup "$my_dir/configure-test-vm" --clean "$repo_dir/felix/.semaphore/clean-fv-vm")
+    ;;
   *)
     echo "run-vm-runner: no jobs for COMPONENT=${COMPONENT}" >&2
     exit 2
@@ -99,19 +136,30 @@ else
       $spot_types
     scores=(--capacity-scores "$artifacts_dir/.capacity-scores")
   fi
+  host=()
+  if [ "${VM_NESTED_VIRTUALIZATION:-}" = true ]; then
+    host+=(--nested-virtualization)
+  fi
+  if [ "${VM_NO_CREDENTIALS:-}" = true ]; then
+    host+=(--service-account=)
+  fi
   disk="${VM_DISK_SIZE:-20GB}"
   # The step's last 15 minutes are left for collection and the epilogue.
   deadline="$(date -u -d "@$((start + (${FV_STEP_TIMEOUT_MINUTES:-135} - 15) * 60))" +%Y-%m-%dT%H:%M:%SZ)"
+  image=(--profile "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" \
+    --image-family "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}")
+  if [ -n "${VM_IMAGE:-}" ]; then
+    image=(--profile "$VM_IMAGE" --image "$VM_IMAGE" --image-project "$VM_IMAGE_PROJECT")
+  fi
   "$runner" run --jobs "$jobs_file" --prefix "$vm_prefix" \
     --vms "$VM_POOL_SIZE" --ondemand-cap "$(((VM_POOL_SIZE + 1) / 2))" \
-    --profile "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" \
-    --image-family "${IMAGE_FAMILY:-ubuntu-minimal-2404-lts-amd64}" --disk-size-gb "${disk%GB}" \
+    "${image[@]}" --disk-size-gb "${disk%GB}" \
     --spot-types "$spot_types" --ondemand-types "$ondemand_types" \
     --regions "${REGION:-europe-west3} ${VM_FALLBACK_REGIONS:-}" \
     --startup-script "$my_dir/vm-bootstrap.sh" "${hooks[@]}" \
     --deadline "$deadline" --artifacts "$artifacts_dir" --labels "$(vm_labels)" \
     --lane-id "$(spot_lane_id)" --simulate-preempt "${FV_SIMULATE_PREEMPT_BATCHES:-}" \
-    "${scores[@]}" &
+    "${host[@]}" "${scores[@]}" &
   runner_pid=$!
   # A stop TERMs the whole process group, more than once; vm-runner winds
   # down on the first, and this shell must outlive it to report the lane.
