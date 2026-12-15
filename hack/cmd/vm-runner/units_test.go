@@ -27,6 +27,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/remote"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/jobfile"
 )
 
 func TestPreemptLines(t *testing.T) {
@@ -75,7 +76,7 @@ func TestFelixJobs(t *testing.T) {
 	if !reflect.DeepEqual(fv.Outputs, []string{"calico/artifacts"}) {
 		t.Errorf("outputs %v", fv.Outputs)
 	}
-	if err := job.Validate(jobs); err != nil {
+	if err := jobfile.Validate(jobs); err != nil {
 		t.Error(err)
 	}
 	if strings.Contains(script, "strip-bpf-gpl") {
