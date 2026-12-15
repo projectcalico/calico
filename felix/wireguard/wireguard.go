@@ -324,7 +324,12 @@ func (w *Wireguard) OnIfaceStateChanged(ifaceName string, ifIndex int, state ifa
 			w.ifaceUp = true
 			w.inSyncWireguard = false
 		}
-	default: /* StateDown or StateNotPresent */
+	case ifacemonitor.StateNotPresent:
+		// A recreated device needs everything configured again; waiting for the next resync leaves it missing.
+		logCtx.Info("Interface deleted, marking for recreate")
+		w.ifaceUp = false
+		w.setAllInSync(false)
+	default: /* StateDown */
 		logCtx.Debug("Interface down")
 		w.ifaceUp = false
 	}
