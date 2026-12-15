@@ -74,7 +74,7 @@ var memoExclusions = map[class][]string{
 		`^felix/bpf-gpl/[^/]*\.[ch]$`,
 		`^felix/bpf-gpl/(calculate-flags|check-headers|list-objs|list-ut-objs)$`,
 		// The BPF UT runners; only the BPF lanes' with-ut riders run them.
-		`^felix/bpf/ut/(kernels/|run-ut-bpf$)`,
+		`^felix/hack/(bpf-kernels/|run-ut-bpf$)`,
 	}),
 	classBPF: commonExclusions,
 }
