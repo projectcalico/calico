@@ -1159,6 +1159,13 @@ func validateNodeSpec(structLevel validator.StructLevel) {
 			structLevel.ReportError(reflect.ValueOf(ns.BGP), "BGP", "",
 				reason("Spec.BGP should not be empty"), "")
 		}
+
+		// AS 0 is reserved and BIRD refuses it.  Other nodes render this node's AS into
+		// their own peerings, so it would fail the BIRD config check cluster-wide.
+		if ns.BGP.ASNumber != nil && *ns.BGP.ASNumber == 0 {
+			structLevel.ReportError(reflect.ValueOf(ns.BGP.ASNumber), "BGP.ASNumber", "",
+				reason("AS number must not be 0"), "")
+		}
 	}
 }
 
