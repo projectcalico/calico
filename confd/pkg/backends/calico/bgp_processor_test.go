@@ -1462,6 +1462,38 @@ func TestProcessGlobalPeers_BasicPeer(t *testing.T) {
 	assert.Contains(t, config.Peers[0].Name, "Global_")
 }
 
+func TestProcessGlobalPeers_PeerWithoutASUsesGlobalAS(t *testing.T) {
+	originalNodeName := NodeName
+	NodeName = "node-1"
+	defer func() { NodeName = originalNodeName }()
+
+	// BGPPeer.asNumber is not a pointer, so an omitted AS reaches confd as 0, which BIRD
+	// refuses.
+	peerData := map[string]any{
+		"ip": "192.168.1.100",
+	}
+	peerDataJSON, _ := json.Marshal(peerData)
+
+	cache := map[string]string{
+		"/calico/bgp/v1/global/as_num":                "64513",
+		"/calico/bgp/v1/global/peer_v4/192.168.1.100": string(peerDataJSON),
+		"/calico/bgp/v1/host/node-1/ip_addr_v4":       "10.0.0.1",
+	}
+
+	c := newTestClient(cache, nil)
+
+	config := &types.BirdBGPConfig{
+		NodeIP:   "10.0.0.1",
+		ASNumber: "65001",
+	}
+
+	err := c.processGlobalPeers(config, "", 4)
+	require.NoError(t, err)
+
+	require.Len(t, config.Peers, 1)
+	assert.Equal(t, "64513", config.Peers[0].ASNumber)
+}
+
 func TestProcessGlobalPeers_IPv6Peer(t *testing.T) {
 	originalNodeName := NodeName
 	NodeName = "node-1"
