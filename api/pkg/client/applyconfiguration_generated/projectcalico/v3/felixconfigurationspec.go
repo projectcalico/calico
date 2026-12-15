@@ -290,14 +290,14 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	// PrometheusMetricsClientAuth specifies the client authentication type for the /metrics endpoint.
 	// This determines how the server validates client certificates. Default is "NoClientCert".
 	PrometheusMetricsClientAuth *projectcalicov3.PrometheusMetricsClientAuthType `json:"prometheusMetricsClientAuth,omitempty"`
-	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
 	// allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
 	// it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
 	// use the value "[]". The default value allows ssh access, DHCP, BGP, etcd and the Kubernetes API.
 	// [Default: tcp:22, udp:68, tcp:179, tcp:2379, tcp:2380, tcp:5473, tcp:6443, tcp:6666, tcp:6667 ]
 	FailsafeInboundHostPorts *[]ProtoPortApplyConfiguration `json:"failsafeInboundHostPorts,omitempty"`
-	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
 	// will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
 	// to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,

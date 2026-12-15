@@ -54,6 +54,16 @@ func NewFelixConfigUpdateProcessor() watchersyncer.SyncerUpdateProcessor {
 	)
 }
 
+// Placeholders that replace an invalid failsafe port protocol or net so that
+// Felix rejects the whole failsafe list.  Dropping the entry instead could
+// silently remove the failsafe that keeps a host reachable, and passing the
+// raw value through could smuggle in extra entries, since Felix splits the
+// list on ',' and ':'.
+const (
+	InvalidFailsafeProtocol = "invalid-protocol"
+	InvalidFailsafeNet      = "invalid-net"
+)
+
 // Convert a slice of ProtoPorts to the string representation required by Felix.
 func protoPortSliceToString(value any) any {
 	pps := value.([]apiv3.ProtoPort)
@@ -62,21 +72,34 @@ func protoPortSliceToString(value any) any {
 	}
 	parts := make([]string, len(pps))
 	for i, pp := range pps {
-		if pp.Net != "" {
-			ip, _, err := cnet.ParseCIDROrIP(pp.Net)
-			if err != nil {
-				log.WithError(err).Error("Unable to parse CIDR to sync FelixConfiguration data in v1 format")
-			}
-			if ip.Version() == 6 {
-				parts[i] = fmt.Sprintf("%s:[%s]:%d", strings.ToLower(pp.Protocol), pp.Net, pp.Port)
-			} else {
-				parts[i] = fmt.Sprintf("%s:%s:%d", strings.ToLower(pp.Protocol), pp.Net, pp.Port)
-			}
-		} else {
-			parts[i] = fmt.Sprintf("%s:%d", strings.ToLower(pp.Protocol), pp.Port)
-		}
+		parts[i] = protoPortToString(pp)
 	}
 	return strings.Join(parts, ",")
+}
+
+func protoPortToString(pp apiv3.ProtoPort) string {
+	protocol := strings.ToLower(pp.Protocol)
+	switch protocol {
+	case "":
+		protocol = "tcp"
+	case "tcp", "udp":
+	default:
+		log.WithField("protocol", pp.Protocol).Error("Invalid failsafe port protocol, Felix will reject its failsafe port configuration")
+		protocol = InvalidFailsafeProtocol
+	}
+
+	if pp.Net == "" {
+		return fmt.Sprintf("%s:%d", protocol, pp.Port)
+	}
+	ip, _, err := cnet.ParseCIDROrIP(pp.Net)
+	if err != nil {
+		log.WithError(err).WithField("net", pp.Net).Error("Invalid failsafe port net, Felix will reject its failsafe port configuration")
+		return fmt.Sprintf("%s:%s:%d", protocol, InvalidFailsafeNet, pp.Port)
+	}
+	if ip.Version() == 6 {
+		return fmt.Sprintf("%s:[%s]:%d", protocol, pp.Net, pp.Port)
+	}
+	return fmt.Sprintf("%s:%s:%d", protocol, pp.Net, pp.Port)
 }
 
 // Converts multiple route table ranges to its string config representation.
