@@ -32,28 +32,63 @@ func writeFile(t *testing.T, dir, name, content string) string {
 	return path
 }
 
-func TestLoadSimpleConfig(t *testing.T) {
+// configFile is a config file's path under the config root and its content.
+// The path matters: a config's directory has to match the kind it declares.
+type configFile struct {
+	path    string
+	content string
+}
+
+// loadFiles writes the files under one fresh config root and loads them
+// together, in the order given, the way a lane names its configs.
+func loadFiles(t *testing.T, files ...configFile) (*Config, error) {
+	t.Helper()
 	dir := t.TempDir()
-	path := writeFile(t, dir, "config.yaml", `
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, writeFile(t, dir, f.path, f.content))
+	}
+	return LoadAll(paths)
+}
+
+// mustLoadFiles is loadFiles for fixtures that are meant to load.
+func mustLoadFiles(t *testing.T, files ...configFile) *Config {
+	t.Helper()
+	cfg, err := loadFiles(t, files...)
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	return cfg
+}
+
+// A suite, a policy file and a quarantine file each contribute their own keys
+// to the merged config, and every field reads back as written.
+func TestLoadSimpleConfig(t *testing.T) {
+	cfg := mustLoadFiles(t,
+		configFile{path: "suite/networking.yaml", content: `
+kind: suite
 include:
   - sig-calico
   - label: Conformance && sig-network
     reason: "only networking conformance"
+`},
+		configFile{path: "ci-base.yaml", content: `
+kind: policy
 exclude:
   labels:
     - label: Slow
       reason: "too slow for CI"
     - label: Disruptive
       reason: "breaks cluster state"
+`},
+		configFile{path: "quarantine/datapath.yaml", content: `
+kind: quarantine
+exclude:
   namePatterns:
     - pattern: "DataPath"
       reason: "not a label"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+`},
+	)
 
 	if len(cfg.Include.Labels) != 2 {
 		t.Fatalf("expected 2 includes, got %d", len(cfg.Include.Labels))
@@ -83,206 +118,79 @@ exclude:
 	}
 }
 
-func TestLoadWithExtends(t *testing.T) {
-	dir := t.TempDir()
-
-	writeFile(t, dir, "base.yaml", `
-include:
-  - sig-calico
-exclude:
-  labels:
-    - label: Slow
-      reason: "too slow"
-`)
-
-	path := writeFile(t, dir, "child.yaml", `
-extends: base.yaml
-include:
-  - Dataplane:BPF
-exclude:
-  labels:
-    - label: Feature:SCTP
-      reason: "not supported"
-  namePatterns:
-    - pattern: "DataPath"
-      reason: "not a label"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-
-	// Includes should be merged: parent's sig-calico + child's Dataplane:BPF
-	if len(cfg.Include.Labels) != 2 {
-		t.Fatalf("expected 2 includes, got %d", len(cfg.Include.Labels))
-	}
-	if cfg.Include.Labels[0].Label != "sig-calico" {
-		t.Errorf("include[0] = %q, want sig-calico", cfg.Include.Labels[0].Label)
-	}
-	if cfg.Include.Labels[1].Label != "Dataplane:BPF" {
-		t.Errorf("include[1] = %q, want Dataplane:BPF", cfg.Include.Labels[1].Label)
-	}
-
-	// Exclude labels should be merged: parent's Slow + child's Feature:SCTP
-	if len(cfg.Exclude.Labels) != 2 {
-		t.Fatalf("expected 2 exclude labels, got %d", len(cfg.Exclude.Labels))
-	}
-	if cfg.Exclude.Labels[0].Label != "Slow" {
-		t.Errorf("exclude.labels[0] = %q, want Slow", cfg.Exclude.Labels[0].Label)
-	}
-	if cfg.Exclude.Labels[1].Label != "Feature:SCTP" {
-		t.Errorf("exclude.labels[1] = %q, want Feature:SCTP", cfg.Exclude.Labels[1].Label)
-	}
-
-	// Name patterns should come from child only (parent had none)
-	if len(cfg.Exclude.NamePatterns) != 1 {
-		t.Fatalf("expected 1 namePattern, got %d", len(cfg.Exclude.NamePatterns))
-	}
+// Each entry-level mistake fails the file that holds it, with the error naming
+// the mistake. The same entries, written correctly, load in the cases below.
+func TestLoadRejectsMalformedEntries(t *testing.T) {
+	checkKindCases(t, []kindCase{
+		{
+			path:    "ci-base.yaml",
+			content: "kind: policy\nexclude:\n  labels:\n    - label: Slow\n",
+			wantErr: "must have a 'reason'",
+		},
+		{
+			path:    "ci-base.yaml",
+			content: "kind: policy\nexclude:\n  labels:\n    - label: Slow\n      reason: \"too slow\"\n",
+		},
+		{
+			path:    "quarantine/bad.yaml",
+			content: "kind: quarantine\nexclude:\n  namePatterns:\n    - pattern: \"DataPath\"\n",
+			wantErr: "must have a 'reason'",
+		},
+		{
+			path:    "quarantine/good.yaml",
+			content: "kind: quarantine\nexclude:\n  namePatterns:\n    - pattern: \"DataPath\"\n      reason: \"not a label\"\n",
+		},
+		{
+			path:    "suite/bad.yaml",
+			content: "kind: suite\ninclude:\n  - label: \"\"\n    reason: \"empty\"\n",
+			wantErr: "include entry must have a 'label' field",
+		},
+		{
+			path:    "quarantine/bad.yaml",
+			content: "kind: quarantine\nexclude:\n  namePatterns:\n    - pattern: \"[invalid\"\n      reason: \"bad regex\"\n",
+			wantErr: "invalid regex",
+		},
+		{
+			path:    "quarantine/bad.yaml",
+			content: "kind: quarantine\nexclude:\n  namePatterns:\n    - group: \"broken patterns\"\n      patterns:\n        - \"valid.*\"\n        - \"(unclosed\"\n",
+			wantErr: "invalid regex",
+		},
+	})
 }
 
-func TestLoadThreeLevelExtends(t *testing.T) {
-	dir := t.TempDir()
-
-	writeFile(t, dir, "base.yaml", `
-include:
-  - sig-calico
-exclude:
-  labels:
-    - label: Slow
-      reason: "too slow"
-`)
-
-	writeFile(t, dir, "eks.yaml", `
-extends: base.yaml
-exclude:
-  labels:
-    - label: Feature:SCTP
-      reason: "not supported on EKS"
-  namePatterns:
-    - group: "EKS control plane can't reach pods"
-      patterns:
-        - "DNS.for.*"
-        - "Proxy.version.v1"
-`)
-
-	path := writeFile(t, dir, "bpf-eks.yaml", `
-extends: eks.yaml
-include:
-  - Dataplane:BPF
-exclude:
-  namePatterns:
-    - pattern: "IPAM.StrictAffinity"
-      reason: "not supported with Calico CNI on EKS"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-
-	// Includes: base's sig-calico + bpf-eks's Dataplane:BPF
-	if len(cfg.Include.Labels) != 2 {
-		t.Fatalf("expected 2 includes, got %d", len(cfg.Include.Labels))
-	}
-
-	// Exclude labels: base's Slow + eks's Feature:SCTP
-	if len(cfg.Exclude.Labels) != 2 {
-		t.Fatalf("expected 2 exclude labels, got %d", len(cfg.Exclude.Labels))
-	}
-
-	// Name patterns: eks's group (2 patterns) + bpf-eks's single
-	if len(cfg.Exclude.NamePatterns) != 2 {
-		t.Fatalf("expected 2 namePattern entries, got %d", len(cfg.Exclude.NamePatterns))
-	}
-}
-
-func TestLoadCircularExtends(t *testing.T) {
-	dir := t.TempDir()
-
-	writeFile(t, dir, "a.yaml", `
-extends: b.yaml
-include:
-  - sig-calico
-`)
-	writeFile(t, dir, "b.yaml", `
-extends: a.yaml
-include:
-  - Dataplane:BPF
-`)
-
-	_, err := Load(filepath.Join(dir, "a.yaml"))
-	if err == nil {
-		t.Fatal("expected error for circular extends")
-	}
-}
-
-func TestLoadMissingReason(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "bad.yaml", `
-exclude:
-  labels:
-    - label: Slow
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for missing reason")
-	}
-}
-
-func TestLoadNamePatternMissingReason(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "bad.yaml", `
-exclude:
-  namePatterns:
-    - pattern: "DataPath"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for namePattern missing reason")
-	}
-}
-
+// One suite file may not carry include labels and include name patterns,
+// because Ginkgo would AND them.
 func TestLoadRejectsIncludeLabelsAndNamePatterns(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "both.yaml", `
+	checkKindCases(t, []kindCase{
+		{
+			path: "suite/both.yaml",
+			content: `
+kind: suite
 include:
   labels:
     - sig-calico
   namePatterns:
     - pattern: "should serve a basic endpoint from pods"
       reason: "smoke check"
-`)
-
-	if _, err := Load(path); err == nil {
-		t.Fatal("expected error for include setting both labels and namePatterns")
-	}
+`,
+			wantErr: "include sets both labels",
+		},
+		{
+			path: "suite/labels-only.yaml",
+			content: `
+kind: suite
+include:
+  labels:
+    - sig-calico
+`,
+		},
+	})
 }
 
-func TestLoadRejectsIncludeNamePatternsInheritingLabels(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, dir, "parent.yaml", `
-include:
-  - sig-calico
-`)
-	path := writeFile(t, dir, "child.yaml", `
-extends: parent.yaml
-include:
-  namePatterns:
-    - pattern: "should serve a basic endpoint from pods"
-      reason: "smoke check"
-`)
-
-	if _, err := Load(path); err == nil {
-		t.Fatal("expected error for namePatterns layered onto an inherited label include")
-	}
-}
-
+// A group of name patterns reads back with its group name and every pattern.
 func TestLoadGroupNamePattern(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "config.yaml", `
+	cfg := mustLoadFiles(t, configFile{path: "quarantine/eks.yaml", content: `
+kind: quarantine
 exclude:
   namePatterns:
     - group: "EKS limitations"
@@ -290,12 +198,7 @@ exclude:
       patterns:
         - "DNS.for.*"
         - "Proxy.version.v1"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+`})
 
 	entry := cfg.Exclude.NamePatterns[0]
 	if entry.Group != "EKS limitations" {
@@ -447,52 +350,6 @@ func TestToFlagsSingleIncludeNoExcludes(t *testing.T) {
 	expected := "(sig-calico)"
 	if flags.LabelFilter != expected {
 		t.Errorf("LabelFilter = %q, want %q", flags.LabelFilter, expected)
-	}
-}
-
-func TestLoadEmptyIncludeLabel(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "bad.yaml", `
-include:
-  - label: ""
-    reason: "empty"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for empty include label")
-	}
-}
-
-func TestLoadInvalidRegex(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "bad.yaml", `
-exclude:
-  namePatterns:
-    - pattern: "[invalid"
-      reason: "bad regex"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for invalid regex")
-	}
-}
-
-func TestLoadInvalidRegexInGroup(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFile(t, dir, "bad.yaml", `
-exclude:
-  namePatterns:
-    - group: "broken patterns"
-      patterns:
-        - "valid.*"
-        - "(unclosed"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("expected error for invalid regex in group")
 	}
 }
 

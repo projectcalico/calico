@@ -90,6 +90,7 @@
 [sig-calico] [Team:CORE] [Covers:IngressGateway] [Requires:Operator] [Requires:Goldmane] whisker access via calico ingress gateway Whisker accessible through Gateway in the install namespace should serve the Whisker UI through the Gateway [Serial]
 [sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:Operator] Istio Ambient Mode should allow UDP traffic to bypass ztunnel while Calico enforces UDP policy [Serial]
 [sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:Operator] Istio Ambient Mode should encrypt traffic with ambient mode and enforce Calico NetworkPolicy [Requires:AmbientPolicy] [Serial]
+[sig-calico] [Team:CORE] [Covers:Istio] [Requires:Istio] [Requires:Operator] Istio Ambient Mode should restore baseline connectivity after Istio ambient mode is disabled [Serial]
 [sig-calico] [Team:CORE] [Covers:MTU] [Requires:CalicoMTU] [Requires:Operator] Automatic MTU tests should select the correct MTU for the platform
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should correctly isolate namespaces [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] [Covers:Windows] Calico NetworkPolicy should provide a default allow [Conformance]

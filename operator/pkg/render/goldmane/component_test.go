@@ -189,6 +189,29 @@ var _ = Describe("ComponentRendering", func() {
 		),
 	)
 
+	It("Should reference the pull secrets without rendering a copy of them", func() {
+		cfg := &goldmane.Configuration{
+			ClusterDomain: "cluster.local",
+			Installation: &operatorv1.InstallationSpec{
+				KubernetesProvider: operatorv1.ProviderGKE,
+				Variant:            operatorv1.Calico,
+			},
+			PullSecrets:           []*corev1.Secret{{ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "tigera-operator"}}},
+			TrustedCertBundle:     defaultTrustedCertBundle,
+			GoldmaneServerKeyPair: defaultTLSKeyPair,
+			Goldmane:              &operatorv1.Goldmane{},
+		}
+		objsToCreate, _ := goldmane.Goldmane(cfg).Objects()
+
+		// The Installation controller owns the copy in calico-system, so Goldmane must not render one.
+		_, err := rtest.GetResourceOfType[*corev1.Secret](objsToCreate, "pull-secret", goldmane.GoldmaneNamespace)
+		Expect(err).To(HaveOccurred())
+
+		d, err := rtest.GetResourceOfType[*appsv1.Deployment](objsToCreate, goldmane.GoldmaneName, goldmane.GoldmaneNamespace)
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(d.Spec.Template.Spec.ImagePullSecrets).To(ConsistOf(corev1.LocalObjectReference{Name: "pull-secret"}))
+	})
+
 	It("Should create metrics service and set PROMETHEUS_PORT when metricsPort is configured", func() {
 		cfg := &goldmane.Configuration{
 			ClusterDomain: "cluster.local",
