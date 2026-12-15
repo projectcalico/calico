@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/images"
@@ -341,8 +342,9 @@ var (
 		Sources:  cli.EnvVars("CI"),
 		Value:    false,
 	}
-	ciBaseURLFlag = &cli.StringFlag{
+	ciBaseURLFlag = &cliext.URLFlag{
 		Name:     "ci-url",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: ciCategory,
 		Usage:    "The CI base URL, used to build links to CI jobs. Without --ci-job-id, the link to the run itself.",
 		Sources:  cli.EnvVars("SEMAPHORE_ORGANIZATION_URL", "CI_WORKFLOW_URL"),
@@ -358,12 +360,14 @@ var (
 	slackFlags     = []cli.Flag{slackTokenFlag, slackChannelFlag, notifyFlag}
 	slackTokenFlag = &cli.StringFlag{
 		Name:     "slack-token",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: slackCategory,
 		Usage:    "The Slack token to use for posting messages",
 		Sources:  cli.EnvVars("SLACK_API_TOKEN"),
 	}
 	slackChannelFlag = &cli.StringFlag{
 		Name:     "slack-channel",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: slackCategory,
 		Usage:    "The Slack channel to post messages",
 		Sources:  cli.EnvVars("SLACK_CHANNEL"),
@@ -393,14 +397,16 @@ var (
 		imageScannerTokenFlag,
 		imageScannerSelectFlag,
 	}
-	imageScannerAPIFlag = &cli.StringFlag{
+	imageScannerAPIFlag = &cliext.URLFlag{
 		Name:     "image-scanner-api",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The URL for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNER_API"),
 	}
 	imageScannerTokenFlag = &cli.StringFlag{
 		Name:     "image-scanner-token",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The token for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNING_TOKEN"),
@@ -420,17 +426,22 @@ var (
 		Sources:  cli.EnvVars("RELEASE_IMAGE_SCAN"),
 		Value:    true,
 		Action: func(_ context.Context, c *cli.Command, b bool) error {
-			logrus.WithField(imageScanFlagName, b).Info("Image scanning configuration")
-			if b && !imageScanningAPIConfig(c).Valid() {
-				if !c.Bool(ciFlag.Name) {
-					logrus.Warn("Image scanning configuration is incomplete")
-				}
-				return fmt.Errorf("invalid configuration for image scanning. Either set --%s and --%s or set --%s", imageScannerAPIFlag.Name, imageScannerTokenFlag.Name, inverseFlagName(imageScanFlagName))
-			}
-			return nil
+			return checkImageScanning(c)
 		},
 	}
 )
+
+// Scanning is on by default, and a flag's Action runs only when the flag is set.
+func checkImageScanning(c *cli.Command) error {
+	if !c.Bool(imageScanFlagName) || c.Bool(localFlag.Name) {
+		return nil
+	}
+	if err := imageScanningAPIConfig(c).Valid(); err != nil {
+		return fmt.Errorf("image scanning: %w (set --%s and --%s, or --%s)", err,
+			imageScannerAPIFlag.Name, imageScannerTokenFlag.Name, inverseFlagName(imageScanFlagName))
+	}
+	return nil
+}
 
 // Hashrelease specific flags.
 var (
