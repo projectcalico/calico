@@ -167,6 +167,9 @@ func scanRequest(c *cli.Command, cfg *Config, dirs []string, stream, productCode
 	if !c.Bool(imageScanFlag.Name) {
 		return nil, nil
 	}
+	if err := checkImageScanning(c); err != nil {
+		return nil, err
+	}
 	imgs, err := releaseImageList(commandRunner, cfg.RepoRootDir, dirs...)
 	if err != nil {
 		return nil, err

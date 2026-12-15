@@ -25,6 +25,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
@@ -407,6 +408,9 @@ var validateHashreleasePublishFlags = func(c *cli.Command) error {
 			return fmt.Errorf("missing hashrelease publishing configuration, ensure --%s is set",
 				hashreleaseServerBucketFlag.Name)
 		}
+		if err := checkImageScanning(c); err != nil {
+			return err
+		}
 		if c.Bool(latestFlag.Name) {
 			// If using a custom registry, do not allow setting the hashrelease as latest.
 			if len(c.StringSlice(registryFlag.Name)) > 0 {
@@ -437,14 +441,14 @@ func publishingHashrelease(c *cli.Command) bool {
 // ciJobURL returns the URL to the CI job if the command is running on CI. A
 // missing URL loses the link, not the announcement.
 func ciJobURL(c *cli.Command) string {
-	url, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
-	if !c.Bool(ciFlag.Name) || url == "" {
+	base, jobID := cliext.URL(c, ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
+	if !c.Bool(ciFlag.Name) || base == nil {
 		return ""
 	}
 	if jobID == "" {
-		return url
+		return base.String()
 	}
-	return fmt.Sprintf("%s/jobs/%s", url, jobID)
+	return base.JoinPath("jobs", jobID).String()
 }
 
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
@@ -455,7 +459,7 @@ func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
 
 func imageScanningAPIConfig(c *cli.Command) *imagescanner.Config {
 	return &imagescanner.Config{
-		APIURL:  c.String(imageScannerAPIFlag.Name),
+		APIURL:  cliext.URL(c, imageScannerAPIFlag.Name),
 		Token:   c.String(imageScannerTokenFlag.Name),
 		Scanner: c.String(imageScannerSelectFlag.Name),
 	}

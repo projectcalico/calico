@@ -24,6 +24,7 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
@@ -388,7 +389,7 @@ func TestCIJobURL(t *testing.T) {
 				// A flag keeps its value between runs, so each case needs its own.
 				Flags: []cli.Flag{
 					&cli.BoolFlag{Name: ciFlag.Name, Sources: ciFlag.Sources},
-					&cli.StringFlag{Name: ciBaseURLFlag.Name, Sources: ciBaseURLFlag.Sources},
+					&cliext.URLFlag{Name: ciBaseURLFlag.Name, Sources: ciBaseURLFlag.Sources},
 					&cli.StringFlag{Name: ciJobIDFlag.Name, Sources: ciJobIDFlag.Sources},
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
@@ -524,6 +525,56 @@ func TestReleaseNotesFlag(t *testing.T) {
 				t.Setenv(github.TokenEnvVars[0], tc.token)
 			}
 			assertRun(t, flags, tc.args, tc.wantErr)
+		})
+	}
+}
+
+func TestCheckImageScanning(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "scanning off", args: []string{"--no-image-scan"}},
+		{name: "local run", args: []string{"--local"}},
+		{name: "valid config", args: []string{"--image-scanner-api", "https://iss.example.com", "--image-scanner-token", "token"}},
+		{name: "invalid config", wantErr: "image scanning: invalid config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"IMAGE_SCANNER_API", "IMAGE_SCANNING_TOKEN", "RELEASE_IMAGE_SCAN", "LOCAL"} {
+				t.Setenv(k, "")
+				if err := os.Unsetenv(k); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var gotErr error
+			cmd := &cli.Command{
+				Name: "test",
+				// A flag keeps its value between runs, so each case needs its own.
+				Flags: []cli.Flag{
+					&cli.BoolWithInverseFlag{Name: imageScanFlagName, Value: true},
+					&cliext.URLFlag{Name: imageScannerAPIFlag.Name},
+					&cli.StringFlag{Name: imageScannerTokenFlag.Name, Config: imageScannerTokenFlag.Config},
+					&cli.StringFlag{Name: imageScannerSelectFlag.Name, Value: imageScannerSelectFlag.Value},
+					&cli.BoolFlag{Name: localFlag.Name},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					gotErr = checkImageScanning(c)
+					return nil
+				},
+			}
+			if err := cmd.Run(context.Background(), append([]string{"test"}, tc.args...)); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if tc.wantErr == "" {
+				if gotErr != nil {
+					t.Fatalf("unexpected error: %v", gotErr)
+				}
+				return
+			}
+			if gotErr == nil || !strings.Contains(gotErr.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want one containing %q", gotErr, tc.wantErr)
+			}
 		})
 	}
 }
