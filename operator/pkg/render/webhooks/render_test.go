@@ -37,6 +37,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/dns"
 	rtest "github.com/projectcalico/calico/operator/pkg/render/common/test"
 	"github.com/projectcalico/calico/operator/pkg/render/webhooks"
+	"github.com/projectcalico/calico/webhooks/pkg/validation"
 )
 
 var _ = Describe("Webhooks rendering tests", func() {
@@ -147,7 +148,8 @@ var _ = Describe("Webhooks rendering tests", func() {
 			// Delete is left out, so a pool with a bad selector can always be removed.
 			HaveField("Rules", ConsistOf(And(
 				HaveField("Operations", ConsistOf(admissionregistrationv1.Create, admissionregistrationv1.Update)),
-				HaveField("Rule.Resources", ConsistOf("ippools", "bgppeers")),
+				// The rule must list exactly the kinds the webhook decodes, or writes are skipped or let through unchecked.
+				HaveField("Rule.Resources", ConsistOf(validation.Resources())),
 			))),
 		)))
 	})

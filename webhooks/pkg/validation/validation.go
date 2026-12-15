@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/sirupsen/logrus"
@@ -33,11 +34,29 @@ import (
 	"github.com/projectcalico/calico/webhooks/pkg/utils"
 )
 
-// newObjectForKind makes an empty object of each kind this webhook can validate. Covering another kind takes an entry
-// here and the kind's resource in the webhook rule.
-var newObjectForKind = map[string]func() client.Object{
-	apiv3.KindIPPool:  func() client.Object { return &apiv3.IPPool{} },
-	apiv3.KindBGPPeer: func() client.Object { return &apiv3.BGPPeer{} },
+// validatedKind is one kind this webhook validates: the resource name its webhook rule lists, and a constructor for an
+// empty object of the kind to decode into.
+type validatedKind struct {
+	resource  string
+	newObject func() client.Object
+}
+
+// validatedKinds holds every kind this webhook validates, by kind name. Covering another kind takes an entry here and
+// its resource in the operator's webhook rule, which a render test checks against Resources.
+var validatedKinds = map[string]validatedKind{
+	apiv3.KindIPPool:  {resource: "ippools", newObject: func() client.Object { return &apiv3.IPPool{} }},
+	apiv3.KindBGPPeer: {resource: "bgppeers", newObject: func() client.Object { return &apiv3.BGPPeer{} }},
+}
+
+// Resources returns the resource names of the kinds this webhook validates, sorted. The webhook rule must list exactly
+// these: a resource missing from the rule is never sent here, and one the rule adds without an entry is let through.
+func Resources() []string {
+	var resources []string
+	for _, k := range validatedKinds {
+		resources = append(resources, k.resource)
+	}
+	slices.Sort(resources)
+	return resources
 }
 
 // RegisterHook registers the validation webhook handler at the /validate path.
@@ -102,14 +121,14 @@ func admit(ar v1.AdmissionReview) *v1.AdmissionResponse {
 }
 
 // decode unmarshals an admission request body into the Go type for its kind. It returns an error for a kind not in
-// newObjectForKind, as well as for a body that doesn't match the type.
+// validatedKinds, as well as for a body that doesn't match the type.
 func decode(kind string, raw []byte) (client.Object, error) {
 	// Look up the constructor for this kind. A kind without one isn't covered by this webhook.
-	newObject, ok := newObjectForKind[kind]
+	vk, ok := validatedKinds[kind]
 	if !ok {
 		return nil, fmt.Errorf("kind %q is not validated by this webhook", kind)
 	}
-	obj := newObject()
+	obj := vk.newObject()
 	if err := json.Unmarshal(raw, obj); err != nil {
 		return nil, fmt.Errorf("decoding %s: %w", kind, err)
 	}

@@ -268,7 +268,7 @@ func TestAdmitBGPPeer(t *testing.T) {
 }
 
 func TestAdmitAllowsKindsItDoesNotValidate(t *testing.T) {
-	// A kind with no entry in newObjectForKind is let through, even with a selector that doesn't parse.
+	// A kind with no entry in validatedKinds is let through, even with a selector that doesn't parse.
 	policy := apiv3.NewGlobalNetworkPolicy()
 	policy.Name = "policy"
 	policy.Spec.Selector = badSelector
