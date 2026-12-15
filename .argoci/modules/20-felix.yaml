@@ -381,7 +381,7 @@ steps:
     cache:
       - {name: calico-build, mode: read, path: /cache/calico-build}
     commands: |
-      # The VMs unpack the working copy as ${CI_GIT_DIR}.
+      # The VMs unpack this checkout, so the jobs run in its directory.
       GOFLAGS=-buildvcs=false go run ./hack/cmd/felix-bpf-kernels-plan -calico-dir "${CI_GIT_DIR}" \
         -out /tmp/bpf-kernels-jobs.json
       tar -xf /cache/calico-build/libbpf-amd64.tar -C felix/bpf-gpl
@@ -431,6 +431,9 @@ steps:
       export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
       (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz && artifact pull workflow bpf-kernels-jobs.json)
       export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz BPF_KERNEL_JOBS_FILE=/tmp/bpf-kernels-jobs.json
+      # The VMs unpack the build step's checkout, whose name can differ from this step's.
+      CALICO_DIR_NAME=$(tar -tzf "$WORKING_COPY_TGZ" | awk -F/ 'NR == 1 { d = $1 } END { print d }')
+      export CALICO_DIR_NAME
       .semaphore/vms/run-vm-runner "argoci-${CI_GIT_REPO_NAME}-${SHORT_WORKFLOW_ID}-bpfkernels"
     epilogue: |
       # The epilogue sees nothing the commands set.
