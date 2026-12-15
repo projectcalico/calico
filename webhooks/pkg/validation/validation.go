@@ -68,11 +68,6 @@ func admit(ar v1.AdmissionReview) *v1.AdmissionResponse {
 		return &v1.AdmissionResponse{Allowed: true}
 	}
 
-	// An object being deleted can only have its finalizers removed, so allow the update whatever the object holds.
-	if obj.GetDeletionTimestamp() != nil {
-		return &v1.AdmissionResponse{Allowed: true}
-	}
-
 	// Run the validator on the object being written.
 	problems := validationErrors(obj)
 

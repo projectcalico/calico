@@ -50,10 +50,12 @@ func poolWithSelectors(nodeSelector, namespaceSelector string) *apiv3.IPPool {
 	return pool
 }
 
-// poolBeingDeleted returns the pool with a deletion timestamp set, as the API server stores it while finalizers run.
-func poolBeingDeleted(pool *apiv3.IPPool) *apiv3.IPPool {
+// poolBeingDeleted returns the pool with a deletion timestamp and the given finalizers, as the API server stores it
+// while finalizers run.
+func poolBeingDeleted(pool *apiv3.IPPool, finalizers ...string) *apiv3.IPPool {
 	now := metav1.Now()
 	pool.DeletionTimestamp = &now
+	pool.Finalizers = finalizers
 	return pool
 }
 
@@ -188,11 +190,18 @@ func TestAdmitIPPool(t *testing.T) {
 			expectAllow: false,
 		},
 		{
-			name:        "update of an object being deleted is allowed",
+			name:        "removing the last finalizer from a terminating pool with an invalid selector is allowed",
 			op:          v1.Update,
 			newObj:      toRaw(t, poolBeingDeleted(poolWithSelectors(badSelector, ""))),
-			oldObj:      toRaw(t, poolWithSelectors("all()", "")),
+			oldObj:      toRaw(t, poolBeingDeleted(poolWithSelectors(badSelector, ""), "example.com/cleanup")),
 			expectAllow: true,
+		},
+		{
+			name:        "update that gives a terminating pool an invalid selector is denied",
+			op:          v1.Update,
+			newObj:      toRaw(t, poolBeingDeleted(poolWithSelectors(badSelector, ""), "example.com/cleanup")),
+			oldObj:      toRaw(t, poolBeingDeleted(poolWithSelectors("all()", ""), "example.com/cleanup")),
+			expectAllow: false,
 		},
 		{
 			name:        "create whose body can't be decoded is allowed",
