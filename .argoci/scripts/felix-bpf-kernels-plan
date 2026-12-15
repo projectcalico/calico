@@ -26,8 +26,8 @@ kernels_list="$my_dir/../../felix/hack/bpf-kernels/kernels.list"
 # The BPF programs, their Go, tests and runner; every kernel runs for these
 # unless userspace_paths names the package.
 kernel_paths='^(felix/bpf-gpl/|felix/bpf/|felix/hack/|metadata\.mk$)'
-# Map layouts and userspace only: 6.12 checks them against the programs.
-userspace_paths='^felix/bpf/(allowsources|arp|cmd|consistenthash|counters|events|failsafes|ifstate|ipfrags|ipsets|jump|maps|mock|profiling|proxy|qos|ringbuf|routes|state)/'
+# Map layouts and userspace only, no kernel calls of their own: 6.12 checks them against the programs.
+userspace_paths='^felix/bpf/(allowsources|arp|cmd|consistenthash|counters|events|failsafes|ifstate|ipfrags|ipsets|jump|mock|profiling|proxy|qos|routes|state)/'
 
 # Longest first.  The last range is the others' complement, so no new test falls between them.
 ranges=(

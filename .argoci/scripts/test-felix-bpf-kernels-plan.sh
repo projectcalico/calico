@@ -75,26 +75,27 @@ for p in felix/bpf-gpl/tc.c felix/bpf/polprog/pol_prog_builder.go felix/bpf/asm/
   felix/bpf/hook/load.go felix/bpf/libbpf/libbpf.go felix/bpf/tc/attach.go felix/bpf/xdp/attach.go \
   felix/bpf/attach.go felix/bpf/bpf.go felix/bpf/bpf_syscall.go felix/bpf/bpf_syscall.h \
   felix/bpf/filter/filter.go felix/bpf/nat/connecttime.go felix/bpf/conntrack/bpf_scanner.go \
+  felix/bpf/maps/maps.go felix/bpf/maps/syscall.go felix/bpf/ringbuf/ringbuf.go \
   felix/bpf/ut/nat_test.go felix/bpf/bpf_test.go felix/bpf/bpf_defs.go felix/bpf/newpkg/new.go \
   felix/hack/bpf-kernels/kernels.list felix/hack/run-ut-bpf metadata.mk; do
   plan_paths "$p"
   check "$p runs the matrix" is_matrix
 done
 
-for p in felix/bpf/maps/maps.go felix/bpf/proxy/syncer.go felix/bpf/routes/map.go felix/bpf/state/map.go \
+for p in felix/bpf/ipsets/map.go felix/bpf/proxy/syncer.go felix/bpf/routes/map.go felix/bpf/state/map.go \
   .semaphore/vms/run-vm-runner felix/.semaphore/clean-fv-vm hack/cmd/vm-runner/main.go \
   .argoci/modules/20-felix.yaml .argoci/scripts/felix-bpf-kernels-plan felix/Makefile lib.Makefile; do
   plan_paths "$p"
   check "$p runs 6.12 alone" is_612
 done
 
-plan_paths felix/bpf/maps/maps.go felix/bpf/polprog/pol_prog_builder.go
+plan_paths felix/bpf/ipsets/map.go felix/bpf/polprog/pol_prog_builder.go
 check "a kernel-sensitive path among others runs the matrix" is_matrix
 check "the matrix names the path that chose it" has "felix/bpf/polprog/pol_prog_builder.go" "$err"
-plan_paths felix/bpf/maps/maps.go felix/bpf/proxy/syncer.go felix/Makefile
+plan_paths felix/bpf/ipsets/map.go felix/bpf/proxy/syncer.go felix/Makefile
 check "userspace paths together run 6.12 alone" is_612
 
-plan_paths felix/bpf/maps/maps.go
+plan_paths felix/bpf/ipsets/map.go
 run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_GIT_REF_TYPE=NIGHTLY
 check "a scheduled run runs the matrix" is_matrix
 run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_GIT_REF_TYPE=PR
@@ -109,7 +110,7 @@ check "a range whose base is missing runs the matrix" is_matrix
 run_plan CI_GIT_COMMIT_RANGE="HEAD...HEAD"
 check "a range with no changes runs the matrix" is_matrix
 
-plan_paths felix/bpf/maps/maps.go
+plan_paths felix/bpf/ipsets/map.go
 check "every 6.12 line is one id and make variables run-vm-runner accepts" \
   bash -c '! grep -vE "^[A-Za-z0-9._-]+( [A-Za-z0-9_]+=[^'"'"'\"\\\\\$\`]*)+$" "$1"' _ "$out"
 cp "$out" "$work/612"
