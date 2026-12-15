@@ -183,6 +183,12 @@ func TestAdmitIPPool(t *testing.T) {
 			expectAllow: false,
 		},
 		{
+			name:        "update with no stored object checks every error",
+			op:          v1.Update,
+			newObj:      toRaw(t, poolWithSelectors(badSelector, "")),
+			expectAllow: false,
+		},
+		{
 			name:        "update whose stored object can't be decoded checks every error",
 			op:          v1.Update,
 			newObj:      toRaw(t, poolWithSelectors(badSelector, "")),
