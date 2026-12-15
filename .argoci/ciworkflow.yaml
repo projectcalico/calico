@@ -518,6 +518,7 @@ includes:
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
         - ^\.argoci/scripts/felix-fv-plan$
         - ^hack/cmd/felix-fv-memo/
+        - ^hack/cmd/felix-bpf-kernels-plan/
         - ^hack/cmd/vm-runner/
         - ^process/testing/aso/
         - ^process/testing/util/

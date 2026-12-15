@@ -36,6 +36,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/orchestrator"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/remote"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/jobfile"
 )
 
 const (
@@ -103,7 +104,7 @@ func felixJobsCmd(args []string) error {
 			return err
 		}
 	}
-	return writeJSON(*out, jobs)
+	return jobfile.Write(*out, jobs)
 }
 
 func orNone(s []string) string {
@@ -386,7 +387,7 @@ func runCmd(args []string) (int, error) {
 			return 0, fmt.Errorf("--%s %s is not an executable file", flag, p)
 		}
 	}
-	jobs, err := job.Load(*jobsPath)
+	jobs, err := jobfile.Load(*jobsPath)
 	if err != nil {
 		return 0, err
 	}

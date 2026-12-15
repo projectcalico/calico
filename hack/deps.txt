@@ -122,6 +122,7 @@ local:felix/ip
 local:hack/cmd/calico-selector
 local:hack/cmd/coalesce-imports
 local:hack/cmd/deps
+local:hack/cmd/felix-bpf-kernels-plan
 local:hack/cmd/felix-fv-memo
 local:hack/cmd/format-crd-yaml
 local:hack/cmd/format-go-file
@@ -136,6 +137,7 @@ local:hack/cmd/vm-runner/internal/orchestrator
 local:hack/cmd/vm-runner/internal/remote
 local:hack/cmd/vm-runner/internal/vmmanager
 local:hack/cmd/vm-runner/internal/worker
+local:hack/cmd/vm-runner/jobfile
 local:hack/perf/cmd/send-perf-results
 local:hack/test/spider
 local:lib/logrusr
