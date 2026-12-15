@@ -82,7 +82,7 @@ func TestPlanByChangedPaths(t *testing.T) {
 	for _, p := range []string{
 		"felix/bpf/ipsets/map.go", "felix/bpf/proxy/syncer.go", "felix/bpf/routes/map.go", "felix/bpf/state/map.go",
 		".semaphore/vms/run-vm-runner", "felix/.semaphore/clean-fv-vm", "hack/cmd/vm-runner/main.go",
-		"hack/cmd/felix-bpf-kernels-plan/main.go", ".argoci/modules/20-felix.yaml", "felix/Makefile", "lib.Makefile",
+		"hack/cmd/felix-bpf-kernels-plan/main.go", ".argoci/modules/20-felix-bpf-kernels.yaml", "felix/Makefile", "lib.Makefile",
 	} {
 		if reason, specs := plan("PR", "a...b", diffOf(p), kernels); !is612(specs) {
 			t.Errorf("%s: %s, %v; want 6.12 alone", p, reason, ids(specs))
