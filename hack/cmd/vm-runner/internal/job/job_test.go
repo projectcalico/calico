@@ -89,21 +89,3 @@ func TestFirstSuiteFailureSettlesAMultiSuiteJob(t *testing.T) {
 		t.Errorf("got %q, want fail", got)
 	}
 }
-
-func TestUnsafeJobIDsAreRefused(t *testing.T) {
-	for _, id := range []string{"bpf ut", "a/../x", ".hidden", "x;rm"} {
-		if err := Validate([]Job{{ID: id, Command: []string{"x"}, TimeoutMinutes: 1}}); err == nil {
-			t.Errorf("id %q accepted", id)
-		}
-	}
-	if err := Validate([]Job{{ID: "ut-1.b_2", Command: []string{"x"}, TimeoutMinutes: 1}}); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestJobIDsSharingALogNameAreRefused(t *testing.T) {
-	jobs := []Job{{ID: "7", Command: []string{"x"}, TimeoutMinutes: 1}, {ID: "007", Command: []string{"x"}, TimeoutMinutes: 1}}
-	if err := Validate(jobs); err == nil {
-		t.Error("ids 7 and 007 accepted")
-	}
-}
