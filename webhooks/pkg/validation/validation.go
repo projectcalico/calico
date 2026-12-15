@@ -73,14 +73,12 @@ func admit(ar v1.AdmissionReview) *v1.AdmissionResponse {
 		return &v1.AdmissionResponse{Allowed: true}
 	}
 
-	// Run the validator. A valid object needs no comparison with the stored one.
+	// Run the validator on the object being written.
 	problems := validationErrors(obj)
-	if len(problems) == 0 {
-		return &v1.AdmissionResponse{Allowed: true}
-	}
 
-	// On an update, drop the errors the stored object already has, since the write didn't introduce them.
-	if req.Operation == v1.Update && len(req.OldObject.Raw) > 0 {
+	// If this is an update and the object has errors, drop the ones the stored object already has, since the write
+	// didn't introduce them. A valid object skips the comparison.
+	if len(problems) > 0 && req.Operation == v1.Update && len(req.OldObject.Raw) > 0 {
 		oldObj, err := decode(req.Kind.Kind, req.OldObject.Raw)
 		if err != nil {
 			// Without the stored object every error counts as new, which is the strict choice.
@@ -90,7 +88,7 @@ func admit(ar v1.AdmissionReview) *v1.AdmissionResponse {
 		}
 	}
 
-	// If the write added no errors, allow it.
+	// If the write has no errors, or added none, allow it.
 	if len(problems) == 0 {
 		return &v1.AdmissionResponse{Allowed: true}
 	}
@@ -126,23 +124,24 @@ func decode(kind string, raw []byte) (client.Object, error) {
 // validationErrors runs Calico's validator on the object and returns the fields it rejects. An error that isn't a
 // field validation error comes back as a single field named for the kind, so it still reaches the user.
 func validationErrors(obj client.Object) []cerrors.ErroredField {
+	// If the validator accepts the object, there are no errors to report.
 	err := validator.Validate(obj)
-	if err != nil {
-		// The validator reports field errors as an ErrorValidation. Anything else is wrapped so it isn't dropped.
-		var verr cerrors.ErrorValidation
-		if errors.As(err, &verr) {
-			return verr.ErroredFields
-		}
-		return []cerrors.ErroredField{{Name: obj.GetObjectKind().GroupVersionKind().Kind, Reason: err.Error()}}
+	if err == nil {
+		return nil
 	}
 
-	// The object passed validation.
-	return nil
+	// The validator reports field errors as an ErrorValidation. Anything else is wrapped so it isn't dropped.
+	var verr cerrors.ErrorValidation
+	if errors.As(err, &verr) {
+		return verr.ErroredFields
+	}
+	return []cerrors.ErroredField{{Name: obj.GetObjectKind().GroupVersionKind().Kind, Reason: err.Error()}}
 }
 
 // withoutErrorsIn returns the errors in problems that aren't also in stored. Two errors match when they name the same
 // field, value and reason, so changing a bad value to another bad value still counts as a new error.
 func withoutErrorsIn(problems, stored []cerrors.ErroredField) []cerrors.ErroredField {
+	// Index the stored object's errors by their text so each new error can be looked up in one step.
 	storedErrors := map[string]bool{}
 	for _, f := range stored {
 		storedErrors[f.String()] = true
