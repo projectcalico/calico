@@ -1467,6 +1467,10 @@ func (r RouteTableRanges) NumDesignatedTables() int {
 
 // ProtoPort is combination of protocol, port, and CIDR. Port must be specified.
 type ProtoPort struct {
+	// MaxLength only bounds the CEL rule's cost.  It is longer than any valid
+	// value so that an invalid protocol such as "SCTP" gets the rule's message
+	// rather than "Too long", which would also skip the rule.
+
 	// Protocol is TCP or UDP, matched case-insensitively. Defaults to TCP if not specified.
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']",message="protocol must be TCP or UDP",reason=FieldValueInvalid

@@ -55,10 +55,13 @@ func NewFelixConfigUpdateProcessor() watchersyncer.SyncerUpdateProcessor {
 }
 
 // Placeholders that replace an invalid failsafe port protocol or net so that
-// Felix rejects the whole failsafe list.  Dropping the entry instead could
-// silently remove the failsafe that keeps a host reachable, and passing the
-// raw value through could smuggle in extra entries, since Felix splits the
-// list on ',' and ':'.
+// Felix rejects the whole failsafe list.
+//
+// Dropping just the invalid entry would let Felix carry on with the rest.  If
+// that entry was the admin's attempt at the failsafe that keeps the host
+// reachable (say, to the API server), the host would be cut off with no error.
+// Passing the raw value through instead could smuggle in extra entries, since
+// Felix splits the list on ',' and ':'.
 const (
 	InvalidFailsafeProtocol = "invalid-protocol"
 	InvalidFailsafeNet      = "invalid-net"

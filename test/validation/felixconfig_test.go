@@ -484,11 +484,48 @@ func TestFelixConfiguration_FailsafeEntryValidation(t *testing.T) {
 	}
 }
 
+var invalidFailsafeEntry = map[string]interface{}{"protocol": "SCTP", "port": int64(22), "net": "garbage"}
+
 // Failsafe entries stored before the protocol and net rules existed must not
-// block updates that leave the failsafe list alone.
+// block updates that leave the failsafe list alone.  Ratcheting only applies to
+// an object that is already stored, and the CRD now refuses to create one with an
+// invalid entry, so the test stores it under a CRD without the rules, as an
+// upgrade would.
 func TestFelixConfiguration_FailsafeEntryValidationRatchets(t *testing.T) {
 	ctx := context.Background()
-	invalidEntry := map[string]interface{}{"protocol": "SCTP", "port": int64(22), "net": "garbage"}
+
+	stored := newFailsafeConfig("failsafeInboundHostPorts", invalidFailsafeEntry)
+	withoutFailsafeEntryRules(t, func() {
+		mustCreate(t, stored)
+	})
+
+	t.Run("unrelated field change is allowed", func(t *testing.T) {
+		if err := testClient.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
+			t.Fatalf("failed to get object: %v", err)
+		}
+		_ = unstructured.SetNestedField(stored.Object, "Debug", "spec", "logSeverityScreen")
+		if err := testClient.Update(ctx, stored); err != nil {
+			t.Fatalf("expected update to succeed but got: %v", err)
+		}
+	})
+
+	t.Run("failsafe list change is validated", func(t *testing.T) {
+		if err := testClient.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
+			t.Fatalf("failed to get object: %v", err)
+		}
+		_ = unstructured.SetNestedSlice(stored.Object, []interface{}{
+			invalidFailsafeEntry,
+			map[string]interface{}{"protocol": "TCP", "port": int64(179)},
+		}, "spec", "failsafeInboundHostPorts")
+		expectUpdateFails(t, stored, "protocol must be TCP or UDP")
+	})
+}
+
+// withoutFailsafeEntryRules runs fn while the FelixConfiguration CRD lacks the
+// failsafeInboundHostPorts protocol and net rules, then restores the real CRD.
+func withoutFailsafeEntryRules(t *testing.T, fn func()) {
+	t.Helper()
+	ctx := context.Background()
 
 	crd := &unstructured.Unstructured{}
 	crd.SetAPIVersion("apiextensions.k8s.io/v1")
@@ -510,16 +547,17 @@ func TestFelixConfiguration_FailsafeEntryValidationRatchets(t *testing.T) {
 			t.Fatalf("failed to update CRD: %v", err)
 		}
 	}
-	// The apiserver picks up a CRD schema change asynchronously.
-	waitForCreate := func(wantSuccess bool) {
+	// The apiserver picks up a CRD schema change asynchronously, so probe until
+	// an invalid entry is accepted or rejected as expected.
+	waitForRules := func(wantRules bool) {
 		t.Helper()
 		for range 100 {
-			obj := newFailsafeConfig("failsafeInboundHostPorts", invalidEntry)
-			err := testClient.Create(ctx, obj)
+			probe := newFailsafeConfig("failsafeInboundHostPorts", invalidFailsafeEntry)
+			err := testClient.Create(ctx, probe)
 			if err == nil {
-				_ = testClient.Delete(ctx, obj)
+				_ = testClient.Delete(ctx, probe)
 			}
-			if (err == nil) == wantSuccess {
+			if (err != nil) == wantRules {
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -528,51 +566,29 @@ func TestFelixConfiguration_FailsafeEntryValidationRatchets(t *testing.T) {
 	}
 
 	unvalidatedSpec := runtime.DeepCopyJSON(originalSpec)
+	itemsPath := []string{"schema", "openAPIV3Schema", "properties", "spec", "properties", "failsafeInboundHostPorts", "items", "properties"}
 	versions, _, _ := unstructured.NestedSlice(unvalidatedSpec, "versions")
 	for _, v := range versions {
-		items, _, _ := unstructured.NestedMap(v.(map[string]interface{}),
-			"schema", "openAPIV3Schema", "properties", "spec", "properties", "failsafeInboundHostPorts", "items", "properties")
+		version := v.(map[string]interface{})
+		items, _, _ := unstructured.NestedMap(version, itemsPath...)
 		for _, prop := range []string{"protocol", "net"} {
 			unstructured.RemoveNestedField(items, prop, "x-kubernetes-validations")
 			unstructured.RemoveNestedField(items, prop, "maxLength")
 		}
-		if err := unstructured.SetNestedMap(v.(map[string]interface{}), items,
-			"schema", "openAPIV3Schema", "properties", "spec", "properties", "failsafeInboundHostPorts", "items", "properties"); err != nil {
+		if err := unstructured.SetNestedMap(version, items, itemsPath...); err != nil {
 			t.Fatalf("failed to strip validations: %v", err)
 		}
 	}
 	_ = unstructured.SetNestedSlice(unvalidatedSpec, versions, "versions")
 
 	setCRDSpec(unvalidatedSpec)
-	t.Cleanup(func() { setCRDSpec(originalSpec) })
-	waitForCreate(true)
+	defer func() {
+		setCRDSpec(originalSpec)
+		waitForRules(true)
+	}()
+	waitForRules(false)
 
-	stored := newFailsafeConfig("failsafeInboundHostPorts", invalidEntry)
-	mustCreate(t, stored)
-
-	setCRDSpec(originalSpec)
-	waitForCreate(false)
-
-	t.Run("unrelated field change is allowed", func(t *testing.T) {
-		if err := testClient.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
-			t.Fatalf("failed to get object: %v", err)
-		}
-		_ = unstructured.SetNestedField(stored.Object, "Debug", "spec", "logSeverityScreen")
-		if err := testClient.Update(ctx, stored); err != nil {
-			t.Fatalf("expected update to succeed but got: %v", err)
-		}
-	})
-
-	t.Run("failsafe list change is validated", func(t *testing.T) {
-		if err := testClient.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
-			t.Fatalf("failed to get object: %v", err)
-		}
-		_ = unstructured.SetNestedSlice(stored.Object, []interface{}{
-			invalidEntry,
-			map[string]interface{}{"protocol": "TCP", "port": int64(179)},
-		}, "spec", "failsafeInboundHostPorts")
-		expectUpdateFails(t, stored, "protocol must be TCP or UDP")
-	})
+	fn()
 }
 
 // Felix compiles these with regexp.Compile. The schema rule evaluates each value
