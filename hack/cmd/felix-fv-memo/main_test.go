@@ -223,12 +223,13 @@ func TestManifestInputs(t *testing.T) {
 		{classNonBPF, `^felix/bpf-gpl/Makefile$`, true},
 		{classNonBPF, `^felix/bpf-gpl/include/`, false},
 		{classNonBPF, `^felix/bpf-apache/[^/]*\.c$`, true},
-		// The BPF lanes' "ut" batch runs both of these.
-		{classBPF, `^felix/bpf/ut/`, true},
-		{classBPF, `^felix/bpf/bpf_test\.go$`, true},
+		// No FV lane runs the BPF UTs; the kernel matrix does.
+		{classBPF, `^felix/bpf/ut/`, false},
+		{classBPF, `^felix/bpf/bpf_test\.go$`, false},
 		{classNonBPF, `^felix/bpf/ut/`, false},
 		{classNonBPF, `^felix/bpf/bpf_test\.go$`, false},
-		{classBPF, `^felix/hack/run-ut-bpf$`, true},
+		{classBPF, `^felix/hack/run-ut-bpf$`, false},
+		{classBPF, `^felix/hack/bpf-kernels/`, false},
 		{classNonBPF, `^felix/hack/run-ut-bpf$`, false},
 		{classNonBPF, `^felix/hack/bpf-kernels/`, false},
 		// Not compiled into anything FV runs.
