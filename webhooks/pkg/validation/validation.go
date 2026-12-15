@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package validation runs Calico's API validator on writes to the kinds its webhook rule lists. In v3 CRD mode it backs
-// up CEL, catching what CEL can't express, such as selector syntax.
+// Package validation runs Calico's Go API validator on writes to the kinds its webhook rule lists. It catches what the
+// CRD schema and CEL can't express, such as selector syntax, and doesn't re-run CEL.
 package validation
 
 import (

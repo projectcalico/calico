@@ -15950,7 +15950,7 @@ spec:
             secretName: calico-webhooks-tls
 ---
 # Source: calico/templates/calico-webhooks.yaml
-# Calico webhooks for tiered RBAC enforcement on policy resources.
+# Calico webhooks for tiered RBAC enforcement on policy resources, and for API validation that CRD schemas can't express.
 # Requires TLS certificates:
 #   1. Create a cert/key pair valid for calico-webhooks.kube-system.svc
 #   2. kubectl -n kube-system create secret tls calico-webhooks-tls --cert=<cert> --key=<key>
