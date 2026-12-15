@@ -747,6 +747,7 @@ steps:
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: ENABLE_CALICOCTL_APISERVER
         value: "true"
@@ -798,6 +799,7 @@ steps:
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: ENABLE_CALICOCTL_APISERVER
         value: "true"
@@ -956,6 +958,7 @@ steps:
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-kubeadm
@@ -1002,6 +1005,7 @@ steps:
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: PROVISIONER
         value: aws-kubeadm
@@ -1050,6 +1054,7 @@ steps:
           cluster/ip-family/ipv4.yaml
           cluster/capability/wireguard.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: NETWORK_PLUGIN_MODE
         value: overlay
@@ -1078,6 +1083,7 @@ steps:
           cluster/ip-family/ipv4.yaml
           cluster/capability/wireguard.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: ENABLE_WIREGUARD
         value: "true"
@@ -1128,6 +1134,7 @@ steps:
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: ENABLE_WIREGUARD
         value: "true"
@@ -1179,6 +1186,7 @@ steps:
           cluster/ip-family/ipv4.yaml
           cluster/capability/wireguard.yaml
           cluster/capability/host-network-services.yaml
+          cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
       - name: ENABLE_WIREGUARD
         value: "true"

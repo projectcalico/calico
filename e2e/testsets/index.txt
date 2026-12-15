@@ -6,8 +6,8 @@
 .argoci/cron/e2e-bpf.yaml | 9k-mtu-runs-aws-iptables-9k-mtu [none] | cron/e2e-bpf/9k-mtu-runs-aws-iptables-9k-mtu-none | 231
 .argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-aks-arm64 [stable-1-azure-] | cron/e2e-bpf/arm64-smoke-tests-aks-arm64-stable-1-azure | 208
 .argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-aks-arm64 [stable-1-none-] | cron/e2e-bpf/arm64-smoke-tests-aks-arm64-stable-1-none | 211
-.argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-kubeadm-arm64 [rocky-linux-9-arm64] | cron/e2e-bpf/arm64-smoke-tests-kubeadm-arm64-rocky-linux-9-arm64 | 208
-.argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-kubeadm-arm64 [ubuntu-2204-lts-arm64] | cron/e2e-bpf/arm64-smoke-tests-kubeadm-arm64-ubuntu-2204-lts-arm64 | 208
+.argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-kubeadm-arm64 [rocky-linux-9-arm64] | cron/e2e-bpf/arm64-smoke-tests-kubeadm-arm64-rocky-linux-9-arm64 | 218
+.argoci/cron/e2e-bpf.yaml | arm64-smoke-tests-kubeadm-arm64 [ubuntu-2204-lts-arm64] | cron/e2e-bpf/arm64-smoke-tests-kubeadm-arm64-ubuntu-2204-lts-arm64 | 218
 .argoci/cron/e2e-bpf.yaml | bpf-mini-scale-runs | (scale-test) | -
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aks-w-aks-cni [azr-aks] | cron/e2e-bpf/bpf-run-matrix-aks-w-aks-cni-azr-aks | 208
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aks-w-calico-cni | cron/e2e-bpf/bpf-run-matrix-aks-w-calico-cni | 211
@@ -21,7 +21,7 @@
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [ipip] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-ipip | 219
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-lb-iptables [vxlan] | cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-vxlan | 219
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [false] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 561
-.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [true] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 552
+.argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-single-subnet-dual-ip-family [true] | cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 562
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-aws-talos-no-encap-dsr | cron/e2e-bpf/bpf-run-matrix-aws-talos-no-encap-dsr | 220
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-bpf-aks-w-aks-cni-overlay | cron/e2e-bpf/bpf-run-matrix-bpf-aks-w-aks-cni-overlay | 208
 .argoci/cron/e2e-bpf.yaml | bpf-run-matrix-eks-w-aws-cni [aws] | cron/e2e-bpf/bpf-run-matrix-eks-w-aws-cni-aws | 208
@@ -89,15 +89,15 @@
 .argoci/cron/e2e-iptables.yaml | operator-migration-kind-dual-stack [stable-1] | cron/e2e-iptables/operator-migration-kind-dual-stack-stable-1 | 209
 .argoci/cron/e2e-iptables.yaml | operator-migration-kind-ipv6 [stable-1] | cron/e2e-iptables/operator-migration-kind-ipv6-stable-1 | 211
 .argoci/cron/e2e-iptables.yaml | usage-reporting [stable] | (usage-reporting) | -
-.argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-false] | cron/e2e-iptables/wireguard-k8s-e2e-stable-false | 205
-.argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-true] | cron/e2e-iptables/wireguard-k8s-e2e-stable-true | 205
-.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | cron/e2e-iptables/wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | 195
-.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-new [stable] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-new-stable | 201
-.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-3] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-3 | 197
-.argoci/cron/e2e-iptables.yaml | wireguard-vxlan-k8s-e2e [beta-or-stable] | cron/e2e-iptables/wireguard-vxlan-k8s-e2e-beta-or-stable | 205
+.argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-false] | cron/e2e-iptables/wireguard-k8s-e2e-stable-false | 216
+.argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-true] | cron/e2e-iptables/wireguard-k8s-e2e-stable-true | 216
+.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | cron/e2e-iptables/wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | 206
+.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-new [stable] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-new-stable | 212
+.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-3] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-3 | 208
+.argoci/cron/e2e-iptables.yaml | wireguard-vxlan-k8s-e2e [beta-or-stable] | cron/e2e-iptables/wireguard-vxlan-k8s-e2e-beta-or-stable | 216
 .argoci/cron/e2e-nftables.yaml | kubevirt-e2e-tests | cron/e2e-nftables/kubevirt-e2e-tests | 10
-.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-rocky-linux-9-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 217
-.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-ubuntu-2204-lts-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-ubuntu-2204-lts-arm64 | 217
+.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-rocky-linux-9-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 228
+.argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-ubuntu-2204-lts-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-ubuntu-2204-lts-arm64 | 228
 .argoci/cron/e2e-nftables.yaml | nftables-mode-eks-eks-w-aws-cni [amazonvpc] | cron/e2e-nftables/nftables-mode-eks-eks-w-aws-cni-amazonvpc | 196
 .argoci/cron/e2e-nftables.yaml | nftables-mode-eks-eks-w-calico-cni [calico] | cron/e2e-nftables/nftables-mode-eks-eks-w-calico-cni-calico | 214
 .argoci/cron/e2e-nftables.yaml | nftables-mode-kind-nftables-mode-ipv6-only | cron/e2e-nftables/nftables-mode-kind-nftables-mode-ipv6-only | 228

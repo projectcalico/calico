@@ -4,17 +4,6 @@
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath external node [Requires:ExternalNode] scenario-14: external hostNet=false -> node0NodePort	Requires:ExternalNode not provided
 [sig-calico] [Team:CORE] [Covers:Datapath] Workload Ingress Datapath external node [Requires:ExternalNode] scenario-15: external hostNet=false -> svcNodePort	Requires:ExternalNode not provided
 [sig-calico] [Team:CORE] [Covers:Datapath] [Requires:RapidClientImage] Packet Size Verification with different packet sizes external client [Requires:ExternalNode] using UDP and TCP external to nodeport	Requires:ExternalNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0-2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0-2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0C2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0C2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0N2 ApplyOnForward=false, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-0N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1-2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1C2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath egress-1N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath ingress-2-1 ApplyOnForward=true, ingress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
-[sig-calico] [Team:CORE] [Covers:Host-Protection] Host Endpoint Datapath xtables-only [Requires:Xtables] egress-2N2 ApplyOnForward=true, egress [Requires:HostEndpointCrossNode] [Serial]	Requires:HostEndpointCrossNode not provided
 [sig-calico] [Team:CORE] [Covers:Host-Protection] host endpoint tests doNotTrack policy should deny connections from specified source addresses in a doNotTrack deny policy (DoS mitigation) [Requires:ExternalNode] [Requires:DoNotTrack] [Serial]	Requires:ExternalNode not provided
 [sig-calico] [Team:CORE] [Covers:IPIP] [Requires:NoEncap] [Requires:BGP] [Requires:Operator] IP-in-IP tests should assign an IPIP address to the tunl0 interface [Serial]	Requires:NoEncap not provided
 [sig-calico] [Team:CORE] [Covers:IPIP] [Requires:NoEncap] [Requires:BGP] [Requires:Operator] IP-in-IP tests should support toggling IPIP on and off [Serial]	Requires:NoEncap not provided
