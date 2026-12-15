@@ -74,13 +74,15 @@ is_612() {
 for p in felix/bpf-gpl/tc.c felix/bpf/polprog/pol_prog_builder.go felix/bpf/asm/asm.go \
   felix/bpf/hook/load.go felix/bpf/libbpf/libbpf.go felix/bpf/tc/attach.go felix/bpf/xdp/attach.go \
   felix/bpf/attach.go felix/bpf/bpf.go felix/bpf/bpf_syscall.go felix/bpf/bpf_syscall.h \
-  felix/hack/bpf-kernels/kernels.list metadata.mk; do
+  felix/bpf/filter/filter.go felix/bpf/nat/connecttime.go felix/bpf/conntrack/bpf_scanner.go \
+  felix/bpf/ut/nat_test.go felix/bpf/bpf_test.go felix/bpf/bpf_defs.go felix/bpf/newpkg/new.go \
+  felix/hack/bpf-kernels/kernels.list felix/hack/run-ut-bpf metadata.mk; do
   plan_paths "$p"
   check "$p runs the matrix" is_matrix
 done
 
-for p in felix/bpf/conntrack/map.go felix/bpf/maps/maps.go felix/bpf/ut/nat_test.go felix/bpf/bpf_test.go \
-  felix/bpf/bpf_defs.go .semaphore/vms/run-vm-runner felix/.semaphore/clean-fv-vm hack/cmd/vm-runner/main.go \
+for p in felix/bpf/maps/maps.go felix/bpf/proxy/syncer.go felix/bpf/routes/map.go felix/bpf/state/map.go \
+  .semaphore/vms/run-vm-runner felix/.semaphore/clean-fv-vm hack/cmd/vm-runner/main.go \
   .argoci/modules/20-felix.yaml .argoci/scripts/felix-bpf-kernels-plan felix/Makefile lib.Makefile; do
   plan_paths "$p"
   check "$p runs 6.12 alone" is_612
@@ -89,6 +91,8 @@ done
 plan_paths felix/bpf/maps/maps.go felix/bpf/polprog/pol_prog_builder.go
 check "a kernel-sensitive path among others runs the matrix" is_matrix
 check "the matrix names the path that chose it" has "felix/bpf/polprog/pol_prog_builder.go" "$err"
+plan_paths felix/bpf/maps/maps.go felix/bpf/proxy/syncer.go felix/Makefile
+check "userspace paths together run 6.12 alone" is_612
 
 plan_paths felix/bpf/maps/maps.go
 run_plan CI_GIT_COMMIT_RANGE="$base...HEAD" CI_GIT_REF_TYPE=NIGHTLY

@@ -23,8 +23,11 @@ set -eo pipefail
 my_dir="$(cd "$(dirname "$0")" && pwd)"
 kernels_list="$my_dir/../../felix/hack/bpf-kernels/kernels.list"
 
-# Code whose behaviour depends on the kernel's verifier or BPF APIs.
-kernel_paths='^(felix/bpf-gpl/|felix/hack/|felix/bpf/(polprog|asm|hook|libbpf|tc|xdp)/|felix/bpf/(attach|bpf|bpf_syscall[^/]*)\.[a-z]+$|metadata\.mk$)'
+# The BPF programs, their Go, tests and runner; every kernel runs for these
+# unless userspace_paths names the package.
+kernel_paths='^(felix/bpf-gpl/|felix/bpf/|felix/hack/|metadata\.mk$)'
+# Map layouts and userspace only: 6.12 checks them against the programs.
+userspace_paths='^felix/bpf/(allowsources|arp|cmd|consistenthash|counters|events|failsafes|ifstate|ipfrags|ipsets|jump|maps|mock|profiling|proxy|qos|ringbuf|routes|state)/'
 
 # Longest first.  The last range is the others' complement, so no new test falls between them.
 ranges=(
@@ -75,7 +78,9 @@ if [ -z "$changed" ]; then
   matrix "no changed paths in $CI_GIT_COMMIT_RANGE"
   exit 0
 fi
-if hit=$(grep -E -m1 "$kernel_paths" <<<"$changed"); then
+# Through the environment: awk -v would eat the regexes' backslashes.
+hit=$(K="$kernel_paths" U="$userspace_paths" awk '$0 ~ ENVIRON["K"] && $0 !~ ENVIRON["U"] { print; exit }' <<<"$changed")
+if [ -n "$hit" ]; then
   matrix "$hit"
   exit 0
 fi
