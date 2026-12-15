@@ -3269,8 +3269,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							}
 							_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							// We have 3 backends all listening on port 8055.
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(3),
+							// One backend per node: every w[i][0] listens on port 8055.
+							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(len(tc.Felixes)),
 								"Service endpoints didn't get created? Is controller-manager happy?")
 						})
 
@@ -3493,11 +3493,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								cc.CheckConnectivity()
 								_, first := affKV()
 
-								// Each round idles for longer than the CTLB's UDP timeout. If the
-								// CTLB applied that timeout it would treat the entry as expired
-								// and re-pick at random, so with three backends a run of rounds
-								// all picking the same backend by luck is vanishingly unlikely.
-								for round := range 8 {
+								// Rounds idle past the CTLB's UDP timeout; random re-picks across
+								// 2 backends survive 13 rounds ~1/8000 times.
+								for round := range 13 {
 									time.Sleep(4 * time.Second)
 									cc.CheckConnectivity()
 
@@ -3541,7 +3539,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							testSvc.Spec.SessionAffinity = "ClientIP"
 							_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(3),
+							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(len(tc.Felixes)),
 								"Service endpoints didn't get created? Is controller-manager happy?")
 						})
 
