@@ -2094,6 +2094,9 @@ func TestNATAffinity(t *testing.T) {
 	err = natBEMap.Delete(nat.NewNATBackendKey(0, 1).AsBytes())
 	Expect(err).NotTo(HaveOccurred())
 
+	// A timestamp of 0 is boot time, so it has only expired once the kernel
+	// has been up longer than the 60s affinity timeout.
+	waitForKTime(61 * time.Second)
 	err = natAffMap.Update(
 		affKey.AsBytes(),
 		nat.NewAffinityValue(0, nat.NewNATBackendValue(natIP, natPort)).AsBytes(),

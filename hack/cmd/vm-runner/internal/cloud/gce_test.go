@@ -279,6 +279,17 @@ func TestNestedVirtHostWithNoCredentials(t *testing.T) {
 	}
 }
 
+func TestAnExactImageWinsOverTheFamily(t *testing.T) {
+	f, g := newFakeGCE(t)
+	g.spec.Profile = Profile{ImageProject: "p2", ImageFamily: "ci-base", Image: "ci-base-1-2-3"}
+	if _, err := g.BulkCreate(context.Background(), spotReq("fv-1-1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.bulkBodies[0].InstanceProperties.Disks[0].InitializeParams.SourceImage; got != "projects/p2/global/images/ci-base-1-2-3" {
+		t.Errorf("source image %q", got)
+	}
+}
+
 func TestStandardVMsHaveNoSpotScheduling(t *testing.T) {
 	f, g := newFakeGCE(t)
 	req := spotReq("fv-1-1")
