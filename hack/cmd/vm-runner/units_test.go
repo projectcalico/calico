@@ -153,6 +153,11 @@ func TestBuildConfig(t *testing.T) {
 	if _, spec, err := buildConfig(withSA); err != nil || spec.ServiceAccount != withSA.serviceAccount {
 		t.Errorf("--service-account: spec %+v, %v", spec, err)
 	}
+	exact := ok
+	exact.imageFamily, exact.image = "", "ci-base-1-2-3"
+	if _, spec, err := buildConfig(exact); err != nil || spec.Profile.Image != "ci-base-1-2-3" {
+		t.Errorf("--image: spec %+v, %v", spec, err)
+	}
 	nested := ok
 	nested.nestedVirt = true
 	if _, spec, err := buildConfig(nested); err != nil || !spec.NestedVirtualization {
@@ -165,6 +170,7 @@ func TestBuildConfig(t *testing.T) {
 		"cap below pool":    func(f *runFlags) { f.totalCap = 2 },
 		"no regions":        func(f *runFlags) { f.regions = " " },
 		"no startup script": func(f *runFlags) { f.startupScript = "" },
+		"no image":          func(f *runFlags) { f.imageFamily = "" },
 		"setup not a file":  func(f *runFlags) { f.setup = "./typo" },
 	} {
 		f := ok

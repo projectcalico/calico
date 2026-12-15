@@ -196,6 +196,9 @@ func TestManifestInputs(t *testing.T) {
 		{classBPF, `^felix/bpf/bpf_test\.go$`, true},
 		{classNonBPF, `^felix/bpf/ut/`, false},
 		{classNonBPF, `^felix/bpf/bpf_test\.go$`, false},
+		{classBPF, `^felix/hack/run-ut-bpf$`, true},
+		{classNonBPF, `^felix/hack/run-ut-bpf$`, false},
+		{classNonBPF, `^felix/hack/bpf-kernels/`, false},
 		// Not compiled into anything FV runs.
 		{classNonBPF, `^felix/bpf/mock/`, false},
 		{classNonBPF, `^felix/k8sfv/`, false},
