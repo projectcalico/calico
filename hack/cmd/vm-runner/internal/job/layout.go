@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/jobfile"
 )
 
 // Layout's names and layout are a contract with the consumers of
@@ -30,11 +32,11 @@ type Layout struct {
 }
 
 func (a Layout) LogPath(id string) string {
-	return filepath.Join(a.Dir, "test-"+LogID(id)+".log")
+	return filepath.Join(a.Dir, "test-"+jobfile.LogID(id)+".log")
 }
 
 func (a Layout) FailedLogPath(id string) string {
-	return filepath.Join(a.Dir, "test-"+LogID(id)+"-FAILED.log")
+	return filepath.Join(a.Dir, "test-"+jobfile.LogID(id)+"-FAILED.log")
 }
 
 // LostLogPath is the k-th lost attempt's log: -PREEMPTED, then -PREEMPTED-2...
@@ -43,7 +45,7 @@ func (a Layout) LostLogPath(id string, k int) string {
 	if k > 1 {
 		suffix += fmt.Sprintf("-%d", k)
 	}
-	return filepath.Join(a.Dir, "test-"+LogID(id)+suffix+".log")
+	return filepath.Join(a.Dir, "test-"+jobfile.LogID(id)+suffix+".log")
 }
 
 func (a Layout) JobDir(id string) string {
@@ -63,15 +65,15 @@ func (a Layout) CleanLogPath(vmName string) string {
 }
 
 func (a Layout) SerialLogPath(id string, attempt int) string {
-	return filepath.Join(a.Dir, fmt.Sprintf("vm-serial-%s-%d.log", LogID(id), attempt))
+	return filepath.Join(a.Dir, fmt.Sprintf("vm-serial-%s-%d.log", jobfile.LogID(id), attempt))
 }
 
 func (a Layout) SnapshotLogPath(id string, attempt int) string {
-	return filepath.Join(a.Dir, fmt.Sprintf("vm-snapshot-%s-%d.log", LogID(id), attempt))
+	return filepath.Join(a.Dir, fmt.Sprintf("vm-snapshot-%s-%d.log", jobfile.LogID(id), attempt))
 }
 
 func (a Layout) LateSerialLogPath(id string, attempt int) string {
-	return filepath.Join(a.Dir, fmt.Sprintf("vm-serial-%s-%d-late.log", LogID(id), attempt))
+	return filepath.Join(a.Dir, fmt.Sprintf("vm-serial-%s-%d-late.log", jobfile.LogID(id), attempt))
 }
 
 func vmSuffix(name string) string {
@@ -141,7 +143,7 @@ func WriteSyntheticJUnit(dir string, job Job, outcome, message string, failed bo
 	if err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%svm-runner_%s_%s.xml", job.ReportPrefix, outcome, LogID(id))
+	name := fmt.Sprintf("%svm-runner_%s_%s.xml", job.ReportPrefix, outcome, jobfile.LogID(id))
 	return os.WriteFile(filepath.Join(dir, name), append([]byte(xml.Header), append(out, '\n')...), 0o644)
 }
 

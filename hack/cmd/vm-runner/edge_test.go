@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
-	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/jobfile"
 )
 
 func TestPublicKeyFromPrivate(t *testing.T) {
@@ -63,7 +63,7 @@ func TestUTOnlyLaneHasJobs(t *testing.T) {
 	if err := felixJobsCmd([]string{"--batches", "0", "--ut", "--out", out}); err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := job.Load(out)
+	jobs, err := jobfile.Load(out)
 	if err != nil || len(jobs) != 1 || jobs[0].ID != "ut" {
 		t.Errorf("jobs %+v, %v; want only ut", jobs, err)
 	}
