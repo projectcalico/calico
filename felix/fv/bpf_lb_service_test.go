@@ -422,10 +422,10 @@ func bpfLoadBalancerServiceTests(bt *bpfTestContext) {
 					bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip[0]), port)
 					bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
 
-					bt.clusterIP = testSvcWithoutExtIP.Spec.ClusterIP
-					bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.clusterIP), port)
-					bt.cc.ExpectSome(bt.w[1][0], TargetIP(bt.clusterIP), port)
-					bt.cc.ExpectSome(bt.w[1][1], TargetIP(bt.clusterIP), port)
+					clusterIP := testSvcWithoutExtIP.Spec.ClusterIP
+					bt.cc.ExpectSome(bt.w[0][1], TargetIP(clusterIP), port)
+					bt.cc.ExpectSome(bt.w[1][0], TargetIP(clusterIP), port)
+					bt.cc.ExpectSome(bt.w[1][1], TargetIP(clusterIP), port)
 					bt.cc.CheckConnectivity()
 				})
 			})
@@ -504,11 +504,11 @@ func bpfLoadBalancerServiceTests(bt *bpfTestContext) {
 					bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip[0]), port)
 					bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
 
-					bt.clusterIP = testSvcClusterIP.Spec.ClusterIP
+					clusterIP := testSvcClusterIP.Spec.ClusterIP
 
-					bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.clusterIP), port)
-					bt.cc.ExpectSome(bt.w[1][0], TargetIP(bt.clusterIP), port)
-					bt.cc.ExpectSome(bt.w[1][1], TargetIP(bt.clusterIP), port)
+					bt.cc.ExpectSome(bt.w[0][1], TargetIP(clusterIP), port)
+					bt.cc.ExpectSome(bt.w[1][0], TargetIP(clusterIP), port)
+					bt.cc.ExpectSome(bt.w[1][1], TargetIP(clusterIP), port)
 					bt.cc.CheckConnectivity()
 				})
 			})
@@ -598,11 +598,11 @@ func bpfLoadBalancerServiceTests(bt *bpfTestContext) {
 					bt.cc.ExpectNone(bt.w[1][0], TargetIP(node1IP), npPort)
 					bt.cc.ExpectNone(bt.w[1][1], TargetIP(node1IP), npPort)
 
-					bt.clusterIP = testSvcClusterIP.Spec.ClusterIP
+					clusterIP := testSvcClusterIP.Spec.ClusterIP
 					port := uint16(testSvcClusterIP.Spec.Ports[0].Port)
-					bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.clusterIP), port)
-					bt.cc.ExpectSome(bt.w[1][0], TargetIP(bt.clusterIP), port)
-					bt.cc.ExpectSome(bt.w[1][1], TargetIP(bt.clusterIP), port)
+					bt.cc.ExpectSome(bt.w[0][1], TargetIP(clusterIP), port)
+					bt.cc.ExpectSome(bt.w[1][0], TargetIP(clusterIP), port)
+					bt.cc.ExpectSome(bt.w[1][1], TargetIP(clusterIP), port)
 					bt.cc.CheckConnectivity()
 				})
 			})
