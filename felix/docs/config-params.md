@@ -1658,10 +1658,10 @@ if using the nftables backend.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_MaxIpsetSize` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `1048576` |
 | `FelixConfiguration` field | `maxIpsetSize` (YAML) `MaxIpsetSize` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `1048576` |
 | Notes | Required. | 
 
@@ -2253,10 +2253,10 @@ an entry for each active connection. Warning: changing the size of the conntrack
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeConntrack` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `512000` |
 | `FelixConfiguration` field | `bpfMapSizeConntrack` (YAML) `BPFMapSizeConntrack` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `512000` |
 | Notes | Required. | 
 
@@ -2268,10 +2268,10 @@ for cleanup. This should be big enough to hold all the NAT entries that expire w
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeConntrackCleanupQueue` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `100000` |
 | `FelixConfiguration` field | `bpfMapSizeConntrackCleanupQueue` (YAML) `BPFMapSizeConntrackCleanupQueue` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `100000` |
 | Notes | Required. | 
 
@@ -2301,10 +2301,10 @@ such as "all()" can result in large numbers of entries (one entry per endpoint i
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeIPSets` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `1048576` |
 | `FelixConfiguration` field | `bpfMapSizeIPSets` (YAML) `BPFMapSizeIPSets` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `1048576` |
 | Notes | Required. | 
 
@@ -2316,10 +2316,10 @@ for each device (host + workloads) on a host.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeIfState` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [128,4294967295]; values 1 to 127 are raised to 128 |
 | Default value (above encoding) | `1000` |
 | `FelixConfiguration` field | `bpfMapSizeIfState` (YAML) `BPFMapSizeIfState` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [128,4294967295]; values 1 to 127 are raised to 128 |
 | Default value (YAML) | `1000` |
 | Notes | Required. | 
 
@@ -2331,10 +2331,10 @@ enable that feature.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATAffinity` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `65536` |
 | `FelixConfiguration` field | `bpfMapSizeNATAffinity` (YAML) `BPFMapSizeNATAffinity` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `65536` |
 | Notes | Required. | 
 
@@ -2347,10 +2347,10 @@ more than the size of the number of services.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATBackend` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `262144` |
 | `FelixConfiguration` field | `bpfMapSizeNATBackend` (YAML) `BPFMapSizeNATBackend` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `262144` |
 | Notes | Required. | 
 
@@ -2363,10 +2363,10 @@ external IP and each port in each service.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATFrontend` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `65536` |
 | `FelixConfiguration` field | `bpfMapSizeNATFrontend` (YAML) `BPFMapSizeNATFrontend` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `65536` |
 | Notes | Required. | 
 
@@ -2380,10 +2380,10 @@ conntrack map can cause disruption.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizePerCPUConntrack` |
-| Encoding (env var/config file) | Integer: [0,4294967295] |
+| Encoding (env var/config file) | Integer: [0,0], [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `bpfMapSizePerCpuConntrack` (YAML) `BPFMapSizePerCPUConntrack` (Go API) |
-| `FelixConfiguration` schema | Integer: [0,4294967295] |
+| `FelixConfiguration` schema | Integer: [0,0], [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `0` |
 
 ### `BPFMapSizeRoute` (config file) / `bpfMapSizeRoute` (YAML)
@@ -2395,10 +2395,10 @@ tunnel IPs).
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeRoute` |
-| Encoding (env var/config file) | Integer: [1,4294967295] |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `262144` |
 | `FelixConfiguration` field | `bpfMapSizeRoute` (YAML) `BPFMapSizeRoute` (Go API) |
-| `FelixConfiguration` schema | Integer: [1,4294967295] |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `262144` |
 | Notes | Required. | 
 

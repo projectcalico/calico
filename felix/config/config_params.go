@@ -216,16 +216,16 @@ type Config struct {
 	BPFKubeProxyHealthzPort            int               `config:"int;10256"`
 	BPFExtToServiceConnmark            int               `config:"int;0"`
 	BPFPSNATPorts                      numorstring.Port  `config:"portrange;20000:29999"`
-	BPFMapSizeNATFrontend              int               `config:"int(1:4294967295);65536;non-zero"`
-	BPFMapSizeNATBackend               int               `config:"int(1:4294967295);262144;non-zero"`
-	BPFMapSizeNATAffinity              int               `config:"int(1:4294967295);65536;non-zero"`
-	BPFMapSizeRoute                    int               `config:"int(1:4294967295);262144;non-zero"`
-	BPFMapSizeConntrack                int               `config:"int(1:4294967295);512000;non-zero"`
-	BPFMapSizePerCPUConntrack          int               `config:"int(0:4294967295);0"`
+	BPFMapSizeNATFrontend              int               `config:"int(1024:4294967295,clamp-up);65536;non-zero"`
+	BPFMapSizeNATBackend               int               `config:"int(1024:4294967295,clamp-up);262144;non-zero"`
+	BPFMapSizeNATAffinity              int               `config:"int(1024:4294967295,clamp-up);65536;non-zero"`
+	BPFMapSizeRoute                    int               `config:"int(1024:4294967295,clamp-up);262144;non-zero"`
+	BPFMapSizeConntrack                int               `config:"int(1024:4294967295,clamp-up);512000;non-zero"`
+	BPFMapSizePerCPUConntrack          int               `config:"int(0:0,1024:4294967295,clamp-up);0"`
 	BPFMapSizeConntrackScaling         string            `config:"oneof(Disabled,DoubleIfFull);DoubleIfFull;non-zero"`
-	BPFMapSizeConntrackCleanupQueue    int               `config:"int(1:4294967295);100000;non-zero"`
-	BPFMapSizeIPSets                   int               `config:"int(1:4294967295);1048576;non-zero"`
-	BPFMapSizeIfState                  int               `config:"int(1:4294967295);1000;non-zero"`
+	BPFMapSizeConntrackCleanupQueue    int               `config:"int(1024:4294967295,clamp-up);100000;non-zero"`
+	BPFMapSizeIPSets                   int               `config:"int(1024:4294967295,clamp-up);1048576;non-zero"`
+	BPFMapSizeIfState                  int               `config:"int(128:4294967295,clamp-up);1000;non-zero"`
 	BPFHostConntrackBypass             bool              `config:"bool;false"`
 	BPFIPFragmentReassemblyEnabled     bool              `config:"bool;true"`
 	BPFEnforceRPF                      string            `config:"oneof(Disabled,Strict,Loose);Loose;non-zero"`
@@ -324,7 +324,7 @@ type Config struct {
 	FeatureDetectOverride              map[string]string `config:"keyvaluelist;;"`
 	FeatureGates                       map[string]string `config:"keyvaluelist;;"`
 	IpsetsRefreshInterval              time.Duration     `config:"seconds(1s:,zero-disables);90"`
-	MaxIpsetSize                       int               `config:"int(1:4294967295);1048576;non-zero"`
+	MaxIpsetSize                       int               `config:"int(1024:4294967295,clamp-up);1048576;non-zero"`
 	XDPRefreshInterval                 time.Duration     `config:"seconds(1s:,zero-disables);90"`
 
 	PolicySyncPathPrefix string `config:"file;;"`
@@ -1101,6 +1101,10 @@ func ParamForField(fieldName string, tag string) (param Param, defaultStr, flags
 	case "int":
 		intParam := &IntParam{}
 		for r := range strings.SplitSeq(kindParams, ",") {
+			if r == "clamp-up" {
+				intParam.ClampUp = true
+				continue
+			}
 			minAndMax := strings.Split(r, ":")
 			paramMin := mustParseOptionalInt(minAndMax[0], math.MinInt, fieldName)
 			paramMax := math.MaxInt
