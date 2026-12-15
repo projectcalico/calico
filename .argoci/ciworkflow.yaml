@@ -34,6 +34,10 @@ cache:
   # from its branch's, which this workflow's merge runs keep. Go's caches are
   # content-addressed, so what is stale goes unused rather than wrong.
   persist: [go]
+  # Go's is kept as a GCE instant snapshot of its disk, not a CSI snapshot, so
+  # the next run's disk is made before it is submitted rather than restored
+  # after it is scheduled. With none to start from, it uses a CSI one.
+  persistInstant: true
   persistBranches: true
 
 # A promotion runs at the source run's commit, so an old build republishes
