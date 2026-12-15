@@ -456,5 +456,6 @@ func runXDPV6Case(t *testing.T, i int, tc xdpTestV6, extHdr bool) {
 // kernelHasXDPLoadBytes mirrors the program's CO-RE check: the helper exists iff kernel BTF names it.
 func kernelHasXDPLoadBytes() bool {
 	btf, err := os.ReadFile("/sys/kernel/btf/vmlinux")
-	return err == nil && bytes.Contains(btf, []byte("BPF_FUNC_xdp_load_bytes\x00"))
+	Expect(err).NotTo(HaveOccurred(), "the BPF programs need kernel BTF to load")
+	return bytes.Contains(btf, []byte("BPF_FUNC_xdp_load_bytes\x00"))
 }
