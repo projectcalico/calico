@@ -4,6 +4,7 @@
 package charttest
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -279,6 +280,58 @@ func TestOperatorPreDeleteHook(t *testing.T) {
 		g.Expect(jobs).To(HaveLen(1))
 		g.Expect(jobs[0].Name).To(Equal("tigera-operator-uninstall"))
 	})
+}
+
+func TestOperatorZapDevelFlag(t *testing.T) {
+	t.Run("renders false by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		args, err := renderOperatorArgs(t, &helm.Options{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=false"))
+	})
+
+	// Guards the default against overriding a value the user set.
+	t.Run("renders true when enabled", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"zapDevel": "true"},
+		}
+
+		args, err := renderOperatorArgs(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=true"))
+	})
+
+	// helm upgrade --reuse-values from a release older than zapDevel renders without the key,
+	// and the operator exits on an empty -zap-devel flag.
+	t.Run("renders false when the key is missing", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"zapDevel": "null"},
+		}
+
+		args, err := renderOperatorArgs(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=false"))
+	})
+}
+
+// renderOperatorArgs renders the chart and returns the tigera-operator container's arguments,
+// so a test can check the flags the operator starts with.
+func renderOperatorArgs(t *testing.T, options *helm.Options) ([]string, error) {
+	deploys, err := renderObjects(t, options, isDeployment)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range deploys {
+		for _, c := range d.Spec.Template.Spec.Containers {
+			if c.Name == "tigera-operator" {
+				return c.Args, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no tigera-operator container in %d rendered Deployments", len(deploys))
 }
 
 func finalizerResourceNames(cr rbacv1.ClusterRole) []string {

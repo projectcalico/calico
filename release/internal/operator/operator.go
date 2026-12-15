@@ -56,10 +56,6 @@ type Variant struct {
 
 	Image string
 
-	// Arches are the only arches the variant's Makefile builds, whatever a run
-	// asks for. Empty means it builds the arches the run asks for.
-	Arches []string
-
 	Env []string
 }
 
@@ -77,7 +73,7 @@ func Narrow(variants []Variant, names []string) []Variant {
 }
 
 type Driver struct {
-	Do, Done func() error
+	Preflight, Do, Verify func() error
 }
 
 type Operator struct {

@@ -205,11 +205,10 @@ func (c *apiServerComponent) ObjectsBeforeOverrides() ([]client.Object, []client
 	}
 
 	objsToDelete := []client.Object{}
-	namespacedObjects := []client.Object{}
 
-	// Add in image pull secrets.
-	secrets := secret.CopyToNamespace(APIServerNamespace, c.cfg.PullSecrets...)
-	namespacedObjects = append(namespacedObjects, secret.ToRuntimeObjects(secrets...)...)
+	// The pull secrets the pods reference are copied into calico-system by the Installation
+	// controller alone. A second writer would replace its owner reference on every reconcile.
+	namespacedObjects := []client.Object{}
 
 	// The deployment and its supporting objects are needed when running the aggregation
 	// API server. A variant that needs the deployment without an aggregation server (e.g.
@@ -574,7 +573,6 @@ func (c *apiServerComponent) calicoCustomResourcesClusterRole() *rbacv1.ClusterR
 			Verbs:     []string{"update"},
 		},
 	}
-	//nolint:staticcheck // Ignore QF1001 could apply De Morgan's law
 	if c.cfg.KubernetesVersion == nil || !(c.cfg.KubernetesVersion != nil && c.cfg.KubernetesVersion.Major < 2 && c.cfg.KubernetesVersion.Minor < 30) {
 		// If the kubernetes version is higher than 1.30, we add extra RBAC permissions to allow establishing watches.
 		// https://v1-30.docs.kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/

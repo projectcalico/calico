@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
@@ -147,7 +148,8 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithVersion(pin.ProductVersion),
 			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
 			calico.WithOperator(operator.Driver{
-				Do: operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
 			}),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
@@ -222,6 +224,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 		if err != nil {
 			return err
 		}
+		onlyLatestOfLongLivedStreams(hashrel)
 
 		// Check if the hashrelease has already been published.
 		serverCfg := hashreleaseServerConfig(c)
@@ -257,8 +260,9 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithOperator(operator.Driver{
-				Do:   operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
-				Done: operatorPublished(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
+				Preflight: operatorCanPublish(c, o),
+				Do:        operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
+				Verify:    operatorVerifyPublish(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			}),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
@@ -267,7 +271,8 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			}),
 		}
 		if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
-			opts = append(opts,
+			opts = append(
+				opts,
 				calico.WithImageRegistries(reg),
 				calico.WithImageScanning(false, imagescanner.Config{}), // Disable image scanning if using custom registries.
 			)
@@ -312,6 +317,15 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			}
 		}
 		return nil
+	}
+}
+
+// onlyLatestOfLongLivedStreams still publishes a branch stream's hashrelease, but
+// never as latest: that would leave a latest pointer nothing removes.
+func onlyLatestOfLongLivedStreams(hashrel *hashreleaseserver.Hashrelease) {
+	if hashrel.Latest && !branch.IsLongLivedStream(hashrel.Stream) {
+		logrus.WithField("stream", hashrel.Stream).Info("Not setting the hashrelease as latest: its stream is its branch's own")
+		hashrel.Latest = false
 	}
 }
 
@@ -366,7 +380,8 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 // hashreleasePublishFlags returns the flags for the hashrelease publish command.
 var hashreleasePublishFlags = func() []cli.Flag {
 	f := append(slices.Clone(productFlags), publishStepFlags(true)...)
-	f = append(f,
+	f = append(
+		f,
 		registryFlag,
 		helmRegistryFlag,
 		archFlag,
@@ -419,14 +434,17 @@ func publishingHashrelease(c *cli.Command) bool {
 	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), distribution.HashreleasePublishStep)
 }
 
-// ciJobURL returns the URL to the CI job if the command is running on CI. An
-// unidentified job loses the link, not the announcement.
+// ciJobURL returns the URL to the CI job if the command is running on CI. A
+// missing URL loses the link, not the announcement.
 func ciJobURL(c *cli.Command) string {
-	orgURL, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
-	if !c.Bool(ciFlag.Name) || orgURL == "" || jobID == "" {
+	url, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
+	if !c.Bool(ciFlag.Name) || url == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s/jobs/%s", orgURL, jobID)
+	if jobID == "" {
+		return url
+	}
+	return fmt.Sprintf("%s/jobs/%s", url, jobID)
 }
 
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {

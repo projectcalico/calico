@@ -13,3 +13,9 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # QF1001 suggests applying De Morgan's law, which doesn't always read more clearly.  Keep
+      # in sync with the repo root's config, which this file overrides.
+      - linters:
+          - staticcheck
+        text: "QF1001:"

@@ -15,11 +15,8 @@
 package outputs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -47,7 +44,7 @@ func MetadataUpload(dir string, build func() error, requires ...string) distribu
 	return distribution.Upload{
 		Handler:  distribution.Preparer{Kind: MetadataStep, Action: build},
 		Requires: requires,
-		Done:     func() error { return fsutil.FilePresent(filepath.Join(dir, MetadataFileName)) },
+		Verify:   func() error { return fsutil.FilePresent(filepath.Join(dir, MetadataFileName)) },
 	}
 }
 
@@ -318,17 +315,11 @@ func DescribeArtifacts(files []ArtifactFile) ([]Artifact, error) {
 		if name == MetadataFileName || name == SumsFileName {
 			continue
 		}
-		f, err := os.Open(file.Path)
-		if err != nil {
-			return nil, fmt.Errorf("artifact %s: %w", name, err)
-		}
-		h := sha256.New()
-		size, err := io.Copy(h, f)
-		_ = f.Close()
+		sum, size, err := fileSHA256(file.Path)
 		if err != nil {
 			return nil, fmt.Errorf("hashing artifact %s: %w", name, err)
 		}
-		out = append(out, Artifact{Name: name, Size: size, SHA256: hex.EncodeToString(h.Sum(nil)), URL: file.URL})
+		out = append(out, Artifact{Name: name, Size: size, SHA256: sum, URL: file.URL})
 	}
 	return out, nil
 }

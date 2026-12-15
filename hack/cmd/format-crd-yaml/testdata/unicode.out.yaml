@@ -1,0 +1,15 @@
+spec:
+  description: Values ≥ zero — the µs “quoted” ones are rejected for each one
+    and this line continues it.
+  wide: 全角の説明文全角の説明文全角の説明文全角の説明文全角の説明文はここで
+    and this line continues it.
+  wider:
+    全角の説明文はここで全角の説明文はここで全角の説明文はここで全角の説明文はここで
+    and this line continues it.
+  éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé: |-
+    a block whose header fits by width but not by bytes
+  emoji:
+    ™ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    and this line continues it.
+  emojifit: ™ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    and this line continues it.

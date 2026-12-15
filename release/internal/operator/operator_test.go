@@ -47,8 +47,6 @@ func targets(f *command.Recorder) []string {
 	return out
 }
 
-// Variants() is overridable, so a verb test using it would assert the
-// product's list rather than the verb.
 func oneVariant() []Variant {
 	return []Variant{{Name: standardVariant}}
 }
@@ -96,6 +94,24 @@ func recordedRefs(t testing.TB, dir, step string) []string {
 		t.Fatal(err)
 	}
 	return refs
+}
+
+// replyArches answers make valid-arches as lib.Makefile does for a Makefile
+// that keeps the ARCHES it is given.
+func replyArches(c command.Call) (string, bool) {
+	if c.Name != "make" || !slices.Contains(c.Args, "valid-arches") {
+		return "", false
+	}
+	arches, _ := envValue(c.Env, env.Arches)
+	return arches, true
+}
+
+// archesRecorder stands in for a Makefile that builds every arch it is asked for.
+func archesRecorder() *command.Recorder {
+	return &command.Recorder{Reply: func(c command.Call) (string, error) {
+		arches, _ := replyArches(c)
+		return arches, nil
+	}}
 }
 
 func envValue(vars []string, name string) (string, bool) {
@@ -524,7 +540,7 @@ func TestVerbs(t *testing.T) {
 			"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
 			"quay.io/b/operator-alt:v1.44.0-arm64": "sha256:alt-arm64",
 		}
-		err := Publish(o, variants, records, false, WithRunner(&command.Recorder{}),
+		err := Publish(o, variants, records, false, WithRunner(archesRecorder()),
 			WithResolver(resolve.resolve), WithArches("arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -799,14 +815,13 @@ func TestResolve(t *testing.T) {
 	twoRegistries := func() Operator {
 		o := oneRegistryOperator()
 		o.Registries = []string{"quay.io/a", "quay.io/b"}
-		o.RepoRoot = ""
 		return o
 	}
 	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
 
 	t.Run("records what exists and needs only the first registry", func(t *testing.T) {
 		records := recordsWith(t)
-		f := &command.Recorder{}
+		f := archesRecorder()
 		resolve := fakeResolver{
 			"quay.io/a/operator:v1.44.0":       "sha256:a",
 			"quay.io/a/operator:v1.44.0-arm64": "sha256:a-arm64",
@@ -821,8 +836,10 @@ func TestResolve(t *testing.T) {
 		if diff := cmp.Diff(want, recordedRefs(t, records, ResolveStep)); diff != "" {
 			t.Errorf("refs mismatch (-want +got):\n%s", diff)
 		}
-		if len(f.Calls()) != 0 {
-			t.Errorf("ran %v", targets(f))
+		for _, c := range f.Calls() {
+			if _, ok := replyArches(c); !ok {
+				t.Errorf("ran %s %v, want only the arch reads", c.Name, c.Args)
+			}
 		}
 	})
 
@@ -917,8 +934,19 @@ func TestPublished(t *testing.T) {
 }
 
 func TestVariantArches(t *testing.T) {
-	narrow := Variant{Name: "alt", Image: "operator-alt", Arches: []string{"amd64"}}
+	narrow := Variant{Name: "alt", Image: "operator-alt", Env: []string{"VARIANT=alt"}}
 	variants := []Variant{{Name: standardVariant}, narrow}
+	// The narrow variant's Makefile sets ARCHES itself, which only overrides an
+	// ARCHES that reaches make through the environment.
+	runner := func() *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			arches, ok := replyArches(c)
+			if variant, _ := envValue(c.Env, "VARIANT"); ok && variant == "alt" {
+				return "amd64", nil
+			}
+			return arches, nil
+		}}
+	}
 	resolve := fakeResolver{
 		"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
 		"quay.io/a/operator-alt:v1.44.0-amd64": "sha256:alt-amd64",
@@ -939,38 +967,102 @@ func TestVariantArches(t *testing.T) {
 	// The narrow variant pushes no arm64 tag, so expecting one fails every run.
 	t.Run("published checks only the arches a variant builds", func(t *testing.T) {
 		err := Published(oneRegistryOperator(), variants, records(t),
-			WithArches("amd64", "arm64"), WithResolver(resolve.resolve))
+			WithRunner(runner()), WithArches("amd64", "arm64"), WithResolver(resolve.resolve))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 
-	t.Run("a variant with no arches still needs every arch", func(t *testing.T) {
+	t.Run("a variant that keeps the run's arches needs every arch", func(t *testing.T) {
 		partial := maps.Clone(resolve)
 		delete(partial, "quay.io/a/operator:v1.44.0-arm64")
 		err := Published(oneRegistryOperator(), variants, records(t),
-			WithArches("amd64", "arm64"), WithResolver(partial.resolve))
+			WithRunner(runner()), WithArches("amd64", "arm64"), WithResolver(partial.resolve))
 		if err == nil || !strings.HasSuffix(err.Error(), "not published: "+standardVariant) {
 			t.Fatalf("err = %v, want it to name only %s", err, standardVariant)
 		}
 	})
 
-	t.Run("build asks each variant for its own arches", func(t *testing.T) {
-		f := &command.Recorder{}
+	t.Run("make gets the run's arches through the environment", func(t *testing.T) {
+		f := runner()
 		err := Build(testOperator(), variants, false,
 			WithRunner(f), WithValidation(false), WithArches("amd64", "arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		var got []string
 		for _, c := range f.Calls() {
-			arches, _ := envValue(c.Env, env.Arches)
-			got = append(got, arches)
-		}
-		if diff := cmp.Diff([]string{"amd64 arm64", "amd64"}, got); diff != "" {
-			t.Errorf("ARCHES per variant (-want +got):\n%s", diff)
+			if arches, _ := envValue(c.Env, env.Arches); arches != "amd64 arm64" {
+				t.Errorf("make %v: env ARCHES = %q, want %q", c.Args, arches, "amd64 arm64")
+			}
+			if slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, env.Arches+"=") }) {
+				t.Errorf("make %v: ARCHES on the command line beats the Makefile's own", c.Args)
+			}
 		}
 	})
+}
+
+func TestBuilt(t *testing.T) {
+	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+	for _, tc := range []struct {
+		name    string
+		arches  []string
+		absent  string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:   "checks every variant's per-arch and bare tags",
+			arches: []string{"amd64", "arm64"},
+			want: []string{
+				"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
+				"quay.io/a/operator:v1.44.0", "quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
+			},
+		},
+		{
+			name:   "skips the bare tag without amd64",
+			arches: []string{"arm64"},
+			want:   []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+		},
+		{
+			name:    "names a missing image",
+			arches:  []string{"arm64"},
+			absent:  "quay.io/a/operator-alt:v1.44.0-arm64",
+			want:    []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+			wantErr: "not built: quay.io/a/operator-alt:v1.44.0-arm64",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if arches, ok := replyArches(c); ok {
+					return arches, nil
+				}
+				if c.Args[len(c.Args)-1] == tc.absent {
+					return "", errors.New("no such image")
+				}
+				return "", nil
+			}}
+			err := Built(oneRegistryOperator(), variants, WithRunner(f), WithArches(tc.arches...))
+			var got []string
+			for _, c := range f.Calls() {
+				if c.Name == "docker" {
+					got = append(got, c.Args[len(c.Args)-1])
+				}
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inspected (-want +got):\n%s", diff)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestPublishBranchTag(t *testing.T) {
@@ -1071,7 +1163,7 @@ func verbs() []struct {
 
 func TestMetadata(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
-	op := registry.Component{Registry: "quay.io/tigera", Image: "operator", Version: "v1.38.0"}
+	op := registry.Component{Registry: "quay.io/calico", Image: "operator", Version: "v1.38.0"}
 	mustNotResolve := outputs.Digests{Resolve: func(string) (string, bool, error) {
 		return "", false, errors.New("must not resolve")
 	}}
@@ -1083,14 +1175,14 @@ func TestMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := w.Add("quay.io/tigera/operator:v1.38.0@" + digest); err != nil {
+			if err := w.Add("quay.io/calico/operator:v1.38.0@" + digest); err != nil {
 				t.Fatal(err)
 			}
 			got, err := Metadata(dir, op, mustNotResolve)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/tigera/operator:v1.38.0", Digest: digest}
+			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/calico/operator:v1.38.0", Digest: digest}
 			if got != want {
 				t.Errorf("operator = %+v, want %+v", got, want)
 			}
@@ -1113,8 +1205,34 @@ func TestMetadata(t *testing.T) {
 		_, err := Metadata(t.TempDir(), op, outputs.Digests{Require: true, Resolve: func(string) (string, bool, error) {
 			return "", false, nil
 		}})
-		if err == nil || !strings.Contains(err.Error(), "quay.io/tigera/operator:v1.38.0 is not published") {
+		if err == nil || !strings.Contains(err.Error(), "quay.io/calico/operator:v1.38.0 is not published") {
 			t.Errorf("err = %v, want the operator to be unpublished", err)
 		}
 	})
+}
+
+func TestCanPublish(t *testing.T) {
+	o := oneRegistryOperator()
+	for _, tc := range []struct {
+		name    string
+		label   string
+		err     error
+		wantErr bool
+	}{
+		{name: "the image reports the published version", label: "'" + o.Version + "'"},
+		{name: "the image reports another version", label: "'v1.41.0'", wantErr: true},
+		{name: "the image is missing", err: errors.New("no such image"), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &command.Recorder{Reply: func(command.Call) (string, error) { return tc.label, tc.err }}
+			if err := CanPublish(o, WithRunner(f)); (err != nil) != tc.wantErr {
+				t.Errorf("CanPublish() = %v, want error %v", err, tc.wantErr)
+			}
+			calls := f.Calls()
+			want := Registry(o) + "/" + o.Image + ":" + o.Version
+			if len(calls) != 1 || calls[0].Name != "docker" || calls[0].Args[len(calls[0].Args)-1] != want {
+				t.Errorf("calls = %v, want one docker inspect of %s", calls, want)
+			}
+		})
+	}
 }

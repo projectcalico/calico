@@ -45,7 +45,7 @@ func TestReleasePublishRerun(t *testing.T) {
 
 		var first string
 		for run := range 2 {
-			if err := outputs.SHA256Sums(nil, dir, AssetsFilter...); err != nil {
+			if err := outputs.SHA256Sums(dir, AssetsFilter...); err != nil {
 				t.Fatalf("run %d: SHA256Sums: %v", run, err)
 			}
 			svc.uploaded = nil

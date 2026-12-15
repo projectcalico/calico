@@ -14,11 +14,17 @@ include image.mk
 
 .PHONY: image print-tag print-image
 
+# Parallel builds can miss the cache together, and the containerd image store
+# rejects a second --load of the same tag.
+NFT_RPMS_LOCK ?= $(or $(TMPDIR),/tmp)/calico-nftables-rpms-$(NFT_RPMS_TAG)-$(ARCH).lock
+
 # Build (or rebuild) the per-arch RPM producer image into the local docker daemon.
 # Idempotent: if the image already exists locally with the expected tag, this is
 # a no-op. CI uses this on cache miss; consumer Makefiles invoke it on demand.
 image:
-	@if docker image inspect $(NFT_RPMS_IMAGE) >/dev/null 2>&1; then \
+	@exec 9>$(NFT_RPMS_LOCK); \
+	if command -v flock >/dev/null; then flock 9; fi; \
+	if docker image inspect $(NFT_RPMS_IMAGE) >/dev/null 2>&1; then \
 		echo "$(NFT_RPMS_IMAGE) already present locally, skipping build"; \
 	else \
 		docker buildx build \
