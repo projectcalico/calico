@@ -388,7 +388,7 @@ steps:
     # Peaks under 2.5Gi.
     requests: {cpu: 7000m, memory: 4Gi}
     # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan
-    # picks the full matrix or 6.12 alone from these.
+    # picks the full matrix or 6.12 alone from these, and writes the jobs.
     changes: &bpf-kernels-changes
       in:
         - ^felix/bpf-gpl/
@@ -402,12 +402,13 @@ steps:
         - ^\.semaphore/vms/
         - ^felix/\.semaphore/clean-fv-vm$
         - ^\.argoci/scripts/vm-fleet-setup\.sh$
-        - ^\.argoci/scripts/(test-)?felix-bpf-kernels-plan(\.sh)?$
+        - ^hack/cmd/felix-bpf-kernels-plan/
         - ^\.argoci/modules/20-felix\.yaml$
     goCache: read
     cache:
       - {name: calico-build, mode: read, path: /cache/calico-build}
     commands: |
+      GOFLAGS=-buildvcs=false go run ./hack/cmd/felix-bpf-kernels-plan -out /tmp/bpf-kernels-jobs.json
       tar -xf /cache/calico-build/libbpf-amd64.tar -C felix/bpf-gpl
       make -C felix REMOTE_DEPS= ut-bpf-prereqs
       cd ..
@@ -416,6 +417,7 @@ steps:
         --exclude="${CI_GIT_DIR}/.go-pkg-cache" --exclude="${CI_GIT_DIR}/artifacts" "${CI_GIT_DIR}"
       cd /tmp
       artifact push workflow bpf-kernels-working-copy.tgz
+      artifact push workflow bpf-kernels-jobs.json
 
   # The BPF verifier differs by kernel, so the BPF UTs run under QEMU on each
   # listed kernel; the hosts run the PR's code, so they hold no credentials.
@@ -433,9 +435,6 @@ steps:
     env:
       - name: COMPONENT
         value: bpf-kernels
-      # A cold host's first job: VM boot, rootfs and kernels, then a 10m DEADLINE.
-      - name: BPF_KERNEL_JOB_TIMEOUT_MINUTES
-        value: "16"
       - name: VM_POOL_SIZE
         value: "6"
       - name: VM_PROVISIONING_MODEL
@@ -455,11 +454,8 @@ steps:
     commands: |
       source .argoci/scripts/vm-fleet-setup.sh
       export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
-      (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz)
-      export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz
-      BPF_KERNEL_JOBS="$(.argoci/scripts/felix-bpf-kernels-plan)" || exit 1
-      export BPF_KERNEL_JOBS
-      echo "$BPF_KERNEL_JOBS"
+      (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz && artifact pull workflow bpf-kernels-jobs.json)
+      export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz BPF_KERNEL_JOBS_FILE=/tmp/bpf-kernels-jobs.json
       .semaphore/vms/run-vm-runner "argoci-${CI_GIT_REPO_NAME}-${SHORT_WORKFLOW_ID}-bpfkernels"
     epilogue: |
       # The epilogue sees nothing the commands set.
