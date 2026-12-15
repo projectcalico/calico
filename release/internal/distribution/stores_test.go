@@ -163,8 +163,9 @@ func TestS3StorePut(t *testing.T) {
 
 func TestGCSStorePut(t *testing.T) {
 	var meta struct {
-		Name        string `json:"name"`
-		ContentType string `json:"contentType"`
+		Name         string `json:"name"`
+		ContentType  string `json:"contentType"`
+		CacheControl string `json:"cacheControl"`
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		_, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
@@ -190,18 +191,23 @@ func TestGCSStorePut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	for file, want := range map[string]string{
-		"index.html": "text/html",
+	for _, tc := range []struct {
+		file         string
+		cacheControl string
+		wantType     string
+	}{
+		{file: "index.html", wantType: "text/html"},
 		// SHA256SUMS is text, and an unset type would be sniffed as text/plain.
-		"SHA256SUMS": "application/octet-stream",
+		{file: "SHA256SUMS", wantType: "application/octet-stream"},
+		{file: "verify.sh", cacheControl: MutableCachePolicy, wantType: "application/x-sh"},
 	} {
-		t.Run(file, func(t *testing.T) {
-			src := filepath.Join(writeTree(t, time.Now(), file), file)
-			if err := (gcsStore{bucket: client.Bucket("bucket")}).put(context.Background(), "hash/"+file, src); err != nil {
+		t.Run(tc.file, func(t *testing.T) {
+			src := filepath.Join(writeTree(t, time.Now(), tc.file), tc.file)
+			if err := (gcsStore{bucket: client.Bucket("bucket"), cacheControl: tc.cacheControl}).put(context.Background(), "hash/"+tc.file, src); err != nil {
 				t.Fatal(err)
 			}
-			if meta.Name != "hash/"+file || meta.ContentType != want {
-				t.Errorf("uploaded %q as %q, want hash/%s as %s", meta.Name, meta.ContentType, file, want)
+			if meta.Name != "hash/"+tc.file || meta.ContentType != tc.wantType || meta.CacheControl != tc.cacheControl {
+				t.Errorf("uploaded %q as %q with cache %q, want hash/%s as %s with cache %q", meta.Name, meta.ContentType, meta.CacheControl, tc.file, tc.wantType, tc.cacheControl)
 			}
 		})
 	}
