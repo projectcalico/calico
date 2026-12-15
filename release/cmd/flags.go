@@ -527,8 +527,8 @@ const (
 	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
 	envReleaseGithub        = "RELEASE_GITHUB"
 	envReleaseGithubRelease = "RELEASE_GITHUB_RELEASE"
-	envDraftGithubRelease   = "PUBLISH_GITHUB_RELEASE_DRAFT"
-	envReleaseGithubDraft   = "RELEASE_GITHUB_DRAFT"
+	envGithubReleasePublish = "GITHUB_RELEASE_PUBLISH"
+	envReleaseGithubPublish = "RELEASE_GITHUB_PUBLISH"
 )
 
 var (
@@ -561,7 +561,7 @@ var (
 			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
 			githubReleaseFlag,
-			draftGithubReleaseFlag)
+			publishGithubReleaseFlag)
 	}
 
 	imagesFlag = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
@@ -699,17 +699,17 @@ var (
 		Sources:  cli.EnvVars(envPublishGitRefLegacy, envPublishGitRef, envReleaseGitRef),
 		Value:    true,
 	}
-	draftGithubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "draft-github-release",
+	publishGithubReleaseFlag = &cli.BoolWithInverseFlag{
+		Name:     "publish-github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish GitHub Release in drafts mode",
-		Sources:  cli.EnvVars(envDraftGithubRelease, envReleaseGithubDraft),
+		Usage:    "Publish the GitHub release; the inverse leaves it as a draft",
+		Sources:  cli.EnvVars(envGithubReleasePublish, envReleaseGithubPublish),
 		Value:    true,
 	}
 	githubReleaseFlag = &cli.BoolWithInverseFlag{
 		Name:     "github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish the GitHub release",
+		Usage:    "Create the GitHub release",
 		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithub, envReleaseGithubRelease),
 		Value:    true,
 		Action: func(_ context.Context, _ *cli.Command, b bool) error {

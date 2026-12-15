@@ -45,7 +45,7 @@ const (
 
 const (
 	DirName        = "charts"
-	indexFileName  = "index.yaml"
+	IndexFileName  = "index.yaml"
 	valuesFileName = "values.yaml"
 
 	// Make target for building the chart.
@@ -79,8 +79,13 @@ var All = func() []string {
 	}
 }
 
+// Indexed are the charts listed in the Helm repo index.
+var Indexed = func() []string {
+	return All()
+}
+
 func IndexFilePath(baseDir string) string {
-	return filepath.Join(baseDir, indexFileName)
+	return filepath.Join(baseDir, IndexFileName)
 }
 
 // Version qualifies the product version when the charts rev separately from
@@ -160,6 +165,18 @@ var Dir = func(outputDir string) string {
 // OutputDir is where a release's charts are built under outputDir.
 var OutputDir = func(outputDir string) string {
 	return outputDir
+}
+
+// SiteURL is where a site that serves outputDir at siteURL serves its charts.
+func SiteURL(siteURL, outputDir string) (string, error) {
+	rel, err := filepath.Rel(outputDir, OutputDir(outputDir))
+	if err != nil {
+		return "", fmt.Errorf("charts under %s: %w", outputDir, err)
+	}
+	if rel == "." {
+		return siteURL, nil
+	}
+	return url.JoinPath(siteURL, filepath.ToSlash(rel))
 }
 
 // IndexDir is where a chart index sit under outputDir.

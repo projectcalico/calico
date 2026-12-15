@@ -16,11 +16,13 @@
 package operatorimages
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/projectcalico/calico/operator/pkg/components"
+	"github.com/projectcalico/calico/release/internal/registry"
 )
 
 // notDeployed maps an image this repo publishes to the reason the operator does not deploy it.
@@ -65,4 +67,62 @@ func missing(built, deployed []string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// AllowedPaths are image paths, besides the release registries, that the operator may print.
+// Each is a registry plus image path, since a release registry can share a host with them.
+var AllowedPaths []string
+
+// CheckPrinted fails when an image the operator prints, other than its own, is from neither a
+// release registry nor AllowedPaths, or is from a release registry but not in published. It also
+// fails when no printed image is from a release registry: an operator built for another registry
+// would otherwise pass.
+func CheckPrinted(printed string, registries, published []string) error {
+	var unlisted, unpublished []string
+	matched := 0
+	for line := range strings.SplitSeq(printed, "\n") {
+		ref := strings.TrimSpace(line)
+		if ref == "" {
+			continue
+		}
+		repo, _, _ := strings.Cut(ref, "@")
+		if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+			repo = repo[:i]
+		}
+		if repo[strings.LastIndex(repo, "/")+1:] == registry.OperatorImage {
+			continue
+		}
+		if name, ok := underAny(repo, registries); ok {
+			matched++
+			if !slices.Contains(published, name) {
+				unpublished = append(unpublished, ref)
+			}
+			continue
+		}
+		if _, ok := underAny(repo, AllowedPaths); !ok {
+			unlisted = append(unlisted, ref)
+		}
+	}
+	var errs []error
+	if len(unlisted) > 0 {
+		errs = append(errs, fmt.Errorf("the operator prints images from outside the release registries %v: %s", registries, strings.Join(unlisted, ", ")))
+	}
+	if len(unpublished) > 0 {
+		errs = append(errs, fmt.Errorf("the operator prints images the release did not publish: %s", strings.Join(unpublished, ", ")))
+	}
+	if matched == 0 {
+		errs = append(errs, fmt.Errorf("the operator prints no image from the release registries %v", registries))
+	}
+	return errors.Join(errs...)
+}
+
+// underAny returns the part of repo after the first prefix it sits under. Each prefix ends at a
+// path boundary, so quay.io/calico does not take in quay.io/calico-foo.
+func underAny(repo string, prefixes []string) (string, bool) {
+	for _, p := range prefixes {
+		if rest, ok := strings.CutPrefix(repo, strings.TrimSuffix(p, "/")+"/"); ok {
+			return rest, true
+		}
+	}
+	return "", false
 }
