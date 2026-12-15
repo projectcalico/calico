@@ -131,7 +131,7 @@ cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 120
 cron/e2e-vpp/k8s-e2e-st-vpp-kadm-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 120
 cron/e2e-vpp/k8s-e2e-st-vpp-kadm-ipsec-huge-aws-kubeadm-calico-vpp-dpdk-yaml | 120
 cron/e2e-vpp/k8s-e2e-st-vpp-kadm-vx-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 120
-cron/e2e-vpp/k8s-e2e-st-vpp-kadm-wg-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 121
+cron/e2e-vpp/k8s-e2e-st-vpp-kadm-wg-huge-gcp-kubeadm-calico-vpp-dpdk-yaml | 111
 cron/e2e-vpp/vpp-openshift-aws-openshift | 120
 cron/e2e-windows/calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cni | 8
 cron/e2e-windows/calico-windows-azr-aso-2022-stable-nftables-vxlan | 8
