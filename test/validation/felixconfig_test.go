@@ -341,6 +341,7 @@ func TestFelixConfiguration_NumericBounds(t *testing.T) {
 		{field: "wireguardRoutingRulePriority", min: 1, max: 32765},
 		{field: "bpfMaglevMaxEndpointsPerService", min: 1, max: 3000},
 		{field: "bpfMaglevMaxServices", min: 1, max: 3000},
+		{field: "vxlanVNI", min: 1, max: 16777215},
 	}
 
 	newConfig := func(field string, value int64) *unstructured.Unstructured {
