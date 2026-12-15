@@ -66,6 +66,9 @@ const (
 // memoExclusions drop the gated non-Go files that one class of lane cannot
 // execute.  Nothing checks these, unlike the Go files, so keep them coarse.
 // A file the FV build compiles, such as a cgo header, stays regardless.
+// bpfUTRunners run the BPF UTs in the kernel VMs; no FV lane runs them.
+const bpfUTRunners = `^felix/hack/(bpf-kernels/|run-ut-bpf$)`
+
 var memoExclusions = map[class][]string{
 	classNonBPF: slices.Concat(commonExclusions, []string{
 		// The BPF programs and their tooling, but not the Makefile, which
@@ -73,10 +76,9 @@ var memoExclusions = map[class][]string{
 		`^felix/bpf-gpl/(include|ut)/`,
 		`^felix/bpf-gpl/[^/]*\.[ch]$`,
 		`^felix/bpf-gpl/(calculate-flags|check-headers|list-objs|list-ut-objs)$`,
-		// The BPF UT runners; only the BPF lanes' with-ut riders run them.
-		`^felix/hack/(bpf-kernels/|run-ut-bpf$)`,
+		bpfUTRunners,
 	}),
-	classBPF: commonExclusions,
+	classBPF: slices.Concat(commonExclusions, []string{bpfUTRunners}),
 }
 
 var commonExclusions = []string{
@@ -132,12 +134,7 @@ var nonBPFBuild = fvBuild{
 
 var fvBuilds = map[class]fvBuild{
 	classNonBPF: nonBPFBuild,
-	classBPF: {
-		roots: nonBPFBuild.roots,
-		// The BPF lanes also run a "ut" batch.
-		testedRoots:  slices.Concat(nonBPFBuild.testedRoots, []string{"./felix/bpf", "./felix/bpf/ut"}),
-		shallowRoots: nonBPFBuild.shallowRoots,
-	},
+	classBPF:    nonBPFBuild,
 }
 
 // goBuildConfigs are the build configurations the FV binaries are compiled
