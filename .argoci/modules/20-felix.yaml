@@ -204,7 +204,7 @@ steps:
   - name: felix-fv
     tiers: []
     depends: [felix-build, build-vm-runner]
-    timeout: 2h30m
+    timeout: 2h50m
     requests: {cpu: 2000m, memory: 4Gi}
     secretBundles:
       - name: google-service-account-for-gce
@@ -230,7 +230,7 @@ steps:
       # The step timeout less the setup before the fleet starts; a preempted
       # batch reruns only if this leaves time for it.
       - name: FV_STEP_TIMEOUT_MINUTES
-        value: "135"
+        value: "155"
       # go runs the lane on a reused pool of VM_POOL_SIZE VMs, each taking
       # several of VM_RUNNER_BATCHES in turn; anything else runs the one-VM-
       # per-batch fleet with FV_BATCHES_OVERRIDE batches.
@@ -347,6 +347,101 @@ steps:
       source felix/.semaphore/fv-prologue
       source felix/.semaphore/fv-epilogue
 
+  # The kernel VMs' hosts hold no credentials, so they can't fetch from the
+  # caches; this working copy, with the BPF test prerequisites built, goes to
+  # them from the pod.
+  - name: felix-bpf-kernels-build
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    useGoBuild: true
+    depends: [build-calico-binary, check-go]
+    timeout: 30m
+    jobSize: large
+    # Peaks under 2.5Gi.
+    requests: {cpu: 7000m, memory: 4Gi}
+    # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan
+    # picks the full matrix or 6.12 alone from these.
+    changes: &bpf-kernels-changes
+      in:
+        - ^felix/bpf-gpl/
+        - ^felix/bpf/
+        - ^felix/hack/
+        - ^felix/Makefile$
+        - ^lib\.Makefile$
+        # The go-build image is every kernel VM's rootfs.
+        - ^metadata\.mk$
+        - ^hack/cmd/vm-runner/
+        - ^\.semaphore/vms/
+        - ^felix/\.semaphore/clean-fv-vm$
+        - ^\.argoci/scripts/vm-fleet-setup\.sh$
+        - ^\.argoci/scripts/(test-)?felix-bpf-kernels-plan(\.sh)?$
+        - ^\.argoci/modules/20-felix\.yaml$
+    goCache: read
+    cache:
+      - {name: calico-build, mode: read, path: /cache/calico-build}
+    commands: |
+      tar -xf /cache/calico-build/libbpf-amd64.tar -C felix/bpf-gpl
+      make -C felix REMOTE_DEPS= ut-bpf-prereqs
+      cd ..
+      # No .git: a checkout can keep its fetch token there.
+      tar -czf /tmp/bpf-kernels-working-copy.tgz --exclude="${CI_GIT_DIR}/.git" \
+        --exclude="${CI_GIT_DIR}/.go-pkg-cache" --exclude="${CI_GIT_DIR}/artifacts" "${CI_GIT_DIR}"
+      cd /tmp
+      artifact push workflow bpf-kernels-working-copy.tgz
+
+  # The BPF verifier differs by kernel, so the BPF UTs run under QEMU on each
+  # listed kernel; the hosts run the PR's code, so they hold no credentials.
+  - name: felix-bpf-kernels
+    depends: [felix-bpf-kernels-build, build-vm-runner]
+    changes: *bpf-kernels-changes
+    # Above FV_STEP_TIMEOUT_MINUTES, which counts from vm-runner's start.
+    timeout: 1h
+    requests: {cpu: 500m, memory: 1Gi}
+    secretBundles:
+      - name: google-service-account-for-gce
+        keys:
+          - name: google-service-account-for-gce-key.json
+            as: GCE_SERVICE_ACCOUNT_KEY
+    env:
+      - name: COMPONENT
+        value: bpf-kernels
+      # A cold host's first job: VM boot, rootfs and kernels, then a 10m DEADLINE.
+      - name: BPF_KERNEL_JOB_TIMEOUT_MINUTES
+        value: "16"
+      - name: VM_POOL_SIZE
+        value: "6"
+      - name: VM_PROVISIONING_MODEL
+        value: SPOT
+      # GCE nests virtualization on Intel only.
+      - name: VM_MACHINE_TYPES
+        value: n2-standard-8 c3-standard-8
+      - name: VM_SPOT_MACHINE_TYPES
+        value: n2-standard-8 c3-standard-8
+      # The go-build image, its ext4 rootfs and the kernels.
+      - name: VM_DISK_SIZE
+        value: 60GB
+      # A job starts only while its timeout, plus 5 minutes to collect it, fits
+      # before this less 15 minutes; 55 leaves a preempted job room to rerun.
+      - name: FV_STEP_TIMEOUT_MINUTES
+        value: "55"
+    commands: |
+      source .argoci/scripts/vm-fleet-setup.sh
+      export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
+      (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz)
+      export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz
+      BPF_KERNEL_JOBS="$(.argoci/scripts/felix-bpf-kernels-plan)" || exit 1
+      export BPF_KERNEL_JOBS
+      echo "$BPF_KERNEL_JOBS"
+      .semaphore/vms/run-vm-runner "argoci-${CI_GIT_REPO_NAME}-${SHORT_WORKFLOW_ID}-bpfkernels"
+    epilogue: |
+      # The epilogue sees nothing the commands set.
+      cd "${CI_HOME}/${CI_GIT_DIR}"
+      source .argoci/scripts/vm-fleet-setup.sh
+      export COMPONENT=bpf-kernels
+      .semaphore/vms/publish-reports "Felix: BPF kernels" || true
+      .semaphore/vms/clean-up-vms "argoci-${CI_GIT_REPO_NAME}-${SHORT_WORKFLOW_ID}-bpfkernels" || true
+
   - name: felix-build-windows
     env:
       - name: NATIVE_GO_BUILD
@@ -425,8 +520,24 @@ steps:
         }
         trap finish EXIT
         sudo mkdir -p /home/semaphore && sudo chown "$(id -u):$(id -g)" /home/semaphore
+        # On a fresh machine, boot-time apt runs hold the apt and dpkg locks,
+        # which the installer below doesn't wait for, and a later unattended
+        # upgrade of docker or containerd would restart them mid-suite.
+        timeout 300 cloud-init status --wait >/dev/null || true
+        sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service || true
+        sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+        # The units' KillMode=process leaves a running apt-get or
+        # unattended-upgrade behind, still holding the locks.
+        # Match the upgrader by path: its idle shutdown helper has the same
+        # process name.
+        timeout 600 bash -c 'while pgrep -x "apt|apt-get|dpkg" || pgrep -f "bin/unattended-upgrade( |$)"; do sleep 5; done' >/dev/null || true
+        echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99wait-for-dpkg-lock >/dev/null
         # The machine image has no Azure CLI; the ASO teardown calls it.
-        curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash
+        for attempt in 1 2 3; do
+          curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash && break
+          [ "$attempt" -lt 3 ] || exit 1
+          sleep 30
+        done
         go_env=$(.argoci/scripts/vm-go-cache felix-windows-fv) || exit 1
         eval "$go_env"
         export AZURE_SUBSCRIPTION_ID="$AZ_SUBSCRIPTION_ID"

@@ -48,7 +48,9 @@ import (
 )
 
 const (
-	MinIptablesMarkBits = 2
+	// MinIptablesMarkBits is the number of single-bit marks that the dataplane
+	// allocates unconditionally: accept, pass, drop and two scratch bits.
+	MinIptablesMarkBits = 5
 )
 
 type Metadata struct {
@@ -126,6 +128,10 @@ type MinMax struct {
 type IntParam struct {
 	Metadata
 	Ranges []MinMax
+	// ClampUp raises a positive value below a range to that range's Min, with
+	// a warning, instead of rejecting it; the nearest safe value is closer to
+	// the user's intent than the default.  Requires Ranges in ascending order.
+	ClampUp bool
 }
 
 func (p *IntParam) Parse(raw string) (any, error) {
@@ -139,6 +145,17 @@ func (p *IntParam) Parse(raw string) (any, error) {
 		return nil, err
 	}
 	result := int(value)
+	if p.ClampUp && result > 0 {
+		clamped := p.clampUp(result)
+		if clamped != result {
+			log.WithFields(log.Fields{
+				"param":   p.Name,
+				"value":   raw,
+				"clamped": clamped,
+			}).Warn("Config value out of range; clamping it.")
+			result = clamped
+		}
+	}
 	if len(p.Ranges) == 1 {
 		if result < p.Ranges[0].Min {
 			err = p.parseFailed(raw,
@@ -170,12 +187,36 @@ func (p *IntParam) Parse(raw string) (any, error) {
 	return result, err
 }
 
+// clampUp raises v to the Min of the first range that doesn't lie below it.
+// Values above every range are returned unchanged.
+func (p *IntParam) clampUp(v int) int {
+	for _, r := range p.Ranges {
+		if v <= r.Max {
+			return max(v, r.Min)
+		}
+	}
+	return v
+}
+
 func (p *IntParam) SchemaDescription() string {
-	if len(p.Ranges) > 0 {
-		return intSchema(p.Ranges)
-	} else {
+	if len(p.Ranges) == 0 {
 		return intSchema([]MinMax{{math.MinInt32, math.MaxInt32}})
 	}
+	desc := intSchema(p.Ranges)
+	if !p.ClampUp {
+		return desc
+	}
+	lowestPositive := 1
+	for _, r := range p.Ranges {
+		if r.Min > lowestPositive {
+			desc += fmt.Sprintf("; values %v to %v are raised to %v", lowestPositive, r.Min-1, r.Min)
+		}
+		if r.Max == math.MaxInt {
+			break
+		}
+		lowestPositive = max(lowestPositive, r.Max+1)
+	}
+	return desc
 }
 
 func intSchema(ranges []MinMax) string {
@@ -242,51 +283,70 @@ func (p *FloatParam) SchemaDescription() string {
 	return "Floating point number"
 }
 
-type SecondsParam struct {
+// DurationParam parses a number of Units, such as seconds, into a
+// time.Duration.  Positive values outside [Min, Max] are clamped, with a
+// warning, rather than rejected: they come from config that was accepted in
+// the past, and the nearest safe value is closer to the user's intent than
+// the default.
+type DurationParam struct {
 	Metadata
-	Min int
-	Max int
+	Unit     time.Duration
+	Min, Max time.Duration
+	// ZeroDisables means that zero turns off the feature, so values <= 0 map
+	// to 0 instead of being clamped up to Min.  Without it, a value <= 0 is
+	// invalid if Min is positive.
+	ZeroDisables bool
 }
 
-func (p *SecondsParam) Parse(raw string) (result any, err error) {
-	seconds, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		err = p.parseFailed(raw, "invalid float")
-		return
+// Parse converts raw into a duration, clamping positive values to [Min, Max].
+func (p *DurationParam) Parse(raw string) (any, error) {
+	units, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(units) {
+		return nil, p.parseFailed(raw, "invalid float")
 	}
-	result = time.Duration(seconds * float64(time.Second))
-	if int(seconds) < p.Min {
-		err = p.parseFailed(raw, fmt.Sprintf("value must be at least %v", p.Min))
-	} else if int(seconds) > p.Max {
-		err = p.parseFailed(raw, fmt.Sprintf("value must be at most %v", p.Max))
+	if units <= 0 && p.ZeroDisables {
+		return time.Duration(0), nil
 	}
-	return result, err
+	if units <= 0 && p.Min > 0 {
+		return nil, p.parseFailed(raw, "value must be positive")
+	}
+
+	d := time.Duration(math.MaxInt64)
+	if nanos := units * float64(p.Unit); nanos < float64(math.MaxInt64) {
+		// Float conversion of an out-of-range value is undefined, so
+		// infinities and overflowing values take the clamp above instead.
+		d = time.Duration(max(nanos, float64(math.MinInt64)))
+	}
+	clamped := min(max(d, p.Min), p.Max)
+	if clamped != d {
+		log.WithFields(log.Fields{
+			"param":   p.Name,
+			"value":   raw,
+			"clamped": clamped,
+		}).Warn("Config value out of range; clamping it.")
+	}
+	return clamped, nil
 }
 
-func (p *SecondsParam) SchemaDescription() string {
-	desc := "Seconds (floating point)"
-	if p.Min != math.MinInt || p.Max != math.MaxInt {
-		desc = desc + fmt.Sprintf(" between %v and %v", p.Min, p.Max)
+// SchemaDescription describes the accepted values for the generated docs.
+func (p *DurationParam) SchemaDescription() string {
+	unit := "Seconds"
+	if p.Unit == time.Millisecond {
+		unit = "Milliseconds"
+	}
+	desc := unit + " (floating point)"
+	switch {
+	case p.Min > 0 && p.Max < maxDurationParam:
+		desc += fmt.Sprintf(", clamped to the range %v to %v", p.Min, p.Max)
+	case p.Min > 0:
+		desc += fmt.Sprintf(", at least %v", p.Min)
+	case p.Max < maxDurationParam:
+		desc += fmt.Sprintf(", at most %v", p.Max)
+	}
+	if p.ZeroDisables {
+		desc += "; 0 disables"
 	}
 	return desc
-}
-
-type MillisParam struct {
-	Metadata
-}
-
-func (p *MillisParam) Parse(raw string) (result any, err error) {
-	millis, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		err = p.parseFailed(raw, "invalid float")
-		return
-	}
-	result = time.Duration(millis * float64(time.Millisecond))
-	return
-}
-
-func (p *MillisParam) SchemaDescription() string {
-	return "Milliseconds (floating point)"
 }
 
 type RegexpParam struct {

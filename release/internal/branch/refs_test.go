@@ -393,6 +393,10 @@ func TestPublishStream(t *testing.T) {
 		{"custom tail", "release-x-v3.29-hotfix.1", "v3.29.1", "v3.29"},
 		{"patch branch", "release-x-v3.29.2", "v3.29.2", "v3.29"},
 		{"not a release branch", "build-v3.29.0", "v3.29.0", "v3.29"},
+		{"hotfix tail", "release-v3.33-hotfix.1", "v3.33.2", "v3.33"},
+		{"PR", "pr-14445", "v3.29.0-0.dev-3-gabcdef012345", "pr-14445"},
+		{"hotfix branch", "hotfix-ev1234", "v3.29.1-3-gabcdef012345", "hotfix-ev1234"},
+		{"unsafe characters", "bm/Fix_Thing", "v3.29.0-0.dev-3-gabcdef012345", "bm-fix-thing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := PublishStream(tc.branch, mustVersion(t, tc.version)); got != tc.want {
@@ -400,27 +404,28 @@ func TestPublishStream(t *testing.T) {
 			}
 		})
 	}
+}
 
-	t.Run("branch override", func(t *testing.T) {
-		orig := branchStream
-		t.Cleanup(func() { branchStream = orig })
-		branchStream = func(branch string) (string, bool) {
-			if branch == "hotfix-foo" {
-				return "hotfix-foo", true
+// A name that reads as master's or a release stream gets no stream of its own.
+func TestHasOwnStream(t *testing.T) {
+	for branch, want := range map[string]bool{
+		"master":        false,
+		"MASTER":        false,
+		"v3.23":         false,
+		"v3.23.1":       false,
+		"release-v3.23": false,
+		"build-v3.29.0": false,
+		"pr-14445":      true,
+		"hotfix-ev1234": true,
+		"bm/Fix_Thing":  true,
+		"HEAD":          true,
+	} {
+		t.Run(branch, func(t *testing.T) {
+			if got := HasOwnStream(branch); got != want {
+				t.Errorf("HasOwnStream(%q) = %v, want %v", branch, got, want)
 			}
-			return "", false
-		}
-
-		if got := PublishStream("hotfix-foo", mustVersion(t, "v3.29.0")); got != "hotfix-foo" {
-			t.Errorf("PublishStream(hotfix-foo) = %q, want the override's stream", got)
-		}
-		if got := PublishStream("release-v3.29", mustVersion(t, "v3.29.0")); got != "v3.29" {
-			t.Errorf("PublishStream(release-v3.29) = %q, want v3.29", got)
-		}
-		if got := PublishStream("master", mustVersion(t, "v3.29.0-0.dev-4-gfd40f1838223")); got != "master" {
-			t.Errorf("PublishStream(master) = %q, want master", got)
-		}
-	})
+		})
+	}
 }
 
 func TestIsBuildBranch(t *testing.T) {

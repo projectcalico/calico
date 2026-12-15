@@ -1,4 +1,5 @@
-# Fails when the suites and the e2e config disagree on which test sets exist.
+# Fails when the suites and the e2e config disagree on which test sets exist, or
+# when the lane checks find a lane or spec the lane files don't account for.
 version: condensed-module
 
 defaults:
@@ -17,3 +18,5 @@ steps:
     goCache: read
     commands: |
       make -C e2e check-test-set
+      # check-lanes reads the committed sets, which check-test-set just proved current.
+      make -C e2e check-lanes

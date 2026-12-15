@@ -23,6 +23,7 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/operator"
@@ -291,8 +292,9 @@ func TestScanRequestSeparatesHashreleases(t *testing.T) {
 				Flags: []cli.Flag{
 					hashreleaseFlag,
 					&cli.BoolFlag{Name: imageScanFlag.Name},
-					&cli.StringFlag{Name: imageScannerAPIFlag.Name},
+					&cliext.URLFlag{Name: imageScannerAPIFlag.Name},
 					&cli.StringFlag{Name: imageScannerTokenFlag.Name},
+					&cli.StringFlag{Name: imageScannerSelectFlag.Name, Value: imageScannerSelectFlag.Value},
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					var err error
