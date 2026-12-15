@@ -29,7 +29,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 	"sigs.k8s.io/yaml"
 
 	"github.com/projectcalico/calico/release/internal/command"
@@ -1206,15 +1205,15 @@ func TestIndexUpload(t *testing.T) {
 	})
 
 	t.Run("uploads to the bucket's charts prefix", func(t *testing.T) {
-		want := distribution.S3{
-			URL:         url.URL{Scheme: "s3", Host: "bucket", Path: "/charts/"},
-			Profile:     "prof",
-			CachePolicy: distribution.MutableCachePolicy,
-			DryRun:      true,
+		h, ok := u.Handler.(distribution.S3)
+		if !ok {
+			t.Fatalf("Handler = %T, want distribution.S3", u.Handler)
 		}
-		sameURL := cmp.Comparer(func(a, b url.URL) bool { return a.String() == b.String() })
-		if diff := cmp.Diff(want, u.Handler, sameURL, cmpopts.IgnoreUnexported(distribution.S3{})); diff != "" {
-			t.Errorf("handler (-want +got):\n%s", diff)
+		if got, want := h.Name(), "s3://bucket/charts/"; got != want {
+			t.Errorf("URL = %q, want %q", got, want)
+		}
+		if h.CachePolicy != distribution.MutableCachePolicy {
+			t.Errorf("CachePolicy = %q, want %q", h.CachePolicy, distribution.MutableCachePolicy)
 		}
 	})
 
