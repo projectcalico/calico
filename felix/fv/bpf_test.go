@@ -277,83 +277,110 @@ func bpfProgPinDir() string {
 	return bpfdefs.TcxPinDir
 }
 
+// bpfTestContext is the per-variant state that describeBPFTests' specs share.
+type bpfTestContext struct {
+	testOpts                 bpfTestOptions
+	testIfTCP                bool
+	testIfNotUDPUConnected   bool
+	family                   string
+	infra                    infrastructure.DatastoreInfra
+	tc                       infrastructure.TopologyContainers
+	calicoClient             client.Interface
+	cc                       *Checker
+	externalClient           *containers.Container
+	deadWorkload             *workload.Workload
+	options                  infrastructure.TopologyOptions
+	numericProto             uint8
+	containerIP              func(c *containers.Container) string
+	felixIP                  func(f int) string
+	ipMask                   func() string
+	createPolicy             func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy
+	updatePolicy             func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy
+	w                        [][2]*workload.Workload
+	hostW                    []*workload.Workload
+	clusterIP                string
+	extIP                    string
+	excludeSvcIP             string
+	loIP                     string
+	npPort                   uint16
+	testSvcExtIP0            string
+	testSvcExtIP1            string
+	setupCluster             func(numNodes int)
+	createPolicyAllowRegular func() *api.GlobalNetworkPolicy
+	nodePortTestService      func(extLocal, intLocal bool) *v1.Service
+	pol                      *api.GlobalNetworkPolicy
+	k8sClient                *kubernetes.Clientset
+}
+
 func describeBPFTests(opts ...bpfTestOpt) bool {
 	if !BPFMode() {
 		// Non-BPF run.
 		return true
 	}
 
-	testOpts := bpfTestOptions{
+	bt := &bpfTestContext{}
+
+	bt.testOpts = bpfTestOptions{
 		bpfLogLevel: "debug",
 		tunnel:      "none",
 	}
 	for _, o := range opts {
-		o(&testOpts)
+		o(&bt.testOpts)
 	}
 
-	testIfTCP := testOpts.protocol == "tcp"
-	testIfNotUDPUConnected := (!testOpts.udpUnConnected)
+	bt.testIfTCP = bt.testOpts.protocol == "tcp"
+	bt.testIfNotUDPUConnected = (!bt.testOpts.udpUnConnected)
 
 	protoExt := ""
-	if testOpts.udpUnConnected {
+	if bt.testOpts.udpUnConnected {
 		protoExt = "-unconnected"
 	}
-	if testOpts.udpConnRecvMsg {
+	if bt.testOpts.udpConnRecvMsg {
 		protoExt = "-conn-recvmsg"
 	}
 
-	family := "ipv4"
-	if testOpts.ipv6 {
-		family = "ipv6"
+	bt.family = "ipv4"
+	if bt.testOpts.ipv6 {
+		bt.family = "ipv6"
 	}
 
 	desc := fmt.Sprintf("_BPF_ _BPF-SAFE_ BPF tests (%s %s%s, ct=%v, log=%s, tunnel=%s, dsr=%v)",
-		family,
-		testOpts.protocol, protoExt, testOpts.connTimeEnabled,
-		testOpts.bpfLogLevel, testOpts.tunnel, testOpts.dsr,
+		bt.family,
+		bt.testOpts.protocol, protoExt, bt.testOpts.connTimeEnabled,
+		bt.testOpts.bpfLogLevel, bt.testOpts.tunnel, bt.testOpts.dsr,
 	)
 	return infrastructure.DatastoreDescribe(desc, []apiconfig.DatastoreType{apiconfig.Kubernetes}, func(getInfra infrastructure.InfraFactory) {
-		var (
-			infra          infrastructure.DatastoreInfra
-			tc             infrastructure.TopologyContainers
-			calicoClient   client.Interface
-			cc             *Checker
-			externalClient *containers.Container
-			deadWorkload   *workload.Workload
-			options        infrastructure.TopologyOptions
-			numericProto   uint8
-		)
 
-		containerIP := func(c *containers.Container) string {
-			if testOpts.ipv6 {
+		bt.containerIP = func(c *containers.Container) string {
+			if bt.testOpts.ipv6 {
 				return c.IPv6
 			}
 			return c.IP
 		}
 
-		felixIP := func(f int) string {
-			return containerIP(tc.Felixes[f].Container)
+		bt.felixIP = func(f int) string {
+			return bt.containerIP(bt.tc.Felixes[f].Container)
 		}
 
-		ipMask := func() string {
-			if testOpts.ipv6 {
+		bt.ipMask = func() string {
+			if bt.testOpts.ipv6 {
 				return "128"
 			}
 			return "32"
 		}
 
-		switch testOpts.protocol {
+		switch bt.testOpts.protocol {
 		case "tcp":
-			numericProto = 6
+			bt.numericProto = 6
 		case "udp":
-			numericProto = 17
+			bt.numericProto = 17
 		default:
 			Fail("bad protocol option")
 		}
 
 		BeforeEach(func() {
 			iOpts := []infrastructure.CreateOption{}
-			if testOpts.ipv6 {
+			if bt.testOpts.ipv6 {
 				iOpts = append(iOpts,
 					infrastructure.K8sWithIPv6(),
 					infrastructure.K8sWithAPIServerBindAddress("::"),
@@ -361,83 +388,83 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				)
 			}
 
-			infra = getInfra(iOpts...)
+			bt.infra = getInfra(iOpts...)
 
-			cc = &Checker{
+			bt.cc = &Checker{
 				CheckSNAT: true,
 			}
-			cc.Protocol = testOpts.protocol
-			if testOpts.protocol == "udp" && testOpts.udpUnConnected {
-				cc.Protocol += "-noconn"
+			bt.cc.Protocol = bt.testOpts.protocol
+			if bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected {
+				bt.cc.Protocol += "-noconn"
 			}
-			if testOpts.protocol == "udp" && testOpts.udpConnRecvMsg {
-				cc.Protocol += "-recvmsg"
+			if bt.testOpts.protocol == "udp" && bt.testOpts.udpConnRecvMsg {
+				bt.cc.Protocol += "-recvmsg"
 			}
 
-			options = infrastructure.DefaultTopologyOptions()
-			options.EnableIPv6 = testOpts.ipv6
-			options.FelixLogSeverity = "Debug"
-			options.NATOutgoingEnabled = true
-			options.AutoHEPsEnabled = true
+			bt.options = infrastructure.DefaultTopologyOptions()
+			bt.options.EnableIPv6 = bt.testOpts.ipv6
+			bt.options.FelixLogSeverity = "Debug"
+			bt.options.NATOutgoingEnabled = true
+			bt.options.AutoHEPsEnabled = true
 			// override IPIP being enabled by default
-			options.IPIPMode = api.IPIPModeNever
-			switch testOpts.tunnel {
+			bt.options.IPIPMode = api.IPIPModeNever
+			switch bt.testOpts.tunnel {
 			case "none":
 				// Felix must program unencap routes.
 			case "ipip":
-				options.IPIPStrategy = infrastructure.NewDefaultTunnelStrategy(options.IPPoolCIDR, options.IPv6PoolCIDR)
-				options.IPIPMode = api.IPIPModeAlways
-				if testOpts.ipv6 {
+				bt.options.IPIPStrategy = infrastructure.NewDefaultTunnelStrategy(bt.options.IPPoolCIDR, bt.options.IPv6PoolCIDR)
+				bt.options.IPIPMode = api.IPIPModeAlways
+				if bt.testOpts.ipv6 {
 					// SimulateBIRDRoutes makes the topology set
 					// FELIX_ProgramClusterRoutes=Disabled for us.
-					options.SimulateBIRDRoutes = true
+					bt.options.SimulateBIRDRoutes = true
 				}
 			case "vxlan":
-				options.VXLANMode = api.VXLANModeAlways
-				options.VXLANStrategy = infrastructure.NewDefaultTunnelStrategy(options.IPPoolCIDR, options.IPv6PoolCIDR)
+				bt.options.VXLANMode = api.VXLANModeAlways
+				bt.options.VXLANStrategy = infrastructure.NewDefaultTunnelStrategy(bt.options.IPPoolCIDR, bt.options.IPv6PoolCIDR)
 			case "wireguard":
-				if testOpts.ipv6 {
+				if bt.testOpts.ipv6 {
 					// Allocate tunnel address for Wireguard.
-					options.WireguardEnabledV6 = true
+					bt.options.WireguardEnabledV6 = true
 					// Enable Wireguard.
-					options.ExtraEnvVars["FELIX_WIREGUARDENABLEDV6"] = "true"
+					bt.options.ExtraEnvVars["FELIX_WIREGUARDENABLEDV6"] = "true"
 				} else {
 					// Allocate tunnel address for Wireguard.
-					options.WireguardEnabled = true
+					bt.options.WireguardEnabled = true
 					// Enable Wireguard.
-					options.ExtraEnvVars["FELIX_WIREGUARDENABLED"] = "true"
+					bt.options.ExtraEnvVars["FELIX_WIREGUARDENABLED"] = "true"
 				}
 			default:
 				Fail("bad tunnel option")
 			}
-			if testOpts.tunnel != "none" {
+			if bt.testOpts.tunnel != "none" {
 				// Avoid felix restart mid-test, wait for the node resource to be created before starting Felix.
-				options.DelayFelixStart = true
-				options.TriggerDelayedFelixStart = true
+				bt.options.DelayFelixStart = true
+				bt.options.TriggerDelayedFelixStart = true
 			}
-			options.ExtraEnvVars["FELIX_BPFMapSizeConntrackScaling"] = "Disabled"
+			bt.options.ExtraEnvVars["FELIX_BPFMapSizeConntrackScaling"] = "Disabled"
 			// Exercise the no-tunnel-IP path; the BPF route dump expectations
 			// and other assertions in describeBPFTests are written for that mode.
-			options.ExtraEnvVars["FELIX_BPFOverlayHostSourceIP"] = "HostAddress"
-			options.ExtraEnvVars["FELIX_BPFLogLevel"] = fmt.Sprint(testOpts.bpfLogLevel)
-			options.ExtraEnvVars["FELIX_BPFConntrackLogLevel"] = fmt.Sprint(testOpts.bpfLogLevel)
-			options.ExtraEnvVars["FELIX_BPFProfiling"] = "Enabled"
-			options.ExtraEnvVars["FELIX_PrometheusMetricsEnabled"] = "true"
-			options.ExtraEnvVars["FELIX_PrometheusMetricsHost"] = "0.0.0.0"
-			if testOpts.dsr {
-				options.ExtraEnvVars["FELIX_BPFExternalServiceMode"] = "dsr"
+			bt.options.ExtraEnvVars["FELIX_BPFOverlayHostSourceIP"] = "HostAddress"
+			bt.options.ExtraEnvVars["FELIX_BPFLogLevel"] = fmt.Sprint(bt.testOpts.bpfLogLevel)
+			bt.options.ExtraEnvVars["FELIX_BPFConntrackLogLevel"] = fmt.Sprint(bt.testOpts.bpfLogLevel)
+			bt.options.ExtraEnvVars["FELIX_BPFProfiling"] = "Enabled"
+			bt.options.ExtraEnvVars["FELIX_PrometheusMetricsEnabled"] = "true"
+			bt.options.ExtraEnvVars["FELIX_PrometheusMetricsHost"] = "0.0.0.0"
+			if bt.testOpts.dsr {
+				bt.options.ExtraEnvVars["FELIX_BPFExternalServiceMode"] = "dsr"
 			}
 			// ACCEPT is what is set by our manifests and operator by default.
-			options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "ACCEPT"
-			options.ExternalIPs = true
-			options.ExtraEnvVars["FELIX_BPFExtToServiceConnmark"] = "0x80"
-			options.ExtraEnvVars["FELIX_HEALTHENABLED"] = "true"
-			options.ExtraEnvVars["FELIX_BPFDSROptoutCIDRs"] = "245.245.0.0/16,beaf::dead/64"
-			if !testOpts.ipv6 {
-				options.ExtraEnvVars["FELIX_HEALTHHOST"] = "0.0.0.0"
+			bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "ACCEPT"
+			bt.options.ExternalIPs = true
+			bt.options.ExtraEnvVars["FELIX_BPFExtToServiceConnmark"] = "0x80"
+			bt.options.ExtraEnvVars["FELIX_HEALTHENABLED"] = "true"
+			bt.options.ExtraEnvVars["FELIX_BPFDSROptoutCIDRs"] = "245.245.0.0/16,beaf::dead/64"
+			if !bt.testOpts.ipv6 {
+				bt.options.ExtraEnvVars["FELIX_HEALTHHOST"] = "0.0.0.0"
 			} else {
-				options.ExtraEnvVars["FELIX_IPV6SUPPORT"] = "true"
-				options.ExtraEnvVars["FELIX_HEALTHHOST"] = "::"
+				bt.options.ExtraEnvVars["FELIX_IPV6SUPPORT"] = "true"
+				bt.options.ExtraEnvVars["FELIX_HEALTHHOST"] = "::"
 			}
 
 			felixConfig := api.NewFelixConfiguration()
@@ -446,34 +473,34 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				BPFIPFragTimeout: &metav1.Duration{Duration: 2 * time.Second},
 			}
 
-			if testOpts.protocol == "tcp" {
+			if bt.testOpts.protocol == "tcp" {
 				filters := map[string]string{"all": "tcp or (udp port 4789)"}
 				tcpResetTimeout := api.BPFConntrackTimeout("5s")
 				felixConfig.Spec.BPFLogFilters = &filters
 				felixConfig.Spec.BPFConntrackTimeouts = &api.BPFConntrackTimeouts{
 					TCPResetSeen: &tcpResetTimeout,
 				}
-				if testOpts.connTimeEnabled {
+				if bt.testOpts.connTimeEnabled {
 					felixConfig.Spec.BPFCTLBLogFilter = "all"
 				}
 			}
-			options.InitialFelixConfiguration = felixConfig
+			bt.options.InitialFelixConfiguration = felixConfig
 
-			if !testOpts.connTimeEnabled {
-				options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBDisabled)
-				options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATEnabled)
-				if testOpts.protocol == "udp" {
-					options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBTCP)
+			if !bt.testOpts.connTimeEnabled {
+				bt.options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBDisabled)
+				bt.options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATEnabled)
+				if bt.testOpts.protocol == "udp" {
+					bt.options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBTCP)
 				}
 			} else {
-				options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBEnabled)
-				options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATDisabled)
-				if testOpts.protocol == "tcp" {
-					options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBTCP)
+				bt.options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBEnabled)
+				bt.options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATDisabled)
+				if bt.testOpts.protocol == "tcp" {
+					bt.options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBTCP)
 				}
 			}
-			options.ExtraEnvVars["FELIX_BPFMaglevMaxServices"] = "50"
-			options.ExtraEnvVars["FELIX_BPFMaglevMaxEndpointsPerService"] = "20"
+			bt.options.ExtraEnvVars["FELIX_BPFMaglevMaxServices"] = "50"
+			bt.options.ExtraEnvVars["FELIX_BPFMaglevMaxEndpointsPerService"] = "20"
 		})
 
 		JustAfterEach(func() {
@@ -485,16 +512,16 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					currBpfepsV6  []nat.BackendMapMemV6
 				)
 
-				if testOpts.ipv6 {
-					currBpfsvcsV6, currBpfepsV6, _ = dumpNATmapsV6(tc.Felixes)
+				if bt.testOpts.ipv6 {
+					currBpfsvcsV6, currBpfepsV6, _ = dumpNATmapsV6(bt.tc.Felixes)
 				} else {
-					currBpfsvcs, currBpfeps, _ = dumpNATmaps(tc.Felixes)
+					currBpfsvcs, currBpfeps, _ = dumpNATmaps(bt.tc.Felixes)
 				}
 
-				for i, felix := range tc.Felixes {
+				for i, felix := range bt.tc.Felixes {
 					felix.Exec("conntrack", "-L")
 					felix.Exec("calico-bpf", "policy", "dump", "cali8d1e69e5f89", "all", "--asm")
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						felix.Exec("conntrack", "-L", "-f", "ipv6")
 						felix.Exec("ip6tables-save", "-c")
 						felix.Exec("ip", "-6", "link")
@@ -532,7 +559,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					}
 					felix.Exec("calico-bpf", "counters", "dump")
 					felix.Exec("calico-bpf", "ifstate", "dump")
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						log.Infof("[%d]FrontendMapV6: %+v", i, currBpfsvcsV6[i])
 						log.Infof("[%d]NATBackendV6: %+v", i, currBpfepsV6[i])
 						log.Infof("[%d]SendRecvMapV6: %+v", i, dumpSendRecvMapV6(felix))
@@ -542,24 +569,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						log.Infof("[%d]SendRecvMap: %+v", i, dumpSendRecvMap(felix))
 					}
 				}
-				externalClient.Exec("ip", "route", "show", "cached")
+				bt.externalClient.Exec("ip", "route", "show", "cached")
 			}
 		})
 
-		createPolicy := func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy {
+		bt.createPolicy = func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy {
 			log.WithField("policy", dumpResource(policy)).Info("Creating policy")
-			policy, err := calicoClient.GlobalNetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
+			policy, err := bt.calicoClient.GlobalNetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
 			Expect(err).NotTo(HaveOccurred())
 			return policy
 		}
 
-		updatePolicy := func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy {
+		bt.updatePolicy = func(policy *api.GlobalNetworkPolicy) *api.GlobalNetworkPolicy {
 			log.WithField("policy", dumpResource(policy)).Info("Updating policy")
-			policy, err := calicoClient.GlobalNetworkPolicies().Update(utils.Ctx, policy, utils.NoOptions)
+			policy, err := bt.calicoClient.GlobalNetworkPolicies().Update(utils.Ctx, policy, utils.NoOptions)
 			Expect(err).NotTo(HaveOccurred())
 			return policy
 		}
-		_ = updatePolicy
+		_ = bt.updatePolicy
 
 		Describe("with a single node and an allow-all policy", func() {
 			var (
@@ -568,48 +595,48 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				wepCopy [2]*internalapi.WorkloadEndpoint
 			)
 
-			if !testOpts.connTimeEnabled {
+			if !bt.testOpts.connTimeEnabled {
 				// These tests don't depend on NAT.
 				return
 			}
 
-			if testOpts.tunnel != "none" {
+			if bt.testOpts.tunnel != "none" {
 				// Single node so tunnel doesn't matter.
 				return
 			}
 
 			JustBeforeEach(func() {
-				tc, calicoClient = infrastructure.StartNNodeTopology(1, options, infra)
+				bt.tc, bt.calicoClient = infrastructure.StartNNodeTopology(1, bt.options, bt.infra)
 				hostW = workload.Run(
-					tc.Felixes[0],
+					bt.tc.Felixes[0],
 					"host",
 					"default",
-					felixIP(0), // Same IP as felix means "run in the host's namespace"
+					bt.felixIP(0), // Same IP as felix means "run in the host's namespace"
 					"8055",
-					testOpts.protocol)
+					bt.testOpts.protocol)
 
 				// Start a couple of workloads so we can check workload-to-workload and workload-to-host.
 				for i := range 2 {
 					wIP := fmt.Sprintf("10.65.0.%d", i+2)
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						wIP = fmt.Sprintf("dead:beef::%d", i+2)
 					}
-					w[i] = workload.Run(tc.Felixes[0], fmt.Sprintf("w%d", i), "default", wIP, "8055", testOpts.protocol)
+					w[i] = workload.Run(bt.tc.Felixes[0], fmt.Sprintf("w%d", i), "default", wIP, "8055", bt.testOpts.protocol)
 					w[i].WorkloadEndpoint.Labels = map[string]string{"name": w[i].Name}
 					// WEP gets clobbered when we add it to the datastore, take a copy so we can re-create the WEP.
 					wepCopy[i] = w[i].WorkloadEndpoint
-					w[i].ConfigureInInfra(infra)
+					w[i].ConfigureInInfra(bt.infra)
 				}
 
-				err := infra.AddDefaultDeny()
+				err := bt.infra.AddDefaultDeny()
 				Expect(err).NotTo(HaveOccurred())
 
-				ensureBPFProgramsAttached(tc.Felixes[0])
+				ensureBPFProgramsAttached(bt.tc.Felixes[0])
 
 				pol := api.NewGlobalNetworkPolicy()
 				pol.Namespace = "fv"
 				pol.Name = "policy-1"
-				if true || testOpts.bpfLogLevel == "info" {
+				if true || bt.testOpts.bpfLogLevel == "info" {
 					pol.Spec.Ingress = []api.Rule{{Action: "Log"}, {Action: "Allow"}}
 					pol.Spec.Egress = []api.Rule{{Action: "Log"}, {Action: "Allow"}}
 				} else {
@@ -618,33 +645,33 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				}
 				pol.Spec.Selector = "all()"
 
-				pol = createPolicy(pol)
+				pol = bt.createPolicy(pol)
 				Eventually(func() bool {
-					return bpfCheckIfGlobalNetworkPolicyProgrammed(tc.Felixes[0], w[0].InterfaceName, "ingress", "policy-1", "allow", true)
+					return bpfCheckIfGlobalNetworkPolicyProgrammed(bt.tc.Felixes[0], w[0].InterfaceName, "ingress", "policy-1", "allow", true)
 				}, "5s", "200ms").Should(BeTrue())
 				Eventually(func() bool {
-					return bpfCheckIfGlobalNetworkPolicyProgrammed(tc.Felixes[0], w[0].InterfaceName, "egress", "policy-1", "allow", true)
+					return bpfCheckIfGlobalNetworkPolicyProgrammed(bt.tc.Felixes[0], w[0].InterfaceName, "egress", "policy-1", "allow", true)
 				}, "5s", "200ms").Should(BeTrue())
 				Eventually(func() bool {
-					return bpfCheckIfGlobalNetworkPolicyProgrammed(tc.Felixes[0], w[1].InterfaceName, "ingress", "policy-1", "allow", true)
+					return bpfCheckIfGlobalNetworkPolicyProgrammed(bt.tc.Felixes[0], w[1].InterfaceName, "ingress", "policy-1", "allow", true)
 				}, "5s", "200ms").Should(BeTrue())
 				Eventually(func() bool {
-					return bpfCheckIfGlobalNetworkPolicyProgrammed(tc.Felixes[0], w[1].InterfaceName, "egress", "policy-1", "allow", true)
+					return bpfCheckIfGlobalNetworkPolicyProgrammed(bt.tc.Felixes[0], w[1].InterfaceName, "egress", "policy-1", "allow", true)
 				}, "5s", "200ms").Should(BeTrue())
 			})
 
-			if testOpts.bpfLogLevel == "debug" && testOpts.protocol == "tcp" {
+			if bt.testOpts.bpfLogLevel == "debug" && bt.testOpts.protocol == "tcp" {
 				Describe("with custom IptablesMarkMask", func() {
 					BeforeEach(func() {
 						// Disable core dumps, we know we're about to cause a panic.
-						options.FelixCoreDumpsEnabled = false
+						bt.options.FelixCoreDumpsEnabled = false
 					})
 
 					It("0xffff000 not covering BPF bits should panic", func() {
-						tc.Felixes[0].PanicExpected = true
-						panicC := tc.Felixes[0].WatchStdoutFor(regexp.MustCompile("PANIC.*IptablesMarkMask/NftablesMarkMask doesn't cover bits that are used"))
+						bt.tc.Felixes[0].PanicExpected = true
+						panicC := bt.tc.Felixes[0].WatchStdoutFor(regexp.MustCompile("PANIC.*IptablesMarkMask/NftablesMarkMask doesn't cover bits that are used"))
 
-						fc, err := calicoClient.FelixConfigurations().Get(context.Background(), "default", options2.GetOptions{})
+						fc, err := bt.calicoClient.FelixConfigurations().Get(context.Background(), "default", options2.GetOptions{})
 						felixConfigExists := err == nil
 						if !felixConfigExists {
 							fc = api.NewFelixConfiguration()
@@ -654,9 +681,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						fc.Spec.IptablesMarkMask = &mark
 						fc.Spec.NftablesMarkMask = &mark
 						if felixConfigExists {
-							_, err = calicoClient.FelixConfigurations().Update(context.Background(), fc, options2.SetOptions{})
+							_, err = bt.calicoClient.FelixConfigurations().Update(context.Background(), fc, options2.SetOptions{})
 						} else {
-							fc, err = calicoClient.FelixConfigurations().Create(context.Background(), fc, options2.SetOptions{})
+							fc, err = bt.calicoClient.FelixConfigurations().Create(context.Background(), fc, options2.SetOptions{})
 						}
 						Expect(err).NotTo(HaveOccurred())
 
@@ -664,10 +691,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					})
 
 					It("0xfff00000 only covering BPF bits should panic", func() {
-						tc.Felixes[0].PanicExpected = true
-						panicC := tc.Felixes[0].WatchStdoutFor(regexp.MustCompile("PANIC.*Not enough mark bits available"))
+						bt.tc.Felixes[0].PanicExpected = true
+						panicC := bt.tc.Felixes[0].WatchStdoutFor(regexp.MustCompile("PANIC.*Not enough mark bits available"))
 
-						fc, err := calicoClient.FelixConfigurations().Get(context.Background(), "default", options2.GetOptions{})
+						fc, err := bt.calicoClient.FelixConfigurations().Get(context.Background(), "default", options2.GetOptions{})
 						felixConfigExists := err == nil
 						if !felixConfigExists {
 							fc = api.NewFelixConfiguration()
@@ -677,9 +704,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						fc.Spec.IptablesMarkMask = &mark
 						fc.Spec.NftablesMarkMask = &mark
 						if felixConfigExists {
-							_, err = calicoClient.FelixConfigurations().Update(context.Background(), fc, options2.SetOptions{})
+							_, err = bt.calicoClient.FelixConfigurations().Update(context.Background(), fc, options2.SetOptions{})
 						} else {
-							fc, err = calicoClient.FelixConfigurations().Create(context.Background(), fc, options2.SetOptions{})
+							fc, err = bt.calicoClient.FelixConfigurations().Create(context.Background(), fc, options2.SetOptions{})
 						}
 						Expect(err).NotTo(HaveOccurred())
 
@@ -688,7 +715,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				})
 			}
 
-			if testOpts.bpfLogLevel == "debug" && testOpts.protocol == "udp" && !testOpts.ipv6 {
+			if bt.testOpts.bpfLogLevel == "debug" && bt.testOpts.protocol == "udp" && !bt.testOpts.ipv6 {
 				It("udp should have connectivity after a service is recreated", func() {
 					clusterIP := "10.101.123.1"
 
@@ -696,7 +723,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					tcpdump.SetLogEnabled(true)
 					tcpdump.AddMatcher("udp-be",
 						regexp.MustCompile(fmt.Sprintf("%s\\.12345 > %s\\.8055: \\[udp sum ok\\] UDP", w[1].IP, w[0].IP)))
-					tcpdump.Start(infra, "-vvv", "udp")
+					tcpdump.Start(bt.infra, "-vvv", "udp")
 
 					// Just to create the wrong normal entry to the service
 					_, err := w[1].RunCmd("pktgen", w[1].IP, clusterIP, "udp",
@@ -704,7 +731,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					Expect(err).NotTo(HaveOccurred())
 
 					// Make sure we got normal conntrack to service
-					ct := dumpCTMapsAny(4, tc.Felixes[0])
+					ct := dumpCTMapsAny(4, bt.tc.Felixes[0])
 					k1 := conntrack.NewKey(17, net.ParseIP(w[1].IP), 12345, net.ParseIP(clusterIP), 80)
 					k2 := conntrack.NewKey(17, net.ParseIP(clusterIP), 80, net.ParseIP(w[1].IP), 12345)
 
@@ -720,9 +747,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					Consistently(func() int { return tcpdump.MatchCount("udp-be") }, "1s").
 						Should(BeNumerically("==", 0))
 
-					testSvc := k8sService("svc-no-backends", clusterIP, w[0], 80, 8055, 0, testOpts.protocol)
+					testSvc := k8sService("svc-no-backends", clusterIP, w[0], 80, 8055, 0, bt.testOpts.protocol)
 					testSvcNamespace := testSvc.Namespace
-					k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+					k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 					_, err = k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(),
 						testSvc, metav1.CreateOptions{})
 					Expect(err).NotTo(HaveOccurred())
@@ -732,7 +759,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					natK := nat.NewNATKey(net.ParseIP(ip), port, 17)
 
 					Eventually(func() bool {
-						natmaps, _, _ := dumpNATMapsAny(4, tc.Felixes[0])
+						natmaps, _, _ := dumpNATMapsAny(4, bt.tc.Felixes[0])
 						if _, ok := natmaps[natK]; !ok {
 							return false
 						}
@@ -750,7 +777,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Should(BeNumerically(">=", 1)) // tcpdump may not get a packet and then get 2...
 
 					// Check that the service is properly NATted
-					ct = dumpCTMapsAny(4, tc.Felixes[0])
+					ct = dumpCTMapsAny(4, bt.tc.Felixes[0])
 
 					if v, ok := ct[k1]; ok {
 						Expect(v.Type() == conntrack.TypeNATForward)
@@ -775,52 +802,52 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 			Describe("with DefaultEndpointToHostAction=DROP", func() {
 				BeforeEach(func() {
-					options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "DROP"
+					bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "DROP"
 				})
 				It("should only allow traffic from workload to workload", func() {
-					cc.ExpectSome(w[0], w[1])
-					cc.ExpectSome(w[1], w[0])
-					cc.ExpectNone(w[1], hostW)
-					cc.ExpectSome(hostW, w[0])
-					cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+					bt.cc.ExpectSome(w[0], w[1])
+					bt.cc.ExpectSome(w[1], w[0])
+					bt.cc.ExpectNone(w[1], hostW)
+					bt.cc.ExpectSome(hostW, w[0])
+					bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 				})
 			})
 
 			Describe("with DefaultEndpointToHostAction=RETURN", func() {
 				BeforeEach(func() {
-					options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "RETURN"
-					options.AutoHEPsEnabled = false
+					bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "RETURN"
+					bt.options.AutoHEPsEnabled = false
 				})
 				It("should allow traffic from workload to host", func() {
-					cc.Expect(Some, w[1], hostW)
-					cc.Expect(Some, hostW, w[0])
-					cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+					bt.cc.Expect(Some, w[1], hostW)
+					bt.cc.Expect(Some, hostW, w[0])
+					bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 				})
 			})
 
 			Describe("with DefaultEndpointToHostAction=ACCEPT", func() {
 				BeforeEach(func() {
-					options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "ACCEPT"
+					bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "ACCEPT"
 				})
 
 				It("should allow traffic from workload to workload and to/from host", func() {
-					cc.ExpectSome(w[0], w[1])
-					cc.ExpectSome(w[1], w[0])
-					cc.ExpectSome(w[1], hostW)
-					cc.ExpectSome(hostW, w[0])
-					cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+					bt.cc.ExpectSome(w[0], w[1])
+					bt.cc.ExpectSome(w[1], w[0])
+					bt.cc.ExpectSome(w[1], hostW)
+					bt.cc.ExpectSome(hostW, w[0])
+					bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 				})
 			})
 
-			if testOpts.protocol == "udp" && testOpts.connTimeEnabled {
+			if bt.testOpts.protocol == "udp" && bt.testOpts.connTimeEnabled {
 				Describe("with BPFHostNetworkedNAT enabled", func() {
 					BeforeEach(func() {
-						options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATEnabled)
-						options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBTCP)
+						bt.options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATEnabled)
+						bt.options.ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBTCP)
 					})
 					It("should not program non-udp services", func() {
 						clusterIP := "10.101.0.201"
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							clusterIP = "dead:beef::abcd:0:0:201"
 						}
 						udpsvc := &v1.Service{
@@ -841,18 +868,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							},
 						}
 
-						k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+						k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 
 						_, err := k8sClient.CoreV1().Services("default").Create(context.Background(),
 							udpsvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
 
 						Eventually(func() bool {
-							return checkServiceRoute(tc.Felixes[0], udpsvc.Spec.ClusterIP)
+							return checkServiceRoute(bt.tc.Felixes[0], udpsvc.Spec.ClusterIP)
 						}, 10*time.Second, 300*time.Millisecond).Should(BeTrue(), "Failed to sync with udp service")
 
 						clusterIP2 := "10.101.0.202"
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							clusterIP2 = "dead:beef::abcd:0:0:202"
 						}
 						tcpsvc := &v1.Service{
@@ -878,11 +905,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Expect(err).NotTo(HaveOccurred())
 
 						Consistently(func() bool {
-							return checkServiceRoute(tc.Felixes[0], tcpsvc.Spec.ClusterIP)
+							return checkServiceRoute(bt.tc.Felixes[0], tcpsvc.Spec.ClusterIP)
 						}, 1*time.Second, 300*time.Millisecond).Should(BeFalse(), "Unexpected TCP service")
 
 						clusterIP3 := "10.101.0.203"
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							clusterIP3 = "dead:beef::abcd:0:0:203"
 						}
 						tcpudpsvc := &v1.Service{
@@ -914,15 +941,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Expect(err).NotTo(HaveOccurred())
 
 						Eventually(func() bool {
-							return checkServiceRoute(tc.Felixes[0], tcpudpsvc.Spec.ClusterIP)
+							return checkServiceRoute(bt.tc.Felixes[0], tcpudpsvc.Spec.ClusterIP)
 						}, 10*time.Second, 300*time.Millisecond).Should(BeTrue(), "Failed to sync with tcpudp service")
 
-						Expect(checkServiceRoute(tc.Felixes[0], tcpsvc.Spec.ClusterIP)).To(BeFalse())
+						Expect(checkServiceRoute(bt.tc.Felixes[0], tcpsvc.Spec.ClusterIP)).To(BeFalse())
 					})
 				})
 			}
 
-			if testOpts.protocol != "udp" { // No need to run these tests per-protocol.
+			if bt.testOpts.protocol != "udp" { // No need to run these tests per-protocol.
 				It("should recover if the BPF programs are removed", func() {
 					// Only legacy TC hangs the programs off a qdisc. Netkit- and
 					// TCX-attached workloads are removed by unpinning the link
@@ -931,50 +958,50 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 					flapInterface := func() {
 						By("Flapping interface")
-						tc.Felixes[0].Exec("ip", "link", "set", "down", w[0].InterfaceName)
-						tc.Felixes[0].Exec("ip", "link", "set", "up", w[0].InterfaceName)
+						bt.tc.Felixes[0].Exec("ip", "link", "set", "down", w[0].InterfaceName)
+						bt.tc.Felixes[0].Exec("ip", "link", "set", "up", w[0].InterfaceName)
 					}
 
 					recreateWEP := func() {
 						By("Recreating WEP.")
-						w[0].RemoveFromInfra(infra)
+						w[0].RemoveFromInfra(bt.infra)
 						w[0].WorkloadEndpoint = wepCopy[0]
-						w[0].ConfigureInInfra(infra)
+						w[0].ConfigureInInfra(bt.infra)
 					}
 
 					for _, trigger := range []func(){flapInterface, recreateWEP} {
 						// Wait for initial programming to complete.
-						cc.Expect(Some, w[0], w[1])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.Expect(Some, w[0], w[1])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
 						By("handling ingress program removal")
 						if tcAttached {
-							tc.Felixes[0].Exec("tc", "filter", "del", "ingress", "dev", w[0].InterfaceName)
+							bt.tc.Felixes[0].Exec("tc", "filter", "del", "ingress", "dev", w[0].InterfaceName)
 						} else {
-							tc.Felixes[0].Exec("rm", "-rf", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_ingress", w[0].InterfaceName)))
+							bt.tc.Felixes[0].Exec("rm", "-rf", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_ingress", w[0].InterfaceName)))
 						}
 
 						// Removing the ingress program should break connectivity due to the lack of "seen" mark.
-						cc.Expect(None, w[0], w[1])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.Expect(None, w[0], w[1])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
 						// Trigger felix to recover.
 						trigger()
-						cc.Expect(Some, w[0], w[1])
-						cc.CheckConnectivity()
+						bt.cc.Expect(Some, w[0], w[1])
+						bt.cc.CheckConnectivity()
 
 						// Check the program is put back.
 						if tcAttached {
 							Eventually(func() string {
-								out, _ := tc.Felixes[0].ExecOutput("tc", "filter", "show", "ingress", "dev", w[0].InterfaceName)
+								out, _ := bt.tc.Felixes[0].ExecOutput("tc", "filter", "show", "ingress", "dev", w[0].InterfaceName)
 								return out
 							}, "5s", "200ms").Should(ContainSubstring("cali_tc_preambl"),
 								fmt.Sprintf("from wep not loaded for %s", w[0].InterfaceName))
 						} else {
 							Eventually(func() string {
-								out, _ := tc.Felixes[0].ExecOutput("stat", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_ingress", w[0].InterfaceName)))
+								out, _ := bt.tc.Felixes[0].ExecOutput("stat", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_ingress", w[0].InterfaceName)))
 								return out
 							}, "5s", "200ms").ShouldNot(ContainSubstring("No such file or directory"),
 								fmt.Sprintf("from wep not loaded for %s", w[0].InterfaceName))
@@ -982,9 +1009,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						By("handling egress program removal")
 						if tcAttached {
-							tc.Felixes[0].Exec("tc", "filter", "del", "egress", "dev", w[0].InterfaceName)
+							bt.tc.Felixes[0].Exec("tc", "filter", "del", "egress", "dev", w[0].InterfaceName)
 						} else {
-							tc.Felixes[0].Exec("rm", "-rf", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_egress", w[0].InterfaceName)))
+							bt.tc.Felixes[0].Exec("rm", "-rf", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_egress", w[0].InterfaceName)))
 						}
 						// Removing the egress program doesn't stop traffic.
 
@@ -994,40 +1021,40 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// Check the program is put back.
 						if tcAttached {
 							Eventually(func() string {
-								out, _ := tc.Felixes[0].ExecOutput("tc", "filter", "show", "egress", "dev", w[0].InterfaceName)
+								out, _ := bt.tc.Felixes[0].ExecOutput("tc", "filter", "show", "egress", "dev", w[0].InterfaceName)
 								return out
 							}, "5s", "200ms").Should(ContainSubstring("cali_tc_preambl"),
 								fmt.Sprintf("to wep not loaded for %s", w[0].InterfaceName))
 						} else {
 							Eventually(func() string {
-								out, _ := tc.Felixes[0].ExecOutput("stat", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_egress", w[0].InterfaceName)))
+								out, _ := bt.tc.Felixes[0].ExecOutput("stat", path.Join(bpfProgPinDir(), fmt.Sprintf("%s_egress", w[0].InterfaceName)))
 								return out
 							}, "5s", "200ms").ShouldNot(ContainSubstring("No such file or directory"),
 								fmt.Sprintf("from wep not loaded for %s", w[0].InterfaceName))
 						}
-						cc.CheckConnectivity()
+						bt.cc.CheckConnectivity()
 
 						if tcAttached {
 							By("Handling qdisc removal")
-							tc.Felixes[0].Exec("tc", "qdisc", "delete", "dev", w[0].InterfaceName, "clsact")
+							bt.tc.Felixes[0].Exec("tc", "qdisc", "delete", "dev", w[0].InterfaceName, "clsact")
 
 							// Trigger felix to recover.
 							trigger()
 
 							// Check programs are put back.
 							Eventually(func() string {
-								out, _ := tc.Felixes[0].ExecOutput("tc", "filter", "show", "ingress", "dev", w[0].InterfaceName)
+								out, _ := bt.tc.Felixes[0].ExecOutput("tc", "filter", "show", "ingress", "dev", w[0].InterfaceName)
 								return out
 							}, "5s", "200ms").Should(ContainSubstring("cali_tc_preambl"),
 								fmt.Sprintf("from wep not loaded for %s", w[0].InterfaceName))
 							Eventually(func() string {
-								out, _ := tc.Felixes[0].ExecOutput("tc", "filter", "show", "egress", "dev", w[0].InterfaceName)
+								out, _ := bt.tc.Felixes[0].ExecOutput("tc", "filter", "show", "egress", "dev", w[0].InterfaceName)
 								return out
 							}, "5s", "200ms").Should(ContainSubstring("cali_tc_preambl"),
 								fmt.Sprintf("to wep not loaded for %s", w[0].InterfaceName))
-							cc.CheckConnectivity()
+							bt.cc.CheckConnectivity()
 						}
-						cc.ResetExpectations()
+						bt.cc.ResetExpectations()
 
 						// Add a policy to block traffic.
 						By("Adding deny policy")
@@ -1038,46 +1065,46 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						denyPol.Spec.Ingress = []api.Rule{{Action: "Deny"}}
 						denyPol.Spec.Egress = []api.Rule{{Action: "Deny"}}
 						denyPol.Spec.Selector = "all()"
-						denyPol = createPolicy(denyPol)
+						denyPol = bt.createPolicy(denyPol)
 
-						cc.Expect(None, w[0], w[1])
-						cc.Expect(None, w[1], w[0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.Expect(None, w[0], w[1])
+						bt.cc.Expect(None, w[1], w[0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
 						By("Removing deny policy")
-						_, err := calicoClient.GlobalNetworkPolicies().Delete(context.Background(), "policy-2", options2.DeleteOptions{})
+						_, err := bt.calicoClient.GlobalNetworkPolicies().Delete(context.Background(), "policy-2", options2.DeleteOptions{})
 						Expect(err).NotTo(HaveOccurred())
 
-						cc.Expect(Some, w[0], w[1])
-						cc.Expect(Some, w[1], w[0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.Expect(Some, w[0], w[1])
+						bt.cc.Expect(Some, w[1], w[0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 					}
 				})
 
 				It("should respond back to host is the original traffic came from the host", func() {
-					if NFTMode() || testOpts.ipv6 {
+					if NFTMode() || bt.testOpts.ipv6 {
 						return
 					}
 
 					By("Setting up istio-like rules that SNAT host as link-local IP")
 
-					tc.Felixes[0].Exec("iptables", "-t", "nat", "-A", "POSTROUTING", "-d", w[0].IP, "-j",
+					bt.tc.Felixes[0].Exec("iptables", "-t", "nat", "-A", "POSTROUTING", "-d", w[0].IP, "-j",
 						"SNAT", "--to-source", "169.254.7.127")
 
 					By("Testing connectivity from host to pod")
 
-					cc.Expect(Some, hostW, w[0], ExpectWithSrcIPs("169.254.7.127"))
-					cc.CheckConnectivity()
+					bt.cc.Expect(Some, hostW, w[0], ExpectWithSrcIPs("169.254.7.127"))
+					bt.cc.CheckConnectivity()
 				})
 			}
 
-			if testOpts.nonProtoTests {
+			if bt.testOpts.nonProtoTests {
 				// We can only test that felix _sets_ this because the flag is one-way and cannot be unset.
 				It("should enable the kernel.unprivileged_bpf_disabled sysctl", func() {
 					Eventually(func() string {
-						out, err := tc.Felixes[0].ExecOutput("sysctl", "kernel.unprivileged_bpf_disabled")
+						out, err := bt.tc.Felixes[0].ExecOutput("sysctl", "kernel.unprivileged_bpf_disabled")
 						if err != nil {
 							log.WithError(err).Error("Failed to run sysctl")
 						}
@@ -1094,7 +1121,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					svcIP3 := "192.168.12.3"
 					addrType := discovery.AddressTypeIPv4
 					family := 4
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						clusterIP = "dead:beef::abcd:0:0:254"
 						svcIP1 = "dead:beef::192:168:12:1"
 						svcIP2 = "dead:beef::192:168:12:2"
@@ -1118,7 +1145,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						},
 					}
 
-					k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+					k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 					_, err := k8sClient.CoreV1().Services("default").Create(context.Background(), fakeSvc, metav1.CreateOptions{})
 					Expect(err).NotTo(HaveOccurred())
 
@@ -1178,14 +1205,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					Expect(err).NotTo(HaveOccurred())
 
 					var natK nat.FrontendKeyInterface
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						natK = nat.NewNATKeyV6(net.ParseIP(clusterIP), 11666, 6)
 					} else {
 						natK = nat.NewNATKey(net.ParseIP(clusterIP), 11666, 6)
 					}
 
 					Eventually(func(g Gomega) {
-						natmap, natbe, _ := dumpNATMapsAny(family, tc.Felixes[0])
+						natmap, natbe, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 						g.Expect(natmap).To(HaveKey(natK))
 						g.Expect(natmap[natK].Count()).To(Equal(uint32(3)))
 						svc := natmap[natK]
@@ -1204,7 +1231,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					Expect(err).NotTo(HaveOccurred())
 
 					Eventually(func(g Gomega) {
-						natmap, natbe, _ := dumpNATMapsAny(family, tc.Felixes[0])
+						natmap, natbe, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 						g.Expect(natmap).To(HaveKey(natK))
 						g.Expect(natmap[natK].Count()).To(Equal(uint32(2)))
 						svc := natmap[natK]
@@ -1218,7 +1245,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				It("should cleanup after we disable eBPF", func() {
 					By("Waiting for dp to get setup up")
 
-					ensureBPFProgramsAttached(tc.Felixes[0], "bpfout.cali")
+					ensureBPFProgramsAttached(bt.tc.Felixes[0], "bpfout.cali")
 					progIDs := set.New[int]()
 					mapIDs := set.New[int]()
 
@@ -1237,7 +1264,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								ProgID int    `json:"prog_id"`
 							} `json:"tc"`
 						}
-						out, err := tc.Felixes[0].ExecOutput("bpftool", "net", "show", "-j")
+						out, err := bt.tc.Felixes[0].ExecOutput("bpftool", "net", "show", "-j")
 						Expect(err).NotTo(HaveOccurred())
 						preambleIDs := set.New[int]()
 						err = json.Unmarshal([]byte(out), &bpfnet)
@@ -1270,7 +1297,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						MapIDs []int  `json:"map_ids"`
 					}
 					programs := bpfProgs{}
-					out, err := tc.Felixes[0].ExecOutput("bpftool", "prog", "show", "-j")
+					out, err := bt.tc.Felixes[0].ExecOutput("bpftool", "prog", "show", "-j")
 					Expect(err).NotTo(HaveOccurred())
 					err = json.Unmarshal([]byte(out), &programs)
 					Expect(err).NotTo(HaveOccurred())
@@ -1285,14 +1312,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					}
 
 					// check for cgroups
-					out, err = tc.Felixes[0].ExecOutput("bpftool", "cgroup", "show", "/run/calico/cgroup")
+					out, err = bt.tc.Felixes[0].ExecOutput("bpftool", "cgroup", "show", "/run/calico/cgroup")
 					Expect(err).NotTo(HaveOccurred())
 					Expect(out).To(ContainSubstring("calico_connect"))
 
 					By("Changing env and restarting felix")
 
-					tc.Felixes[0].SetEnv(map[string]string{"FELIX_BPFENABLED": "false"})
-					tc.Felixes[0].Restart()
+					bt.tc.Felixes[0].SetEnv(map[string]string{"FELIX_BPFENABLED": "false"})
+					bt.tc.Felixes[0].Restart()
 
 					By("Checking that all programs got cleaned up")
 
@@ -1302,7 +1329,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					}, "15s", "1s").Should(Equal(0))
 
 					programs = bpfProgs{}
-					out, err = tc.Felixes[0].ExecOutput("bpftool", "prog", "show", "-j")
+					out, err = bt.tc.Felixes[0].ExecOutput("bpftool", "prog", "show", "-j")
 					Expect(err).NotTo(HaveOccurred())
 					err = json.Unmarshal([]byte(out), &programs)
 					Expect(err).NotTo(HaveOccurred())
@@ -1319,7 +1346,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					var bpfMaps []struct {
 						ID int `json:"id"`
 					}
-					out, err = tc.Felixes[0].ExecOutput("bpftool", "map", "show", "-j")
+					out, err = bt.tc.Felixes[0].ExecOutput("bpftool", "map", "show", "-j")
 					Expect(err).NotTo(HaveOccurred())
 					err = json.Unmarshal([]byte(out), &bpfMaps)
 					Expect(err).NotTo(HaveOccurred())
@@ -1331,47 +1358,42 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Expect(mapIDsAfter).NotTo(ContainElement(id))
 					}
 
-					out, err = tc.Felixes[0].ExecOutput("bpftool", "cgroup", "show", "/run/calico/cgroup")
+					out, err = bt.tc.Felixes[0].ExecOutput("bpftool", "cgroup", "show", "/run/calico/cgroup")
 					Expect(err).NotTo(HaveOccurred())
 					Expect(out).NotTo(ContainSubstring("calico_connect"))
 
-					out, _ = tc.Felixes[0].ExecCombinedOutput("ip", "link", "show", "dev", "bpfin.cali")
+					out, _ = bt.tc.Felixes[0].ExecCombinedOutput("ip", "link", "show", "dev", "bpfin.cali")
 					Expect(out).To(Equal("Device \"bpfin.cali\" does not exist.\n"))
-					out, _ = tc.Felixes[0].ExecCombinedOutput("ip", "link", "show", "dev", "bpfout.cali")
+					out, _ = bt.tc.Felixes[0].ExecCombinedOutput("ip", "link", "show", "dev", "bpfout.cali")
 					Expect(out).To(Equal("Device \"bpfout.cali\" does not exist.\n"))
 				})
 			}
 		})
 
-		var (
-			w     [][2]*workload.Workload
-			hostW []*workload.Workload
-		)
+		bt.clusterIP = "10.101.0.10"
+		bt.extIP = "10.1.2.3"
+		bt.excludeSvcIP = "10.101.0.222"
+		bt.loIP = "5.6.5.6"
 
-		clusterIP := "10.101.0.10"
-		extIP := "10.1.2.3"
-		excludeSvcIP := "10.101.0.222"
-		loIP := "5.6.5.6"
-
-		if testOpts.ipv6 {
-			clusterIP = "dead:beef::abcd:0:0:10"
-			extIP = "dead:beef::abcd:1:2:3"
-			excludeSvcIP = "dead:beef::abcd:0:0:222"
-			loIP = "dead:beef::abcd:0:5656:5656"
+		if bt.testOpts.ipv6 {
+			bt.clusterIP = "dead:beef::abcd:0:0:10"
+			bt.extIP = "dead:beef::abcd:1:2:3"
+			bt.excludeSvcIP = "dead:beef::abcd:0:0:222"
+			bt.loIP = "dead:beef::abcd:0:5656:5656"
 		}
 
-		npPort := uint16(30333)
-		testSvcExtIP0 := "10.123.0.0"
-		testSvcExtIP1 := "10.123.0.1"
-		if testOpts.ipv6 {
-			testSvcExtIP0 = net.ParseIP("dead:beef::123:0:0:0").String()
-			testSvcExtIP1 = net.ParseIP("dead:beef::123:0:0:1").String()
+		bt.npPort = uint16(30333)
+		bt.testSvcExtIP0 = "10.123.0.0"
+		bt.testSvcExtIP1 = "10.123.0.1"
+		if bt.testOpts.ipv6 {
+			bt.testSvcExtIP0 = net.ParseIP("dead:beef::123:0:0:0").String()
+			bt.testSvcExtIP1 = net.ParseIP("dead:beef::123:0:0:1").String()
 		}
 
-		setupCluster := func(numNodes int) {
-			w = make([][2]*workload.Workload, numNodes)
-			hostW = make([]*workload.Workload, numNodes)
-			tc, calicoClient = infrastructure.StartNNodeTopology(numNodes, options, infra)
+		bt.setupCluster = func(numNodes int) {
+			bt.w = make([][2]*workload.Workload, numNodes)
+			bt.hostW = make([]*workload.Workload, numNodes)
+			bt.tc, bt.calicoClient = infrastructure.StartNNodeTopology(numNodes, bt.options, bt.infra)
 
 			addWorkload := func(run bool, ii, wi, port int, labels map[string]string) *workload.Workload {
 				if labels == nil {
@@ -1379,31 +1401,31 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				}
 
 				wIP := fmt.Sprintf("10.65.%d.%d", ii, wi+2)
-				if testOpts.ipv6 {
+				if bt.testOpts.ipv6 {
 					wIP = net.ParseIP(fmt.Sprintf("dead:beef::%d:%d", ii, wi+2)).String()
 				}
 				wName := fmt.Sprintf("w%d%d", ii, wi)
 
-				if options.UseIPPools {
-					infrastructure.AssignIP(wName, wIP, tc.Felixes[ii].Hostname, calicoClient)
+				if bt.options.UseIPPools {
+					infrastructure.AssignIP(wName, wIP, bt.tc.Felixes[ii].Hostname, bt.calicoClient)
 				}
-				w := workload.New(tc.Felixes[ii], wName, "default",
-					wIP, strconv.Itoa(port), testOpts.protocol)
+				w := workload.New(bt.tc.Felixes[ii], wName, "default",
+					wIP, strconv.Itoa(port), bt.testOpts.protocol)
 
 				labels["name"] = w.Name
 				labels["workload"] = "regular"
 
 				w.WorkloadEndpoint.Labels = labels
 				if run {
-					err := w.Start(infra)
+					err := w.Start(bt.infra)
 					Expect(err).NotTo(HaveOccurred())
-					w.ConfigureInInfra(infra)
+					w.ConfigureInInfra(bt.infra)
 				}
 				return w
 			}
 
 			// Start a host networked workload on each host for connectivity checks.
-			for ii := range tc.Felixes {
+			for ii := range bt.tc.Felixes {
 				// We tell each host-networked workload to open:
 				// TODO: Copied from another test
 				// - its normal (uninteresting) port, 8055
@@ -1411,47 +1433,47 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				// - port 22, which is an inbound failsafe port.
 				// This allows us to test the interaction between do-not-track policy and failsafe
 				// ports.
-				hostW[ii] = workload.Run(
-					tc.Felixes[ii],
+				bt.hostW[ii] = workload.Run(
+					bt.tc.Felixes[ii],
 					fmt.Sprintf("host%d", ii),
 					"default",
-					felixIP(ii), // Same IP as felix means "run in the host's namespace"
+					bt.felixIP(ii), // Same IP as felix means "run in the host's namespace"
 					"8055",
-					testOpts.protocol)
+					bt.testOpts.protocol)
 
-				hostW[ii].WorkloadEndpoint.Labels = map[string]string{"name": hostW[ii].Name}
-				hostW[ii].ConfigureInInfra(infra)
+				bt.hostW[ii].WorkloadEndpoint.Labels = map[string]string{"name": bt.hostW[ii].Name}
+				bt.hostW[ii].ConfigureInInfra(bt.infra)
 
 				// Two workloads on each host so we can check the same host and other host cases.
-				w[ii][0] = addWorkload(true, ii, 0, 8055, map[string]string{"port": "8055"})
-				w[ii][1] = addWorkload(true, ii, 1, 8056, nil)
+				bt.w[ii][0] = addWorkload(true, ii, 0, 8055, map[string]string{"port": "8055"})
+				bt.w[ii][1] = addWorkload(true, ii, 1, 8056, nil)
 			}
 
 			// Create a workload on node 0 that does not run, but we can use it to set up paths
-			deadWorkload = addWorkload(false, 0, 2, 8057, nil)
+			bt.deadWorkload = addWorkload(false, 0, 2, 8057, nil)
 
 			// We will use this container to model an external client trying to connect into
 			// workloads on a host.  Create a route in the container for the workload CIDR.
 			// TODO: Copied from another test
-			externalClient = infrastructure.RunExtClientWithOpts(infra, "ext-client", infrastructure.ExtClientOpts{
-				IPv6Enabled: testOpts.ipv6,
+			bt.externalClient = infrastructure.RunExtClientWithOpts(bt.infra, "ext-client", infrastructure.ExtClientOpts{
+				IPv6Enabled: bt.testOpts.ipv6,
 			})
-			_ = externalClient
+			_ = bt.externalClient
 
-			err := infra.AddDefaultDeny()
+			err := bt.infra.AddDefaultDeny()
 			Expect(err).NotTo(HaveOccurred())
-			if !options.TestManagesBPF {
-				ensureAllNodesBPFProgramsAttached(tc.Felixes)
-				for _, f := range tc.Felixes {
+			if !bt.options.TestManagesBPF {
+				ensureAllNodesBPFProgramsAttached(bt.tc.Felixes)
+				for _, f := range bt.tc.Felixes {
 					felixReady := func() int {
-						return healthStatus(containerIP(f.Container), "9099", "readiness")
+						return healthStatus(bt.containerIP(f.Container), "9099", "readiness")
 					}
 					Eventually(felixReady, "10s", "500ms").Should(BeGood())
 				}
 			}
 		}
 
-		createPolicyAllowRegular := func() *api.GlobalNetworkPolicy {
+		bt.createPolicyAllowRegular = func() *api.GlobalNetworkPolicy {
 			pol := api.NewGlobalNetworkPolicy()
 			pol.Namespace = "fv"
 			pol.Name = "policy-1"
@@ -1472,12 +1494,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				},
 			}
 			pol.Spec.Selector = "workload=='regular'"
-			return createPolicy(pol)
+			return bt.createPolicy(pol)
 		}
 
-		nodePortTestService := func(extLocal, intLocal bool) *v1.Service {
-			svc := k8sService("test-service", clusterIP, w[0][0], 80, 8055, int32(npPort), testOpts.protocol)
-			svc.Spec.ExternalIPs = []string{testSvcExtIP0, testSvcExtIP1}
+		bt.nodePortTestService = func(extLocal, intLocal bool) *v1.Service {
+			svc := k8sService("test-service", bt.clusterIP, bt.w[0][0], 80, 8055, int32(bt.npPort), bt.testOpts.protocol)
+			svc.Spec.ExternalIPs = []string{bt.testSvcExtIP0, bt.testSvcExtIP1}
 			if extLocal {
 				svc.Spec.ExternalTrafficPolicy = v1.ServiceExternalTrafficPolicyTypeLocal
 			}
@@ -1490,10 +1512,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 		Describe("with a 2 node cluster", func() {
 			BeforeEach(func() {
-				setupCluster(2)
+				bt.setupCluster(2)
 			})
 
-			if testOpts.protocol == "udp" && testOpts.udpUnConnected {
+			if bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected {
 				It("should have no connectivity to a pod before it is added to the datamodel", func() {
 					// Above BeforeEach adds a default-deny but for this test we want policy to be open
 					// so that it's only the lack of datastore configuration that blocks traffic.
@@ -1505,31 +1527,31 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					policy.Spec.Ingress = []api.Rule{{Action: api.Allow}}
 					policy.Spec.Egress = []api.Rule{{Action: api.Allow}}
 					policy.Spec.Selector = "all()"
-					_, err := calicoClient.NetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
+					_, err := bt.calicoClient.NetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
 
 					// The hardest path to secure with BPF is packets to the newly-added workload.  We can't block
 					// the traffic with BPF until we have a BPF program in place so we rely on iptables catch-alls.
 
 					// Set up a workload but do not add it to the datastore.
 					wlIP := "10.65.1.5"
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						wlIP = "dead:beef::1:5"
 					}
-					dpOnlyWorkload := workload.New(tc.Felixes[1], "w-dp", "default", wlIP, "8057", testOpts.protocol)
-					err = dpOnlyWorkload.Start(infra)
+					dpOnlyWorkload := workload.New(bt.tc.Felixes[1], "w-dp", "default", wlIP, "8057", bt.testOpts.protocol)
+					err = dpOnlyWorkload.Start(bt.infra)
 					Expect(err).NotTo(HaveOccurred())
-					tc.Felixes[1].Exec("ip", "route", "add", dpOnlyWorkload.IP, "dev", dpOnlyWorkload.InterfaceName, "scope", "link")
+					bt.tc.Felixes[1].Exec("ip", "route", "add", dpOnlyWorkload.IP, "dev", dpOnlyWorkload.InterfaceName, "scope", "link")
 
 					// Attach tcpdump to the workload so we can verify that we don't see any packets at all.  We need
 					// to verify ingress and egress separately since a round-trip test would be blocked by either.
 					tcpdump := dpOnlyWorkload.AttachTCPDump()
 					tcpdump.SetLogEnabled(true)
 					pattern := fmt.Sprintf(`IP .* %s\.8057: UDP`, dpOnlyWorkload.IP)
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						pattern = fmt.Sprintf(`IP6 .* %s\.8057: UDP`, dpOnlyWorkload.IP)
 					}
 					tcpdump.AddMatcher("UDP-8057", regexp.MustCompile(pattern))
-					tcpdump.Start(infra)
+					tcpdump.Start(bt.infra)
 
 					// Send packets in the background.
 					var wg sync.WaitGroup
@@ -1543,7 +1565,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							if ctx.Err() != nil {
 								return
 							}
-							_, err = w[1][0].RunCmd("pktgen", w[1][0].IP, dpOnlyWorkload.IP, "udp",
+							_, err = bt.w[1][0].RunCmd("pktgen", bt.w[1][0].IP, dpOnlyWorkload.IP, "udp",
 								"--port-src", "30444", "--port-dst", "8057")
 							Expect(err).NotTo(HaveOccurred())
 							time.Sleep(100 * (time.Millisecond))
@@ -1555,7 +1577,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						BeNumerically("==", 0),
 						"Traffic to the workload should be blocked before datastore is configured")
 
-					dpOnlyWorkload.ConfigureInInfra(infra)
+					dpOnlyWorkload.ConfigureInInfra(bt.infra)
 
 					Eventually(tcpdump.MatchCountFn("UDP-8057"), "5s", "200ms").Should(
 						BeNumerically(">", 0),
@@ -1563,39 +1585,39 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				})
 			}
 
-			_ = !testOpts.ipv6 && It("should have correct routes", func() {
+			_ = !bt.testOpts.ipv6 && It("should have correct routes", func() {
 				tunnelAddr := ""
 				tunnelAddrFelix1 := ""
 				isWireguard := false
 				expectedRoutes := expectedRouteDump
-				if testOpts.dsr {
+				if bt.testOpts.dsr {
 					expectedRoutes = expectedRouteDumpDSR
 				}
-				if testOpts.ipv6 {
+				if bt.testOpts.ipv6 {
 					switch {
-					case tc.Felixes[0].ExpectedVXLANV6TunnelAddr != "":
-						tunnelAddr = tc.Felixes[0].ExpectedVXLANV6TunnelAddr
-						tunnelAddrFelix1 = tc.Felixes[1].ExpectedVXLANV6TunnelAddr
-					case tc.Felixes[0].ExpectedWireguardV6TunnelAddr != "":
-						tunnelAddr = tc.Felixes[0].ExpectedWireguardV6TunnelAddr
-						tunnelAddrFelix1 = tc.Felixes[1].ExpectedWireguardV6TunnelAddr
+					case bt.tc.Felixes[0].ExpectedVXLANV6TunnelAddr != "":
+						tunnelAddr = bt.tc.Felixes[0].ExpectedVXLANV6TunnelAddr
+						tunnelAddrFelix1 = bt.tc.Felixes[1].ExpectedVXLANV6TunnelAddr
+					case bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr != "":
+						tunnelAddr = bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr
+						tunnelAddrFelix1 = bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr
 						isWireguard = true
 					}
 					expectedRoutes = expectedRouteDumpV6
-					if testOpts.dsr {
+					if bt.testOpts.dsr {
 						expectedRoutes = expectedRouteDumpV6DSR
 					}
 				} else {
 					switch {
-					case tc.Felixes[0].ExpectedIPIPTunnelAddr != "":
-						tunnelAddr = tc.Felixes[0].ExpectedIPIPTunnelAddr
-						tunnelAddrFelix1 = tc.Felixes[1].ExpectedIPIPTunnelAddr
-					case tc.Felixes[0].ExpectedVXLANTunnelAddr != "":
-						tunnelAddr = tc.Felixes[0].ExpectedVXLANTunnelAddr
-						tunnelAddrFelix1 = tc.Felixes[1].ExpectedVXLANTunnelAddr
-					case tc.Felixes[0].ExpectedWireguardTunnelAddr != "":
-						tunnelAddr = tc.Felixes[0].ExpectedWireguardTunnelAddr
-						tunnelAddrFelix1 = tc.Felixes[1].ExpectedWireguardTunnelAddr
+					case bt.tc.Felixes[0].ExpectedIPIPTunnelAddr != "":
+						tunnelAddr = bt.tc.Felixes[0].ExpectedIPIPTunnelAddr
+						tunnelAddrFelix1 = bt.tc.Felixes[1].ExpectedIPIPTunnelAddr
+					case bt.tc.Felixes[0].ExpectedVXLANTunnelAddr != "":
+						tunnelAddr = bt.tc.Felixes[0].ExpectedVXLANTunnelAddr
+						tunnelAddrFelix1 = bt.tc.Felixes[1].ExpectedVXLANTunnelAddr
+					case bt.tc.Felixes[0].ExpectedWireguardTunnelAddr != "":
+						tunnelAddr = bt.tc.Felixes[0].ExpectedWireguardTunnelAddr
+						tunnelAddrFelix1 = bt.tc.Felixes[1].ExpectedWireguardTunnelAddr
 						isWireguard = true
 					}
 				}
@@ -1606,12 +1628,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// IPIP/VXLAN) because the BPF program needs HOST_TUNNEL_IP
 						// for SNAT conflict resolution with the kernel WireGuard module.
 						expectedRoutes = expectedRouteDumpWithWireguardTunnelAddr
-						if testOpts.dsr {
+						if bt.testOpts.dsr {
 							expectedRoutes = expectedRouteDumpWithWireguardTunnelAddrDSR
 						}
 					} else {
 						expectedRoutes = expectedRouteDumpWithTunnelAddr
-						if testOpts.dsr {
+						if bt.testOpts.dsr {
 							expectedRoutes = expectedRouteDumpWithTunnelAddrDSR
 						}
 					}
@@ -1620,10 +1642,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				dumpRoutes := func() string {
 					out := ""
 					var err error
-					if testOpts.ipv6 {
-						out, err = tc.Felixes[0].ExecOutput("calico-bpf", "routes", "-6", "dump")
+					if bt.testOpts.ipv6 {
+						out, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "routes", "-6", "dump")
 					} else {
-						out, err = tc.Felixes[0].ExecOutput("calico-bpf", "routes", "dump")
+						out, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "routes", "dump")
 					}
 					if err != nil {
 						return fmt.Sprint(err)
@@ -1637,18 +1659,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						if len(l) == 0 {
 							continue
 						}
-						l = strings.ReplaceAll(l, felixIP(0), "FELIX_0")
-						l = strings.ReplaceAll(l, felixIP(1), "FELIX_1")
+						l = strings.ReplaceAll(l, bt.felixIP(0), "FELIX_0")
+						l = strings.ReplaceAll(l, bt.felixIP(1), "FELIX_1")
 						l = idxRE.ReplaceAllLiteralString(l, "idx -")
 						if tunnelAddr != "" {
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								l = strings.ReplaceAll(l, tunnelAddr+"/128", "FELIX_0_TNL/128")
 							} else {
 								l = strings.ReplaceAll(l, tunnelAddr+"/32", "FELIX_0_TNL/32")
 							}
 						}
 						if tunnelAddrFelix1 != "" {
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								l = strings.ReplaceAll(l, tunnelAddrFelix1+"/128", "FELIX_1_TNL/128")
 							} else {
 								l = strings.ReplaceAll(l, tunnelAddrFelix1+"/32", "FELIX_1_TNL/32")
@@ -1664,35 +1686,31 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 			It("should only allow traffic from the local host by default", func() {
 				// Same host, other workload.
-				cc.ExpectNone(w[0][0], w[0][1])
-				cc.ExpectNone(w[0][1], w[0][0])
+				bt.cc.ExpectNone(bt.w[0][0], bt.w[0][1])
+				bt.cc.ExpectNone(bt.w[0][1], bt.w[0][0])
 				// Workloads on other host.
-				cc.ExpectNone(w[0][0], w[1][0])
-				cc.ExpectNone(w[1][0], w[0][0])
+				bt.cc.ExpectNone(bt.w[0][0], bt.w[1][0])
+				bt.cc.ExpectNone(bt.w[1][0], bt.w[0][0])
 				// Hosts.
-				cc.ExpectSome(tc.Felixes[0], w[0][0])
-				cc.ExpectNone(tc.Felixes[1], w[0][0])
-				cc.CheckConnectivity()
+				bt.cc.ExpectSome(bt.tc.Felixes[0], bt.w[0][0])
+				bt.cc.ExpectNone(bt.tc.Felixes[1], bt.w[0][0])
+				bt.cc.CheckConnectivity()
 			})
 
 			It("should allow host -> host", func() {
 				// XXX as long as there is no HEP policy
 				// using hostW as a sink
-				cc.Expect(Some, tc.Felixes[0], hostW[0])
-				cc.Expect(Some, tc.Felixes[0], hostW[1])
-				cc.Expect(Some, tc.Felixes[1], hostW[0])
-				cc.CheckConnectivity()
+				bt.cc.Expect(Some, bt.tc.Felixes[0], bt.hostW[0])
+				bt.cc.Expect(Some, bt.tc.Felixes[0], bt.hostW[1])
+				bt.cc.Expect(Some, bt.tc.Felixes[1], bt.hostW[0])
+				bt.cc.CheckConnectivity()
 			})
 
 			Context("with a policy allowing ingress to w[0][0] from all regular workloads", func() {
-				var (
-					pol       *api.GlobalNetworkPolicy
-					k8sClient *kubernetes.Clientset
-				)
 
 				BeforeEach(func() {
-					pol = createPolicyAllowRegular()
-					k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+					bt.pol = bt.createPolicyAllowRegular()
+					bt.k8sClient = bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 				})
 
 				Context("with both applyOnForward=true/false", func() {
@@ -1702,10 +1720,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// policy is not applied to forwarded traffic!
 
 						By("global policy denies traffic to host 1 on host 0", func() {
-							nets := []string{felixIP(1) + "/" + ipMask()}
-							switch testOpts.tunnel {
+							nets := []string{bt.felixIP(1) + "/" + bt.ipMask()}
+							switch bt.testOpts.tunnel {
 							case "ipip":
-								nets = append(nets, tc.Felixes[1].ExpectedIPIPTunnelAddr+"/32")
+								nets = append(nets, bt.tc.Felixes[1].ExpectedIPIPTunnelAddr+"/32")
 							}
 
 							pol := api.NewGlobalNetworkPolicy()
@@ -1719,17 +1737,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									},
 								},
 							}
-							pol.Spec.Selector = "node=='" + tc.Felixes[0].Name + "'"
+							pol.Spec.Selector = "node=='" + bt.tc.Felixes[0].Name + "'"
 							pol.Spec.ApplyOnForward = false
 
-							pol = createPolicy(pol)
+							pol = bt.createPolicy(pol)
 						})
 
 						By("global policy allows forwarded traffic to host 1 on host 0", func() {
-							nets := []string{felixIP(1) + "/" + ipMask()}
-							switch testOpts.tunnel {
+							nets := []string{bt.felixIP(1) + "/" + bt.ipMask()}
+							switch bt.testOpts.tunnel {
 							case "ipip":
-								nets = append(nets, tc.Felixes[1].ExpectedIPIPTunnelAddr+"/32")
+								nets = append(nets, bt.tc.Felixes[1].ExpectedIPIPTunnelAddr+"/32")
 							}
 
 							pol := api.NewGlobalNetworkPolicy()
@@ -1743,13 +1761,13 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									},
 								},
 							}
-							pol.Spec.Selector = "node=='" + tc.Felixes[0].Name + "'"
+							pol.Spec.Selector = "node=='" + bt.tc.Felixes[0].Name + "'"
 							pol.Spec.ApplyOnForward = true
 
-							pol = createPolicy(pol)
+							pol = bt.createPolicy(pol)
 						})
 
-						bpfWaitForGlobalNetworkPolicy(tc.Felixes[0], "eth0", "egress", "host-0-1")
+						bpfWaitForGlobalNetworkPolicy(bt.tc.Felixes[0], "eth0", "egress", "host-0-1")
 					})
 
 					// With a HostEndpoint Deny policy (applyOnForward:false) on
@@ -1776,15 +1794,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					// The bug is in the workload-side -> host-side BPF conntrack handoff,
 					// which is independent of tunnel/DSR mode, so we only exercise the
 					// non-tunnel non-DSR matrix point to keep the test cheap.
-					if testOpts.tunnel == "none" && !testOpts.dsr {
+					if bt.testOpts.tunnel == "none" && !bt.testOpts.dsr {
 						It("should not block SNAT'd traffic via HEP policy", func() {
 							// Clear the parent Context's HEP egress policies — they constrain
 							// HEP forward egress to felixIP(1) only, which prevents our pod
 							// from reaching externalClient. This test only wants its own
 							// deny GNP on the source node's HEP.
-							_, err := calicoClient.GlobalNetworkPolicies().Delete(context.Background(), "host-0-1", options2.DeleteOptions{})
+							_, err := bt.calicoClient.GlobalNetworkPolicies().Delete(context.Background(), "host-0-1", options2.DeleteOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							_, err = calicoClient.GlobalNetworkPolicies().Delete(context.Background(), "host-0-1-forward", options2.DeleteOptions{})
+							_, err = bt.calicoClient.GlobalNetworkPolicies().Delete(context.Background(), "host-0-1-forward", options2.DeleteOptions{})
 							Expect(err).NotTo(HaveOccurred())
 
 							// Deny both ingress and egress with applyOnForward defaulting
@@ -1794,14 +1812,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							denyPol.Name = "ci-1988-hep-deny"
 							denyOrder := float64(10)
 							denyPol.Spec.Order = &denyOrder
-							denyPol.Spec.Selector = "ep-type == 'host' && node == '" + tc.Felixes[0].Name + "'"
+							denyPol.Spec.Selector = "ep-type == 'host' && node == '" + bt.tc.Felixes[0].Name + "'"
 							denyPol.Spec.Types = []api.PolicyType{api.PolicyTypeIngress, api.PolicyTypeEgress}
 							denyPol.Spec.Ingress = []api.Rule{{Action: "Deny"}}
 							denyPol.Spec.Egress = []api.Rule{{Action: "Deny"}}
-							_ = createPolicy(denyPol)
+							_ = bt.createPolicy(denyPol)
 
-							bpfWaitForGlobalNetworkPolicy(tc.Felixes[0], "eth0", "ingress", "ci-1988-hep-deny")
-							bpfWaitForGlobalNetworkPolicy(tc.Felixes[0], "eth0", "egress", "ci-1988-hep-deny")
+							bpfWaitForGlobalNetworkPolicy(bt.tc.Felixes[0], "eth0", "ingress", "ci-1988-hep-deny")
+							bpfWaitForGlobalNetworkPolicy(bt.tc.Felixes[0], "eth0", "egress", "ci-1988-hep-deny")
 
 							// externalClient sits outside the cluster — not a felix node and not
 							// in any IP pool — so NAT-outgoing applies regardless of
@@ -1811,20 +1829,20 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// IP family — the connectivity checker defaults to ipVersion=4
 							// and reads the workload's IP field, like hostW above.
 							extSrv := &workload.Workload{
-								C:        externalClient,
+								C:        bt.externalClient,
 								Name:     "ext-srv",
-								IP:       containerIP(externalClient),
+								IP:       bt.containerIP(bt.externalClient),
 								Ports:    "8055",
-								Protocol: testOpts.protocol,
+								Protocol: bt.testOpts.protocol,
 							}
-							Expect(extSrv.Start(infra)).NotTo(HaveOccurred())
+							Expect(extSrv.Start(bt.infra)).NotTo(HaveOccurred())
 							defer extSrv.Stop()
 
 							// Pod traffic to externalClient is SNAT'd to felixIP(0) by
 							// natOutgoing. The reply targets felixIP(0); the question is whether
 							// felix[0]'s ingress hook lets it back in despite the HEP deny.
-							cc.ExpectSNAT(w[0][0], felixIP(0), extSrv)
-							cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+							bt.cc.ExpectSNAT(bt.w[0][0], bt.felixIP(0), extSrv)
+							bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 
 							// The NAT-outgoing flow has two BPF conntrack entries on the source
 							// node: a workload-side entry keyed by the pre-SNAT 5-tuple
@@ -1832,10 +1850,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// (node IP). The host-side entry must exist for the reply at
 							// FROM_HEP to skip policy.
 							ctDumpArgs := []string{"calico-bpf", "conntrack", "dump", "--raw"}
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								ctDumpArgs = []string{"calico-bpf", "conntrack", "-6", "dump", "--raw"}
 							}
-							ctDump, err := tc.Felixes[0].ExecOutput(ctDumpArgs...)
+							ctDump, err := bt.tc.Felixes[0].ExecOutput(ctDumpArgs...)
 							Expect(err).NotTo(HaveOccurred())
 							// BPF conntrack keys are canonicalized (smaller IP first), so each
 							// entry can appear in either A<->B or B<->A order.
@@ -1843,10 +1861,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								qA, qB := regexp.QuoteMeta(ipA), regexp.QuoteMeta(ipB)
 								return regexp.MustCompile(fmt.Sprintf(
 									`proto=%d (?:%s:\d+ <-> %s:8055|%s:8055 <-> %s:\d+)`,
-									numericProto, qA, qB, qB, qA))
+									bt.numericProto, qA, qB, qB, qA))
 							}
-							podToExt := ctEntry(w[0][0].IP, extSrv.IP)
-							nodeToExt := ctEntry(felixIP(0), extSrv.IP)
+							podToExt := ctEntry(bt.w[0][0].IP, extSrv.IP)
+							nodeToExt := ctEntry(bt.felixIP(0), extSrv.IP)
 							Expect(podToExt.MatchString(ctDump)).To(BeTrue(),
 								"BPF conntrack missing workload-side (pre-SNAT) entry; dump:\n"+ctDump)
 							Expect(nodeToExt.MatchString(ctDump)).To(BeTrue(),
@@ -1856,44 +1874,44 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 					It("should handle NAT outgoing", func() {
 						By("SNATting outgoing traffic with the flag set")
-						cc.ExpectSNAT(w[0][0], felixIP(0), hostW[1])
-						cc.Expect(Some, w[0][0], hostW[0]) // no snat
-						cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+						bt.cc.ExpectSNAT(bt.w[0][0], bt.felixIP(0), bt.hostW[1])
+						bt.cc.Expect(Some, bt.w[0][0], bt.hostW[0]) // no snat
+						bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 
-						if testOpts.tunnel == "none" {
+						if bt.testOpts.tunnel == "none" {
 							By("Leaving traffic alone with the flag clear")
 							poolName := infrastructure.DefaultIPPoolName
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								poolName = infrastructure.DefaultIPv6PoolName
 							}
-							pool, err := calicoClient.IPPools().Get(context.TODO(), poolName, options2.GetOptions{})
+							pool, err := bt.calicoClient.IPPools().Get(context.TODO(), poolName, options2.GetOptions{})
 							Expect(err).NotTo(HaveOccurred())
 							pool.Spec.NATOutgoing = false
-							pool, err = calicoClient.IPPools().Update(context.TODO(), pool, options2.SetOptions{})
+							pool, err = bt.calicoClient.IPPools().Update(context.TODO(), pool, options2.SetOptions{})
 							Expect(err).NotTo(HaveOccurred())
 
 							// Wait for the pool change to take effect
 							Eventually(func() string {
-								return bpfDumpRoutes(tc.Felixes[0])
+								return bpfDumpRoutes(bt.tc.Felixes[0])
 							}, "5s", "1s").ShouldNot(ContainSubstring("workload in-pool nat-out"))
 
-							cc.ResetExpectations()
-							cc.ExpectSNAT(w[0][0], w[0][0].IP, hostW[1])
-							cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+							bt.cc.ResetExpectations()
+							bt.cc.ExpectSNAT(bt.w[0][0], bt.w[0][0].IP, bt.hostW[1])
+							bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 
 							By("SNATting again with the flag set")
 							pool.Spec.NATOutgoing = true
-							pool, err = calicoClient.IPPools().Update(context.TODO(), pool, options2.SetOptions{})
+							pool, err = bt.calicoClient.IPPools().Update(context.TODO(), pool, options2.SetOptions{})
 							Expect(err).NotTo(HaveOccurred())
 
 							// Wait for the pool change to take effect
 							Eventually(func() string {
-								return bpfDumpRoutes(tc.Felixes[0])
+								return bpfDumpRoutes(bt.tc.Felixes[0])
 							}, "5s", "1s").Should(ContainSubstring("workload in-pool nat-out"))
 
-							cc.ResetExpectations()
-							cc.ExpectSNAT(w[0][0], felixIP(0), hostW[1])
-							cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+							bt.cc.ResetExpectations()
+							bt.cc.ExpectSNAT(bt.w[0][0], bt.felixIP(0), bt.hostW[1])
+							bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 						}
 					})
 				})
@@ -1901,35 +1919,35 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				It("connectivity from all workloads via workload 0's main IP", func() {
 					var tcpd *tcpdump.TCPDump
 
-					if testOpts.tunnel == "vxlan" {
-						tcpd = tc.Felixes[0].AttachTCPDump("eth0")
+					if bt.testOpts.tunnel == "vxlan" {
+						tcpd = bt.tc.Felixes[0].AttachTCPDump("eth0")
 						tcpd.SetLogEnabled(true)
 						tcpd.AddMatcher("eth0-vxlan", regexp.MustCompile("VXLAN,.* vni 4096"))
-						tcpd.Start(infra, "-vvv", "udp", "port", "4789")
+						tcpd.Start(bt.infra, "-vvv", "udp", "port", "4789")
 					}
 
-					cc.ExpectSome(w[0][1], w[0][0])
-					cc.ExpectSome(w[1][0], w[0][0])
-					cc.ExpectSome(w[1][1], w[0][0])
-					cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+					bt.cc.ExpectSome(bt.w[0][1], bt.w[0][0])
+					bt.cc.ExpectSome(bt.w[1][0], bt.w[0][0])
+					bt.cc.ExpectSome(bt.w[1][1], bt.w[0][0])
+					bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 
-					if testOpts.tunnel == "vxlan" {
+					if bt.testOpts.tunnel == "vxlan" {
 						Eventually(func() int { return tcpd.MatchCount("eth0-vxlan") }).Should(BeNumerically(">", 0))
 					}
 				})
 
-				if !testOpts.ipv6 && !testOpts.dsr && testOpts.protocol == "udp" && testOpts.udpUnConnected && !testOpts.connTimeEnabled {
+				if !bt.testOpts.ipv6 && !bt.testOpts.dsr && bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected && !bt.testOpts.connTimeEnabled {
 					udpProto := numorstring.ProtocolFromString("udp")
 					// The connectivity probe port and the pktgen port.
 					fragTestPorts := []numorstring.Port{numorstring.SinglePort(8055), numorstring.SinglePort(30444)}
 
 					It("should handle fragmented UDP from a pod", func() {
-						if testOpts.tunnel == "vxlan" && !utils.UbuntuReleaseGreater("22.04") {
+						if bt.testOpts.tunnel == "vxlan" && !utils.UbuntuReleaseGreater("22.04") {
 							Skip("Ubuntu too old to handle frag on vxlan dev properly")
 						}
 
 						dev := "eth0"
-						switch testOpts.tunnel {
+						switch bt.testOpts.tunnel {
 						case "vxlan":
 							dev = "vxlan.calico"
 						case "ipip":
@@ -1939,33 +1957,33 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						}
 
 						// Fragments without an L4 header must still match a port-restricted rule.
-						pol.Spec.Ingress[0].Protocol = &udpProto
-						pol.Spec.Ingress[0].Destination.Ports = fragTestPorts
-						pol = updatePolicy(pol)
+						bt.pol.Spec.Ingress[0].Protocol = &udpProto
+						bt.pol.Spec.Ingress[0].Destination.Ports = fragTestPorts
+						bt.pol = bt.updatePolicy(bt.pol)
 
 						// pktgen sends once, so wait for policy on both nodes. Probe before
 						// tcpdump starts; probes match its filters.
-						cc.ExpectSome(w[1][0], w[0][0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.ExpectSome(bt.w[1][0], bt.w[0][0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
-						tcpdump1 := tc.Felixes[1].AttachTCPDump(dev)
+						tcpdump1 := bt.tc.Felixes[1].AttachTCPDump(dev)
 						tcpdump1.SetLogEnabled(true)
 						tcpdump1.AddMatcher("udp-frags", regexp.MustCompile(
-							fmt.Sprintf("%s.* > %s.*", w[1][0].IP, w[0][0].IP)))
-						tcpdump1.Start(infra, "-vvv", "src", "host", w[1][0].IP, "and", "dst", "host", w[0][0].IP)
+							fmt.Sprintf("%s.* > %s.*", bt.w[1][0].IP, bt.w[0][0].IP)))
+						tcpdump1.Start(bt.infra, "-vvv", "src", "host", bt.w[1][0].IP, "and", "dst", "host", bt.w[0][0].IP)
 
-						tcpdump0 := w[0][0].AttachTCPDump()
+						tcpdump0 := bt.w[0][0].AttachTCPDump()
 						tcpdump0.SetLogEnabled(true)
 						tcpdump0.AddMatcher("udp-pod-frags", regexp.MustCompile(
-							fmt.Sprintf("%s.* > %s.*", w[1][0].IP, w[0][0].IP)))
-						tcpdump0.Start(infra, "-vvv", "src", "host", w[1][0].IP, "and", "dst", "host", w[0][0].IP)
+							fmt.Sprintf("%s.* > %s.*", bt.w[1][0].IP, bt.w[0][0].IP)))
+						tcpdump0.Start(bt.infra, "-vvv", "src", "host", bt.w[1][0].IP, "and", "dst", "host", bt.w[0][0].IP)
 
 						// Send a packet with large payload without the DNF flag
 						// 16,000 bytes is the typical limit on the size of a
 						// single skb, which in turn is the limit on the size
 						// that a BPF program can grow a packet.
-						_, err := w[1][0].RunCmd("pktgen", w[1][0].IP, w[0][0].IP, "udp",
+						_, err := bt.w[1][0].RunCmd("pktgen", bt.w[1][0].IP, bt.w[0][0].IP, "udp",
 							"--port-src", "30444", "--port-dst", "30444", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 						Expect(err).NotTo(HaveOccurred())
 
@@ -1979,14 +1997,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// will result in the first fragment hitting the conntrack and bypass mark set. We should
 						// still see the fragments reach the destination.
 						By("Sending another set of fragmented packets")
-						_, err = w[1][0].RunCmd("pktgen", w[1][0].IP, w[0][0].IP, "udp",
+						_, err = bt.w[1][0].RunCmd("pktgen", bt.w[1][0].IP, bt.w[0][0].IP, "udp",
 							"--port-src", "30444", "--port-dst", "30444", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 						Expect(err).NotTo(HaveOccurred())
 						Eventually(func() int { return tcpdump1.MatchCount("udp-frags") }).Should(Equal(24))
 						Eventually(func() int { return tcpdump0.MatchCount("udp-pod-frags") }).Should(Equal(24))
 					})
 
-					if testOpts.tunnel == "none" {
+					if bt.testOpts.tunnel == "none" {
 						It("should handle fragmented UDP from external client", func() {
 							// Create policy allowing ingress from external client
 							allowIngressFromExtClient := api.NewGlobalNetworkPolicy()
@@ -1998,7 +2016,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									Protocol: &udpProto,
 									Source: api.EntityRule{
 										Nets: []string{
-											containerIP(externalClient) + "/" + ipMask(),
+											bt.containerIP(bt.externalClient) + "/" + bt.ipMask(),
 										},
 									},
 									Destination: api.EntityRule{Ports: fragTestPorts},
@@ -2007,31 +2025,31 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 							allowIngressFromExtClientSelector := "all()"
 							allowIngressFromExtClient.Spec.Selector = allowIngressFromExtClientSelector
-							allowIngressFromExtClient = createPolicy(allowIngressFromExtClient)
+							allowIngressFromExtClient = bt.createPolicy(allowIngressFromExtClient)
 
-							externalClient.Exec("ip", "route", "add", w[0][0].IP, "via", felixIP(0))
+							bt.externalClient.Exec("ip", "route", "add", bt.w[0][0].IP, "via", bt.felixIP(0))
 
 							// Wait for the ext-client allow policy to be applied in the BPF datapath.
-							cc.ResetExpectations()
-							cc.ExpectSome(externalClient, w[0][0])
-							cc.CheckConnectivity()
+							bt.cc.ResetExpectations()
+							bt.cc.ExpectSome(bt.externalClient, bt.w[0][0])
+							bt.cc.CheckConnectivity()
 
-							tcpdump1 := tc.Felixes[0].AttachTCPDump("eth0")
+							tcpdump1 := bt.tc.Felixes[0].AttachTCPDump("eth0")
 							tcpdump1.SetLogEnabled(true)
 							tcpdump1.AddMatcher("udp-frags", regexp.MustCompile(
-								fmt.Sprintf("%s.* > %s.*", externalClient.IP, w[0][0].IP)))
+								fmt.Sprintf("%s.* > %s.*", bt.externalClient.IP, bt.w[0][0].IP)))
 							// Exclude packets with the DF flag set so incidental
 							// probe traffic (e.g., the connectivity checker) does
 							// not pollute the fragment count; pktgen sends with
 							// --ip-dnf=n so its fragments have DF=0.
-							tcpdump1.Start(infra, "-vvv", "src", "host", externalClient.IP, "and", "dst", "host", w[0][0].IP, "and", "ip[6] & 0x40 = 0")
+							tcpdump1.Start(bt.infra, "-vvv", "src", "host", bt.externalClient.IP, "and", "dst", "host", bt.w[0][0].IP, "and", "ip[6] & 0x40 = 0")
 							defer tcpdump1.Stop()
 
-							tcpdump0 := w[0][0].AttachTCPDump()
+							tcpdump0 := bt.w[0][0].AttachTCPDump()
 							tcpdump0.SetLogEnabled(true)
 							tcpdump0.AddMatcher("udp-pod-frags", regexp.MustCompile(
-								fmt.Sprintf("%s.* > %s.*", externalClient.IP, w[0][0].IP)))
-							tcpdump0.Start(infra, "-vvv", "src", "host", externalClient.IP, "and", "dst", "host", w[0][0].IP, "and", "ip[6] & 0x40 = 0")
+								fmt.Sprintf("%s.* > %s.*", bt.externalClient.IP, bt.w[0][0].IP)))
+							tcpdump0.Start(bt.infra, "-vvv", "src", "host", bt.externalClient.IP, "and", "dst", "host", bt.w[0][0].IP, "and", "ip[6] & 0x40 = 0")
 							defer tcpdump0.Stop()
 
 							// Wait for the new policy to be programmed and BPF
@@ -2039,16 +2057,16 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// Reset expectations first so CheckConnectivity does not
 							// re-fire the ext-client probe from above, which would
 							// land on tcpdump1 and inflate the fragment count.
-							cc.ResetExpectations()
-							cc.Expect(Some, w[0][0], w[1][0])
-							cc.CheckConnectivity()
-							cc.ResetExpectations()
+							bt.cc.ResetExpectations()
+							bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+							bt.cc.CheckConnectivity()
+							bt.cc.ResetExpectations()
 
 							// Send a packet with large payload without the DNF flag
 							// 16,000 bytes is the typical limit on the size of a
 							// single skb, which in turn is the limit on the size
 							// that a BPF program can grow a packet.
-							externalClient.Exec("pktgen", externalClient.IP, w[0][0].IP, "udp",
+							bt.externalClient.Exec("pktgen", bt.externalClient.IP, bt.w[0][0].IP, "udp",
 								"--port-src", "30444", "--port-dst", "30444", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 
 							// Given the MTU, we should see the packet fragmented into
@@ -2063,14 +2081,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// will result in the first fragment hitting the conntrack and bypass mark set. We should
 							// still see the fragments reach the destination.
 							By("Sending another set of fragmented packets")
-							externalClient.Exec("pktgen", externalClient.IP, w[0][0].IP, "udp",
+							bt.externalClient.Exec("pktgen", bt.externalClient.IP, bt.w[0][0].IP, "udp",
 								"--port-src", "30444", "--port-dst", "30444", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 							Eventually(func() int { return tcpdump1.MatchCount("udp-frags") }).Should(Equal(22))
 							Eventually(func() int { return tcpdump0.MatchCount("udp-pod-frags") }).Should(Equal(24))
 
 							Eventually(func() int {
 								frgEnts := 0
-								dumpBPFMap(tc.Felixes[0], ipfrags.FwdMap(), func(_, _ []byte) {
+								dumpBPFMap(bt.tc.Felixes[0], ipfrags.FwdMap(), func(_, _ []byte) {
 									frgEnts++
 								})
 								return frgEnts
@@ -2079,24 +2097,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					}
 				}
 
-				if !testOpts.ipv6 && testOpts.protocol == "udp" && testOpts.udpUnConnected &&
-					testOpts.connTimeEnabled && testOpts.tunnel == "none" && !testOpts.dsr {
+				if !bt.testOpts.ipv6 && bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected &&
+					bt.testOpts.connTimeEnabled && bt.testOpts.tunnel == "none" && !bt.testOpts.dsr {
 					It("should deliver fragmented UDP a host sends to a service via CTLB", func() {
-						pol.Spec.Ingress = []api.Rule{{Action: "Allow"}}
-						pol = updatePolicy(pol)
+						bt.pol.Spec.Ingress = []api.Rule{{Action: "Allow"}}
+						bt.pol = bt.updatePolicy(bt.pol)
 
-						testSvc := k8sService("svc-frag", "10.101.0.112", w[0][0], 80, 8055, 0, testOpts.protocol)
-						_, err := k8sClient.CoreV1().Services(testSvc.Namespace).Create(context.Background(),
+						testSvc := k8sService("svc-frag", "10.101.0.112", bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
+						_, err := bt.k8sClient.CoreV1().Services(testSvc.Namespace).Create(context.Background(),
 							testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
-						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+						Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
 							"Service endpoints didn't get created. Is controller-manager happy?")
 
-						natK := nat.NewNATKey(net.ParseIP(testSvc.Spec.ClusterIP), 80, numericProto)
+						natK := nat.NewNATKey(net.ParseIP(testSvc.Spec.ClusterIP), 80, bt.numericProto)
 						// Check all felixes. In the shared-cgroup FV environment, felix-0's
 						// CTLB program intercepts the sendmsg from hostW[1], so felix-0's NAT
 						// maps must have the backend too, not only felix-1's.
-						for _, f := range tc.Felixes {
+						for _, f := range bt.tc.Felixes {
 							Eventually(func() bool {
 								natmaps, be, _ := dumpNATMapsAny(4, f)
 								v, ok := natmaps[natK]
@@ -2110,18 +2128,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						// pktgen sends once, so wait for the allow-all policy on felix 0. Probe
 						// before tcpdump starts; probes match its filters.
-						cc.ExpectSome(hostW[1], w[0][0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.ExpectSome(bt.hostW[1], bt.w[0][0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
-						tcpdump := w[0][0].AttachTCPDump()
+						tcpdump := bt.w[0][0].AttachTCPDump()
 						tcpdump.SetLogEnabled(true)
 						tcpdump.AddMatcher("udp-pod-frags", regexp.MustCompile(
-							fmt.Sprintf("%s.* > %s.*", felixIP(1), w[0][0].IP)))
-						tcpdump.Start(infra, "-vvv", "src", "host", felixIP(1), "and", "dst", "host", w[0][0].IP)
+							fmt.Sprintf("%s.* > %s.*", bt.felixIP(1), bt.w[0][0].IP)))
+						tcpdump.Start(bt.infra, "-vvv", "src", "host", bt.felixIP(1), "and", "dst", "host", bt.w[0][0].IP)
 
 						// A new flow, so whichever program records the first fragment applies CTLB's reverse NAT.
-						_, err = hostW[1].RunCmd("pktgen", felixIP(1), testSvc.Spec.ClusterIP, "udp",
+						_, err = bt.hostW[1].RunCmd("pktgen", bt.felixIP(1), testSvc.Spec.ClusterIP, "udp",
 							"--port-src", "30445", "--port-dst", "80", "--ip-dnf=n", "--payload-size=16000", "--udp-sock")
 						Expect(err).NotTo(HaveOccurred())
 
@@ -2130,8 +2148,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					})
 				}
 
-				if (testOpts.protocol == "tcp" || (testOpts.protocol == "udp" && !testOpts.udpUnConnected)) &&
-					testOpts.connTimeEnabled && !testOpts.dsr {
+				if (bt.testOpts.protocol == "tcp" || (bt.testOpts.protocol == "udp" && !bt.testOpts.udpUnConnected)) &&
+					bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
 
 					It("should fail connect if there is no backed or a service", func() {
 						var (
@@ -2142,28 +2160,28 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						By("setting up a service without backends")
 
 						clusterIP1 := "10.101.0.111"
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							clusterIP1 = "dead:beef::abcd:0:0:111"
 						}
-						testSvc := k8sService("svc-no-backends", clusterIP1, w[0][0], 80, 1234, 0, testOpts.protocol)
+						testSvc := k8sService("svc-no-backends", clusterIP1, bt.w[0][0], 80, 1234, 0, bt.testOpts.protocol)
 						testSvcNamespace := testSvc.Namespace
 						testSvc.Spec.Selector = map[string]string{"somelabel": "somevalue"}
-						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(),
+						_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(),
 							testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
 
 						ip := testSvc.Spec.ClusterIP
 						port := uint16(testSvc.Spec.Ports[0].Port)
-						if testOpts.ipv6 {
-							natK = nat.NewNATKeyV6(net.ParseIP(ip), port, numericProto)
+						if bt.testOpts.ipv6 {
+							natK = nat.NewNATKeyV6(net.ParseIP(ip), port, bt.numericProto)
 							family = 6
 						} else {
-							natK = nat.NewNATKey(net.ParseIP(ip), port, numericProto)
+							natK = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
 							family = 4
 						}
 
 						Eventually(func() bool {
-							natmaps, _, _ := dumpNATMapsAny(family, tc.Felixes[0])
+							natmaps, _, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 							if _, ok := natmaps[natK]; !ok {
 								return false
 							}
@@ -2171,22 +2189,22 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						}, "5s").Should(BeTrue(), "service NAT key didn't show up")
 
 						By("starting tcpdump")
-						tcpdump := w[0][0].AttachTCPDump()
+						tcpdump := bt.w[0][0].AttachTCPDump()
 						tcpdump.SetLogEnabled(true)
 
 						var pattern string
-						if testOpts.ipv6 {
-							pattern = fmt.Sprintf(`IP6 %s.\d+ > %s\.80`, w[0][0].IP, testSvc.Spec.ClusterIP)
+						if bt.testOpts.ipv6 {
+							pattern = fmt.Sprintf(`IP6 %s.\d+ > %s\.80`, bt.w[0][0].IP, testSvc.Spec.ClusterIP)
 						} else {
-							pattern = fmt.Sprintf(`IP %s.\d+ > %s\.80`, w[0][0].IP, testSvc.Spec.ClusterIP)
+							pattern = fmt.Sprintf(`IP %s.\d+ > %s\.80`, bt.w[0][0].IP, testSvc.Spec.ClusterIP)
 						}
 						tcpdump.AddMatcher("no-backend", regexp.MustCompile(pattern))
-						tcpdump.Start(infra)
+						tcpdump.Start(bt.infra)
 
 						By("testing connectivity")
 
-						cc.Expect(None, w[0][0], TargetIP(testSvc.Spec.ClusterIP), ExpectWithPorts(80))
-						cc.CheckConnectivity()
+						bt.cc.Expect(None, bt.w[0][0], TargetIP(testSvc.Spec.ClusterIP), ExpectWithPorts(80))
+						bt.cc.CheckConnectivity()
 
 						// If connect never succeeded, no packets were sent and
 						// therefore we must see none.
@@ -2195,30 +2213,30 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				}
 
 				// Test doesn't use services so ignore the runs with those turned on.
-				if testOpts.protocol == "tcp" && !testOpts.connTimeEnabled && !testOpts.dsr {
+				if bt.testOpts.protocol == "tcp" && !bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
 					spoofSetup := func() {
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							// XXX the routing needs to be different and may not
 							// apply to ipv6
 							return
 						}
 
-						if !testOpts.ipv6 {
+						if !bt.testOpts.ipv6 {
 							By("Disabling dev RPF")
-							setRPF(tc.Felixes, testOpts.tunnel, 0, 0)
+							setRPF(bt.tc.Felixes, bt.testOpts.tunnel, 0, 0)
 						}
 						// Make sure the workload is up and has configured its routes.
 						By("Having basic connectivity")
-						cc.Expect(Some, w[0][0], w[1][0])
-						cc.CheckConnectivity()
+						bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+						bt.cc.CheckConnectivity()
 
 						// Add a second interface to the workload, this will allow us to adjust the routes
 						// inside the workload to move connections from one interface to the other.
 						By("Having basic connectivity after setting up the spoof interface")
-						w[0][0].AddSpoofInterface()
+						bt.w[0][0].AddSpoofInterface()
 						// Check that the route manipulation succeeded.
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 					}
 
 					// Basic single-shot connectivity checks to check that the test infra
@@ -2226,43 +2244,43 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					// interface then new connections get dropped.
 					It("should not be able to spoof new TCP connections", func() {
 						spoofSetup()
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							return
 						}
 
 						// Switch routes to use the spoofed interface, should fail.
 						By("Workload using spoof0, felix expecting eth0, should fail")
-						w[0][0].UseSpoofInterface(true)
-						cc.Expect(None, w[0][0], w[1][0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.w[0][0].UseSpoofInterface(true)
+						bt.cc.Expect(None, bt.w[0][0], bt.w[1][0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
 						By("Workload using spoof0, felix expecting spoof0, should succeed")
-						w[0][0].RemoveFromInfra(infra)
-						w[0][0].ConfigureInInfraAsSpoofInterface(infra)
-						cc.Expect(Some, w[0][0], w[1][0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.w[0][0].RemoveFromInfra(bt.infra)
+						bt.w[0][0].ConfigureInInfraAsSpoofInterface(bt.infra)
+						bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 
 						By("Both back to eth0, should succeed")
-						w[0][0].RemoveSpoofWEPFromInfra(infra)
-						w[0][0].ConfigureInInfra(infra)
-						w[0][0].UseSpoofInterface(false)
-						cc.Expect(Some, w[0][0], w[1][0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.w[0][0].RemoveSpoofWEPFromInfra(bt.infra)
+						bt.w[0][0].ConfigureInInfra(bt.infra)
+						bt.w[0][0].UseSpoofInterface(false)
+						bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 					})
 
 					// Keep a connection up and move it from one interface to the other using the pod's
 					// routes.  To the host this looks like one workload is spoofing the other.
 					It("should not be able to spoof existing TCP connections", func() {
 						spoofSetup()
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							return
 						}
 
 						By("Starting permanent connection")
-						pc := w[0][0].StartPersistentConnection(w[1][0].IP, 8055, workload.PersistentConnectionOpts{
+						pc := bt.w[0][0].StartPersistentConnection(bt.w[1][0].IP, 8055, workload.PersistentConnectionOpts{
 							MonitorConnectivity: true,
 							Timeout:             60 * time.Second,
 						})
@@ -2281,24 +2299,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						}
 
 						// Simulate a second WEP for the spoof interface.
-						w[0][0].ConfigureOtherWEPInInfraAsSpoofInterface(infra)
+						bt.w[0][0].ConfigureOtherWEPInInfraAsSpoofInterface(bt.infra)
 
 						// Should get some pongs to start with...
 						By("Should get pongs to start with")
 						expectPongs()
 
 						// Switch the route, should start dropping packets.
-						w[0][0].UseSpoofInterface(true)
+						bt.w[0][0].UseSpoofInterface(true)
 						By("Should no longer get pongs when using the spoof interface")
 						expectNoPongs()
 
 						// Switch the route back, should work.
-						w[0][0].UseSpoofInterface(false)
+						bt.w[0][0].UseSpoofInterface(false)
 						By("Should get pongs again after switching back")
 						expectPongs()
 
 						// Switch the route, should start dropping packets.
-						w[0][0].UseSpoofInterface(true)
+						bt.w[0][0].UseSpoofInterface(true)
 						By("Should no longer get pongs when using the spoof interface")
 						expectNoPongs()
 
@@ -2307,184 +2325,184 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// WorkloadRemoveScannerTCP which marks the CT entry with
 						// FlagSendRST, causing BPF to RST the connection and the
 						// test-connection tool to exit with Fatal.
-						w[0][0].UseSpoofInterface(false)
+						bt.w[0][0].UseSpoofInterface(false)
 						expectPongs()
 						pc.Stop()
 
 						// Move WEP to spoof interface.  This simulates a pod being
 						// removed and a new pod being created on the spoof interface.
 						// Verify that new connections work on the new interface.
-						w[0][0].UseSpoofInterface(true)
-						w[0][0].RemoveFromInfra(infra)
-						w[0][0].RemoveSpoofWEPFromInfra(infra)
-						w[0][0].ConfigureInInfraAsSpoofInterface(infra)
+						bt.w[0][0].UseSpoofInterface(true)
+						bt.w[0][0].RemoveFromInfra(bt.infra)
+						bt.w[0][0].RemoveSpoofWEPFromInfra(bt.infra)
+						bt.w[0][0].ConfigureInInfraAsSpoofInterface(bt.infra)
 						By("Should have connectivity via new connections after WEP move to spoof iface")
-						cc.Expect(Some, w[0][0], w[1][0])
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 					})
 				}
 
 				Describe("Test Load balancer service with external IP", func() {
-					if testOpts.connTimeEnabled {
+					if bt.testOpts.connTimeEnabled {
 						// FIXME externalClient also does conntime balancing
 						return
 					}
 
 					srcIPRange := []string{}
-					externalIP := []string{extIP}
+					externalIP := []string{bt.extIP}
 					testSvcName := "test-lb-service-extip"
 					tgtPort := 8055
 					var testSvc *v1.Service
 					var ip []string
 					var port uint16
 					BeforeEach(func() {
-						externalClient.Exec("ip", "route", "add", extIP, "via", felixIP(0))
-						testSvc = k8sCreateLBServiceWithEndPoints(k8sClient, testSvcName, clusterIP, w[0][0], 80, tgtPort,
-							testOpts.protocol, externalIP, srcIPRange)
+						bt.externalClient.Exec("ip", "route", "add", bt.extIP, "via", bt.felixIP(0))
+						testSvc = k8sCreateLBServiceWithEndPoints(bt.k8sClient, testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort,
+							bt.testOpts.protocol, externalIP, srcIPRange)
 						// when we point Load Balancer to a node in GCE it adds local routes to the external IP on the hosts.
 						// Similarity add local routes for externalIP on testContainers.Felix[0], testContainers.Felix[1]
-						tc.Felixes[1].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
-						tc.Felixes[0].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
+						bt.tc.Felixes[1].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
+						bt.tc.Felixes[0].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
 						ip = testSvc.Spec.ExternalIPs
 						port = uint16(testSvc.Spec.Ports[0].Port)
-						pol.Spec.Ingress = []api.Rule{
+						bt.pol.Spec.Ingress = []api.Rule{
 							{
 								Action: "Allow",
 								Source: api.EntityRule{
 									Nets: []string{
-										containerIP(externalClient) + "/" + ipMask(),
-										w[0][1].IP + "/" + ipMask(),
-										w[1][0].IP + "/" + ipMask(),
-										w[1][1].IP + "/" + ipMask(),
+										bt.containerIP(bt.externalClient) + "/" + bt.ipMask(),
+										bt.w[0][1].IP + "/" + bt.ipMask(),
+										bt.w[1][0].IP + "/" + bt.ipMask(),
+										bt.w[1][1].IP + "/" + bt.ipMask(),
 									},
 								},
 							},
 						}
-						pol = updatePolicy(pol)
+						bt.pol = bt.updatePolicy(bt.pol)
 					})
 
 					It("should have connectivity from workloads[1][0],[1][1], [0][1] and external client via external IP to workload 0", func() {
-						cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-						cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-						cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-						cc.ExpectSome(externalClient, TargetIP(ip[0]), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+						bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+						bt.cc.ExpectSome(bt.externalClient, TargetIP(ip[0]), port)
+						bt.cc.CheckConnectivity()
 					})
 
 					It("should handle temporary overlap of external IPs", func() {
 						By("Having connectivity to external IP initially")
-						cc.ExpectSome(externalClient, TargetIP(ip[0]), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.externalClient, TargetIP(ip[0]), port)
+						bt.cc.CheckConnectivity()
 
 						By("Adding second service with same external IP")
 						clusterIP2 := "10.101.0.11"
 
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							clusterIP2 = "dead:beef::abcd:0:0:11"
 						}
-						testSvc = k8sCreateLBServiceWithEndPoints(k8sClient, testSvcName+"-2", clusterIP2, w[0][0], 80, tgtPort,
-							testOpts.protocol, externalIP, srcIPRange)
+						testSvc = k8sCreateLBServiceWithEndPoints(bt.k8sClient, testSvcName+"-2", clusterIP2, bt.w[0][0], 80, tgtPort,
+							bt.testOpts.protocol, externalIP, srcIPRange)
 
 						By("Deleting first service")
-						err := k8sClient.CoreV1().Services(testSvc.Namespace).Delete(context.Background(), testSvcName, metav1.DeleteOptions{})
+						err := bt.k8sClient.CoreV1().Services(testSvc.Namespace).Delete(context.Background(), testSvcName, metav1.DeleteOptions{})
 						Expect(err).NotTo(HaveOccurred())
 
 						By("Waiting for first service's NAT key to be removed from the dataplane")
 						familyInt := 4
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							familyInt = 6
 						}
 						var deletedSvcNATKey nat.FrontendKeyInterface
-						if testOpts.ipv6 {
-							deletedSvcNATKey = nat.NewNATKeyV6(net.ParseIP(clusterIP), port, numericProto)
+						if bt.testOpts.ipv6 {
+							deletedSvcNATKey = nat.NewNATKeyV6(net.ParseIP(bt.clusterIP), port, bt.numericProto)
 						} else {
-							deletedSvcNATKey = nat.NewNATKey(net.ParseIP(clusterIP), port, numericProto)
+							deletedSvcNATKey = nat.NewNATKey(net.ParseIP(bt.clusterIP), port, bt.numericProto)
 						}
 						Eventually(func() bool {
-							natmaps, _, _ := dumpNATMapsAny(familyInt, tc.Felixes[0])
+							natmaps, _, _ := dumpNATMapsAny(familyInt, bt.tc.Felixes[0])
 							_, ok := natmaps[deletedSvcNATKey]
 							return ok
 						}, "30s", "1s").Should(BeFalse(), "first service's NAT key should have been removed")
 
 						By("And still having connectivity...")
-						cc.ExpectSome(externalClient, TargetIP(ip[0]), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.externalClient, TargetIP(ip[0]), port)
+						bt.cc.CheckConnectivity()
 					})
 				})
 
 				Context("Test load balancer service with src ranges", func() {
 					var testSvc *v1.Service
 					tgtPort := 8055
-					externalIP := []string{extIP}
+					externalIP := []string{bt.extIP}
 					srcIPRange := []string{"10.65.1.0/24"}
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						srcIPRange = []string{"dead:beef::1:0/120"}
 					}
 					testSvcName := "test-lb-service-extip"
 					var ip []string
 					var port uint16
 					BeforeEach(func() {
-						testSvc = k8sCreateLBServiceWithEndPoints(k8sClient, testSvcName, clusterIP, w[0][0], 80, tgtPort,
-							testOpts.protocol, externalIP, srcIPRange)
-						tc.Felixes[1].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
-						tc.Felixes[0].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
+						testSvc = k8sCreateLBServiceWithEndPoints(bt.k8sClient, testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort,
+							bt.testOpts.protocol, externalIP, srcIPRange)
+						bt.tc.Felixes[1].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
+						bt.tc.Felixes[0].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
 						ip = testSvc.Spec.ExternalIPs
 						port = uint16(testSvc.Spec.Ports[0].Port)
 					})
 					It("should have connectivity from workloads[1][0],[1][1] via external IP to workload 0", func() {
-						cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-						cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-						cc.ExpectNone(w[0][1], TargetIP(ip[0]), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+						bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+						bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
+						bt.cc.CheckConnectivity()
 					})
 				})
 
 				Context("Test load balancer service with no backend", func() {
-					if testOpts.connTimeEnabled || testOpts.udpUnConnected {
+					if bt.testOpts.connTimeEnabled || bt.testOpts.udpUnConnected {
 						// Skip UDP unconnected, connecttime load balancing cases as externalClient also does conntime balancing
 						return
 					}
 
 					var testSvc *v1.Service
 					tgtPort := 8055
-					externalIP := []string{extIP}
+					externalIP := []string{bt.extIP}
 					srcIPRange := []string{}
 					testSvcName := "test-lb-service-extip"
 					var port uint16
 					var ip []string
 
 					BeforeEach(func() {
-						externalClient.Exec("ip", "route", "add", extIP, "via", felixIP(0))
+						bt.externalClient.Exec("ip", "route", "add", bt.extIP, "via", bt.felixIP(0))
 						// create a service workload as nil, so that the service has no backend
-						testSvc = k8sCreateLBServiceWithEndPoints(k8sClient, testSvcName, clusterIP, nil, 80, tgtPort,
-							testOpts.protocol, externalIP, srcIPRange)
-						tc.Felixes[1].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
-						tc.Felixes[0].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
+						testSvc = k8sCreateLBServiceWithEndPoints(bt.k8sClient, testSvcName, bt.clusterIP, nil, 80, tgtPort,
+							bt.testOpts.protocol, externalIP, srcIPRange)
+						bt.tc.Felixes[1].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
+						bt.tc.Felixes[0].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
 						ip = testSvc.Spec.ExternalIPs
 						port = uint16(testSvc.Spec.Ports[0].Port)
-						pol.Spec.Ingress = []api.Rule{
+						bt.pol.Spec.Ingress = []api.Rule{
 							{
 								Action: "Allow",
 								Source: api.EntityRule{
 									Nets: []string{
-										externalClient.IP + "/32",
+										bt.externalClient.IP + "/32",
 									},
 								},
 							},
 						}
-						pol = updatePolicy(pol)
+						bt.pol = bt.updatePolicy(bt.pol)
 					})
 
 					It("should not have connectivity from external client, and return connection refused", func() {
 						icmpProto := "icmp"
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							icmpProto = "icmp6"
 						}
 
-						tcpdump := externalClient.AttachTCPDump("any")
+						tcpdump := bt.externalClient.AttachTCPDump("any")
 						tcpdump.SetLogEnabled(true)
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							tcpdump.AddMatcher("unreach", regexp.MustCompile(`destination unreachable`))
 							tcpdump.AddMatcher("bad csum", regexp.MustCompile(`bad icmp6 cksum`))
 						} else {
@@ -2492,13 +2510,13 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							tcpdump.AddMatcher("bad csum", regexp.MustCompile(`wrong icmp cksum`))
 						}
 
-						tcpdump.Start(infra, "-vv", testOpts.protocol, "port", strconv.Itoa(int(port)), "or", icmpProto)
+						tcpdump.Start(bt.infra, "-vv", bt.testOpts.protocol, "port", strconv.Itoa(int(port)), "or", icmpProto)
 
-						cc.Expect(None, externalClient, TargetIP(ip[0]),
+						bt.cc.Expect(None, bt.externalClient, TargetIP(ip[0]),
 							ExpectWithPorts(port),
 							ExpectNoneWithError("connection refused"),
 						)
-						cc.CheckConnectivity()
+						bt.cc.CheckConnectivity()
 
 						Eventually(func() int { return tcpdump.MatchCount("unreach") }, "5s", "300ms").
 							Should(BeNumerically(">", 0))
@@ -2508,14 +2526,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				})
 
 				Describe("Test load balancer service with external Client,src ranges", func() {
-					if testOpts.connTimeEnabled {
+					if bt.testOpts.connTimeEnabled {
 						// FIXME externalClient also does conntime balancing
 						return
 					}
 
 					var testSvc *v1.Service
 					tgtPort := 8055
-					externalIP := []string{extIP}
+					externalIP := []string{bt.extIP}
 					testSvcName := "test-lb-service-extip"
 					var ip []string
 					var port uint16
@@ -2523,59 +2541,59 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					BeforeEach(func() {
 						ipRoute := []string{"ip"}
 						srcIPRange = []string{"10.65.1.0/24"}
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							ipRoute = append(ipRoute, "-6")
 							srcIPRange = []string{"dead:beef::1:0/120"}
 						}
 
 						cmd := append(ipRoute[:len(ipRoute):len(ipRoute)],
-							"route", "add", extIP, "via", felixIP(0))
-						externalClient.Exec(cmd...)
-						pol.Spec.Ingress = []api.Rule{
+							"route", "add", bt.extIP, "via", bt.felixIP(0))
+						bt.externalClient.Exec(cmd...)
+						bt.pol.Spec.Ingress = []api.Rule{
 							{
 								Action: "Allow",
 								Source: api.EntityRule{
 									Nets: []string{
-										containerIP(externalClient) + "/" + ipMask(),
+										bt.containerIP(bt.externalClient) + "/" + bt.ipMask(),
 									},
 								},
 							},
 						}
-						pol = updatePolicy(pol)
+						bt.pol = bt.updatePolicy(bt.pol)
 						cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-							"route", "add", "local", extIP, "dev", "eth0")
-						tc.Felixes[1].Exec(cmd...)
-						tc.Felixes[0].Exec(cmd...)
+							"route", "add", "local", bt.extIP, "dev", "eth0")
+						bt.tc.Felixes[1].Exec(cmd...)
+						bt.tc.Felixes[0].Exec(cmd...)
 					})
 					Context("Test LB-service with external Client's IP not in src range", func() {
 						BeforeEach(func() {
-							testSvc = k8sCreateLBServiceWithEndPoints(k8sClient, testSvcName, clusterIP, w[0][0], 80, tgtPort,
-								testOpts.protocol, externalIP, srcIPRange)
+							testSvc = k8sCreateLBServiceWithEndPoints(bt.k8sClient, testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort,
+								bt.testOpts.protocol, externalIP, srcIPRange)
 							ip = testSvc.Spec.ExternalIPs
 							port = uint16(testSvc.Spec.Ports[0].Port)
 						})
 						It("should not have connectivity from external Client via external IP to workload 0", func() {
-							cc.ExpectNone(externalClient, TargetIP(ip[0]), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectNone(bt.externalClient, TargetIP(ip[0]), port)
+							bt.cc.CheckConnectivity()
 						})
 					})
 					Context("Test LB-service with external Client's IP in src range", func() {
 						BeforeEach(func() {
-							srcIPRange = []string{externalClient.IP + "/32"}
-							testSvc = k8sCreateLBServiceWithEndPoints(k8sClient, testSvcName, clusterIP, w[0][0], 80, tgtPort,
-								testOpts.protocol, externalIP, srcIPRange)
+							srcIPRange = []string{bt.externalClient.IP + "/32"}
+							testSvc = k8sCreateLBServiceWithEndPoints(bt.k8sClient, testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort,
+								bt.testOpts.protocol, externalIP, srcIPRange)
 							ip = testSvc.Spec.ExternalIPs
 							port = uint16(testSvc.Spec.Ports[0].Port)
 						})
 						It("should have connectivity from external Client via external IP to workload 0", func() {
-							cc.ExpectSome(externalClient, TargetIP(ip[0]), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectSome(bt.externalClient, TargetIP(ip[0]), port)
+							bt.cc.CheckConnectivity()
 						})
 					})
 				})
 
 				Context("Test Service type transitions", func() {
-					if testOpts.protocol != "tcp" {
+					if bt.testOpts.protocol != "tcp" {
 						// Skip tests for UDP, UDP-Unconnected
 						return
 					}
@@ -2586,18 +2604,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					)
 					testSvcName := "test-service"
 					tgtPort := 8055
-					externalIP := []string{extIP}
+					externalIP := []string{bt.extIP}
 
 					// Create a service of type clusterIP
 					BeforeEach(func() {
-						testSvc = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol)
+						testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol)
 						testSvcNamespace = testSvc.Namespace
-						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+						_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
-						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+						Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
 							"Service endpoints didn't get created. Is controller-manager happy?")
-						tc.Felixes[1].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
-						tc.Felixes[0].Exec("ip", "route", "add", "local", extIP, "dev", "eth0")
+						bt.tc.Felixes[1].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
+						bt.tc.Felixes[0].Exec("ip", "route", "add", "local", bt.extIP, "dev", "eth0")
 					})
 
 					It("should have connectivity from all workloads via a service to workload 0", func() {
@@ -2605,42 +2623,42 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						port := uint16(testSvc.Spec.Ports[0].Port)
 
 						w00Expects := []ExpectationOption{ExpectWithPorts(port)}
-						hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
-						if testOpts.ipv6 {
-							hostW0SrcIP = ExpectWithSrcIPs(felixIP(0))
-							switch testOpts.tunnel {
+						hostW0SrcIP := ExpectWithSrcIPs(bt.felixIP(0))
+						if bt.testOpts.ipv6 {
+							hostW0SrcIP = ExpectWithSrcIPs(bt.felixIP(0))
+							switch bt.testOpts.tunnel {
 							case "wireguard":
-								hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+								hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 							}
 						}
 
-						if !testOpts.connTimeEnabled {
+						if !bt.testOpts.connTimeEnabled {
 							w00Expects = append(w00Expects, hostW0SrcIP)
 						}
 
-						cc.Expect(Some, w[0][0], TargetIP(ip), w00Expects...)
-						cc.ExpectSome(w[0][1], TargetIP(ip), port)
-						cc.ExpectSome(w[1][0], TargetIP(ip), port)
-						cc.ExpectSome(w[1][1], TargetIP(ip), port)
-						cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+						bt.cc.Expect(Some, bt.w[0][0], TargetIP(ip), w00Expects...)
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+						bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip), port)
+						bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip), port)
+						bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 					})
 
 					It("should police workload 0 reaching itself via a service by its own address", func() {
-						if testOpts.connTimeEnabled {
+						if bt.testOpts.connTimeEnabled {
 							Skip("CTLB connects the workload to itself directly, never through its own endpoint")
 						}
-						pol.Spec.Ingress = append([]api.Rule{{
+						bt.pol.Spec.Ingress = append([]api.Rule{{
 							Action: "Deny",
-							Source: api.EntityRule{Selector: "name=='" + w[0][0].Name + "'"},
-						}}, pol.Spec.Ingress...)
-						pol = updatePolicy(pol)
+							Source: api.EntityRule{Selector: "name=='" + bt.w[0][0].Name + "'"},
+						}}, bt.pol.Spec.Ingress...)
+						bt.pol = bt.updatePolicy(bt.pol)
 
 						ip := testSvc.Spec.ClusterIP
 						port := uint16(testSvc.Spec.Ports[0].Port)
 
-						cc.ExpectNone(w[0][0], TargetIP(ip), port)
-						cc.ExpectSome(w[0][1], TargetIP(ip), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectNone(bt.w[0][0], TargetIP(ip), port)
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+						bt.cc.CheckConnectivity()
 					})
 
 					/* Below Context handles the following transitions.
@@ -2652,33 +2670,33 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					Context("change service from cluster IP to external IP", func() {
 						var testSvcWithExtIP *v1.Service
 						BeforeEach(func() {
-							testSvcWithExtIP = k8sServiceWithExtIP(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol, externalIP)
-							k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithExtIP)
+							testSvcWithExtIP = k8sServiceWithExtIP(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol, externalIP)
+							k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithExtIP)
 						})
 
 						It("should have connectivity from all workloads via external IP to workload 0", func() {
 							ip := testSvcWithExtIP.Spec.ExternalIPs
 							port := uint16(testSvcWithExtIP.Spec.Ports[0].Port)
-							cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-							cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-							cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-							cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+							bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 						})
 						Context("change service type from external IP to LoadBalancer", func() {
 							srcIPRange := []string{}
 							var testSvcLB *v1.Service
 							BeforeEach(func() {
-								testSvcLB = k8sLBService(testSvcName, clusterIP, w[0][0].Name, 80, tgtPort, testOpts.protocol,
+								testSvcLB = k8sLBService(testSvcName, bt.clusterIP, bt.w[0][0].Name, 80, tgtPort, bt.testOpts.protocol,
 									externalIP, srcIPRange)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcLB)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcLB)
 							})
 							It("should have connectivity from workload 0 to service via external IP", func() {
 								ip := testSvcLB.Spec.ExternalIPs
 								port := uint16(testSvcLB.Spec.Ports[0].Port)
-								cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-								cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+								bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 							})
 						})
 
@@ -2686,41 +2704,41 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							var testSvcNodePort *v1.Service
 							npPort := uint16(30333)
 							BeforeEach(func() {
-								testSvcNodePort = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, int32(npPort), testOpts.protocol)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcNodePort)
+								testSvcNodePort = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, int32(npPort), bt.testOpts.protocol)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcNodePort)
 							})
 							It("should have connectivity via the node port to workload 0", func() {
-								node1IP := felixIP(1)
-								cc.ExpectSome(w[0][1], TargetIP(node1IP), npPort)
-								cc.ExpectSome(w[1][0], TargetIP(node1IP), npPort)
-								cc.ExpectSome(w[1][1], TargetIP(node1IP), npPort)
+								node1IP := bt.felixIP(1)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(node1IP), npPort)
 
 								ip := testSvcWithExtIP.Spec.ExternalIPs
 								port := uint16(testSvcWithExtIP.Spec.Ports[0].Port)
-								cc.ExpectNone(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[0][1], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[1][1], TargetIP(ip[0]), port)
-								cc.CheckConnectivity()
+								bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.CheckConnectivity()
 							})
 						})
 						Context("change service from external IP to cluster IP", func() {
 							var testSvcWithoutExtIP *v1.Service
 							BeforeEach(func() {
-								testSvcWithoutExtIP = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithoutExtIP)
+								testSvcWithoutExtIP = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithoutExtIP)
 							})
 							It("should not have connectivity to workload 0 via external IP", func() {
 								ip := testSvcWithExtIP.Spec.ExternalIPs
 								port := uint16(testSvcWithExtIP.Spec.Ports[0].Port)
-								cc.ExpectNone(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[1][1], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[0][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
 
-								clusterIP = testSvcWithoutExtIP.Spec.ClusterIP
-								cc.ExpectSome(w[0][1], TargetIP(clusterIP), port)
-								cc.ExpectSome(w[1][0], TargetIP(clusterIP), port)
-								cc.ExpectSome(w[1][1], TargetIP(clusterIP), port)
-								cc.CheckConnectivity()
+								bt.clusterIP = testSvcWithoutExtIP.Spec.ClusterIP
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.clusterIP), port)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(bt.clusterIP), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(bt.clusterIP), port)
+								bt.cc.CheckConnectivity()
 							})
 						})
 					})
@@ -2735,33 +2753,33 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						srcIPRange := []string{}
 						var testSvcLB *v1.Service
 						BeforeEach(func() {
-							testSvcLB = k8sLBService(testSvcName, clusterIP, w[0][0].Name, 80, tgtPort, testOpts.protocol,
+							testSvcLB = k8sLBService(testSvcName, bt.clusterIP, bt.w[0][0].Name, 80, tgtPort, bt.testOpts.protocol,
 								externalIP, srcIPRange)
-							k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcLB)
+							k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcLB)
 						})
 						It("should have connectivity from workload 0 to service via external IP", func() {
 							ip := testSvcLB.Spec.ExternalIPs
 							port := uint16(testSvcLB.Spec.Ports[0].Port)
-							cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-							cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-							cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+							bt.cc.CheckConnectivity()
 						})
 
 						Context("change service from Loadbalancer to external IP", func() {
 							var testSvcWithExtIP *v1.Service
 							BeforeEach(func() {
-								testSvcWithExtIP = k8sServiceWithExtIP(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol, externalIP)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithExtIP)
+								testSvcWithExtIP = k8sServiceWithExtIP(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol, externalIP)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithExtIP)
 							})
 
 							It("should have connectivity from all workloads via external IP to workload 0", func() {
 								ip := testSvcWithExtIP.Spec.ExternalIPs
 								port := uint16(testSvcWithExtIP.Spec.Ports[0].Port)
-								cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.CheckConnectivity()
 							})
 						})
 
@@ -2769,41 +2787,41 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							var testSvcNodePort *v1.Service
 							npPort := uint16(30333)
 							BeforeEach(func() {
-								testSvcNodePort = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, int32(npPort), testOpts.protocol)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcNodePort)
+								testSvcNodePort = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, int32(npPort), bt.testOpts.protocol)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcNodePort)
 							})
 							It("should have connectivity via the node port to workload 0 and not via external IP", func() {
 								ip := testSvcLB.Spec.ExternalIPs
 								port := uint16(testSvcLB.Spec.Ports[0].Port)
-								cc.ExpectNone(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[1][1], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[0][1], TargetIP(ip[0]), port)
-								node1IP := felixIP(1)
-								cc.ExpectSome(w[0][1], TargetIP(node1IP), npPort)
-								cc.ExpectSome(w[1][0], TargetIP(node1IP), npPort)
-								cc.ExpectSome(w[1][1], TargetIP(node1IP), npPort)
-								cc.CheckConnectivity()
+								bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
+								node1IP := bt.felixIP(1)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(node1IP), npPort)
+								bt.cc.CheckConnectivity()
 							})
 						})
 						Context("Change service type from LoadBalancer to cluster IP", func() {
 							var testSvcClusterIP *v1.Service
 							BeforeEach(func() {
-								testSvcClusterIP = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcClusterIP)
+								testSvcClusterIP = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcClusterIP)
 							})
 							It("should have connectivity to workload 0 via cluster IP and not external IP", func() {
 								ip := testSvcLB.Spec.ExternalIPs
 								port := uint16(testSvcLB.Spec.Ports[0].Port)
-								cc.ExpectNone(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[1][1], TargetIP(ip[0]), port)
-								cc.ExpectNone(w[0][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip[0]), port)
 
-								clusterIP = testSvcClusterIP.Spec.ClusterIP
+								bt.clusterIP = testSvcClusterIP.Spec.ClusterIP
 
-								cc.ExpectSome(w[0][1], TargetIP(clusterIP), port)
-								cc.ExpectSome(w[1][0], TargetIP(clusterIP), port)
-								cc.ExpectSome(w[1][1], TargetIP(clusterIP), port)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.clusterIP), port)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(bt.clusterIP), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(bt.clusterIP), port)
+								bt.cc.CheckConnectivity()
 							})
 						})
 					})
@@ -2818,92 +2836,92 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						var testSvcNodePort *v1.Service
 						npPort := uint16(30333)
 						BeforeEach(func() {
-							testSvcNodePort = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, int32(npPort), testOpts.protocol)
-							k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcNodePort)
+							testSvcNodePort = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, int32(npPort), bt.testOpts.protocol)
+							k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcNodePort)
 						})
 						It("should have connectivity via the node port to workload 0", func() {
-							node1IP := felixIP(1)
-							node1IPExt := tc.Felixes[1].ExternalIP
-							cc.ExpectSome(w[0][1], TargetIP(node1IP), npPort)
-							cc.ExpectSome(w[1][0], TargetIP(node1IP), npPort)
-							cc.ExpectSome(w[1][1], TargetIP(node1IP), npPort)
-							cc.ExpectSome(w[0][1], TargetIP(node1IPExt), npPort)
-							cc.ExpectSome(w[1][0], TargetIP(node1IPExt), npPort)
-							cc.ExpectSome(w[1][1], TargetIP(node1IPExt), npPort)
-							cc.CheckConnectivity()
+							node1IP := bt.felixIP(1)
+							node1IPExt := bt.tc.Felixes[1].ExternalIP
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(node1IP), npPort)
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(node1IP), npPort)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(node1IP), npPort)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(node1IPExt), npPort)
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(node1IPExt), npPort)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(node1IPExt), npPort)
+							bt.cc.CheckConnectivity()
 						})
 
 						Context("change service type from nodeport to external IP", func() {
 							var testSvcWithExtIP *v1.Service
 							BeforeEach(func() {
-								testSvcWithExtIP = k8sServiceWithExtIP(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol, externalIP)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithExtIP)
+								testSvcWithExtIP = k8sServiceWithExtIP(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol, externalIP)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcWithExtIP)
 							})
 							It("should have connectivity via external IP to workload 0 and not node port", func() {
 								ip := testSvcWithExtIP.Spec.ExternalIPs
 								port := uint16(testSvcWithExtIP.Spec.Ports[0].Port)
-								cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
 
-								node1IP := felixIP(1)
-								cc.ExpectNone(w[0][1], TargetIP(node1IP), npPort)
-								cc.ExpectNone(w[1][0], TargetIP(node1IP), npPort)
-								cc.ExpectNone(w[1][1], TargetIP(node1IP), npPort)
-								cc.CheckConnectivity()
+								node1IP := bt.felixIP(1)
+								bt.cc.ExpectNone(bt.w[0][1], TargetIP(node1IP), npPort)
+								bt.cc.ExpectNone(bt.w[1][0], TargetIP(node1IP), npPort)
+								bt.cc.ExpectNone(bt.w[1][1], TargetIP(node1IP), npPort)
+								bt.cc.CheckConnectivity()
 							})
 						})
 						Context("change service type from nodeport to LoadBalancer", func() {
 							srcIPRange := []string{}
 							var testSvcLB *v1.Service
 							BeforeEach(func() {
-								testSvcLB = k8sLBService(testSvcName, clusterIP, w[0][0].Name, 80, tgtPort, testOpts.protocol,
+								testSvcLB = k8sLBService(testSvcName, bt.clusterIP, bt.w[0][0].Name, 80, tgtPort, bt.testOpts.protocol,
 									externalIP, srcIPRange)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcLB)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcLB)
 							})
 							It("should have connectivity from workload 0 to service via external IP and via nodeport", func() {
-								node1IP := felixIP(1)
+								node1IP := bt.felixIP(1)
 
 								// Note: the behaviour expected here changed around k8s v1.20.  Previously, the API
 								// server would allocate a new node port when we applied the load balancer update.
 								// Now, it merges the two so the service keeps its existing NodePort.
-								cc.ExpectSome(w[0][1], TargetIP(node1IP), npPort)
-								cc.ExpectSome(w[1][0], TargetIP(node1IP), npPort)
-								cc.ExpectSome(w[1][1], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(node1IP), npPort)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(node1IP), npPort)
 
 								// Either way, we expect the load balancer to show up.
 								ip := testSvcLB.Spec.ExternalIPs
 								port := uint16(testSvcLB.Spec.Ports[0].Port)
-								cc.ExpectSome(w[1][0], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[1][1], TargetIP(ip[0]), port)
-								cc.ExpectSome(w[0][1], TargetIP(ip[0]), port)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip[0]), port)
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip[0]), port)
+								bt.cc.CheckConnectivity()
 							})
 						})
 						Context("Change service type from nodeport to cluster IP", func() {
 							var testSvcClusterIP *v1.Service
 							BeforeEach(func() {
-								testSvcClusterIP = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol)
-								k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcClusterIP)
+								testSvcClusterIP = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol)
+								k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvcClusterIP)
 							})
 							It("should have connectivity to workload 0 via cluster IP and not via nodeport", func() {
-								node1IP := felixIP(1)
-								cc.ExpectNone(w[0][1], TargetIP(node1IP), npPort)
-								cc.ExpectNone(w[1][0], TargetIP(node1IP), npPort)
-								cc.ExpectNone(w[1][1], TargetIP(node1IP), npPort)
+								node1IP := bt.felixIP(1)
+								bt.cc.ExpectNone(bt.w[0][1], TargetIP(node1IP), npPort)
+								bt.cc.ExpectNone(bt.w[1][0], TargetIP(node1IP), npPort)
+								bt.cc.ExpectNone(bt.w[1][1], TargetIP(node1IP), npPort)
 
-								clusterIP = testSvcClusterIP.Spec.ClusterIP
+								bt.clusterIP = testSvcClusterIP.Spec.ClusterIP
 								port := uint16(testSvcClusterIP.Spec.Ports[0].Port)
-								cc.ExpectSome(w[0][1], TargetIP(clusterIP), port)
-								cc.ExpectSome(w[1][0], TargetIP(clusterIP), port)
-								cc.ExpectSome(w[1][1], TargetIP(clusterIP), port)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.clusterIP), port)
+								bt.cc.ExpectSome(bt.w[1][0], TargetIP(bt.clusterIP), port)
+								bt.cc.ExpectSome(bt.w[1][1], TargetIP(bt.clusterIP), port)
+								bt.cc.CheckConnectivity()
 							})
 						})
 					})
 				})
 
-				Context("with test-service configured "+clusterIP+":80 -> w[0][0].IP:8055", func() {
+				Context("with test-service configured "+bt.clusterIP+":80 -> w[0][0].IP:8055", func() {
 					var (
 						testSvc          *v1.Service
 						testSvcNamespace string
@@ -2913,11 +2931,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					tgtPort := 8055
 
 					BeforeEach(func() {
-						testSvc = k8sService(testSvcName, clusterIP, w[0][0], 80, tgtPort, 0, testOpts.protocol)
+						testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, tgtPort, 0, bt.testOpts.protocol)
 						testSvcNamespace = testSvc.Namespace
-						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+						_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
-						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+						Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
 							"Service endpoints didn't get created. Is controller-manager happy?")
 					})
 
@@ -2926,24 +2944,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						port := uint16(testSvc.Spec.Ports[0].Port)
 
 						w00Expects := []ExpectationOption{ExpectWithPorts(port)}
-						hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
-						if testOpts.ipv6 {
-							hostW0SrcIP = ExpectWithSrcIPs(felixIP(0))
-							switch testOpts.tunnel {
+						hostW0SrcIP := ExpectWithSrcIPs(bt.felixIP(0))
+						if bt.testOpts.ipv6 {
+							hostW0SrcIP = ExpectWithSrcIPs(bt.felixIP(0))
+							switch bt.testOpts.tunnel {
 							case "wireguard":
-								hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+								hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 							}
 						}
 
-						if !testOpts.connTimeEnabled {
+						if !bt.testOpts.connTimeEnabled {
 							w00Expects = append(w00Expects, hostW0SrcIP)
 						}
 
-						cc.Expect(Some, w[0][0], TargetIP(ip), w00Expects...)
-						cc.Expect(Some, w[0][1], TargetIP(ip), ExpectWithPorts(port))
-						cc.Expect(Some, w[1][0], TargetIP(ip), ExpectWithPorts(port))
-						cc.Expect(Some, w[1][1], TargetIP(ip), ExpectWithPorts(port))
-						cc.CheckConnectivity()
+						bt.cc.Expect(Some, bt.w[0][0], TargetIP(ip), w00Expects...)
+						bt.cc.Expect(Some, bt.w[0][1], TargetIP(ip), ExpectWithPorts(port))
+						bt.cc.Expect(Some, bt.w[1][0], TargetIP(ip), ExpectWithPorts(port))
+						bt.cc.Expect(Some, bt.w[1][1], TargetIP(ip), ExpectWithPorts(port))
+						bt.cc.CheckConnectivity()
 					})
 
 					It("should only have connectivity from the local host via a service to workload 0", func() {
@@ -2951,14 +2969,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						ip := testSvc.Spec.ClusterIP
 						port := uint16(testSvc.Spec.Ports[0].Port)
 
-						cc.ExpectSome(tc.Felixes[0], TargetIP(ip), port)
-						cc.ExpectNone(tc.Felixes[1], TargetIP(ip), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.tc.Felixes[0], TargetIP(ip), port)
+						bt.cc.ExpectNone(bt.tc.Felixes[1], TargetIP(ip), port)
+						bt.cc.CheckConnectivity()
 					})
 
 					Describe("after updating the policy to allow traffic from hosts", func() {
 						BeforeEach(func() {
-							pol.Spec.Ingress = []api.Rule{
+							bt.pol.Spec.Ingress = []api.Rule{
 								{
 									Action: "Allow",
 									Source: api.EntityRule{
@@ -2966,49 +2984,49 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									},
 								},
 							}
-							pol = updatePolicy(pol)
+							bt.pol = bt.updatePolicy(bt.pol)
 						})
 
 						It("should have connectivity from the hosts via a service to workload 0", func() {
 							ip := testSvc.Spec.ClusterIP
 							port := uint16(testSvc.Spec.Ports[0].Port)
 
-							cc.ExpectSome(tc.Felixes[0], TargetIP(ip), port)
-							cc.ExpectSome(tc.Felixes[1], TargetIP(ip), port)
-							cc.ExpectNone(w[0][1], TargetIP(ip), port)
-							cc.ExpectNone(w[1][0], TargetIP(ip), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectSome(bt.tc.Felixes[0], TargetIP(ip), port)
+							bt.cc.ExpectSome(bt.tc.Felixes[1], TargetIP(ip), port)
+							bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip), port)
+							bt.cc.CheckConnectivity()
 						})
 					})
 
 					It("should have connectivity from workload via a service IP to a host-process listening on that IP", func() {
-						By("Setting up a dummy service " + excludeSvcIP)
-						svc := k8sService("dummy-service", excludeSvcIP, w[0][0] /* unimportant */, 8066, 8077, 0, testOpts.protocol)
+						By("Setting up a dummy service " + bt.excludeSvcIP)
+						svc := k8sService("dummy-service", bt.excludeSvcIP, bt.w[0][0] /* unimportant */, 8066, 8077, 0, bt.testOpts.protocol)
 						svc.Annotations = map[string]string{
 							proxy.ExcludeServiceAnnotation: "true",
 						}
-						_, err := k8sClient.CoreV1().Services(testSvc.Namespace).
+						_, err := bt.k8sClient.CoreV1().Services(testSvc.Namespace).
 							Create(context.Background(), svc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
 
-						natFtKey := fmt.Sprintf("%s port %d proto %d", excludeSvcIP, 8066, numericProto)
+						natFtKey := fmt.Sprintf("%s port %d proto %d", bt.excludeSvcIP, 8066, bt.numericProto)
 						Eventually(func() map[string][]string {
-							return tc.Felixes[0].BPFNATDump(testOpts.ipv6)
+							return bt.tc.Felixes[0].BPFNATDump(bt.testOpts.ipv6)
 						}, "5s", "300ms").Should(HaveKey(natFtKey))
 
 						By("Adding the service IP to the host")
 						// Sort of what node-local-dns does
-						tc.Felixes[0].Exec("ip", "link", "add", "dummy1", "type", "dummy")
-						tc.Felixes[0].Exec("ip", "link", "set", "dummy1", "up")
-						tc.Felixes[0].Exec("ip", "addr", "add", excludeSvcIP+"/"+ipMask(), "dev", "dummy1")
+						bt.tc.Felixes[0].Exec("ip", "link", "add", "dummy1", "type", "dummy")
+						bt.tc.Felixes[0].Exec("ip", "link", "set", "dummy1", "up")
+						bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.excludeSvcIP+"/"+bt.ipMask(), "dev", "dummy1")
 
 						By("Starting host workload")
-						hostW := workload.Run(tc.Felixes[0], "dummy", "default",
-							excludeSvcIP, "8066", testOpts.protocol, workload.WithHostNetworked())
+						hostW := workload.Run(bt.tc.Felixes[0], "dummy", "default",
+							bt.excludeSvcIP, "8066", bt.testOpts.protocol, workload.WithHostNetworked())
 						defer hostW.Stop()
 
-						cc.Expect(Some, w[0][0], TargetIP(excludeSvcIP), ExpectWithPorts(8066))
-						cc.CheckConnectivity()
+						bt.cc.Expect(Some, bt.w[0][0], TargetIP(bt.excludeSvcIP), ExpectWithPorts(8066))
+						bt.cc.CheckConnectivity()
 					})
 
 					It("should create sane conntrack entries and clean them up", func() {
@@ -3016,9 +3034,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						ip := testSvc.Spec.ClusterIP
 						port := uint16(testSvc.Spec.Ports[0].Port)
 
-						cc.ExpectSome(w[0][1], TargetIP(ip), port)
-						cc.ExpectSome(w[1][0], TargetIP(ip), port)
-						cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+						bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip), port)
+						bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 
 						By("Checking timestamps on conntrack entries are sane")
 						// This test verifies that we correctly interpret conntrack entry timestamps by reading them back
@@ -3028,10 +3046,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							ctDump string
 						)
 
-						if testOpts.ipv6 {
-							ctDump, err = tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "-6", "dump", "--raw")
+						if bt.testOpts.ipv6 {
+							ctDump, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "-6", "dump", "--raw")
 						} else {
-							ctDump, err = tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "dump", "--raw")
+							ctDump, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "dump", "--raw")
 						}
 						Expect(err).NotTo(HaveOccurred())
 						re := regexp.MustCompile(`LastSeen:\s*(\d+)`)
@@ -3051,13 +3069,13 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// test is mainly to check that the cleanup code actually runs and is able to actually delete
 						// entries.
 						numWl0ConntrackEntries := func() int {
-							if testOpts.ipv6 {
-								ctDump, err = tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "-6", "dump", "--raw")
+							if bt.testOpts.ipv6 {
+								ctDump, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "-6", "dump", "--raw")
 							} else {
-								ctDump, err = tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "dump", "--raw")
+								ctDump, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "conntrack", "dump", "--raw")
 							}
 							Expect(err).NotTo(HaveOccurred())
-							return strings.Count(ctDump, w[0][0].IP)
+							return strings.Count(ctDump, bt.w[0][0].IP)
 						}
 
 						startingCTEntries := numWl0ConntrackEntries()
@@ -3082,13 +3100,13 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							ip := testSvc.Spec.ClusterIP
 							portOld := uint16(testSvc.Spec.Ports[0].Port)
 
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								family = 6
 								ipv6 := net.ParseIP(ip)
-								oldK = nat.NewNATKeyV6(ipv6, portOld, numericProto)
+								oldK = nat.NewNATKeyV6(ipv6, portOld, bt.numericProto)
 							} else {
 								ipv4 := net.ParseIP(ip)
-								oldK = nat.NewNATKey(ipv4, portOld, numericProto)
+								oldK = nat.NewNATKey(ipv4, portOld, bt.numericProto)
 							}
 
 							// Wait for the NAT maps to converge...
@@ -3098,7 +3116,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								if time.Since(startTime) > 5*time.Second {
 									Fail("NAT maps failed to converge")
 								}
-								natBeforeUpdate, natBackBeforeUpdate, _ = dumpNATmapsAny(family, tc.Felixes)
+								natBeforeUpdate, natBackBeforeUpdate, _ = dumpNATmapsAny(family, bt.tc.Felixes)
 								for i, m := range natBeforeUpdate {
 									if natV, ok := m[oldK]; !ok {
 										goto retry
@@ -3125,18 +3143,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							}
 							log.Info("NAT maps converged.")
 
-							testSvcUpdated = k8sService(testSvcName, clusterIP, w[0][0], 88, 8055, 0, testOpts.protocol)
+							testSvcUpdated = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 88, 8055, 0, bt.testOpts.protocol)
 
-							svc, err := k8sClient.CoreV1().
+							svc, err := bt.k8sClient.CoreV1().
 								Services(testSvcNamespace).
 								Get(context.Background(), testSvcName, metav1.GetOptions{})
 							Expect(err).NotTo(HaveOccurred())
 
 							testSvcUpdated.ResourceVersion = svc.ResourceVersion
 
-							_, err = k8sClient.CoreV1().Services(testSvcNamespace).Update(context.Background(), testSvcUpdated, metav1.UpdateOptions{})
+							_, err = bt.k8sClient.CoreV1().Services(testSvcNamespace).Update(context.Background(), testSvcUpdated, metav1.UpdateOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+							Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
 								"Service endpoints didn't get created. Is controller-manager happy?")
 						})
 
@@ -3144,10 +3162,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							ip := testSvcUpdated.Spec.ClusterIP
 							port := uint16(testSvcUpdated.Spec.Ports[0].Port)
 
-							cc.ExpectSome(w[0][1], TargetIP(ip), port)
-							cc.ExpectSome(w[1][0], TargetIP(ip), port)
-							cc.ExpectSome(w[1][1], TargetIP(ip), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(ip), port)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(ip), port)
+							bt.cc.CheckConnectivity()
 						})
 
 						It("should not have connectivity from all workloads via the old port", func() {
@@ -3158,28 +3176,28 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							ip := testSvc.Spec.ClusterIP
 							port := uint16(testSvc.Spec.Ports[0].Port)
 
-							cc.ExpectNone(w[0][1], TargetIP(ip), port)
-							cc.ExpectNone(w[1][0], TargetIP(ip), port)
-							cc.ExpectNone(w[1][1], TargetIP(ip), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip), port)
+							bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip), port)
+							bt.cc.CheckConnectivity()
 
 							portOld := uint16(testSvc.Spec.Ports[0].Port)
 							portNew := uint16(testSvcUpdated.Spec.Ports[0].Port)
 
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								family = 6
 								ipv6 := net.ParseIP(ip)
-								oldK = nat.NewNATKeyV6(ipv6, portOld, numericProto)
-								natK = nat.NewNATKeyV6(ipv6, portNew, numericProto)
+								oldK = nat.NewNATKeyV6(ipv6, portOld, bt.numericProto)
+								natK = nat.NewNATKeyV6(ipv6, portNew, bt.numericProto)
 							} else {
 								ipv4 := net.ParseIP(ip)
-								oldK = nat.NewNATKey(ipv4, portOld, numericProto)
-								natK = nat.NewNATKey(ipv4, portNew, numericProto)
+								oldK = nat.NewNATKey(ipv4, portOld, bt.numericProto)
+								natK = nat.NewNATKey(ipv4, portNew, bt.numericProto)
 							}
 
-							natmaps, natbacks, _ := dumpNATmapsAny(family, tc.Felixes)
+							natmaps, natbacks, _ := dumpNATmapsAny(family, bt.tc.Felixes)
 
-							for i := range tc.Felixes {
+							for i := range bt.tc.Felixes {
 								Expect(natmaps[i]).To(HaveKey(natK))
 								Expect(natmaps[i]).NotTo(HaveKey(oldK))
 
@@ -3209,17 +3227,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							port := uint16(testSvcUpdated.Spec.Ports[0].Port)
 
 							family := 4
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								family = 6
-								natK = nat.NewNATKeyV6(net.ParseIP(ip), port, numericProto)
+								natK = nat.NewNATKeyV6(net.ParseIP(ip), port, bt.numericProto)
 							} else {
-								natK = nat.NewNATKey(net.ParseIP(ip), port, numericProto)
+								natK = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
 							}
 
 							var prevBpfsvcs []map[nat.FrontendKeyInterface]nat.FrontendValue
 
 							Eventually(func() bool {
-								prevBpfsvcs, _, _ = dumpNATmapsAny(family, tc.Felixes)
+								prevBpfsvcs, _, _ = dumpNATmapsAny(family, bt.tc.Felixes)
 								for _, m := range prevBpfsvcs {
 									if _, ok := m[natK]; !ok {
 										return false
@@ -3228,18 +3246,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								return true
 							}, "5s").Should(BeTrue(), "service NAT key didn't show up")
 
-							err := k8sClient.CoreV1().
+							err := bt.k8sClient.CoreV1().
 								Services(testSvcNamespace).
 								Delete(context.Background(), testSvcName, metav1.DeleteOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(0))
+							Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(0))
 
-							cc.ExpectNone(w[0][1], TargetIP(ip), port)
-							cc.ExpectNone(w[1][0], TargetIP(ip), port)
-							cc.ExpectNone(w[1][1], TargetIP(ip), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectNone(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.ExpectNone(bt.w[1][0], TargetIP(ip), port)
+							bt.cc.ExpectNone(bt.w[1][1], TargetIP(ip), port)
+							bt.cc.CheckConnectivity()
 
-							for i, f := range tc.Felixes {
+							for i, f := range bt.tc.Felixes {
 								natV := prevBpfsvcs[i][natK]
 								bckCnt := natV.Count()
 								bckID := natV.ID()
@@ -3265,7 +3283,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					})
 				})
 
-				Context("with test-service configured "+clusterIP+":80 -> w[*][0].IP:8055", func() {
+				Context("with test-service configured "+bt.clusterIP+":80 -> w[*][0].IP:8055", func() {
 					testMultiBackends := func(setAffinity bool) {
 						var (
 							testSvc          *v1.Service
@@ -3275,23 +3293,23 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						testSvcName := "test-service"
 
 						BeforeEach(func() {
-							testSvc = k8sService(testSvcName, clusterIP, w[0][0], 80, 8055, 0, testOpts.protocol)
+							testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
 							testSvcNamespace = testSvc.Namespace
 							// select all pods with port 8055
 							testSvc.Spec.Selector = map[string]string{"port": "8055"}
 							if setAffinity {
 								testSvc.Spec.SessionAffinity = "ClientIP"
 							}
-							_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+							_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 							Expect(err).NotTo(HaveOccurred())
 							// One backend per node: every w[i][0] listens on port 8055.
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(len(tc.Felixes)),
+							Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(len(bt.tc.Felixes)),
 								"Service endpoints didn't get created? Is controller-manager happy?")
 						})
 
 						affKV := func() (nat.AffinityKeyInterface, nat.AffinityValueInterface) {
-							if testOpts.ipv6 {
-								aff := dumpAffMapV6(tc.Felixes[0])
+							if bt.testOpts.ipv6 {
+								aff := dumpAffMapV6(bt.tc.Felixes[0])
 								ExpectWithOffset(1, aff).To(HaveLen(1), "expected exactly one affinity entry")
 
 								// get the only key
@@ -3299,7 +3317,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									return k, v
 								}
 							} else {
-								aff := dumpAffMap(tc.Felixes[0])
+								aff := dumpAffMap(bt.tc.Felixes[0])
 								ExpectWithOffset(1, aff).To(HaveLen(1), "expected exactly one affinity entry")
 
 								// get the only key
@@ -3313,20 +3331,20 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						}
 
 						affLen := func() int {
-							if testOpts.ipv6 {
-								return len(dumpAffMapV6(tc.Felixes[0]))
+							if bt.testOpts.ipv6 {
+								return len(dumpAffMapV6(bt.tc.Felixes[0]))
 							}
-							return len(dumpAffMap(tc.Felixes[0]))
+							return len(dumpAffMap(bt.tc.Felixes[0]))
 						}
 
 						family := 4
 						natFEKey := func(ip string, port uint16) nat.FrontendKeyInterface {
-							return nat.NewNATKeyIntf(net.ParseIP(ip), port, numericProto)
+							return nat.NewNATKeyIntf(net.ParseIP(ip), port, bt.numericProto)
 						}
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							family = 6
 							natFEKey = func(ip string, port uint16) nat.FrontendKeyInterface {
-								return nat.NewNATKeyV6Intf(net.ParseIP(ip), port, numericProto)
+								return nat.NewNATKeyV6Intf(net.ParseIP(ip), port, bt.numericProto)
 							}
 						}
 
@@ -3338,7 +3356,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						waitForSvcProgrammed := func(ip string, port uint16) {
 							natFtKey := natFEKey(ip, port)
 							EventuallyWithOffset(1, func() bool {
-								m, be, _ := dumpNATMapsAny(family, tc.Felixes[0])
+								m, be, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 
 								v, ok := m[natFtKey]
 								if !ok || v.Count() == 0 {
@@ -3361,12 +3379,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								waitForSvcProgrammed(ip, port)
 							}
 
-							cc.ExpectSome(w[0][1], TargetIP(ip), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.CheckConnectivity()
 
 							_, val1 := affKV()
 
-							cc.CheckConnectivity()
+							bt.cc.CheckConnectivity()
 
 							_, v2 := affKV()
 
@@ -3384,17 +3402,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// has programmed it, the cleanup has definitely run.
 							By("keeping the affinity across a kube-proxy sync", func() {
 								syncSvcIP := "10.101.0.13"
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									syncSvcIP = "dead:beef::abcd:0:0:13"
 								}
-								syncSvc := k8sService("test-service-sync", syncSvcIP, w[0][0], 80, 8055, 0, testOpts.protocol)
-								_, err := k8sClient.CoreV1().Services(testSvcNamespace).
+								syncSvc := k8sService("test-service-sync", syncSvcIP, bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
+								_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).
 									Create(context.Background(), syncSvc, metav1.CreateOptions{})
 								Expect(err).NotTo(HaveOccurred())
 
 								syncSvcKey := natFEKey(syncSvcIP, 80)
 								Eventually(func() bool {
-									m, _, _ := dumpNATMapsAny(family, tc.Felixes[0])
+									m, _, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 									_, ok := m[syncSvcKey]
 									return ok
 								}, "10s", "300ms").Should(BeTrue(), "kube-proxy did not sync the extra service")
@@ -3406,62 +3424,62 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									"the kube-proxy sync changed the affinity backend")
 							})
 
-							cc.ResetExpectations()
+							bt.cc.ResetExpectations()
 
 							// N.B. Client must be on felix-0 to be subject to ctlb!
-							cc.ExpectSome(w[0][1], TargetIP(ip), port)
-							cc.ExpectSome(w[0][1], TargetIP(ip), port)
-							cc.ExpectSome(w[0][1], TargetIP(ip), port)
-							cc.CheckConnectivity()
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+							bt.cc.CheckConnectivity()
 
 							mkey, mVal := affKV()
 							Expect(val1.Backend()).To(Equal(mVal.Backend()))
 
 							netIP := net.ParseIP(ip)
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								Expect(mkey.FrontendAffinityKey().AsBytes()).
-									To(Equal(nat.NewNATKeyV6(netIP, port, numericProto).AsBytes()[4:24]))
+									To(Equal(nat.NewNATKeyV6(netIP, port, bt.numericProto).AsBytes()[4:24]))
 							} else {
 								Expect(mkey.FrontendAffinityKey().AsBytes()).
-									To(Equal(nat.NewNATKey(netIP, port, numericProto).AsBytes()[4:12]))
+									To(Equal(nat.NewNATKey(netIP, port, bt.numericProto).AsBytes()[4:12]))
 							}
 
 							Eventually(func() nat.BackendValueInterface {
 								// Remove the affinity entry to emulate timer
 								// expiring / no prior affinity.
 								var m maps.Map
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									m = nat.AffinityMapV6()
 								} else {
 									m = nat.AffinityMap()
 								}
 								cmd, err := maps.MapDeleteKeyCmd(m, mkey.AsBytes())
 								Expect(err).NotTo(HaveOccurred())
-								err = tc.Felixes[0].ExecMayFail(cmd...)
+								err = bt.tc.Felixes[0].ExecMayFail(cmd...)
 								if err != nil {
 									Expect(err.Error()).To(ContainSubstring("No such file or directory"))
 								}
 
 								// Verify the map is empty after delete; retry if not.
-								if testOpts.ipv6 {
-									aff := dumpAffMapV6(tc.Felixes[0])
+								if bt.testOpts.ipv6 {
+									aff := dumpAffMapV6(bt.tc.Felixes[0])
 									if len(aff) != 0 {
 										return nil
 									}
 								} else {
-									aff := dumpAffMap(tc.Felixes[0])
+									aff := dumpAffMap(bt.tc.Felixes[0])
 									if len(aff) != 0 {
 										return nil
 									}
 								}
 
-								cc.CheckConnectivity()
+								bt.cc.CheckConnectivity()
 
 								// The BPF datapath should have written exactly one
 								// affinity entry for the connection we just made.
 								// Retry if it hasn't shown up yet.
-								if testOpts.ipv6 {
-									aff := dumpAffMapV6(tc.Felixes[0])
+								if bt.testOpts.ipv6 {
+									aff := dumpAffMapV6(bt.tc.Felixes[0])
 									if len(aff) != 1 {
 										return nil
 									}
@@ -3471,7 +3489,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									return aff[mkey.(nat.AffinityKeyV6)].Backend()
 								}
 
-								aff := dumpAffMap(tc.Felixes[0])
+								aff := dumpAffMap(bt.tc.Felixes[0])
 								if len(aff) != 1 {
 									return nil
 								}
@@ -3489,7 +3507,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// every UDP service. A service that asks for session affinity has a
 						// much longer timeout of its own, and that is the one the user asked
 						// for, so it must win.
-						if setAffinity && testOpts.protocol == "udp" && testOpts.udpUnConnected && testOpts.connTimeEnabled {
+						if setAffinity && bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected && bt.testOpts.connTimeEnabled {
 							It("should keep the affinity for longer than the CTLB's UDP timeout", func() {
 								ip := testSvc.Spec.ClusterIP
 								port := uint16(testSvc.Spec.Ports[0].Port)
@@ -3498,21 +3516,21 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								// a few seconds. The service keeps Kubernetes' default session
 								// affinity timeout of 3 hours.
 								By("restarting felix-0 with a 3s UDP conntrack timeout", func() {
-									tc.Felixes[0].SetEnv(map[string]string{"FELIX_BPFCONNTRACKTIMEOUTS": "UDPTimeout=3s"})
-									tc.Felixes[0].Restart()
+									bt.tc.Felixes[0].SetEnv(map[string]string{"FELIX_BPFCONNTRACKTIMEOUTS": "UDPTimeout=3s"})
+									bt.tc.Felixes[0].Restart()
 									waitForSvcProgrammed(ip, port)
 								})
 
 								// N.B. Client must be on felix-0 to be subject to ctlb!
-								cc.ExpectSome(w[0][1], TargetIP(ip), port)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+								bt.cc.CheckConnectivity()
 								_, first := affKV()
 
 								// Rounds idle past the CTLB's UDP timeout; random re-picks across
 								// 2 backends survive 13 rounds ~1/8000 times.
 								for round := range 13 {
 									time.Sleep(4 * time.Second)
-									cc.CheckConnectivity()
+									bt.cc.CheckConnectivity()
 
 									Expect(affLen()).To(Equal(1),
 										fmt.Sprintf("round %d: affinity entry disappeared", round))
@@ -3529,7 +3547,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						testMultiBackends(true)
 					})
 
-					if testOpts.protocol == "udp" && testOpts.udpUnConnected && testOpts.connTimeEnabled {
+					if bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected && bt.testOpts.connTimeEnabled {
 						// We enforce affinity for unconnected UDP
 						Context("without affinity", func() {
 							testMultiBackends(false)
@@ -3547,14 +3565,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						testSvcName := "test-service"
 
 						By("Setting up the service", func() {
-							testSvc = k8sService(testSvcName, clusterIP, w[0][0], 80, 8055, 0, testOpts.protocol)
+							testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
 							testSvcNamespace = testSvc.Namespace
 							// select all pods with port 8055
 							testSvc.Spec.Selector = map[string]string{"port": "8055"}
 							testSvc.Spec.SessionAffinity = "ClientIP"
-							_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+							_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(len(tc.Felixes)),
+							Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(len(bt.tc.Felixes)),
 								"Service endpoints didn't get created? Is controller-manager happy?")
 						})
 
@@ -3565,15 +3583,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// Sync with NAT tables to prevent creating extra entry when
 							// CTLB misses but regular DNAT hits, but connection fails and
 							// then CTLB succeeds.
-							if testOpts.ipv6 {
-								natFtKey = nat.NewNATKeyV6(net.ParseIP(ip), port, numericProto)
+							if bt.testOpts.ipv6 {
+								natFtKey = nat.NewNATKeyV6(net.ParseIP(ip), port, bt.numericProto)
 								family = 6
 							} else {
-								natFtKey = nat.NewNATKey(net.ParseIP(ip), port, numericProto)
+								natFtKey = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
 								family = 4
 							}
 							Eventually(func() bool {
-								m, be, _ := dumpNATMapsAny(family, tc.Felixes[0])
+								m, be, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 								v, ok := m[natFtKey]
 								if !ok || v.Count() == 0 {
 									return false
@@ -3587,35 +3605,35 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						})
 
 						By("make connection to a service and set affinity")
-						cc.ExpectSome(w[0][1], TargetIP(ip), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+						bt.cc.CheckConnectivity()
 
 						By("checking that affinity was created")
-						if testOpts.ipv6 {
-							aff := dumpAffMapV6(tc.Felixes[0])
+						if bt.testOpts.ipv6 {
+							aff := dumpAffMapV6(bt.tc.Felixes[0])
 							Expect(aff).To(HaveLen(1))
 						} else {
-							aff := dumpAffMap(tc.Felixes[0])
+							aff := dumpAffMap(bt.tc.Felixes[0])
 							Expect(aff).To(HaveLen(1))
 						}
 
 						// Stop the original backends so that they are not
 						// reachable with the set affinity.
-						w[0][0].Stop()
-						w[1][0].Stop()
+						bt.w[0][0].Stop()
+						bt.w[1][0].Stop()
 
 						By("changing the service backend to completely different ones")
-						testSvc8056 := k8sService(testSvcName, clusterIP, w[1][1], 80, 8056, 0, testOpts.protocol)
+						testSvc8056 := k8sService(testSvcName, bt.clusterIP, bt.w[1][1], 80, 8056, 0, bt.testOpts.protocol)
 						testSvc8056.Spec.SessionAffinity = "ClientIP"
-						k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvc8056)
+						k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvc8056)
 
 						By("checking the affinity is cleaned up")
 						Eventually(func() int {
-							if testOpts.ipv6 {
-								aff := dumpAffMapV6(tc.Felixes[0])
+							if bt.testOpts.ipv6 {
+								aff := dumpAffMapV6(bt.tc.Felixes[0])
 								return len(aff)
 							} else {
-								aff := dumpAffMap(tc.Felixes[0])
+								aff := dumpAffMap(bt.tc.Felixes[0])
 								return len(aff)
 							}
 						}).Should(Equal(0))
@@ -3624,16 +3642,16 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						ip = testSvc.Spec.ClusterIP
 						port = uint16(testSvc.Spec.Ports[0].Port)
 
-						cc.ResetExpectations()
+						bt.cc.ResetExpectations()
 						ip = testSvc8056.Spec.ClusterIP
 						port = uint16(testSvc8056.Spec.Ports[0].Port)
 
-						cc.ExpectSome(w[0][1], TargetIP(ip), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+						bt.cc.CheckConnectivity()
 					})
 
 					It("should have connectivity after a backend is replaced by a new one", func() {
-						if testOpts.protocol == "udp" && testOpts.connTimeEnabled {
+						if bt.testOpts.protocol == "udp" && bt.testOpts.connTimeEnabled {
 							return
 						}
 						var (
@@ -3644,11 +3662,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						testSvcName := "test-service"
 
 						By("Setting up the service", func() {
-							testSvc = k8sService(testSvcName, clusterIP, w[0][0], 80, 8055, 0, testOpts.protocol)
+							testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
 							testSvcNamespace = testSvc.Namespace
-							_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+							_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 							Expect(err).NotTo(HaveOccurred())
-							Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
+							Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
 								"Service endpoints didn't get created? Is controller-manager happy?")
 						})
 
@@ -3664,17 +3682,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								family   int
 							)
 
-							if testOpts.ipv6 {
-								natFtKey = nat.NewNATKeyV6(net.ParseIP(ip), port, numericProto)
+							if bt.testOpts.ipv6 {
+								natFtKey = nat.NewNATKeyV6(net.ParseIP(ip), port, bt.numericProto)
 								family = 6
 							} else {
-								natFtKey = nat.NewNATKey(net.ParseIP(ip), port, numericProto)
+								natFtKey = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
 								family = 4
 							}
 							// Check all felixes. In the shared-cgroup FV environment,
 							// felix-0's CTLB program intercepts connects from all
 							// containers, so its NAT maps must be synced too.
-							for _, f := range tc.Felixes {
+							for _, f := range bt.tc.Felixes {
 								Eventually(func() bool {
 									m, be, _ := dumpNATMapsAny(family, f)
 
@@ -3691,17 +3709,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						})
 
 						By("Making sure that backend is ready")
-						cc.Expect(Some, w[1][1], w[0][0], ExpectWithPorts(8055))
-						cc.CheckConnectivity()
+						bt.cc.Expect(Some, bt.w[1][1], bt.w[0][0], ExpectWithPorts(8055))
+						bt.cc.CheckConnectivity()
 
 						By("Starting a persistent connection to the service")
-						pc := w[1][1].StartPersistentConnection(ip, int(port),
+						pc := bt.w[1][1].StartPersistentConnection(ip, int(port),
 							workload.PersistentConnectionOpts{
 								MonitorConnectivity: true,
 								Timeout:             60 * time.Second,
 							},
 						)
-						if testOpts.protocol != "tcp" {
+						if bt.testOpts.protocol != "tcp" {
 							defer pc.Stop()
 						}
 
@@ -3711,34 +3729,34 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							"Expected to see pong responses on the connection but didn't receive any")
 
 						By("changing the service backend to completely different ones")
-						testSvc2 := k8sService(testSvcName, clusterIP, w[1][0], 80, 8055, 0, testOpts.protocol)
-						k8sUpdateService(k8sClient, testSvcNamespace, testSvcName, testSvc, testSvc2)
+						testSvc2 := k8sService(testSvcName, bt.clusterIP, bt.w[1][0], 80, 8055, 0, bt.testOpts.protocol)
+						k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvc2)
 
 						var tcpd *tcpdump.TCPDump
-						if testOpts.protocol == "tcp" {
-							tcpd = w[1][1].AttachTCPDump()
+						if bt.testOpts.protocol == "tcp" {
+							tcpd = bt.w[1][1].AttachTCPDump()
 							tcpd.SetLogEnabled(true)
 
-							srcIP := clusterIP
-							if testOpts.connTimeEnabled {
-								srcIP = w[0][0].IP
+							srcIP := bt.clusterIP
+							if bt.testOpts.connTimeEnabled {
+								srcIP = bt.w[0][0].IP
 							}
 							ipRegex := "IP"
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								ipRegex = "IP6"
 							}
 							tcpd.AddMatcher("tcp-rst",
-								regexp.MustCompile(fmt.Sprintf(`%s %s\.\d+ > %s\.\d+: Flags \[[^\]]*R[^\]]*\]`, ipRegex, srcIP, w[1][1].IP)))
-							tcpd.Start(infra)
+								regexp.MustCompile(fmt.Sprintf(`%s %s\.\d+ > %s\.\d+: Flags \[[^\]]*R[^\]]*\]`, ipRegex, srcIP, bt.w[1][1].IP)))
+							tcpd.Start(bt.infra)
 						}
 
 						By("Stopping the original backend to make sure it is not reachable")
-						w[0][0].Stop()
+						bt.w[0][0].Stop()
 						By("removing the old workload from infra")
-						w[0][0].RemoveFromInfra(infra)
+						bt.w[0][0].RemoveFromInfra(bt.infra)
 
 						By("Testing connectivity continues")
-						if testOpts.protocol == "tcp" {
+						if bt.testOpts.protocol == "tcp" {
 							Eventually(func() int { return tcpd.MatchCount("tcp-rst") }, "25s").ShouldNot(BeZero(),
 								"Expected to see TCP RSTs on the connection after backend change")
 							Eventually(pc.IsConnectionReset, "5s").Should(BeTrue(),
@@ -3760,8 +3778,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					)
 
 					BeforeEach(func() {
-						k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
-						testSvc = nodePortTestService(extLocal, intLocal)
+						k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+						testSvc = bt.nodePortTestService(extLocal, intLocal)
 						testSvcNamespace = testSvc.Namespace
 						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
@@ -3779,66 +3797,66 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						}
 
 						w00Expects := []ExpectationOption{ExpectWithPorts(port)}
-						hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
-						if testOpts.ipv6 {
-							hostW0SrcIP = ExpectWithSrcIPs(felixIP(0))
-							switch testOpts.tunnel {
+						hostW0SrcIP := ExpectWithSrcIPs(bt.felixIP(0))
+						if bt.testOpts.ipv6 {
+							hostW0SrcIP = ExpectWithSrcIPs(bt.felixIP(0))
+							switch bt.testOpts.tunnel {
 							case "wireguard":
-								hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+								hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 							}
 						}
 
-						if !testOpts.connTimeEnabled {
+						if !bt.testOpts.connTimeEnabled {
 							w00Expects = append(w00Expects, hostW0SrcIP)
 						}
 
-						cc.Expect(Some, w[0][0], TargetIP(clusterIP), w00Expects...)
-						cc.Expect(Some, w[0][1], TargetIP(clusterIP), ExpectWithPorts(port))
-						cc.Expect(exp, w[1][0], TargetIP(clusterIP), ExpectWithPorts(port))
-						cc.Expect(exp, w[1][1], TargetIP(clusterIP), ExpectWithPorts(port))
-						cc.CheckConnectivity()
+						bt.cc.Expect(Some, bt.w[0][0], TargetIP(clusterIP), w00Expects...)
+						bt.cc.Expect(Some, bt.w[0][1], TargetIP(clusterIP), ExpectWithPorts(port))
+						bt.cc.Expect(exp, bt.w[1][0], TargetIP(clusterIP), ExpectWithPorts(port))
+						bt.cc.Expect(exp, bt.w[1][1], TargetIP(clusterIP), ExpectWithPorts(port))
+						bt.cc.CheckConnectivity()
 					})
 
 					if intLocal {
 						It("should not have connectivity from all workloads via a nodeport to non-local workload 0", func() {
 							By("Checking connectivity")
 
-							node0IP := felixIP(0)
-							node1IP := felixIP(1)
+							node0IP := bt.felixIP(0)
+							node1IP := bt.felixIP(1)
 
 							// Should work through the nodeport from a pod on the node where the backend is
-							cc.ExpectSome(w[0][1], TargetIP(node0IP), npPort)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(node0IP), bt.npPort)
 
 							// Should not work through the nodeport from a node where the backend is not.
-							cc.ExpectNone(w[1][0], TargetIP(node0IP), npPort)
-							cc.ExpectNone(w[1][1], TargetIP(node0IP), npPort)
-							cc.ExpectNone(w[0][1], TargetIP(node1IP), npPort)
-							cc.ExpectNone(w[1][0], TargetIP(node1IP), npPort)
-							cc.ExpectNone(w[1][1], TargetIP(node1IP), npPort)
+							bt.cc.ExpectNone(bt.w[1][0], TargetIP(node0IP), bt.npPort)
+							bt.cc.ExpectNone(bt.w[1][1], TargetIP(node0IP), bt.npPort)
+							bt.cc.ExpectNone(bt.w[0][1], TargetIP(node1IP), bt.npPort)
+							bt.cc.ExpectNone(bt.w[1][0], TargetIP(node1IP), bt.npPort)
+							bt.cc.ExpectNone(bt.w[1][1], TargetIP(node1IP), bt.npPort)
 
-							cc.CheckConnectivity()
+							bt.cc.CheckConnectivity()
 
 							// Enough to test for one protocol
-							if testIfTCP {
+							if bt.testIfTCP {
 								By("checking correct NAT entries for remote nodeports")
 
 								ipOK := []string{
 									"255.255.255.255", "10.101.0.1", "dead:beef::abcd:0:0:1", /* API server */
-									testSvc.Spec.ClusterIP, testSvcExtIP0, testSvcExtIP1,
+									testSvc.Spec.ClusterIP, bt.testSvcExtIP0, bt.testSvcExtIP1,
 								}
-								for i, f := range tc.Felixes {
-									ipOK = append(ipOK, felixIP(i))
-									switch testOpts.tunnel {
+								for i, f := range bt.tc.Felixes {
+									ipOK = append(ipOK, bt.felixIP(i))
+									switch bt.testOpts.tunnel {
 									case "ipip":
 										ipOK = append(ipOK, f.ExpectedIPIPTunnelAddr)
 									case "vxlan":
-										if testOpts.ipv6 {
+										if bt.testOpts.ipv6 {
 											ipOK = append(ipOK, f.ExpectedVXLANV6TunnelAddr)
 										} else {
 											ipOK = append(ipOK, f.ExpectedVXLANTunnelAddr)
 										}
 									case "wireguard":
-										if testOpts.ipv6 {
+										if bt.testOpts.ipv6 {
 											ipOK = append(ipOK, f.ExpectedWireguardV6TunnelAddr)
 										} else {
 											ipOK = append(ipOK, f.ExpectedWireguardTunnelAddr)
@@ -3846,15 +3864,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									}
 								}
 
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									family = 6
-									feKey = nat.NewNATKeyV6(net.ParseIP(felixIP(0)), npPort, 6)
+									feKey = nat.NewNATKeyV6(net.ParseIP(bt.felixIP(0)), bt.npPort, 6)
 								} else {
 									family = 4
-									feKey = nat.NewNATKey(net.ParseIP(felixIP(0)), npPort, 6)
+									feKey = nat.NewNATKey(net.ParseIP(bt.felixIP(0)), bt.npPort, 6)
 								}
 
-								for _, felix := range tc.Felixes {
+								for _, felix := range bt.tc.Felixes {
 									fe, _, _ := dumpNATMapsAny(family, felix)
 									for key := range fe {
 										Expect(key.Addr().String()).To(BeElementOf(ipOK))
@@ -3862,14 +3880,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								}
 
 								// RemoteNodeport on node 0
-								fe, _, _ := dumpNATMapsAny(family, tc.Felixes[0])
+								fe, _, _ := dumpNATMapsAny(family, bt.tc.Felixes[0])
 								Expect(fe).To(HaveKey(feKey))
 								be := fe[feKey]
 								Expect(be.Count()).To(Equal(uint32(1)))
 								Expect(be.LocalCount()).To(Equal(uint32(1)))
 
 								// RemoteNodeport on node 1
-								fe, _, _ = dumpNATMapsAny(family, tc.Felixes[1])
+								fe, _, _ = dumpNATMapsAny(family, bt.tc.Felixes[1])
 								Expect(fe).To(HaveKey(feKey))
 								be = fe[feKey]
 								Expect(be.Count()).To(Equal(uint32(1)))
@@ -3878,26 +3896,26 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						})
 					} else if !extLocal && !intLocal {
 						It("should have connectivity from all workloads via a nodeport to workload 0", func() {
-							node0IP := felixIP(0)
-							node1IP := felixIP(1)
+							node0IP := bt.felixIP(0)
+							node1IP := bt.felixIP(1)
 
-							cc.ExpectSome(w[0][1], TargetIP(node0IP), npPort)
-							cc.ExpectSome(w[1][0], TargetIP(node0IP), npPort)
-							cc.ExpectSome(w[1][1], TargetIP(node0IP), npPort)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(node0IP), bt.npPort)
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(node0IP), bt.npPort)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(node0IP), bt.npPort)
 
-							cc.ExpectSome(w[0][1], TargetIP(node1IP), npPort)
-							cc.ExpectSome(w[1][0], TargetIP(node1IP), npPort)
-							cc.ExpectSome(w[1][1], TargetIP(node1IP), npPort)
+							bt.cc.ExpectSome(bt.w[0][1], TargetIP(node1IP), bt.npPort)
+							bt.cc.ExpectSome(bt.w[1][0], TargetIP(node1IP), bt.npPort)
+							bt.cc.ExpectSome(bt.w[1][1], TargetIP(node1IP), bt.npPort)
 
-							cc.CheckConnectivity()
+							bt.cc.CheckConnectivity()
 						})
 
 						Describe("with policy enabling ingress to w[0][0] from host endpoints", func() {
 							BeforeEach(func() {
-								pol = api.NewGlobalNetworkPolicy()
-								pol.Namespace = "fv"
-								pol.Name = "policy-host-eps"
-								pol.Spec.Ingress = []api.Rule{
+								bt.pol = api.NewGlobalNetworkPolicy()
+								bt.pol.Namespace = "fv"
+								bt.pol.Name = "policy-host-eps"
+								bt.pol.Spec.Ingress = []api.Rule{
 									{
 										Action: "Allow",
 										Source: api.EntityRule{
@@ -3907,50 +3925,50 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									{
 										Action: "Allow",
 										Source: api.EntityRule{
-											Nets: []string{testSvcExtIP0 + "/" + ipMask(), testSvcExtIP1 + "/" + ipMask()},
+											Nets: []string{bt.testSvcExtIP0 + "/" + bt.ipMask(), bt.testSvcExtIP1 + "/" + bt.ipMask()},
 										},
 									},
 								}
-								w00Selector := fmt.Sprintf("name=='%s'", w[0][0].Name)
-								pol.Spec.Selector = w00Selector
+								w00Selector := fmt.Sprintf("name=='%s'", bt.w[0][0].Name)
+								bt.pol.Spec.Selector = w00Selector
 
-								pol = createPolicy(pol)
+								bt.pol = bt.createPolicy(bt.pol)
 							})
 
 							It("should have connectivity from all host-networked workloads to workload 0 via nodeport", func() {
-								node0IP := felixIP(0)
-								node1IP := felixIP(1)
+								node0IP := bt.felixIP(0)
+								node1IP := bt.felixIP(1)
 
 								hostW0SrcIP := ExpectWithSrcIPs(node0IP)
 								hostW1SrcIP := ExpectWithSrcIPs(node1IP)
 
-								if testOpts.ipv6 {
-									switch testOpts.tunnel {
+								if bt.testOpts.ipv6 {
+									switch bt.testOpts.tunnel {
 									case "wireguard":
-										if testOpts.connTimeEnabled {
-											hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+										if bt.testOpts.connTimeEnabled {
+											hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 										}
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
 									}
 								} else {
-									switch testOpts.tunnel {
+									switch bt.testOpts.tunnel {
 									case "wireguard":
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
 									}
 								}
 
-								ports := ExpectWithPorts(npPort)
+								ports := ExpectWithPorts(bt.npPort)
 
-								cc.Expect(Some, hostW[0], TargetIP(node0IP), ports, hostW0SrcIP)
-								cc.Expect(Some, hostW[0], TargetIP(node1IP), ports, hostW0SrcIP)
-								cc.Expect(Some, hostW[1], TargetIP(node0IP), ports, hostW1SrcIP)
-								cc.Expect(Some, hostW[1], TargetIP(node1IP), ports, hostW1SrcIP)
+								bt.cc.Expect(Some, bt.hostW[0], TargetIP(node0IP), ports, hostW0SrcIP)
+								bt.cc.Expect(Some, bt.hostW[0], TargetIP(node1IP), ports, hostW0SrcIP)
+								bt.cc.Expect(Some, bt.hostW[1], TargetIP(node0IP), ports, hostW1SrcIP)
+								bt.cc.Expect(Some, bt.hostW[1], TargetIP(node1IP), ports, hostW1SrcIP)
 
-								cc.CheckConnectivity()
+								bt.cc.CheckConnectivity()
 							})
 
 							It("should have connectivity from all host-networked workloads to workload 0 via ExternalIP", func() {
-								if testOpts.connTimeEnabled {
+								if bt.testOpts.connTimeEnabled {
 									// not valid for CTLB as it is just and approx.
 									return
 								}
@@ -3958,89 +3976,89 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								// IPs do not interfere with the workaround and vise
 								// versa.
 								By("Setting ExternalIPs")
-								tc.Felixes[0].Exec("ip", "addr", "add", testSvcExtIP0+"/"+ipMask(), "dev", "eth0")
-								tc.Felixes[1].Exec("ip", "addr", "add", testSvcExtIP1+"/"+ipMask(), "dev", "eth0")
+								bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "dev", "eth0")
+								bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "dev", "eth0")
 
 								ipRoute := []string{"ip"}
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									ipRoute = append(ipRoute, "-6")
 								}
 
 								// The external IPs must be routable
 								By("Setting routes for the ExternalIPs")
 								cmd := append(ipRoute[:len(ipRoute):len(ipRoute)],
-									"route", "add", testSvcExtIP1+"/"+ipMask(), "via", felixIP(1))
-								tc.Felixes[0].Exec(cmd...)
+									"route", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "via", bt.felixIP(1))
+								bt.tc.Felixes[0].Exec(cmd...)
 								cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-									"route", "add", testSvcExtIP0+"/"+ipMask(), "via", felixIP(0))
-								tc.Felixes[1].Exec(cmd...)
+									"route", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "via", bt.felixIP(0))
+								bt.tc.Felixes[1].Exec(cmd...)
 								cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-									"route", "add", testSvcExtIP1+"/"+ipMask(), "via", felixIP(1))
-								externalClient.Exec(cmd...)
+									"route", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "via", bt.felixIP(1))
+								bt.externalClient.Exec(cmd...)
 								cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-									"route", "add", testSvcExtIP0+"/"+ipMask(), "via", felixIP(0))
-								externalClient.Exec(cmd...)
+									"route", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "via", bt.felixIP(0))
+								bt.externalClient.Exec(cmd...)
 
 								By("Allow ingress from external client", func() {
-									pol = api.NewGlobalNetworkPolicy()
-									pol.Namespace = "fv"
-									pol.Name = "policy-ext-client"
-									pol.Spec.Ingress = []api.Rule{
+									bt.pol = api.NewGlobalNetworkPolicy()
+									bt.pol.Namespace = "fv"
+									bt.pol.Name = "policy-ext-client"
+									bt.pol.Spec.Ingress = []api.Rule{
 										{
 											Action: "Allow",
 											Source: api.EntityRule{
-												Nets: []string{containerIP(externalClient) + "/" + ipMask()},
+												Nets: []string{bt.containerIP(bt.externalClient) + "/" + bt.ipMask()},
 											},
 										},
 									}
-									w00Selector := fmt.Sprintf("name=='%s'", w[0][0].Name)
-									pol.Spec.Selector = w00Selector
+									w00Selector := fmt.Sprintf("name=='%s'", bt.w[0][0].Name)
+									bt.pol.Spec.Selector = w00Selector
 
-									pol = createPolicy(pol)
+									bt.pol = bt.createPolicy(bt.pol)
 								})
 
-								node0IP := felixIP(0)
-								node1IP := felixIP(1)
+								node0IP := bt.felixIP(0)
+								node1IP := bt.felixIP(1)
 
 								hostW0SrcIP := ExpectWithSrcIPs(node0IP)
 								hostW1SrcIP := ExpectWithSrcIPs(node1IP)
-								hostW11SrcIP := ExpectWithSrcIPs(testSvcExtIP1)
+								hostW11SrcIP := ExpectWithSrcIPs(bt.testSvcExtIP1)
 
-								if testOpts.ipv6 {
-									switch testOpts.tunnel {
+								if bt.testOpts.ipv6 {
+									switch bt.testOpts.tunnel {
 									case "none":
-										hostW0SrcIP = ExpectWithSrcIPs(testSvcExtIP0)
-										hostW1SrcIP = ExpectWithSrcIPs(testSvcExtIP1)
+										hostW0SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP0)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP1)
 									case "wireguard":
-										hostW0SrcIP = ExpectWithSrcIPs(testSvcExtIP0)
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
-										hostW11SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+										hostW0SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP0)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+										hostW11SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
 									}
 								} else {
-									switch testOpts.tunnel {
+									switch bt.testOpts.tunnel {
 									case "wireguard":
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
-										hostW11SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+										hostW11SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
 									}
 								}
 
 								ports := ExpectWithPorts(80)
 
-								cc.Expect(Some, hostW[0], TargetIP(testSvcExtIP0), ports, ExpectWithSrcIPs(testSvcExtIP0))
-								cc.Expect(Some, hostW[1], TargetIP(testSvcExtIP0), ports, hostW1SrcIP)
-								cc.Expect(Some, hostW[0], TargetIP(testSvcExtIP1), ports, hostW0SrcIP)
-								cc.Expect(Some, hostW[1], TargetIP(testSvcExtIP1), ports, hostW11SrcIP)
+								bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.testSvcExtIP0), ports, ExpectWithSrcIPs(bt.testSvcExtIP0))
+								bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.testSvcExtIP0), ports, hostW1SrcIP)
+								bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.testSvcExtIP1), ports, hostW0SrcIP)
+								bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.testSvcExtIP1), ports, hostW11SrcIP)
 
-								cc.Expect(Some, externalClient, TargetIP(testSvcExtIP0), ports)
-								cc.Expect(Some, externalClient, TargetIP(testSvcExtIP1), ports)
+								bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.testSvcExtIP0), ports)
+								bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.testSvcExtIP1), ports)
 
-								cc.CheckConnectivity()
+								bt.cc.CheckConnectivity()
 							})
 
-							_ = testIfNotUDPUConnected && // two app with two sockets cannot conflict
+							_ = bt.testIfNotUDPUConnected && // two app with two sockets cannot conflict
 								Context("with conflict from host-networked workloads via clusterIP and directly", func() {
 									JustBeforeEach(func() {
-										for i, felix := range tc.Felixes {
+										for i, felix := range bt.tc.Felixes {
 											f := felix
 											idx := i
 											Eventually(func() bool {
@@ -4048,24 +4066,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 											}, 10*time.Second, 300*time.Millisecond).Should(BeTrue(),
 												fmt.Sprintf("felix %d failed to sync with service", idx))
 
-											if testOpts.ipv6 {
+											if bt.testOpts.ipv6 {
 												felix.Exec("ip", "-6", "route")
 											} else {
 												felix.Exec("ip", "route")
 											}
 										}
 									})
-									if !testOpts.connTimeEnabled {
+									if !bt.testOpts.connTimeEnabled {
 										It("should have connection when via clusterIP starts first", func() {
-											node1IP := felixIP(1)
+											node1IP := bt.felixIP(1)
 
 											hostW1SrcIP := ExpectWithSrcIPs(node1IP)
 
-											switch testOpts.tunnel {
+											switch bt.testOpts.tunnel {
 											case "wireguard":
-												hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
-												if testOpts.ipv6 {
-													hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+												hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+												if bt.testOpts.ipv6 {
+													hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
 												}
 											}
 
@@ -4074,12 +4092,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 											By("syncing with service programming")
 											ports := ExpectWithPorts(port)
-											cc.Expect(Some, hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
-											cc.CheckConnectivity()
-											cc.ResetExpectations()
+											bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
+											bt.cc.CheckConnectivity()
+											bt.cc.ResetExpectations()
 
 											By("starting a persistent connection to cluster IP")
-											pc := hostW[1].StartPersistentConnection(clusterIP, int(port),
+											pc := bt.hostW[1].StartPersistentConnection(clusterIP, int(port),
 												workload.PersistentConnectionOpts{
 													SourcePort:          12345,
 													MonitorConnectivity: true,
@@ -4087,8 +4105,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 											)
 											defer pc.Stop()
 
-											cc.Expect(Some, hostW[1], w[0][0], hostW1SrcIP, ExpectWithSrcPort(12345))
-											cc.CheckConnectivity()
+											bt.cc.Expect(Some, bt.hostW[1], bt.w[0][0], hostW1SrcIP, ExpectWithSrcPort(12345))
+											bt.cc.CheckConnectivity()
 
 											prevCount := pc.PongCount()
 											Eventually(pc.PongCount, "5s").Should(BeNumerically(">", prevCount),
@@ -4096,15 +4114,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 										})
 
 										It("should have connection when direct starts first", func() {
-											node1IP := felixIP(1)
+											node1IP := bt.felixIP(1)
 
 											hostW1SrcIP := ExpectWithSrcIPs(node1IP)
 
-											switch testOpts.tunnel {
+											switch bt.testOpts.tunnel {
 											case "wireguard":
-												hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
-												if testOpts.ipv6 {
-													hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+												hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+												if bt.testOpts.ipv6 {
+													hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
 												}
 											}
 
@@ -4113,12 +4131,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 											By("syncing with service programming")
 											ports := ExpectWithPorts(port)
-											cc.Expect(Some, hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
-											cc.CheckConnectivity()
-											cc.ResetExpectations()
+											bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
+											bt.cc.CheckConnectivity()
+											bt.cc.ResetExpectations()
 
 											By("starting a persistent connection directly")
-											pc := hostW[1].StartPersistentConnection(w[0][0].IP, 8055,
+											pc := bt.hostW[1].StartPersistentConnection(bt.w[0][0].IP, 8055,
 												workload.PersistentConnectionOpts{
 													SourcePort:          12345,
 													MonitorConnectivity: true,
@@ -4126,9 +4144,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 											)
 											defer pc.Stop()
 
-											cc.Expect(Some, hostW[1], TargetIP(clusterIP), ports,
+											bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports,
 												hostW1SrcIP, ExpectWithSrcPort(12345))
-											cc.CheckConnectivity()
+											bt.cc.CheckConnectivity()
 
 											prevCount := pc.PongCount()
 											Eventually(pc.PongCount, "5s").Should(BeNumerically(">", prevCount),
@@ -4138,134 +4156,134 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								})
 
 							It("should have connectivity from all host-networked workloads to workload 0 via clusterIP", func() {
-								node0IP := felixIP(0)
-								node1IP := felixIP(1)
+								node0IP := bt.felixIP(0)
+								node1IP := bt.felixIP(1)
 
 								hostW0SrcIP := ExpectWithSrcIPs(node0IP)
 								hostW1SrcIP := ExpectWithSrcIPs(node1IP)
 
-								switch testOpts.tunnel {
+								switch bt.testOpts.tunnel {
 								case "wireguard":
-									if testOpts.ipv6 {
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
-										hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+									if bt.testOpts.ipv6 {
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+										hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 									} else {
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
 									}
 								}
 
 								clusterIP := testSvc.Spec.ClusterIP
 								ports := ExpectWithPorts(uint16(testSvc.Spec.Ports[0].Port))
 
-								tc.Felixes[0].Exec("sysctl", "-w", "net.ipv6.conf.eth0.disable_ipv6=0")
-								tc.Felixes[1].Exec("sysctl", "-w", "net.ipv6.conf.eth0.disable_ipv6=0")
+								bt.tc.Felixes[0].Exec("sysctl", "-w", "net.ipv6.conf.eth0.disable_ipv6=0")
+								bt.tc.Felixes[1].Exec("sysctl", "-w", "net.ipv6.conf.eth0.disable_ipv6=0")
 
 								// Also try host networked pods, both on a local and remote node.
-								cc.Expect(Some, hostW[0], TargetIP(clusterIP), ports, hostW0SrcIP)
-								cc.Expect(Some, hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
+								bt.cc.Expect(Some, bt.hostW[0], TargetIP(clusterIP), ports, hostW0SrcIP)
+								bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
 
-								if testOpts.protocol == "tcp" && !testOpts.ipv6 {
+								if bt.testOpts.protocol == "tcp" && !bt.testOpts.ipv6 {
 									// Also excercise ipv4 as ipv6
-									cc.Expect(Some, hostW[0], TargetIPv4AsIPv6(clusterIP), ports, hostW0SrcIP)
-									cc.Expect(Some, hostW[1], TargetIPv4AsIPv6(clusterIP), ports, hostW1SrcIP)
+									bt.cc.Expect(Some, bt.hostW[0], TargetIPv4AsIPv6(clusterIP), ports, hostW0SrcIP)
+									bt.cc.Expect(Some, bt.hostW[1], TargetIPv4AsIPv6(clusterIP), ports, hostW1SrcIP)
 								}
 
-								cc.CheckConnectivity()
+								bt.cc.CheckConnectivity()
 							})
 
 							It("should have connectivity from all host-networked workloads to workload 0 "+
 								"via clusterIP with non-routable address set on lo", func() {
 								// It only makes sense for turned off CTLB as with CTLB routing
 								// picks the right source IP.
-								if testOpts.connTimeEnabled {
+								if bt.testOpts.connTimeEnabled {
 									return
 								}
 								By("Configuring ip on lo")
-								tc.Felixes[0].Exec("ip", "addr", "add", loIP+"/"+ipMask(), "dev", "lo")
-								tc.Felixes[1].Exec("ip", "addr", "add", loIP+"/"+ipMask(), "dev", "lo")
+								bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
+								bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
 
 								By("testing connectivity")
 
-								node0IP := felixIP(0)
-								node1IP := felixIP(1)
+								node0IP := bt.felixIP(0)
+								node1IP := bt.felixIP(1)
 								hostW0SrcIP := ExpectWithSrcIPs(node0IP)
 								hostW1SrcIP := ExpectWithSrcIPs(node1IP)
 
-								switch testOpts.tunnel {
+								switch bt.testOpts.tunnel {
 								case "wireguard":
-									if testOpts.ipv6 {
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+									if bt.testOpts.ipv6 {
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
 									} else {
-										hostW1SrcIP = ExpectWithSrcIPs(tc.Felixes[1].ExpectedWireguardTunnelAddr)
+										hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
 									}
 								}
 								clusterIP := testSvc.Spec.ClusterIP
 								ports := ExpectWithPorts(uint16(testSvc.Spec.Ports[0].Port))
 
-								cc.Expect(Some, hostW[0], TargetIP(clusterIP), ports, hostW0SrcIP)
-								cc.Expect(Some, hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
+								bt.cc.Expect(Some, bt.hostW[0], TargetIP(clusterIP), ports, hostW0SrcIP)
+								bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
 
-								cc.CheckConnectivity()
+								bt.cc.CheckConnectivity()
 							})
 						})
 					}
 
 					if intLocal {
 						It("workload should have connectivity to self via local and not remote node", func() {
-							w00Expects := []ExpectationOption{ExpectWithPorts(npPort)}
-							hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
-							if testOpts.ipv6 {
-								hostW0SrcIP = ExpectWithSrcIPs(felixIP(0))
-								switch testOpts.tunnel {
+							w00Expects := []ExpectationOption{ExpectWithPorts(bt.npPort)}
+							hostW0SrcIP := ExpectWithSrcIPs(bt.felixIP(0))
+							if bt.testOpts.ipv6 {
+								hostW0SrcIP = ExpectWithSrcIPs(bt.felixIP(0))
+								switch bt.testOpts.tunnel {
 								case "wireguard":
-									hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+									hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 								}
 							}
 
-							if !testOpts.connTimeEnabled {
+							if !bt.testOpts.connTimeEnabled {
 								w00Expects = append(w00Expects, hostW0SrcIP)
 							}
 
-							cc.Expect(None, w[0][0], TargetIP(felixIP(1)), w00Expects...)
-							cc.Expect(Some, w[0][0], TargetIP(felixIP(0)), w00Expects...)
-							cc.CheckConnectivity()
+							bt.cc.Expect(None, bt.w[0][0], TargetIP(bt.felixIP(1)), w00Expects...)
+							bt.cc.Expect(Some, bt.w[0][0], TargetIP(bt.felixIP(0)), w00Expects...)
+							bt.cc.CheckConnectivity()
 						})
 					} else {
 						It("workload should have connectivity to self via local/remote node", func() {
-							w00Expects := []ExpectationOption{ExpectWithPorts(npPort)}
-							hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
-							if testOpts.ipv6 {
-								switch testOpts.tunnel {
+							w00Expects := []ExpectationOption{ExpectWithPorts(bt.npPort)}
+							hostW0SrcIP := ExpectWithSrcIPs(bt.felixIP(0))
+							if bt.testOpts.ipv6 {
+								switch bt.testOpts.tunnel {
 								case "wireguard":
-									hostW0SrcIP = ExpectWithSrcIPs(tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
+									hostW0SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[0].ExpectedWireguardV6TunnelAddr)
 								}
 							}
 
-							if !testOpts.connTimeEnabled {
+							if !bt.testOpts.connTimeEnabled {
 								w00Expects = append(w00Expects, hostW0SrcIP)
 							}
 
-							cc.Expect(Some, w[0][0], TargetIP(felixIP(1)), w00Expects...)
-							cc.Expect(Some, w[0][0], TargetIP(felixIP(0)), w00Expects...)
-							cc.CheckConnectivity()
+							bt.cc.Expect(Some, bt.w[0][0], TargetIP(bt.felixIP(1)), w00Expects...)
+							bt.cc.Expect(Some, bt.w[0][0], TargetIP(bt.felixIP(0)), w00Expects...)
+							bt.cc.CheckConnectivity()
 						})
 					}
 
 					It("should not have connectivity from external to w[0] via local/remote node", func() {
-						cc.ExpectNone(externalClient, TargetIP(felixIP(1)), npPort)
-						cc.ExpectNone(externalClient, TargetIP(felixIP(0)), npPort)
+						bt.cc.ExpectNone(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
+						bt.cc.ExpectNone(bt.externalClient, TargetIP(bt.felixIP(0)), bt.npPort)
 						// Include a check that goes via the local nodeport to make sure the dataplane has converged.
-						cc.ExpectSome(w[0][1], TargetIP(felixIP(0)), npPort)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[0][1], TargetIP(bt.felixIP(0)), bt.npPort)
+						bt.cc.CheckConnectivity()
 					})
 
 					Describe("after updating the policy to allow traffic from externalClient", func() {
 						BeforeEach(func() {
-							extClIP := externalClient.IP + "/32"
-							if testOpts.ipv6 {
-								extClIP = externalClient.IPv6 + "/128"
+							extClIP := bt.externalClient.IP + "/32"
+							if bt.testOpts.ipv6 {
+								extClIP = bt.externalClient.IPv6 + "/128"
 							}
-							pol.Spec.Ingress = []api.Rule{
+							bt.pol.Spec.Ingress = []api.Rule{
 								{
 									Action: "Allow",
 									Source: api.EntityRule{
@@ -4273,26 +4291,26 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									},
 								},
 							}
-							pol = updatePolicy(pol)
+							bt.pol = bt.updatePolicy(bt.pol)
 						})
 
-						if extLocal && !testOpts.connTimeEnabled {
+						if extLocal && !bt.testOpts.connTimeEnabled {
 							It("should not have connectivity from external to w[0] via node1->node0 fwd", func() {
-								cc.ExpectNone(externalClient, TargetIP(felixIP(1)), npPort)
+								bt.cc.ExpectNone(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
 								// Include a check that goes via the nodeport with a local backing pod to make sure the dataplane has converged.
-								cc.ExpectSome(externalClient, TargetIP(felixIP(0)), npPort)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.externalClient, TargetIP(bt.felixIP(0)), bt.npPort)
+								bt.cc.CheckConnectivity()
 							})
-						} else if !testOpts.connTimeEnabled && !intLocal /* irrelevant option for extClient */ {
+						} else if !bt.testOpts.connTimeEnabled && !intLocal /* irrelevant option for extClient */ {
 							It("should have connectivity from external to w[0] via node1->node0 fwd", func() {
 								By("checking the connectivity and thus populating the  neigh table", func() {
-									cc.ExpectSome(externalClient, TargetIP(felixIP(1)), npPort)
-									cc.CheckConnectivity()
+									bt.cc.ExpectSome(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
+									bt.cc.CheckConnectivity()
 								})
 
 								// The test does not make sense in DSR mode as the neigh
 								// table is not used on the return path.
-								if !testOpts.dsr {
+								if !bt.testOpts.dsr {
 									var srcMAC, dstMAC string
 
 									By("making sure that neigh table is populated", func() {
@@ -4301,18 +4319,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 											err error
 										)
 
-										if testOpts.ipv6 {
-											out, err = tc.Felixes[0].ExecOutput("calico-bpf", "-6", "arp", "dump")
+										if bt.testOpts.ipv6 {
+											out, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "-6", "arp", "dump")
 										} else {
-											out, err = tc.Felixes[0].ExecOutput("calico-bpf", "arp", "dump")
+											out, err = bt.tc.Felixes[0].ExecOutput("calico-bpf", "arp", "dump")
 										}
 										Expect(err).NotTo(HaveOccurred())
 
-										arpRegexp := regexp.MustCompile(fmt.Sprintf(".*%s : (.*) -> (.*)", felixIP(1)))
+										arpRegexp := regexp.MustCompile(fmt.Sprintf(".*%s : (.*) -> (.*)", bt.felixIP(1)))
 
 										lines := strings.SplitSeq(out, "\n")
 										for l := range lines {
-											if strings.Contains(l, felixIP(1)) {
+											if strings.Contains(l, bt.felixIP(1)) {
 												MACs := arpRegexp.FindStringSubmatch(l)
 												Expect(MACs).To(HaveLen(3))
 												srcMAC = MACs[1]
@@ -4328,13 +4346,13 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									// need to make sure by other means that they are set
 									// correctly.
 									By("making sure that return VXLAN has the right MACs using tcpdump", func() {
-										tcpdump := tc.Felixes[0].AttachTCPDump("eth0")
+										tcpdump := bt.tc.Felixes[0].AttachTCPDump("eth0")
 										tcpdump.SetLogEnabled(true)
 										tcpdump.AddMatcher("MACs", regexp.MustCompile(fmt.Sprintf("%s > %s", srcMAC, dstMAC)))
-										tcpdump.Start(infra, "-e", "udp", "and", "src", felixIP(0), "and", "port", "4789")
+										tcpdump.Start(bt.infra, "-e", "udp", "and", "src", bt.felixIP(0), "and", "port", "4789")
 
-										cc.ExpectSome(externalClient, TargetIP(felixIP(1)), npPort)
-										cc.CheckConnectivity()
+										bt.cc.ExpectSome(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
+										bt.cc.CheckConnectivity()
 
 										Eventually(func() int { return tcpdump.MatchCount("MACs") }).
 											Should(BeNumerically(">", 0), "MACs do not match")
@@ -4345,19 +4363,19 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							// Our unconnected test client cannot handle multiple streams. Two
 							// clients cannot use the same local address. The connected case shows
 							// that it works in principle.
-							_ = testIfNotUDPUConnected && It("should not break connectivity with source port collision", func() {
+							_ = bt.testIfNotUDPUConnected && It("should not break connectivity with source port collision", func() {
 								By("Synchronizing with policy and services")
-								cc.Expect(Some, externalClient, TargetIP(felixIP(0)), ExpectWithPorts(npPort))
-								cc.Expect(Some, externalClient, TargetIP(felixIP(1)), ExpectWithPorts(npPort))
-								cc.CheckConnectivity()
+								bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.felixIP(0)), ExpectWithPorts(bt.npPort))
+								bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.felixIP(1)), ExpectWithPorts(bt.npPort))
+								bt.cc.CheckConnectivity()
 
 								pc := &PersistentConnection{
-									Runtime:             externalClient,
-									RuntimeName:         externalClient.Name,
-									IP:                  felixIP(0),
-									Port:                int(npPort),
+									Runtime:             bt.externalClient,
+									RuntimeName:         bt.externalClient.Name,
+									IP:                  bt.felixIP(0),
+									Port:                int(bt.npPort),
 									SourcePort:          12345,
-									Protocol:            testOpts.protocol,
+									Protocol:            bt.testOpts.protocol,
 									MonitorConnectivity: true,
 								}
 
@@ -4370,10 +4388,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									"Expected to see pong responses on the connection but didn't receive any")
 								log.Info("Pongs received within last 1s")
 
-								cc.ResetExpectations()
-								cc.Expect(Some, externalClient, TargetIP(felixIP(1)),
-									ExpectWithPorts(npPort), ExpectWithSrcPort(12345))
-								cc.CheckConnectivity()
+								bt.cc.ResetExpectations()
+								bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.felixIP(1)),
+									ExpectWithPorts(bt.npPort), ExpectWithSrcPort(12345))
+								bt.cc.CheckConnectivity()
 
 								prevCount := pc.PongCount()
 
@@ -4382,19 +4400,19 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								log.Info("Pongs received within last 1s")
 							})
 
-							_ = testIfTCP && It("should survive conntrack cleanup sweep", func() {
+							_ = bt.testIfTCP && It("should survive conntrack cleanup sweep", func() {
 								By("checking the connectivity and thus syncing with service creation", func() {
-									cc.ExpectSome(externalClient, TargetIP(felixIP(1)), npPort)
-									cc.CheckConnectivity()
+									bt.cc.ExpectSome(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
+									bt.cc.CheckConnectivity()
 								})
 
 								By("monitoring a persistent connection", func() {
 									pc := &PersistentConnection{
-										Runtime:             externalClient,
-										RuntimeName:         externalClient.Name,
-										IP:                  felixIP(1),
-										Port:                int(npPort),
-										Protocol:            testOpts.protocol,
+										Runtime:             bt.externalClient,
+										RuntimeName:         bt.externalClient.Name,
+										IP:                  bt.felixIP(1),
+										Port:                int(bt.npPort),
+										Protocol:            bt.testOpts.protocol,
 										MonitorConnectivity: true,
 									}
 
@@ -4425,23 +4443,23 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								})
 							})
 
-							_ = testIfTCP && !testOpts.ipv6 && testOpts.bpfLogLevel == "debug" && !testOpts.dsr &&
-								testOpts.tunnel != "vxlan" &&
+							_ = bt.testIfTCP && !bt.testOpts.ipv6 && bt.testOpts.bpfLogLevel == "debug" && !bt.testOpts.dsr &&
+								bt.testOpts.tunnel != "vxlan" &&
 								It("tcp should survive spurious RST", func() {
-									externalClient.Exec("ip", "route", "add", w[0][0].IP, "via", felixIP(0))
+									bt.externalClient.Exec("ip", "route", "add", bt.w[0][0].IP, "via", bt.felixIP(0))
 									pc := &PersistentConnection{
-										Runtime:             externalClient,
-										RuntimeName:         externalClient.Name,
-										IP:                  w[0][0].IP,
+										Runtime:             bt.externalClient,
+										RuntimeName:         bt.externalClient.Name,
+										IP:                  bt.w[0][0].IP,
 										Port:                8055,
 										SourcePort:          54321,
-										Protocol:            testOpts.protocol,
+										Protocol:            bt.testOpts.protocol,
 										MonitorConnectivity: true,
 										Sleep:               21 * time.Second,
 									}
-									tcpdump := tc.Felixes[0].AttachTCPDump("eth0")
+									tcpdump := bt.tc.Felixes[0].AttachTCPDump("eth0")
 									tcpdump.SetLogEnabled(true)
-									tcpdump.Start(infra, "tcp", "port", "8055")
+									tcpdump.Start(bt.infra, "tcp", "port", "8055")
 
 									err := pc.Start()
 									Expect(err).NotTo(HaveOccurred())
@@ -4456,8 +4474,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									// down as the pace is a PING every 21s so once a periodic
 									// cleanup ticks the entry is older than the TCPResetSeen timer
 									// of 5s (40s by default).
-									err = externalClient.ExecMayFail("pktgen",
-										containerIP(externalClient), w[0][0].IP, "tcp",
+									err = bt.externalClient.ExecMayFail("pktgen",
+										bt.containerIP(bt.externalClient), bt.w[0][0].IP, "tcp",
 										"--port-src", "54321", "--port-dst", "8055", "--tcp-rst", "--tcp-seq-no=123456")
 									Expect(err).NotTo(HaveOccurred())
 
@@ -4474,7 +4492,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 									// real traffic, but no data. It allows us to control things
 									// more precisely than say keepalive and minic active
 									// connection.
-									err = externalClient.ExecMayFail("pktgen", containerIP(externalClient), w[0][0].IP, "tcp",
+									err = bt.externalClient.ExecMayFail("pktgen", bt.containerIP(bt.externalClient), bt.w[0][0].IP, "tcp",
 										"--port-src", "54321", "--port-dst", "8055", "--tcp-ack-no=87238974", "--tcp-seq-no=98793")
 									Expect(err).NotTo(HaveOccurred())
 
@@ -4492,7 +4510,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 										"No new pongs since the last iteration. Connection broken?")
 								})
 
-							if !testOpts.dsr {
+							if !bt.testOpts.dsr {
 								// When DSR is enabled, we need to have away how to pass the
 								// original traffic back.
 								//
@@ -4526,7 +4544,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 											eth20.Stop()
 										}
 									}()
-									if testOpts.ipv6 {
+									if bt.testOpts.ipv6 {
 										eth20IP = "fd00::2001"
 										eth20Route = "fd00::2000/120"
 										eth20ExtIP = "1000::0020"
@@ -4547,90 +4565,90 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 										// interfaces to emulate the host NICs
 										eth20 = &workload.Workload{
 											Name:          "eth20",
-											C:             tc.Felixes[1].Container,
+											C:             bt.tc.Felixes[1].Container,
 											IP:            eth20IP,
 											Ports:         "57005", // 0xdead
-											Protocol:      testOpts.protocol,
+											Protocol:      bt.testOpts.protocol,
 											InterfaceName: "eth20",
 											MTU:           1500, // Need to match host MTU or felix will restart.
 										}
-										err := eth20.Start(infra)
+										err := eth20.Start(bt.infra)
 										Expect(err).NotTo(HaveOccurred())
 
 										// assign address to eth20 and add route to the .20 network
-										if testOpts.ipv6 {
-											tc.Felixes[1].Exec("ip", "-6", "route", "add", eth20Route, "dev", "eth20")
-											tc.Felixes[1].Exec("ip", "-6", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
+										if bt.testOpts.ipv6 {
+											bt.tc.Felixes[1].Exec("ip", "-6", "route", "add", eth20Route, "dev", "eth20")
+											bt.tc.Felixes[1].Exec("ip", "-6", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
 											_, err = eth20.RunCmd("ip", "-6", "route", "add", eth20ExtIP+"/"+mask, "dev", "eth0")
 											Expect(err).NotTo(HaveOccurred())
 											// Add a route to felix[1] to be able to reach the nodeport
-											_, err = eth20.RunCmd("ip", "-6", "route", "add", felixIP(1)+"/"+mask, "via", eth20ExtIP)
+											_, err = eth20.RunCmd("ip", "-6", "route", "add", bt.felixIP(1)+"/"+mask, "via", eth20ExtIP)
 											Expect(err).NotTo(HaveOccurred())
 										} else {
-											tc.Felixes[1].Exec("ip", "route", "add", eth20Route, "dev", "eth20")
-											tc.Felixes[1].Exec("ip", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
+											bt.tc.Felixes[1].Exec("ip", "route", "add", eth20Route, "dev", "eth20")
+											bt.tc.Felixes[1].Exec("ip", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
 											_, err = eth20.RunCmd("ip", "route", "add", eth20ExtIP+"/"+mask, "dev", "eth0")
 											Expect(err).NotTo(HaveOccurred())
 											// Add a route to felix[1] to be able to reach the nodeport
-											_, err = eth20.RunCmd("ip", "route", "add", felixIP(1)+"/"+mask, "via", eth20ExtIP)
+											_, err = eth20.RunCmd("ip", "route", "add", bt.felixIP(1)+"/"+mask, "via", eth20ExtIP)
 											Expect(err).NotTo(HaveOccurred())
 											// This multi-NIC scenario works only if the kernel's RPF check
 											// is not strict so we need to override it for the test and must
 											// be set properly when product is deployed. We reply on
 											// iptables to do require check for us.
-											tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf.eth0.rp_filter=2")
-											tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf.eth20.rp_filter=2")
+											bt.tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf.eth0.rp_filter=2")
+											bt.tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf.eth20.rp_filter=2")
 										}
 									})
 
 									By("setting up routes to .20 net on dest node to trigger RPF check", func() {
-										if testOpts.ipv6 {
+										if bt.testOpts.ipv6 {
 											// set up a dummy interface just for the routing purpose
-											tc.Felixes[0].Exec("ip", "-6", "link", "add", "dummy1", "type", "dummy")
-											tc.Felixes[0].Exec("ip", "-6", "link", "set", "dummy1", "up")
+											bt.tc.Felixes[0].Exec("ip", "-6", "link", "add", "dummy1", "type", "dummy")
+											bt.tc.Felixes[0].Exec("ip", "-6", "link", "set", "dummy1", "up")
 											// set up route to the .20 net through the dummy iface. This
 											// makes the .20 a universally reachable external world from the
 											// internal/private eth0 network
-											tc.Felixes[0].Exec("ip", "-6", "route", "add", eth20Route, "dev", "dummy1")
+											bt.tc.Felixes[0].Exec("ip", "-6", "route", "add", eth20Route, "dev", "dummy1")
 										} else {
 											// set up a dummy interface just for the routing purpose
-											tc.Felixes[0].Exec("ip", "link", "add", "dummy1", "type", "dummy")
-											tc.Felixes[0].Exec("ip", "link", "set", "dummy1", "up")
+											bt.tc.Felixes[0].Exec("ip", "link", "add", "dummy1", "type", "dummy")
+											bt.tc.Felixes[0].Exec("ip", "link", "set", "dummy1", "up")
 											// set up route to the .20 net through the dummy iface. This
 											// makes the .20 a universally reachable external world from the
 											// internal/private eth0 network
-											tc.Felixes[0].Exec("ip", "route", "add", eth20Route, "dev", "dummy1")
+											bt.tc.Felixes[0].Exec("ip", "route", "add", eth20Route, "dev", "dummy1")
 											// This multi-NIC scenario works only if the kernel's RPF check
 											// is not strict so we need to override it for the test and must
 											// be set properly when product is deployed. We reply on
 											// iptables to do require check for us.
-											tc.Felixes[0].Exec("sysctl", "-w", "net.ipv4.conf.eth0.rp_filter=2")
-											tc.Felixes[0].Exec("sysctl", "-w", "net.ipv4.conf.dummy1.rp_filter=2")
+											bt.tc.Felixes[0].Exec("sysctl", "-w", "net.ipv4.conf.eth0.rp_filter=2")
+											bt.tc.Felixes[0].Exec("sysctl", "-w", "net.ipv4.conf.dummy1.rp_filter=2")
 										}
 									})
 
 									By("Allowing traffic from the eth20 network", func() {
-										pol.Spec.Ingress = []api.Rule{
+										bt.pol.Spec.Ingress = []api.Rule{
 											{
 												Action: "Allow",
 												Source: api.EntityRule{
 													Nets: []string{
-														eth20.IP + "/" + ipMask(),
+														eth20.IP + "/" + bt.ipMask(),
 													},
 												},
 											},
 										}
-										pol = updatePolicy(pol)
+										bt.pol = bt.updatePolicy(bt.pol)
 									})
 
 									By("Checking that there is connectivity from eth20 network", func() {
-										cc.ExpectSome(eth20, TargetIP(felixIP(1)), npPort)
-										cc.CheckConnectivity()
+										bt.cc.ExpectSome(eth20, TargetIP(bt.felixIP(1)), bt.npPort)
+										bt.cc.CheckConnectivity()
 									})
 								})
 							}
 
-							if testOpts.protocol == "tcp" {
+							if bt.testOpts.protocol == "tcp" {
 
 								const (
 									hostIfaceMTU = 1500
@@ -4642,56 +4660,56 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								Context("with TCP, tx/rx close to MTU size on NP via node1->node0 ", func() {
 									It("should not adjust MTU on client side if GRO off on nodes", func() {
 										// force non-GSO packets on node ingress
-										err := tc.Felixes[1].ExecMayFail("ethtool", "-K", "eth0", "gro", "off")
+										err := bt.tc.Felixes[1].ExecMayFail("ethtool", "-K", "eth0", "gro", "off")
 										Expect(err).NotTo(HaveOccurred())
 
-										cc.Expect(Some, externalClient, TargetIP(felixIP(1)),
-											ExpectWithPorts(npPort),
+										bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.felixIP(1)),
+											ExpectWithPorts(bt.npPort),
 											ExpectWithSendLen(sendLen),
 											ExpectWithRecvLen(recvLen),
 											ExpectWithClientAdjustedMTU(hostIfaceMTU, hostIfaceMTU),
 										)
-										cc.CheckConnectivity()
+										bt.cc.CheckConnectivity()
 									})
 								})
 							}
 						}
 
-						if !testOpts.connTimeEnabled {
+						if !bt.testOpts.connTimeEnabled {
 							It("should have connectivity from external to w[0] via node0", func() {
 								log.WithFields(log.Fields{
-									"externalClientIP": containerIP(externalClient),
-									"nodePortIP":       felixIP(1),
+									"externalClientIP": bt.containerIP(bt.externalClient),
+									"nodePortIP":       bt.felixIP(1),
 								}).Infof("external->nodeport connection")
 
-								cc.ExpectSome(externalClient, TargetIP(felixIP(0)), npPort)
-								cc.CheckConnectivity()
+								bt.cc.ExpectSome(bt.externalClient, TargetIP(bt.felixIP(0)), bt.npPort)
+								bt.cc.CheckConnectivity()
 							})
-							if !testOpts.ipv6 && !testOpts.dsr &&
-								testOpts.protocol == "udp" && testOpts.udpUnConnected {
+							if !bt.testOpts.ipv6 && !bt.testOpts.dsr &&
+								bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected {
 								It("should have connectivity from external to w[0] via node0 with fragments", func() {
 									log.WithFields(log.Fields{
-										"externalClientIP": containerIP(externalClient),
-										"nodePortIP":       felixIP(1),
+										"externalClientIP": bt.containerIP(bt.externalClient),
+										"nodePortIP":       bt.felixIP(1),
 									}).Infof("external->nodeport connection")
 
-									cc.Expect(Some, externalClient, TargetIP(felixIP(0)),
-										ExpectWithPorts(npPort),
+									bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.felixIP(0)),
+										ExpectWithPorts(bt.npPort),
 										ExpectWithSendLen(4000))
-									cc.CheckConnectivity()
+									bt.cc.CheckConnectivity()
 
-									tcpdumpHost := tc.Felixes[0].AttachTCPDump("eth0")
+									tcpdumpHost := bt.tc.Felixes[0].AttachTCPDump("eth0")
 									tcpdumpHost.SetLogEnabled(true)
 									tcpdumpHost.AddMatcher("host-frags", regexp.MustCompile("proto UDP"))
-									tcpdumpHost.Start(infra, "-vvv", "src", containerIP(externalClient),
-										"and", "dst", string(TargetIP(felixIP(0))), "and", "ip[6:2]", "&", "0x3fff", "!=", "0") // match UDP fragments
+									tcpdumpHost.Start(bt.infra, "-vvv", "src", bt.containerIP(bt.externalClient),
+										"and", "dst", string(TargetIP(bt.felixIP(0))), "and", "ip[6:2]", "&", "0x3fff", "!=", "0") // match UDP fragments
 
-									tcpdumpWL := w[0][0].AttachTCPDump()
+									tcpdumpWL := bt.w[0][0].AttachTCPDump()
 									tcpdumpWL.SetLogEnabled(true)
 									tcpdumpWL.AddMatcher("wl-frags", regexp.MustCompile("proto UDP"))
-									tcpdumpWL.Start(infra, "-vvv", "src", containerIP(externalClient),
-										"and", "dst", w[0][0].IP, "and", "ip[6:2]", "&", "0x3fff", "!=", "0") // match UDP fragments
-									cc.CheckConnectivity()
+									tcpdumpWL.Start(bt.infra, "-vvv", "src", bt.containerIP(bt.externalClient),
+										"and", "dst", bt.w[0][0].IP, "and", "ip[6:2]", "&", "0x3fff", "!=", "0") // match UDP fragments
+									bt.cc.CheckConnectivity()
 									Eventually(tcpdumpWL.MatchCountFn("wl-frags"), "5s", "330ms").
 										Should(BeNumerically("==", 3), "Expected to see 3 fragments on the wl but didn't")
 								})
@@ -4700,154 +4718,154 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					})
 				}
 
-				Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort)), func() {
+				Context("with test-service being a nodeport @ "+strconv.Itoa(int(bt.npPort)), func() {
 					nodePortsTest(false, false)
 
-					if !testOpts.connTimeEnabled && testOpts.tunnel == "none" &&
-						testOpts.protocol == "tcp" && !testOpts.dsr {
+					if !bt.testOpts.connTimeEnabled && bt.testOpts.tunnel == "none" &&
+						bt.testOpts.protocol == "tcp" && !bt.testOpts.dsr {
 						Context("with small MTU between remote client and cluster", func() {
 							var remoteWL *workload.Workload
 							hostNP := uint16(30555)
 
 							BeforeEach(func() {
 								remoteWL = &workload.Workload{
-									C:             externalClient,
+									C:             bt.externalClient,
 									Name:          "remoteWL",
 									InterfaceName: "ethwl",
-									Protocol:      testOpts.protocol,
+									Protocol:      bt.testOpts.protocol,
 									MTU:           1500,
 								}
 
 								remoteWLIP := "192.168.15.15"
 								remoteWL.IP = remoteWLIP
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									remoteWLIP = "dead:beef:1515::1515"
 									remoteWL.IP6 = remoteWLIP
 								}
 
-								err := remoteWL.Start(infra)
+								err := remoteWL.Start(bt.infra)
 								Expect(err).NotTo(HaveOccurred())
 
 								clusterIP := "10.101.0.211"
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									clusterIP = "dead:beef::abcd:0:0:211"
 								}
 
-								svcHostNP := k8sService("test-host-np", clusterIP, hostW[0], 81, 8055, int32(hostNP), testOpts.protocol)
+								svcHostNP := k8sService("test-host-np", clusterIP, bt.hostW[0], 81, 8055, int32(hostNP), bt.testOpts.protocol)
 								testSvcNamespace := svcHostNP.Namespace
-								_, err = k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), svcHostNP, metav1.CreateOptions{})
+								_, err = bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), svcHostNP, metav1.CreateOptions{})
 								Expect(err).NotTo(HaveOccurred())
-								Eventually(checkSvcEndpoints(k8sClient, svcHostNP), "10s").Should(Equal(1),
+								Eventually(checkSvcEndpoints(bt.k8sClient, svcHostNP), "10s").Should(Equal(1),
 									"Service endpoints didn't get created? Is controller-manager happy?")
 
-								if testOpts.ipv6 {
-									externalClient.Exec("ip", "-6", "route", "add", remoteWLIP, "dev",
+								if bt.testOpts.ipv6 {
+									bt.externalClient.Exec("ip", "-6", "route", "add", remoteWLIP, "dev",
 										remoteWL.InterfaceName, "scope", "link")
-									externalClient.Exec("ip", "-6", "route", "add", w[0][0].IP, "via", tc.Felixes[0].IPv6, "dev", "eth0")
-									externalClient.Exec("ip", "addr", "add", "169.254.169.254", "dev", remoteWL.InterfaceName)
+									bt.externalClient.Exec("ip", "-6", "route", "add", bt.w[0][0].IP, "via", bt.tc.Felixes[0].IPv6, "dev", "eth0")
+									bt.externalClient.Exec("ip", "addr", "add", "169.254.169.254", "dev", remoteWL.InterfaceName)
 									// Need to change the MTU on the host side of the veth. If
 									// we change it on the eth0 of the docker iface, no ICMP
 									// is generated.
-									externalClient.Exec("ip", "link", "set", "ethwl", "mtu", "1300")
-									for _, f := range tc.Felixes {
+									bt.externalClient.Exec("ip", "link", "set", "ethwl", "mtu", "1300")
+									for _, f := range bt.tc.Felixes {
 										f.Exec("ip", "-6", "route", "add", remoteWLIP,
-											"via", externalClient.IPv6, "dev", "eth0")
+											"via", bt.externalClient.IPv6, "dev", "eth0")
 									}
 								} else {
-									externalClient.Exec("ip", "route", "add", remoteWLIP, "dev",
+									bt.externalClient.Exec("ip", "route", "add", remoteWLIP, "dev",
 										remoteWL.InterfaceName, "scope", "link")
-									externalClient.Exec("ip", "route", "add", w[0][0].IP, "via", tc.Felixes[0].IP, "dev", "eth0")
-									externalClient.Exec("ip", "addr", "add", "169.254.169.254", "dev", remoteWL.InterfaceName)
+									bt.externalClient.Exec("ip", "route", "add", bt.w[0][0].IP, "via", bt.tc.Felixes[0].IP, "dev", "eth0")
+									bt.externalClient.Exec("ip", "addr", "add", "169.254.169.254", "dev", remoteWL.InterfaceName)
 									// Need to change the MTU on the host side of the veth. If
 									// we change it on the eth0 of the docker iface, not ICMP
 									// is generated.
-									externalClient.Exec("ip", "link", "set", "ethwl", "mtu", "1300")
-									for _, f := range tc.Felixes {
+									bt.externalClient.Exec("ip", "link", "set", "ethwl", "mtu", "1300")
+									for _, f := range bt.tc.Felixes {
 										f.Exec("ip", "route", "add", remoteWLIP,
-											"via", externalClient.IP, "dev", "eth0")
+											"via", bt.externalClient.IP, "dev", "eth0")
 									}
 								}
 
-								pol.Spec.Ingress = []api.Rule{
+								bt.pol.Spec.Ingress = []api.Rule{
 									{
 										Action: "Allow",
 										Source: api.EntityRule{
-											Nets: []string{remoteWLIP + "/" + ipMask()},
+											Nets: []string{remoteWLIP + "/" + bt.ipMask()},
 										},
 									},
 								}
-								pol = updatePolicy(pol)
+								bt.pol = bt.updatePolicy(bt.pol)
 							})
 
 							It("should have connectivity to service backend", func() {
-								tcpdump := w[0][0].AttachTCPDump()
+								tcpdump := bt.w[0][0].AttachTCPDump()
 								tcpdump.SetLogEnabled(true)
 								tcpdump.AddMatcher("mtu-1300", regexp.MustCompile("mtu 1300"))
-								tcpdump.Start(infra, "-vvv", "icmp", "or", "icmp6")
+								tcpdump.Start(bt.infra, "-vvv", "icmp", "or", "icmp6")
 
 								ipRouteFlushCache := []string{"ip", "route", "flush", "cache"}
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									ipRouteFlushCache = []string{"ip", "-6", "route", "flush", "cache"}
 								}
 
 								By("Trying directly to pod")
-								w[0][0].Exec(ipRouteFlushCache...)
-								cc.Expect(Some, remoteWL, w[0][0], ExpectWithPorts(8055), ExpectWithRecvLen(1350))
-								cc.CheckConnectivity()
+								bt.w[0][0].Exec(ipRouteFlushCache...)
+								bt.cc.Expect(Some, remoteWL, bt.w[0][0], ExpectWithPorts(8055), ExpectWithRecvLen(1350))
+								bt.cc.CheckConnectivity()
 								Eventually(tcpdump.MatchCountFn("mtu-1300"), "5s", "330ms").Should(BeNumerically("==", 1))
 
 								By("Trying directly to node with pod")
-								cc.ResetExpectations()
+								bt.cc.ResetExpectations()
 								tcpdump.ResetCount("mtu-1300")
-								w[0][0].Exec(ipRouteFlushCache...)
-								cc.Expect(Some, remoteWL, TargetIP(felixIP(0)), ExpectWithPorts(npPort), ExpectWithRecvLen(1350))
-								cc.CheckConnectivity()
+								bt.w[0][0].Exec(ipRouteFlushCache...)
+								bt.cc.Expect(Some, remoteWL, TargetIP(bt.felixIP(0)), ExpectWithPorts(bt.npPort), ExpectWithRecvLen(1350))
+								bt.cc.CheckConnectivity()
 								Eventually(tcpdump.MatchCountFn("mtu-1300"), "5s", "330ms").Should(BeNumerically("==", 1))
 
 								By("Trying to node without pod")
-								cc.ResetExpectations()
+								bt.cc.ResetExpectations()
 								tcpdump.ResetCount("mtu-1300")
-								w[0][0].Exec(ipRouteFlushCache...)
-								cc.Expect(Some, remoteWL, TargetIP(felixIP(1)), ExpectWithPorts(npPort), ExpectWithRecvLen(1350))
-								cc.CheckConnectivity()
+								bt.w[0][0].Exec(ipRouteFlushCache...)
+								bt.cc.Expect(Some, remoteWL, TargetIP(bt.felixIP(1)), ExpectWithPorts(bt.npPort), ExpectWithRecvLen(1350))
+								bt.cc.CheckConnectivity()
 								Eventually(tcpdump.MatchCountFn("mtu-1300"), "5s", "330ms").Should(BeNumerically("==", 1))
 							})
 
 							It("should have connectivity to service host-networked backend", func() {
-								tcpdump := tc.Felixes[0].AttachTCPDump("eth0")
+								tcpdump := bt.tc.Felixes[0].AttachTCPDump("eth0")
 								tcpdump.SetLogEnabled(true)
 								tcpdump.AddMatcher("mtu-1300", regexp.MustCompile("mtu 1300"))
 								// we also need to watch for the ICMP forwarded to the host with the backend via VXLAN
-								tcpdump.Start(infra, "-vvv", "icmp", "or", "icmp6", "or", "udp", "port", "4789")
+								tcpdump.Start(bt.infra, "-vvv", "icmp", "or", "icmp6", "or", "udp", "port", "4789")
 
 								ipRouteFlushCache := []string{"ip", "route", "flush", "cache"}
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									ipRouteFlushCache = []string{"ip", "-6", "route", "flush", "cache"}
 								}
 
 								By("Trying directly to host")
-								tc.Felixes[0].Exec(ipRouteFlushCache...)
-								cc.Expect(Some, remoteWL, hostW[0], ExpectWithPorts(8055), ExpectWithRecvLen(1350))
-								cc.CheckConnectivity()
+								bt.tc.Felixes[0].Exec(ipRouteFlushCache...)
+								bt.cc.Expect(Some, remoteWL, bt.hostW[0], ExpectWithPorts(8055), ExpectWithRecvLen(1350))
+								bt.cc.CheckConnectivity()
 								Eventually(tcpdump.MatchCountFn("mtu-1300"), "5s", "330ms").Should(BeNumerically("==", 1))
 
 								By("Trying directly to node with pod")
-								cc.ResetExpectations()
+								bt.cc.ResetExpectations()
 								tcpdump.ResetCount("mtu-1300")
-								tc.Felixes[0].Exec(ipRouteFlushCache...)
-								cc.Expect(Some, remoteWL, TargetIP(felixIP(0)), ExpectWithPorts(hostNP), ExpectWithRecvLen(1350))
-								cc.CheckConnectivity()
+								bt.tc.Felixes[0].Exec(ipRouteFlushCache...)
+								bt.cc.Expect(Some, remoteWL, TargetIP(bt.felixIP(0)), ExpectWithPorts(hostNP), ExpectWithRecvLen(1350))
+								bt.cc.CheckConnectivity()
 								Eventually(tcpdump.MatchCountFn("mtu-1300"), "5s", "330ms").Should(BeNumerically("==", 1))
 
 								By("Trying to node without pod")
-								cc.ResetExpectations()
+								bt.cc.ResetExpectations()
 								tcpdump.ResetCount("mtu-1300")
-								tc.Felixes[0].Exec(ipRouteFlushCache...)
-								cc.Expect(Some, remoteWL, TargetIP(felixIP(1)), ExpectWithPorts(hostNP), ExpectWithRecvLen(1350))
-								cc.CheckConnectivity()
+								bt.tc.Felixes[0].Exec(ipRouteFlushCache...)
+								bt.cc.Expect(Some, remoteWL, TargetIP(bt.felixIP(1)), ExpectWithPorts(hostNP), ExpectWithRecvLen(1350))
+								bt.cc.CheckConnectivity()
 								// tpcudmp for some reason does not print content of the vxlan
 								// packet when it is over ipv6
-								if !testOpts.ipv6 {
+								if !bt.testOpts.ipv6 {
 									Eventually(tcpdump.MatchCountFn("mtu-1300"), "5s", "330ms").Should(BeNumerically("==", 1))
 								}
 							})
@@ -4856,12 +4874,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				})
 
 				// FIXME connect time shares the same NAT table and it is a lottery which one it gets
-				if !testOpts.connTimeEnabled {
-					Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort))+
+				if !bt.testOpts.connTimeEnabled {
+					Context("with test-service being a nodeport @ "+strconv.Itoa(int(bt.npPort))+
 						" ExternalTrafficPolicy=local", func() {
 						nodePortsTest(true, false)
 					})
-					Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort))+
+					Context("with test-service being a nodeport @ "+strconv.Itoa(int(bt.npPort))+
 						" InternalTrafficPolicy=local", func() {
 						nodePortsTest(false, true)
 					})
@@ -4875,16 +4893,16 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 					testSvcName := "test-service"
 					nets := []string{"0.0.0.0/0"}
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						nets = []string{"::/0"}
 					}
 
 					BeforeEach(func() {
 						icmpProto := numorstring.ProtocolFromString("icmp")
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							icmpProto = numorstring.ProtocolFromString("icmpv6")
 						}
-						pol.Spec.Ingress = []api.Rule{
+						bt.pol.Spec.Ingress = []api.Rule{
 							{
 								Action: "Allow",
 								Source: api.EntityRule{
@@ -4892,7 +4910,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								},
 							},
 						}
-						pol.Spec.Egress = []api.Rule{
+						bt.pol.Spec.Egress = []api.Rule{
 							{
 								Action: "Allow",
 								Source: api.EntityRule{
@@ -4904,16 +4922,16 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								Protocol: &icmpProto,
 							},
 						}
-						pol = updatePolicy(pol)
+						bt.pol = bt.updatePolicy(bt.pol)
 					})
 
 					var tgtPort int
 					var tgtWorkload *workload.Workload
 
 					JustBeforeEach(func() {
-						k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
-						testSvc = k8sService(testSvcName, clusterIP,
-							tgtWorkload, 80, tgtPort, int32(npPort), testOpts.protocol)
+						k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+						testSvc = k8sService(testSvcName, bt.clusterIP,
+							tgtWorkload, 80, tgtPort, int32(bt.npPort), bt.testOpts.protocol)
 						testSvcNamespace = testSvc.Namespace
 						_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
@@ -4924,17 +4942,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// connectivity need this to be set on all sides as they will not
 						// retry when there is no connectivity.
 						Eventually(func() bool {
-							for _, flx := range tc.Felixes {
+							for _, flx := range bt.tc.Felixes {
 								var (
 									family   int
 									natFtKey nat.FrontendKeyInterface
 								)
 
-								if testOpts.ipv6 {
-									natFtKey = nat.NewNATKeyV6Intf(net.ParseIP(containerIP(flx.Container)), npPort, numericProto)
+								if bt.testOpts.ipv6 {
+									natFtKey = nat.NewNATKeyV6Intf(net.ParseIP(bt.containerIP(flx.Container)), bt.npPort, bt.numericProto)
 									family = 6
 								} else {
-									natFtKey = nat.NewNATKeyIntf(net.ParseIP(containerIP(flx.Container)), npPort, numericProto)
+									natFtKey = nat.NewNATKeyIntf(net.ParseIP(bt.containerIP(flx.Container)), bt.npPort, bt.numericProto)
 									family = 4
 								}
 
@@ -4956,47 +4974,47 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// Sync with policy. The workload-to-workload port unreachable
 						// tests send a single probe from w[1][1] that is never retried,
 						// so prove its cross-node path works first.
-						cc.ExpectSome(w[1][0], w[0][0])
-						cc.ExpectSome(w[1][1], w[0][0])
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[1][0], bt.w[0][0])
+						bt.cc.ExpectSome(bt.w[1][1], bt.w[0][0])
+						bt.cc.CheckConnectivity()
 					})
 
 					icmpProto := "icmp"
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						icmpProto = "icmp6"
 					}
 
 					Describe("with dead workload", func() {
-						if testOpts.connTimeEnabled {
+						if bt.testOpts.connTimeEnabled {
 							// FIXME externalClient also does conntime balancing
 							return
 						}
 
 						BeforeEach(func() {
-							deadWorkload.ConfigureInInfra(infra)
+							bt.deadWorkload.ConfigureInInfra(bt.infra)
 							tgtPort = 8057
-							tgtWorkload = deadWorkload
+							tgtWorkload = bt.deadWorkload
 						})
 
 						It("should get host unreachable from nodeport via node1->node0 fwd", func() {
-							err := tc.Felixes[0].ExecMayFail("ip", "route", "add", "unreachable", deadWorkload.IP)
+							err := bt.tc.Felixes[0].ExecMayFail("ip", "route", "add", "unreachable", bt.deadWorkload.IP)
 							Expect(err).NotTo(HaveOccurred())
 
-							tcpdump := externalClient.AttachTCPDump("any")
+							tcpdump := bt.externalClient.AttachTCPDump("any")
 							tcpdump.SetLogEnabled(true)
 							var matcher string
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								matcher = fmt.Sprintf("IP6 %s > %s: ICMP6, destination unreachable, unreachable route %s",
-									felixIP(1), containerIP(externalClient), felixIP(1))
+									bt.felixIP(1), bt.containerIP(bt.externalClient), bt.felixIP(1))
 							} else {
 								matcher = fmt.Sprintf("IP %s > %s: ICMP host %s unreachable",
-									felixIP(1), containerIP(externalClient), felixIP(1))
+									bt.felixIP(1), bt.containerIP(bt.externalClient), bt.felixIP(1))
 							}
 							tcpdump.AddMatcher("ICMP", regexp.MustCompile(matcher))
-							tcpdump.Start(infra, testOpts.protocol, "port", strconv.Itoa(int(npPort)), "or", icmpProto)
+							tcpdump.Start(bt.infra, bt.testOpts.protocol, "port", strconv.Itoa(int(bt.npPort)), "or", icmpProto)
 
-							cc.ExpectNone(externalClient, TargetIP(felixIP(1)), npPort)
-							cc.CheckConnectivity()
+							bt.cc.ExpectNone(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
+							bt.cc.CheckConnectivity()
 
 							Eventually(func() int { return tcpdump.MatchCount("ICMP") }, 10*time.Second, 200*time.Millisecond).
 								Should(BeNumerically(">", 0), matcher)
@@ -5006,91 +5024,91 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					Describe("with wrong target port", func() {
 						// TCP would send RST instead of ICMP, it is enough to test one way of
 						// triggering the ICMP message
-						if testOpts.protocol != "udp" {
+						if bt.testOpts.protocol != "udp" {
 							return
 						}
 
 						BeforeEach(func() {
 							tgtPort = 0xdead
-							tgtWorkload = w[0][0]
+							tgtWorkload = bt.w[0][0]
 						})
 
-						if !testOpts.connTimeEnabled {
+						if !bt.testOpts.connTimeEnabled {
 							It("should get port unreachable via node1->node0 fwd", func() {
-								tcpdump := externalClient.AttachTCPDump("any")
+								tcpdump := bt.externalClient.AttachTCPDump("any")
 								tcpdump.SetLogEnabled(true)
 
 								var matcher string
 
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									matcher = fmt.Sprintf("IP6 %s > %s: ICMP6, destination unreachable, unreachable port, %s udp port %d",
-										felixIP(1), containerIP(externalClient), felixIP(1), npPort)
+										bt.felixIP(1), bt.containerIP(bt.externalClient), bt.felixIP(1), bt.npPort)
 								} else {
 									matcher = fmt.Sprintf("IP %s > %s: ICMP %s udp port %d unreachable",
-										felixIP(1), containerIP(externalClient), felixIP(1), npPort)
+										bt.felixIP(1), bt.containerIP(bt.externalClient), bt.felixIP(1), bt.npPort)
 								}
 								tcpdump.AddMatcher("ICMP", regexp.MustCompile(matcher))
-								tcpdump.Start(infra, testOpts.protocol, "port", strconv.Itoa(int(npPort)), "or", icmpProto)
+								tcpdump.Start(bt.infra, bt.testOpts.protocol, "port", strconv.Itoa(int(bt.npPort)), "or", icmpProto)
 
-								cc.ExpectNone(externalClient, TargetIP(felixIP(1)), npPort)
-								cc.CheckConnectivity()
+								bt.cc.ExpectNone(bt.externalClient, TargetIP(bt.felixIP(1)), bt.npPort)
+								bt.cc.CheckConnectivity()
 								Eventually(func() int { return tcpdump.MatchCount("ICMP") }, 10*time.Second, 200*time.Millisecond).
 									Should(BeNumerically(">", 0), matcher)
 							})
 						}
 
 						It("should get port unreachable workload to workload", func() {
-							tcpdump := w[1][1].AttachTCPDump()
+							tcpdump := bt.w[1][1].AttachTCPDump()
 							tcpdump.SetLogEnabled(true)
 
 							var matcher string
 
-							if testOpts.ipv6 {
+							if bt.testOpts.ipv6 {
 								matcher = fmt.Sprintf("IP6 %s > %s: ICMP6, destination unreachable, unreachable port, %s udp port %d",
-									tgtWorkload.IP, w[1][1].IP, tgtWorkload.IP, tgtPort)
+									tgtWorkload.IP, bt.w[1][1].IP, tgtWorkload.IP, tgtPort)
 							} else {
 								matcher = fmt.Sprintf("IP %s > %s: ICMP %s udp port %d unreachable",
-									tgtWorkload.IP, w[1][1].IP, tgtWorkload.IP, tgtPort)
+									tgtWorkload.IP, bt.w[1][1].IP, tgtWorkload.IP, tgtPort)
 							}
 							tcpdump.AddMatcher("ICMP", regexp.MustCompile(matcher))
-							tcpdump.Start(infra, testOpts.protocol, "port", strconv.Itoa(tgtPort), "or", icmpProto)
+							tcpdump.Start(bt.infra, bt.testOpts.protocol, "port", strconv.Itoa(tgtPort), "or", icmpProto)
 
-							cc.ExpectNone(w[1][1], TargetIP(tgtWorkload.IP), uint16(tgtPort))
-							cc.CheckConnectivity()
+							bt.cc.ExpectNone(bt.w[1][1], TargetIP(tgtWorkload.IP), uint16(tgtPort))
+							bt.cc.CheckConnectivity()
 							Eventually(func() int { return tcpdump.MatchCount("ICMP") }, 10*time.Second, 200*time.Millisecond).
 								Should(BeNumerically(">", 0), matcher)
 						})
 
 						It("should get port unreachable workload to workload through NP", func() {
-							tcpdump := w[1][1].AttachTCPDump()
+							tcpdump := bt.w[1][1].AttachTCPDump()
 							tcpdump.SetLogEnabled(true)
 
 							var matcher string
 
-							if testOpts.connTimeEnabled {
-								if testOpts.ipv6 {
+							if bt.testOpts.connTimeEnabled {
+								if bt.testOpts.ipv6 {
 									matcher = fmt.Sprintf("IP6 %s > %s: ICMP6, destination unreachable, unreachable port, %s udp port %d",
-										tgtWorkload.IP, w[1][1].IP, w[0][0].IP, tgtPort)
+										tgtWorkload.IP, bt.w[1][1].IP, bt.w[0][0].IP, tgtPort)
 								} else {
 									matcher = fmt.Sprintf("IP %s > %s: ICMP %s udp port %d unreachable",
-										tgtWorkload.IP, w[1][1].IP, w[0][0].IP, tgtPort)
+										tgtWorkload.IP, bt.w[1][1].IP, bt.w[0][0].IP, tgtPort)
 								}
 								tcpdump.AddMatcher("ICMP", regexp.MustCompile(matcher))
-								tcpdump.Start(infra, testOpts.protocol, "port", strconv.Itoa(tgtPort), "or", icmpProto)
+								tcpdump.Start(bt.infra, bt.testOpts.protocol, "port", strconv.Itoa(tgtPort), "or", icmpProto)
 							} else {
-								if testOpts.ipv6 {
+								if bt.testOpts.ipv6 {
 									matcher = fmt.Sprintf("IP6 %s > %s: ICMP6, destination unreachable, unreachable port, %s udp port %d",
-										tgtWorkload.IP, w[1][1].IP, felixIP(1), npPort)
+										tgtWorkload.IP, bt.w[1][1].IP, bt.felixIP(1), bt.npPort)
 								} else {
 									matcher = fmt.Sprintf("IP %s > %s: ICMP %s udp port %d unreachable",
-										tgtWorkload.IP, w[1][1].IP, felixIP(1), npPort)
+										tgtWorkload.IP, bt.w[1][1].IP, bt.felixIP(1), bt.npPort)
 								}
 								tcpdump.AddMatcher("ICMP", regexp.MustCompile(matcher))
-								tcpdump.Start(infra, testOpts.protocol, "port", strconv.Itoa(int(npPort)), "or", icmpProto)
+								tcpdump.Start(bt.infra, bt.testOpts.protocol, "port", strconv.Itoa(int(bt.npPort)), "or", icmpProto)
 							}
 
-							cc.ExpectNone(w[1][1], TargetIP(felixIP(1)), npPort)
-							cc.CheckConnectivity()
+							bt.cc.ExpectNone(bt.w[1][1], TargetIP(bt.felixIP(1)), bt.npPort)
+							bt.cc.CheckConnectivity()
 							Eventually(func() int { return tcpdump.MatchCount("ICMP") }, 10*time.Second, 200*time.Millisecond).
 								Should(BeNumerically(">", 0), matcher)
 						})
@@ -5100,19 +5118,19 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 			It("should have connectivity when DNAT redirects to-host traffic to a local pod.", func() {
 				protocol := "tcp"
-				if testOpts.protocol == "udp" {
+				if bt.testOpts.protocol == "udp" {
 					protocol = "udp"
 				}
 
-				hostIP0 := TargetIP(felixIP(0))
+				hostIP0 := TargetIP(bt.felixIP(0))
 				hostPort := uint16(8080)
-				target := net.JoinHostPort(w[0][0].IP, "8055")
+				target := net.JoinHostPort(bt.w[0][0].IP, "8055")
 
 				var (
 					tool      string
 					nftFamily string
 				)
-				if testOpts.ipv6 {
+				if bt.testOpts.ipv6 {
 					tool = "ip6tables"
 					nftFamily = "ip6"
 				} else {
@@ -5128,16 +5146,16 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				policy.Spec.Ingress = []api.Rule{{Action: api.Allow}}
 				policy.Spec.Egress = []api.Rule{{Action: api.Allow}}
 				policy.Spec.Selector = "all()"
-				_, err := calicoClient.NetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
+				_, err := bt.calicoClient.NetworkPolicies().Create(utils.Ctx, policy, utils.NoOptions)
 				Expect(err).NotTo(HaveOccurred())
 
 				expectNormalConnectivity := func() {
-					cc.ResetExpectations()
-					cc.ExpectNone(tc.Felixes[1], hostIP0, hostPort)
-					cc.ExpectNone(externalClient, hostIP0, hostPort)
-					cc.ExpectNone(w[1][0], hostIP0, hostPort)
-					cc.CheckConnectivity()
-					cc.ResetExpectations()
+					bt.cc.ResetExpectations()
+					bt.cc.ExpectNone(bt.tc.Felixes[1], hostIP0, hostPort)
+					bt.cc.ExpectNone(bt.externalClient, hostIP0, hostPort)
+					bt.cc.ExpectNone(bt.w[1][0], hostIP0, hostPort)
+					bt.cc.CheckConnectivity()
+					bt.cc.ResetExpectations()
 				}
 
 				By("checking initial connectivity", func() {
@@ -5147,28 +5165,28 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				By("installing 3rd party DNAT rules", func() {
 					// Install a DNAT in first felix
 					if NFTMode() {
-						tc.Felixes[0].Exec("nft", "create", "table", nftFamily, "destnat")
-						tc.Felixes[0].Exec("nft", "add", "chain", nftFamily, "destnat", "prerouting", "{ type nat hook prerouting priority dstnat; }")
-						tc.Felixes[0].Exec("nft", "add", "rule", nftFamily, "destnat", "prerouting", protocol, "dport", fmt.Sprintf("%d", hostPort), "dnat", target)
+						bt.tc.Felixes[0].Exec("nft", "create", "table", nftFamily, "destnat")
+						bt.tc.Felixes[0].Exec("nft", "add", "chain", nftFamily, "destnat", "prerouting", "{ type nat hook prerouting priority dstnat; }")
+						bt.tc.Felixes[0].Exec("nft", "add", "rule", nftFamily, "destnat", "prerouting", protocol, "dport", fmt.Sprintf("%d", hostPort), "dnat", target)
 					} else {
-						tc.Felixes[0].Exec(
+						bt.tc.Felixes[0].Exec(
 							tool, "-w", "10", "-W", "100000", "-t", "nat", "-A", "PREROUTING", "-p", protocol, "-m", protocol,
 							"--dport", fmt.Sprintf("%d", hostPort), "-j", "DNAT", "--to-destination", target)
 
-						cc.ResetExpectations()
-						cc.ExpectSome(tc.Felixes[1], hostIP0, hostPort)
-						cc.ExpectSome(externalClient, hostIP0, hostPort)
-						cc.ExpectSome(w[1][0], hostIP0, hostPort)
-						cc.CheckConnectivity()
-						cc.ResetExpectations()
+						bt.cc.ResetExpectations()
+						bt.cc.ExpectSome(bt.tc.Felixes[1], hostIP0, hostPort)
+						bt.cc.ExpectSome(bt.externalClient, hostIP0, hostPort)
+						bt.cc.ExpectSome(bt.w[1][0], hostIP0, hostPort)
+						bt.cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
 					}
 				})
 
 				By("removing 3rd party rules and check connectivity is back to normal again", func() {
 					if NFTMode() {
-						tc.Felixes[0].Exec("nft", "delete", "table", nftFamily, "destnat")
+						bt.tc.Felixes[0].Exec("nft", "delete", "table", nftFamily, "destnat")
 					} else {
-						tc.Felixes[0].Exec(
+						bt.tc.Felixes[0].Exec(
 							tool, "-w", "10", "-W", "100000", "-t", "nat", "-D", "PREROUTING", "-p", protocol, "-m", protocol,
 							"--dport", fmt.Sprintf("%d", hostPort), "-j", "DNAT", "--to-destination", target)
 					}
@@ -5179,9 +5197,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 			It("should have connectivity from host-networked pods via service to host-networked backend", func() {
 				By("Setting up the service")
-				testSvc := k8sService("host-svc", clusterIP, hostW[0], 80, 8055, 0, testOpts.protocol)
+				testSvc := k8sService("host-svc", bt.clusterIP, bt.hostW[0], 80, 8055, 0, bt.testOpts.protocol)
 				testSvcNamespace := testSvc.Namespace
-				k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+				k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 				_, err := k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 				Expect(err).NotTo(HaveOccurred())
 				Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
@@ -5190,12 +5208,12 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				By("Testing connectivity")
 				port := uint16(testSvc.Spec.Ports[0].Port)
 
-				hostW0SrcIP := ExpectWithSrcIPs(felixIP(0))
-				hostW1SrcIP := ExpectWithSrcIPs(felixIP(1))
+				hostW0SrcIP := ExpectWithSrcIPs(bt.felixIP(0))
+				hostW1SrcIP := ExpectWithSrcIPs(bt.felixIP(1))
 
-				cc.Expect(Some, hostW[0], TargetIP(clusterIP), ExpectWithPorts(port), hostW0SrcIP)
-				cc.Expect(Some, hostW[1], TargetIP(clusterIP), ExpectWithPorts(port), hostW1SrcIP)
-				cc.CheckConnectivity()
+				bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.clusterIP), ExpectWithPorts(port), hostW0SrcIP)
+				bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.clusterIP), ExpectWithPorts(port), hostW1SrcIP)
+				bt.cc.CheckConnectivity()
 			})
 		})
 
@@ -5203,19 +5221,19 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 		// off the nodeport and backend nodes.
 		Describe("with a 3 node cluster", func() {
 			BeforeEach(func() {
-				setupCluster(3)
+				bt.setupCluster(3)
 			})
 
 			Context("with a policy allowing ingress to w[0][0] from all regular workloads", func() {
 				var k8sClient *kubernetes.Clientset
 
 				BeforeEach(func() {
-					createPolicyAllowRegular()
-					k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+					bt.createPolicyAllowRegular()
+					k8sClient = bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 				})
 
 				Describe("Test advertised IP's with maglev enabled", func() {
-					if testOpts.connTimeEnabled {
+					if bt.testOpts.connTimeEnabled {
 						// FIXME externalClient also does conntime balancing
 						return
 					}
@@ -5227,11 +5245,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						proto            uint8
 					)
 					tgtPort := 8055
-					externalIP := extIP
+					externalIP := bt.extIP
 					testSvcName := "test-maglev-service"
 
 					familyInt := 4
-					if family == "ipv6" {
+					if bt.family == "ipv6" {
 						familyInt = 6
 					}
 
@@ -5329,7 +5347,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					}
 
 					BeforeEach(func() {
-						switch testOpts.protocol {
+						switch bt.testOpts.protocol {
 						case "udp":
 							proto = 17
 						case "tcp":
@@ -5337,9 +5355,9 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						case "sctp":
 							proto = 132
 						default:
-							log.WithField("protocol", testOpts.protocol).Panic("unknown test protocol")
+							log.WithField("protocol", bt.testOpts.protocol).Panic("unknown test protocol")
 						}
-						log.WithFields(log.Fields{"number": proto, "name": testOpts.protocol}).Info("parsed protocol")
+						log.WithFields(log.Fields{"number": proto, "name": bt.testOpts.protocol}).Info("parsed protocol")
 
 						pTCP := numorstring.ProtocolFromString("tcp")
 						promPinhole := api.Rule{
@@ -5363,7 +5381,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 								Action: "Allow",
 								Source: api.EntityRule{
 									Nets: []string{
-										containerIP(externalClient) + "/" + ipMask(),
+										bt.containerIP(bt.externalClient) + "/" + bt.ipMask(),
 									},
 								},
 							},
@@ -5371,11 +5389,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						allowIngressFromExtClientSelector := "all()"
 						allowIngressFromExtClient.Spec.Selector = allowIngressFromExtClientSelector
-						allowIngressFromExtClient = createPolicy(allowIngressFromExtClient)
+						allowIngressFromExtClient = bt.createPolicy(allowIngressFromExtClient)
 
 						// Create service with maglev annotation
-						testSvc = k8sServiceWithExtIP(testSvcName, clusterIP, w[felixWithMaglevBackend][0], 80, tgtPort, 0,
-							testOpts.protocol, []string{externalIP})
+						testSvc = k8sServiceWithExtIP(testSvcName, bt.clusterIP, bt.w[felixWithMaglevBackend][0], 80, tgtPort, 0,
+							bt.testOpts.protocol, []string{externalIP})
 						testSvc.Annotations = map[string]string{
 							"lb.projectcalico.org/external-traffic-strategy": "maglev",
 						}
@@ -5394,7 +5412,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Expect(testSvc.Spec.Ports).To(HaveLen(1))
 						port = uint16(testSvc.Spec.Ports[0].Port)
 
-						conntrackFlushWorkloadEntries(tc.Felixes)
+						conntrackFlushWorkloadEntries(bt.tc.Felixes)
 
 						eps := k8sGetEpsForService(k8sClient, testSvc)
 						Expect(eps).NotTo(HaveLen(0), "Expected endpoints for the service")
@@ -5403,38 +5421,38 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Expect(net.ParseIP(eps[0].Endpoints[0].Addresses[0])).NotTo(BeNil(), "Endpoint address was not parseable as an IP")
 
 						var testMaglevMapVal nat.BackendValueInterface
-						switch family {
+						switch bt.family {
 						case "ipv4":
 							testMaglevMapVal = nat.NewNATBackendValue(net.ParseIP(eps[0].Endpoints[0].Addresses[0]), uint16(tgtPort))
 						case "ipv6":
 							testMaglevMapVal = nat.NewNATBackendValueV6(net.ParseIP(eps[0].Endpoints[0].Addresses[0]), uint16(tgtPort))
 						default:
-							log.Panicf("Unexpected IP family %s", family)
+							log.Panicf("Unexpected IP family %s", bt.family)
 						}
 
 						log.Info("Waiting for Maglev map to converge...")
-						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[0]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[0]). Looked for backend: %v", testMaglevMapVal)
-						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[1]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[1]). Looked for backend: %v", testMaglevMapVal)
-						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, family, tc.Felixes[2]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[2]). Looked for backend: %v", testMaglevMapVal)
+						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, bt.family, bt.tc.Felixes[0]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[0]). Looked for backend: %v", testMaglevMapVal)
+						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, bt.family, bt.tc.Felixes[1]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[1]). Looked for backend: %v", testMaglevMapVal)
+						Eventually(maglevMapAnySearchFunc(testMaglevMapVal, bt.family, bt.tc.Felixes[2]), "10s").ShouldNot(BeNil(), "A maglev map entry never showed up (Felix[2]). Looked for backend: %v", testMaglevMapVal)
 
-						Expect(maglevMapAnySearch(testMaglevMapVal, family, tc.Felixes[1]).Addr().String()).Should(Equal(w[0][0].IP))
+						Expect(maglevMapAnySearch(testMaglevMapVal, bt.family, bt.tc.Felixes[1]).Addr().String()).Should(Equal(bt.w[0][0].IP))
 
 						// Configure routes on external client and Felix nodes.
 						// Use Felix[1] as a middlebox initially.
 						ipRoute := []string{"ip"}
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							ipRoute = append(ipRoute, "-6")
 						}
 
-						cmdCleanRt := append(ipRoute, "route", "del", clusterIP)
-						_ = externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
+						cmdCleanRt := append(ipRoute, "route", "del", bt.clusterIP)
+						_ = bt.externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
 						cmdCleanRt = append(ipRoute, "route", "del", externalIP)
-						_ = externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
+						_ = bt.externalClient.ExecMayFail(strings.Join(cmdCleanRt, ""))
 
-						cmdCIP := append(ipRoute, "route", "add", clusterIP, "via", felixIP(initialIngressFelix))
-						externalClient.Exec(cmdCIP...)
-						cmdEIP := append(ipRoute, "route", "add", externalIP, "via", felixIP(initialIngressFelix))
-						externalClient.Exec(cmdEIP...)
+						cmdCIP := append(ipRoute, "route", "add", bt.clusterIP, "via", bt.felixIP(initialIngressFelix))
+						bt.externalClient.Exec(cmdCIP...)
+						cmdEIP := append(ipRoute, "route", "add", externalIP, "via", bt.felixIP(initialIngressFelix))
+						bt.externalClient.Exec(cmdEIP...)
 					})
 
 					It("should have connectivity from external client to maglev backend via cluster IP and external IP", func() {
@@ -5449,32 +5467,32 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							}
 						}
 
-						Eventually(probeMaglevLocalConntrackMetricFunc(tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev local-conntrack metric to start at 0 for all Felixes")
-						Eventually(probeMaglevRemoteConntrackMetricFunc(tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev remote-conntrack metric to start at 0 for all Felixes")
+						Eventually(probeMaglevLocalConntrackMetricFunc(bt.tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev local-conntrack metric to start at 0 for all Felixes")
+						Eventually(probeMaglevRemoteConntrackMetricFunc(bt.tc.Felixes...), "10s", "1s").Should(Equal([]int{0, 0, 0}), "Expected maglev remote-conntrack metric to start at 0 for all Felixes")
 
-						cc.ExpectSome(externalClient, TargetIP(clusterIP), port)
-						cc.ExpectSome(externalClient, TargetIP(externalIP), port)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.externalClient, TargetIP(bt.clusterIP), port)
+						bt.cc.ExpectSome(bt.externalClient, TargetIP(externalIP), port)
+						bt.cc.CheckConnectivity()
 
 						// There is a 10-second interval between iterations of Felix's conntrack scanner (where we export the maglev conntrack metrics).
 						// This means we must be very pessimistic about timeouts when searching for the prom values we're after.
-						Eventually(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[initialIngressFelix]), "12s", "1s").Should(Equal([]int{2}), "Expected maglev-ingress felix to increment the remote-conntracks metric")
-						Eventually(probeMaglevLocalConntrackMetricFunc(tc.Felixes[felixWithMaglevBackend]), "12s", "1s").Should(Equal([]int{2}), "Expected felix with maglev backend to increment the local-conntracks metric")
-						Consistently(probeMaglevLocalConntrackMetricFunc(tc.Felixes[initialIngressFelix])).Should(Equal([]int{0}), "Expected ingress-felix to only have remote maglev conntracks, but saw metric for local maglev conntracks go up")
-						Consistently(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[felixWithMaglevBackend])).Should(Equal([]int{0}), "Expected backing felix to only have local maglev conntracks, but saw metric for remote maglev conntracks go up")
-						Consistently(probeMaglevLocalConntrackMetricFunc(tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's local maglev prom metrics went up")
-						Consistently(probeMaglevRemoteConntrackMetricFunc(tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's remote maglev prom metrics went up")
+						Eventually(probeMaglevRemoteConntrackMetricFunc(bt.tc.Felixes[initialIngressFelix]), "12s", "1s").Should(Equal([]int{2}), "Expected maglev-ingress felix to increment the remote-conntracks metric")
+						Eventually(probeMaglevLocalConntrackMetricFunc(bt.tc.Felixes[felixWithMaglevBackend]), "12s", "1s").Should(Equal([]int{2}), "Expected felix with maglev backend to increment the local-conntracks metric")
+						Consistently(probeMaglevLocalConntrackMetricFunc(bt.tc.Felixes[initialIngressFelix])).Should(Equal([]int{0}), "Expected ingress-felix to only have remote maglev conntracks, but saw metric for local maglev conntracks go up")
+						Consistently(probeMaglevRemoteConntrackMetricFunc(bt.tc.Felixes[felixWithMaglevBackend])).Should(Equal([]int{0}), "Expected backing felix to only have local maglev conntracks, but saw metric for remote maglev conntracks go up")
+						Consistently(probeMaglevLocalConntrackMetricFunc(bt.tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's local maglev prom metrics went up")
+						Consistently(probeMaglevRemoteConntrackMetricFunc(bt.tc.Felixes[failoverIngressFelix])).Should(Equal([]int{0}), "No failover occurred, but an unrelated Felix's remote maglev prom metrics went up")
 					})
 
 					testFailover := func(serviceIP string) {
 						By("making a connection over a loadbalancer and then switching off routing to it")
 						pc := &PersistentConnection{
-							Runtime:              externalClient,
-							RuntimeName:          externalClient.Name,
+							Runtime:              bt.externalClient,
+							RuntimeName:          bt.externalClient.Name,
 							IP:                   serviceIP,
 							Port:                 int(port),
 							SourcePort:           50000,
-							Protocol:             testOpts.protocol,
+							Protocol:             bt.testOpts.protocol,
 							MonitorConnectivity:  true,
 							ProbeLoopFileTimeout: 15 * time.Second,
 						}
@@ -5484,48 +5502,48 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						Eventually(pc.PongCount, "5s", "100ms").Should(BeNumerically(">", 0), "Connection failed")
 
-						backingPodIPAddr := net.ParseIP(w[0][0].IP)
-						clientIPAddr := net.ParseIP(containerIP(externalClient))
+						backingPodIPAddr := net.ParseIP(bt.w[0][0].IP)
+						clientIPAddr := net.ParseIP(bt.containerIP(bt.externalClient))
 
-						ctVal, ctExists := checkConntrackExistsAnyDirection(tc.Felixes[1], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+						ctVal, ctExists := checkConntrackExistsAnyDirection(bt.tc.Felixes[1], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), bt.family)
 						Expect(ctExists).To(BeTrue(), "No conntrack (src->dst / dst->src) existed for the connection on Felix[1]")
 						Expect(ctVal.OrigIP().String()).To(Equal(serviceIP), "Unexpected OrigIP on loadbalancer Felix service connection")
 
-						ctVal, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+						ctVal, ctExists = checkConntrackExistsAnyDirection(bt.tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), bt.family)
 						Expect(ctExists).To(BeFalse(), "Conntrack existed for the connection on Felix[2] before Felix[2] should have handled the connection: %v", ctVal)
 
 						// Traffic is flowing over LB 1. Change ExtClient's serviceIP route to go via LB 2.
 						ipRoute := []string{"ip"}
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							ipRoute = append(ipRoute, "-6")
 						}
-						ipRouteReplace := append(ipRoute, "route", "replace", serviceIP, "via", felixIP(2))
-						externalClient.Exec(ipRouteReplace...)
+						ipRouteReplace := append(ipRoute, "route", "replace", serviceIP, "via", bt.felixIP(2))
+						bt.externalClient.Exec(ipRouteReplace...)
 
 						lastPongCount := pc.PongCount()
 
 						checkCTExistsFn := func() bool {
-							_, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+							_, ctExists = checkConntrackExistsAnyDirection(bt.tc.Felixes[2], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), bt.family)
 							return ctExists
 						}
 						Eventually(checkCTExistsFn, "10s").Should(BeTrue(), "Conntrack didn't exist on Felix[2] for failover traffic. Did the failover actually occur?")
 
 						// Check the backing node updated conntrack tun_ip to the new loadbalancer node.
-						ctVal, ctExists = checkConntrackExistsAnyDirection(tc.Felixes[0], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), family)
+						ctVal, ctExists = checkConntrackExistsAnyDirection(bt.tc.Felixes[0], clientIPAddr, uint16(pc.SourcePort), backingPodIPAddr, uint16(tgtPort), bt.family)
 						Expect(ctExists).To(BeTrue(), "Conntrack didn't exist on backing Felix[0].")
-						Expect(ctVal.Data().TunIP.String()).To(Equal(felixIP(2)), "Backing node did not update its conntrack tun_ip to the new loadbalancer IP")
+						Expect(ctVal.Data().TunIP.String()).To(Equal(bt.felixIP(2)), "Backing node did not update its conntrack tun_ip to the new loadbalancer IP")
 
 						// Connection should persist after the changeover.
 						Eventually(pc.PongCount, "5s", "100ms").Should(BeNumerically(">", lastPongCount), "Connection is no longer ponging after route failover")
 					}
 
-					It("should maintain connections to a cluster IP across loadbalancer failover using maglev", func() { testFailover(clusterIP) })
+					It("should maintain connections to a cluster IP across loadbalancer failover using maglev", func() { testFailover(bt.clusterIP) })
 					It("should maintain connections to an external IP across loadbalancer failover using maglev", func() { testFailover(externalIP) })
 				})
 
 				nodePortViaThirdNode := func(extLocal bool) {
 					BeforeEach(func() {
-						testSvc := nodePortTestService(extLocal, false)
+						testSvc := bt.nodePortTestService(extLocal, false)
 						_, err := k8sClient.CoreV1().Services(testSvc.Namespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
 						Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(1),
@@ -5533,18 +5551,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					})
 
 					It("should have connectivity from a workload via a nodeport on another node to workload 0", func() {
-						cc.ExpectSome(w[2][1], TargetIP(felixIP(1)), npPort)
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[2][1], TargetIP(bt.felixIP(1)), bt.npPort)
+						bt.cc.CheckConnectivity()
 					})
 				}
 
-				Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort)), func() {
+				Context("with test-service being a nodeport @ "+strconv.Itoa(int(bt.npPort)), func() {
 					nodePortViaThirdNode(false)
 				})
 
 				// FIXME connect time shares the same NAT table and it is a lottery which one it gets
-				if !testOpts.connTimeEnabled {
-					Context("with test-service being a nodeport @ "+strconv.Itoa(int(npPort))+
+				if !bt.testOpts.connTimeEnabled {
+					Context("with test-service being a nodeport @ "+strconv.Itoa(int(bt.npPort))+
 						" ExternalTrafficPolicy=local", func() {
 						nodePortViaThirdNode(true)
 					})
@@ -5552,18 +5570,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			})
 		})
 
-		_ = testOpts.tunnel != "vxlan" && Describe("with BPF disabled to begin with", func() {
+		_ = bt.testOpts.tunnel != "vxlan" && Describe("with BPF disabled to begin with", func() {
 			var pc *PersistentConnection
 
 			BeforeEach(func() {
-				options.TestManagesBPF = true
+				bt.options.TestManagesBPF = true
 				// This context exercises the live iptables->BPF migration, i.e. the upgrade
 				// path. Upgrading clusters keep BPFOverlayHostSourceIP at its default
 				// (TunnelAddress) so the overlay device IP is preserved and pre-existing
 				// connections survive the switch. The HostAddress path is covered by the main
 				// matrix, and explicit legacy-mode connectivity by bpf_overlay_ip_test.go.
-				options.ExtraEnvVars["FELIX_BPFOverlayHostSourceIP"] = "TunnelAddress"
-				setupCluster(2)
+				bt.options.ExtraEnvVars["FELIX_BPFOverlayHostSourceIP"] = "TunnelAddress"
+				bt.setupCluster(2)
 
 				// Default to Allow...
 				pol := api.NewGlobalNetworkPolicy()
@@ -5572,15 +5590,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				pol.Spec.Ingress = []api.Rule{{Action: "Allow"}}
 				pol.Spec.Egress = []api.Rule{{Action: "Allow"}}
 				pol.Spec.Selector = "all()"
-				pol = createPolicy(pol)
+				pol = bt.createPolicy(pol)
 
 				pc = nil
-				if NFTMode() && testOpts.ipv6 && !testOpts.dsr && testOpts.tunnel == "none" && testOpts.connTimeEnabled {
+				if NFTMode() && bt.testOpts.ipv6 && !bt.testOpts.dsr && bt.testOpts.tunnel == "none" && bt.testOpts.connTimeEnabled {
 					// In NFT mode, we add the kube-proxy tables.
-					tc.Felixes[0].Exec("nft", "add", "table", "ip", "kube-proxy")
-					tc.Felixes[0].Exec("nft", "add", "chain", "ip", "kube-proxy", "KUBE-TEST", "{ type filter hook forward priority 0 ; }")
-					tc.Felixes[0].Exec("nft", "add", "table", "ip6", "kube-proxy")
-					tc.Felixes[0].Exec("nft", "add", "chain", "ip6", "kube-proxy", "KUBE-TEST", "{ type filter hook forward priority 0 ; }")
+					bt.tc.Felixes[0].Exec("nft", "add", "table", "ip", "kube-proxy")
+					bt.tc.Felixes[0].Exec("nft", "add", "chain", "ip", "kube-proxy", "KUBE-TEST", "{ type filter hook forward priority 0 ; }")
+					bt.tc.Felixes[0].Exec("nft", "add", "table", "ip6", "kube-proxy")
+					bt.tc.Felixes[0].Exec("nft", "add", "chain", "ip6", "kube-proxy", "KUBE-TEST", "{ type filter hook forward priority 0 ; }")
 				}
 			})
 
@@ -5593,26 +5611,26 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 			enableBPF := func() {
 				By("Enabling BPF")
 				// Some tests start with a felix config pre-created, try to update it...
-				fc, err := calicoClient.FelixConfigurations().Get(context.Background(), "default", options2.GetOptions{})
+				fc, err := bt.calicoClient.FelixConfigurations().Get(context.Background(), "default", options2.GetOptions{})
 				bpfEnabled := true
 				if err == nil {
 					fc.Spec.BPFEnabled = &bpfEnabled
-					_, err := calicoClient.FelixConfigurations().Update(context.Background(), fc, options2.SetOptions{})
+					_, err := bt.calicoClient.FelixConfigurations().Update(context.Background(), fc, options2.SetOptions{})
 					Expect(err).NotTo(HaveOccurred())
 				} else {
 					// Fall back on creating it...
 					fc = api.NewFelixConfiguration()
 					fc.Name = "default"
 					fc.Spec.BPFEnabled = &bpfEnabled
-					fc, err = calicoClient.FelixConfigurations().Create(context.Background(), fc, options2.SetOptions{})
+					fc, err = bt.calicoClient.FelixConfigurations().Create(context.Background(), fc, options2.SetOptions{})
 					Expect(err).NotTo(HaveOccurred())
 				}
 
 				// Wait for BPF to be active.
-				ensureAllNodesBPFProgramsAttached(tc.Felixes)
-				if NFTMode() && testOpts.ipv6 && !testOpts.dsr && testOpts.tunnel == "none" && testOpts.connTimeEnabled {
+				ensureAllNodesBPFProgramsAttached(bt.tc.Felixes)
+				if NFTMode() && bt.testOpts.ipv6 && !bt.testOpts.dsr && bt.testOpts.tunnel == "none" && bt.testOpts.connTimeEnabled {
 					Eventually(func() string {
-						out, _ := tc.Felixes[0].ExecOutput("nft", "list", "tables")
+						out, _ := bt.tc.Felixes[0].ExecOutput("nft", "list", "tables")
 						return out
 					}, "15s", "1s").ShouldNot(ContainSubstring("kube-proxy"))
 				}
@@ -5626,7 +5644,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				log.Info("Pongs received")
 			}
 
-			if testOpts.protocol == "tcp" && (testOpts.dsr || testOpts.ipv6) {
+			if bt.testOpts.protocol == "tcp" && (bt.testOpts.dsr || bt.testOpts.ipv6) {
 				verifyConnectivityWhileEnablingBPF := func(from, to *workload.Workload) {
 					By("Starting persistent connection")
 					pc = from.StartPersistentConnection(to.IP, 8055, workload.PersistentConnectionOpts{
@@ -5640,19 +5658,19 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				}
 
 				It("should keep a connection up between hosts when BPF is enabled", func() {
-					verifyConnectivityWhileEnablingBPF(hostW[0], hostW[1])
+					verifyConnectivityWhileEnablingBPF(bt.hostW[0], bt.hostW[1])
 				})
 
 				It("should keep a connection up between workloads on different hosts when BPF is enabled", func() {
-					verifyConnectivityWhileEnablingBPF(w[0][0], w[1][0])
+					verifyConnectivityWhileEnablingBPF(bt.w[0][0], bt.w[1][0])
 				})
 
 				It("should keep a connection up between hosts and remote workloads when BPF is enabled", func() {
-					verifyConnectivityWhileEnablingBPF(hostW[0], w[1][0])
+					verifyConnectivityWhileEnablingBPF(bt.hostW[0], bt.w[1][0])
 				})
 
 				It("should keep a connection up between hosts and local workloads when BPF is enabled", func() {
-					verifyConnectivityWhileEnablingBPF(hostW[0], w[0][0])
+					verifyConnectivityWhileEnablingBPF(bt.hostW[0], bt.w[0][0])
 				})
 
 				// Connections through a service must survive the switch too.  kube-proxy
@@ -5664,7 +5682,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				// Pinned to one matrix point to keep the cost down; these flows pre-date
 				// BPF so they never take the DSR or tunnel path.  The addresses below are
 				// v4, hence the explicit IPv6 exclusion.
-				if testOpts.dsr && !testOpts.ipv6 && testOpts.tunnel == "none" {
+				if bt.testOpts.dsr && !bt.testOpts.ipv6 && bt.testOpts.tunnel == "none" {
 					const (
 						migrationSvcIP   = "10.101.0.99"
 						migrationSvcPort = 8090
@@ -5705,8 +5723,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						backendPort, err := strconv.Atoi(backend.Ports)
 						Expect(err).NotTo(HaveOccurred())
 						testSvc := k8sService("migration-svc", migrationSvcIP, backend,
-							migrationSvcPort, backendPort, 0, testOpts.protocol)
-						k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+							migrationSvcPort, backendPort, 0, bt.testOpts.protocol)
+						k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 						_, err = k8sClient.CoreV1().Services(testSvc.Namespace).Create(
 							context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
@@ -5714,10 +5732,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 							"Service endpoints didn't get created? Is controller-manager happy?")
 
 						By("Installing the rules kube-proxy would have written")
-						installKubeProxyService(tc.Felixes[0], backend)
+						installKubeProxyService(bt.tc.Felixes[0], backend)
 						// Also proves the dump command works, so that the check for
 						// their removal below cannot pass vacuously.
-						Expect(tc.Felixes[0].ExecOutputFn(dumpRulesCmd...)()).
+						Expect(bt.tc.Felixes[0].ExecOutputFn(dumpRulesCmd...)()).
 							To(ContainSubstring(kubeProxyMarker))
 
 						By("Starting persistent connection via the service")
@@ -5730,26 +5748,26 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						By("having initial connectivity", expectPongs)
 						By("enabling BPF mode", enableBPF) // Waits for BPF programs to be installed
 						By("removing the kube-proxy rules", func() {
-							Eventually(tc.Felixes[0].ExecOutputFn(dumpRulesCmd...), "30s", "1s").
+							Eventually(bt.tc.Felixes[0].ExecOutputFn(dumpRulesCmd...), "30s", "1s").
 								ShouldNot(ContainSubstring(kubeProxyMarker))
 						})
 						By("still having connectivity on the existing connection", expectPongs)
 
 						By("having connectivity on a new connection via the service", func() {
-							cc.ResetExpectations()
-							cc.Expect(Some, client, TargetIP(migrationSvcIP),
+							bt.cc.ResetExpectations()
+							bt.cc.Expect(Some, client, TargetIP(migrationSvcIP),
 								ExpectWithPorts(uint16(migrationSvcPort)))
-							cc.CheckConnectivity()
-							cc.ResetExpectations()
+							bt.cc.CheckConnectivity()
+							bt.cc.ResetExpectations()
 						})
 					}
 
 					It("should keep a connection to a service with a local backend up when BPF is enabled", func() {
-						verifySvcConnectivityWhileEnablingBPF(w[0][1], w[0][0])
+						verifySvcConnectivityWhileEnablingBPF(bt.w[0][1], bt.w[0][0])
 					})
 
 					It("should keep a connection to a service with a remote backend up when BPF is enabled", func() {
-						verifySvcConnectivityWhileEnablingBPF(w[0][1], w[1][0])
+						verifySvcConnectivityWhileEnablingBPF(bt.w[0][1], bt.w[1][0])
 					})
 
 					// External client -> NodePort.  With a backend on another node the
@@ -5765,8 +5783,8 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						By("Creating the NodePort service")
 						testSvc := k8sService("migration-np", npSvcIP, backend,
-							migrationSvcPort, backendPort, int32(nodePort), testOpts.protocol)
-						k8sClient := infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+							migrationSvcPort, backendPort, int32(nodePort), bt.testOpts.protocol)
+						k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 						_, err = k8sClient.CoreV1().Services(testSvc.Namespace).Create(
 							context.Background(), testSvc, metav1.CreateOptions{})
 						Expect(err).NotTo(HaveOccurred())
@@ -5777,7 +5795,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// reproduces the regression: nftables mode sets the FORWARD policy to
 						// ACCEPT (see infrastructure.Felix), so nothing drops the packet there.
 						By("Installing the NodePort rules kube-proxy would have written")
-						f := tc.Felixes[0]
+						f := bt.tc.Felixes[0]
 						target := net.JoinHostPort(backend.IP, backend.Ports)
 						if NFTMode() {
 							f.Exec("nft", "add", "table", "ip", "kube-proxy")
@@ -5803,11 +5821,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						By("Starting persistent connection from the external client to the node port")
 						pc = &PersistentConnection{
-							Runtime:             externalClient,
-							RuntimeName:         externalClient.Name,
-							IP:                  felixIP(0),
+							Runtime:             bt.externalClient,
+							RuntimeName:         bt.externalClient.Name,
+							IP:                  bt.felixIP(0),
 							Port:                nodePort,
-							Protocol:            testOpts.protocol,
+							Protocol:            bt.testOpts.protocol,
 							MonitorConnectivity: true,
 							Timeout:             60 * time.Second,
 						}
@@ -5819,11 +5837,11 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					}
 
 					It("should keep an external nodeport connection with a local backend up when BPF is enabled", func() {
-						verifyNodePortWhileEnablingBPF(w[0][0])
+						verifyNodePortWhileEnablingBPF(bt.w[0][0])
 					})
 
 					It("should keep an external nodeport connection with a remote backend up when BPF is enabled", func() {
-						verifyNodePortWhileEnablingBPF(w[1][0])
+						verifyNodePortWhileEnablingBPF(bt.w[1][0])
 					})
 				}
 			}
@@ -5831,17 +5849,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 		Describe("3rd party CNI", func() {
 			// We do not use tunnel in such environments, no need to test.
-			if testOpts.tunnel != "none" {
+			if bt.testOpts.tunnel != "none" {
 				return
 			}
 
 			BeforeEach(func() {
 				// To mimic 3rd party CNI, we do not install IPPools and set the source to
 				// learn routes to WorkloadIPs as IPAM/CNI is not going to provide either.
-				options.UseIPPools = false
-				options.SimulateBIRDRoutes = true
-				options.ExtraEnvVars["FELIX_ROUTESOURCE"] = "WorkloadIPs"
-				setupCluster(2)
+				bt.options.UseIPPools = false
+				bt.options.SimulateBIRDRoutes = true
+				bt.options.ExtraEnvVars["FELIX_ROUTESOURCE"] = "WorkloadIPs"
+				bt.setupCluster(2)
 			})
 
 			Describe("CNI installs NAT outgoing iptable rules", func() {
@@ -5851,24 +5869,24 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Skip("NFT does not support third-party rules")
 					}
 
-					c := infrastructure.RunExtClient(infra, "ext-workload")
+					c := infrastructure.RunExtClient(bt.infra, "ext-workload")
 					extWorkload = &workload.Workload{
 						C:        c,
 						Name:     "ext-workload",
 						Ports:    "4321",
-						Protocol: testOpts.protocol,
-						IP:       containerIP(c),
+						Protocol: bt.testOpts.protocol,
+						IP:       bt.containerIP(c),
 					}
 
-					err := extWorkload.Start(infra) // FIXME
+					err := extWorkload.Start(bt.infra) // FIXME
 					Expect(err).NotTo(HaveOccurred())
 
 					tool := "iptables"
-					if testOpts.ipv6 {
+					if bt.testOpts.ipv6 {
 						tool = "ip6tables"
 					}
 
-					for _, felix := range tc.Felixes {
+					for _, felix := range bt.tc.Felixes {
 						felix.Exec(tool, "-t", "nat", "-A", "POSTROUTING", "-d", extWorkload.IP, "-j", "MASQUERADE")
 					}
 				})
@@ -5882,18 +5900,18 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						pol.Spec.Egress = []api.Rule{{Action: "Allow"}}
 						pol.Spec.Selector = "all()"
 
-						pol = createPolicy(pol)
+						pol = bt.createPolicy(pol)
 
-						cc.ExpectSome(w[1][0], w[0][0])
-						cc.ExpectSome(w[1][1], w[0][0])
-						cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
-						cc.ResetExpectations()
+						bt.cc.ExpectSome(bt.w[1][0], bt.w[0][0])
+						bt.cc.ExpectSome(bt.w[1][1], bt.w[0][0])
+						bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
+						bt.cc.ResetExpectations()
 					})
 
 					By("checking connectivity to the external workload", func() {
-						cc.Expect(Some, w[0][0], extWorkload, ExpectWithPorts(4321), ExpectWithSrcIPs(felixIP(0)))
-						cc.Expect(Some, w[1][0], extWorkload, ExpectWithPorts(4321), ExpectWithSrcIPs(felixIP(1)))
-						cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+						bt.cc.Expect(Some, bt.w[0][0], extWorkload, ExpectWithPorts(4321), ExpectWithSrcIPs(bt.felixIP(0)))
+						bt.cc.Expect(Some, bt.w[1][0], extWorkload, ExpectWithPorts(4321), ExpectWithSrcIPs(bt.felixIP(1)))
+						bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 					})
 				})
 
@@ -5905,15 +5923,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 		Context("With host interface not managed by calico", func() {
 			BeforeEach(func() {
-				setupCluster(2)
+				bt.setupCluster(2)
 				poolName := infrastructure.DefaultIPPoolName
-				if testOpts.ipv6 {
+				if bt.testOpts.ipv6 {
 					poolName = infrastructure.DefaultIPv6PoolName
 				}
-				pool, err := calicoClient.IPPools().Get(context.TODO(), poolName, options2.GetOptions{})
+				pool, err := bt.calicoClient.IPPools().Get(context.TODO(), poolName, options2.GetOptions{})
 				Expect(err).NotTo(HaveOccurred())
 				pool.Spec.NATOutgoing = false
-				pool, err = calicoClient.IPPools().Update(context.TODO(), pool, options2.SetOptions{})
+				pool, err = bt.calicoClient.IPPools().Update(context.TODO(), pool, options2.SetOptions{})
 				Expect(err).NotTo(HaveOccurred())
 
 				pol := api.NewGlobalNetworkPolicy()
@@ -5922,10 +5940,10 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 				pol.Spec.Egress = []api.Rule{{Action: api.Allow}}
 				pol.Spec.Selector = "all()"
 
-				pol = createPolicy(pol)
+				pol = bt.createPolicy(pol)
 			})
 
-			if testOpts.protocol == "udp" || testOpts.tunnel == "ipip" || testOpts.ipv6 {
+			if bt.testOpts.protocol == "udp" || bt.testOpts.tunnel == "ipip" || bt.testOpts.ipv6 {
 				return
 			}
 			It("should allow traffic from workload to this host device", func() {
@@ -5935,7 +5953,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 					test30ExtIP       string
 					test30Route, mask string
 				)
-				if testOpts.ipv6 {
+				if bt.testOpts.ipv6 {
 					test30IP = "fd00::3001"
 					test30ExtIP = "1000::0030"
 					test30Route = "fd00::3000/120"
@@ -5949,58 +5967,58 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 				test30 = &workload.Workload{
 					Name:          "test30",
-					C:             tc.Felixes[1].Container,
+					C:             bt.tc.Felixes[1].Container,
 					IP:            test30IP,
 					Ports:         "57005", // 0xdead
-					Protocol:      testOpts.protocol,
+					Protocol:      bt.testOpts.protocol,
 					InterfaceName: "test30",
 					MTU:           1500, // Need to match host MTU or felix will restart.
 				}
-				err := test30.Start(infra)
+				err := test30.Start(bt.infra)
 				Expect(err).NotTo(HaveOccurred())
 				// assign address to test30 and add route to the .30 network
-				if testOpts.ipv6 {
-					tc.Felixes[1].Exec("ip", "-6", "route", "add", test30Route, "dev", "test30")
-					tc.Felixes[1].Exec("ip", "-6", "addr", "add", test30ExtIP+"/"+mask, "dev", "test30")
+				if bt.testOpts.ipv6 {
+					bt.tc.Felixes[1].Exec("ip", "-6", "route", "add", test30Route, "dev", "test30")
+					bt.tc.Felixes[1].Exec("ip", "-6", "addr", "add", test30ExtIP+"/"+mask, "dev", "test30")
 					_, err = test30.RunCmd("ip", "-6", "route", "add", test30ExtIP+"/"+mask, "dev", "eth0")
 					Expect(err).NotTo(HaveOccurred())
 					// Add a route to the test workload to the fake external
 					// client emulated by the test-workload
-					_, err = test30.RunCmd("ip", "-6", "route", "add", w[1][1].IP+"/"+mask, "via", test30ExtIP)
+					_, err = test30.RunCmd("ip", "-6", "route", "add", bt.w[1][1].IP+"/"+mask, "via", test30ExtIP)
 					Expect(err).NotTo(HaveOccurred())
 
 				} else {
-					tc.Felixes[1].Exec("ip", "route", "add", test30Route, "dev", "test30")
-					tc.Felixes[1].Exec("ip", "addr", "add", test30ExtIP+"/"+mask, "dev", "test30")
+					bt.tc.Felixes[1].Exec("ip", "route", "add", test30Route, "dev", "test30")
+					bt.tc.Felixes[1].Exec("ip", "addr", "add", test30ExtIP+"/"+mask, "dev", "test30")
 					_, err = test30.RunCmd("ip", "route", "add", test30ExtIP+"/"+mask, "dev", "eth0")
 					Expect(err).NotTo(HaveOccurred())
 					// Add a route to the test workload to the fake external
 					// client emulated by the test-workload
-					_, err = test30.RunCmd("ip", "route", "add", w[1][1].IP+"/"+mask, "via", test30ExtIP)
+					_, err = test30.RunCmd("ip", "route", "add", bt.w[1][1].IP+"/"+mask, "via", test30ExtIP)
 					Expect(err).NotTo(HaveOccurred())
 
 				}
 
-				cc.ResetExpectations()
-				cc.ExpectSome(w[1][1], TargetIP(test30.IP), 0xdead)
-				cc.CheckConnectivity()
+				bt.cc.ResetExpectations()
+				bt.cc.ExpectSome(bt.w[1][1], TargetIP(test30.IP), 0xdead)
+				bt.cc.CheckConnectivity()
 			})
 		})
 
 		Context("With BPFEnforceRPF=Strict", func() {
 			BeforeEach(func() {
-				options.ExtraEnvVars["FELIX_BPFEnforceRPF"] = "Strict"
-				setupCluster(2)
+				bt.options.ExtraEnvVars["FELIX_BPFEnforceRPF"] = "Strict"
+				bt.setupCluster(2)
 			})
 
 			// Test doesn't use services so ignore the runs with those turned on.
-			if testOpts.protocol == "udp" && !testOpts.connTimeEnabled && !testOpts.dsr {
+			if bt.testOpts.protocol == "udp" && !bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
 				It("should not be able to spoof UDP", func() {
-					if !testOpts.ipv6 {
+					if !bt.testOpts.ipv6 {
 						By("Disabling dev RPF")
-						setRPF(tc.Felixes, testOpts.tunnel, 0, 0)
-						tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf."+w[1][0].InterfaceName+".rp_filter=0")
-						tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf."+w[1][1].InterfaceName+".rp_filter=0")
+						setRPF(bt.tc.Felixes, bt.testOpts.tunnel, 0, 0)
+						bt.tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf."+bt.w[1][0].InterfaceName+".rp_filter=0")
+						bt.tc.Felixes[1].Exec("sysctl", "-w", "net.ipv4.conf."+bt.w[1][1].InterfaceName+".rp_filter=0")
 					}
 
 					By("allowing any traffic", func() {
@@ -6010,27 +6028,27 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						pol.Spec.Egress = []api.Rule{{Action: api.Allow}}
 						pol.Spec.Selector = "all()"
 
-						pol = createPolicy(pol)
+						pol = bt.createPolicy(pol)
 
-						cc.ExpectSome(w[1][0], w[0][0])
-						cc.ExpectSome(w[1][1], w[0][0])
-						cc.CheckConnectivity()
+						bt.cc.ExpectSome(bt.w[1][0], bt.w[0][0])
+						bt.cc.ExpectSome(bt.w[1][1], bt.w[0][0])
+						bt.cc.CheckConnectivity()
 					})
 
 					By("testing that packet sent by another workload is dropped", func() {
-						tcpdump := w[0][0].AttachTCPDump()
+						tcpdump := bt.w[0][0].AttachTCPDump()
 						tcpdump.SetLogEnabled(true)
 						ipVer := "IP"
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							ipVer = "IP6"
 						}
 
-						matcher := fmt.Sprintf("%s %s\\.30444 > %s\\.30444: UDP", ipVer, w[1][0].IP, w[0][0].IP)
+						matcher := fmt.Sprintf("%s %s\\.30444 > %s\\.30444: UDP", ipVer, bt.w[1][0].IP, bt.w[0][0].IP)
 						tcpdump.AddMatcher("UDP-30444", regexp.MustCompile(matcher))
-						tcpdump.Start(infra, testOpts.protocol, "port", "30444", "or", "port", "30445")
+						tcpdump.Start(bt.infra, bt.testOpts.protocol, "port", "30444", "or", "port", "30445")
 
 						// send a packet from the correct workload to create a conntrack entry
-						_, err := w[1][0].RunCmd("pktgen", w[1][0].IP, w[0][0].IP, "udp",
+						_, err := bt.w[1][0].RunCmd("pktgen", bt.w[1][0].IP, bt.w[0][0].IP, "udp",
 							"--port-src", "30444", "--port-dst", "30444")
 						Expect(err).NotTo(HaveOccurred())
 
@@ -6040,17 +6058,17 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						// Send a spoofed packet from a different pod. Since we hit the
 						// conntrack we would not do the WEP only RPF check.
-						_, err = w[1][1].RunCmd("pktgen", w[1][0].IP, w[0][0].IP, "udp",
+						_, err = bt.w[1][1].RunCmd("pktgen", bt.w[1][0].IP, bt.w[0][0].IP, "udp",
 							"--port-src", "30444", "--port-dst", "30444")
 						Expect(err).NotTo(HaveOccurred())
 
 						// Since the packet will get dropped, we would not see it at the dest.
 						// So we send another good packet from the spoofing workload, that we
 						// will see at the dest.
-						matcher2 := fmt.Sprintf("%s %s\\.30445 > %s\\.30445: UDP", ipVer, w[1][1].IP, w[0][0].IP)
+						matcher2 := fmt.Sprintf("%s %s\\.30445 > %s\\.30445: UDP", ipVer, bt.w[1][1].IP, bt.w[0][0].IP)
 						tcpdump.AddMatcher("UDP-30445", regexp.MustCompile(matcher2))
 
-						_, err = w[1][1].RunCmd("pktgen", w[1][1].IP, w[0][0].IP, "udp",
+						_, err = bt.w[1][1].RunCmd("pktgen", bt.w[1][1].IP, bt.w[0][0].IP, "udp",
 							"--port-src", "30445", "--port-dst", "30445")
 						Expect(err).NotTo(HaveOccurred())
 
@@ -6105,7 +6123,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// Using a test-workload creates the namespaces and the
 						// interfaces to emulate the host NICs
 
-						if testOpts.ipv6 {
+						if bt.testOpts.ipv6 {
 							eth20IP = "fd00::2001"
 							eth30IP = "fd00::3001"
 							eth20ExtIP = "1000::0020"
@@ -6131,98 +6149,98 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 
 						eth20 = &workload.Workload{
 							Name:          "eth20",
-							C:             tc.Felixes[1].Container,
+							C:             bt.tc.Felixes[1].Container,
 							IP:            eth20IP,
 							Ports:         "57005", // 0xdead
-							Protocol:      testOpts.protocol,
+							Protocol:      bt.testOpts.protocol,
 							InterfaceName: "eth20",
 							MTU:           1500, // Need to match host MTU or felix will restart.
 						}
-						err := eth20.Start(infra)
+						err := eth20.Start(bt.infra)
 						Expect(err).NotTo(HaveOccurred())
 
 						// assign address to eth20 and add route to the .20 network
-						if testOpts.ipv6 {
-							tc.Felixes[1].Exec("ip", "-6", "route", "add", eth20Route, "dev", "eth20")
-							tc.Felixes[1].Exec("ip", "-6", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
+						if bt.testOpts.ipv6 {
+							bt.tc.Felixes[1].Exec("ip", "-6", "route", "add", eth20Route, "dev", "eth20")
+							bt.tc.Felixes[1].Exec("ip", "-6", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
 							_, err = eth20.RunCmd("ip", "-6", "route", "add", eth20ExtIP+"/"+mask, "dev", "eth0")
 							Expect(err).NotTo(HaveOccurred())
 							// Add a route to the test workload to the fake external
 							// client emulated by the test-workload
-							_, err = eth20.RunCmd("ip", "-6", "route", "add", w[1][1].IP+"/"+mask, "via", eth20ExtIP)
+							_, err = eth20.RunCmd("ip", "-6", "route", "add", bt.w[1][1].IP+"/"+mask, "via", eth20ExtIP)
 							Expect(err).NotTo(HaveOccurred())
 						} else {
-							tc.Felixes[1].Exec("ip", "route", "add", eth20Route, "dev", "eth20")
-							tc.Felixes[1].Exec("ip", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
+							bt.tc.Felixes[1].Exec("ip", "route", "add", eth20Route, "dev", "eth20")
+							bt.tc.Felixes[1].Exec("ip", "addr", "add", eth20ExtIP+"/"+mask, "dev", "eth20")
 							_, err = eth20.RunCmd("ip", "route", "add", eth20ExtIP+"/"+mask, "dev", "eth0")
 							Expect(err).NotTo(HaveOccurred())
 							// Add a route to the test workload to the fake external
 							// client emulated by the test-workload
-							_, err = eth20.RunCmd("ip", "route", "add", w[1][1].IP+"/"+mask, "via", eth20ExtIP)
+							_, err = eth20.RunCmd("ip", "route", "add", bt.w[1][1].IP+"/"+mask, "via", eth20ExtIP)
 							Expect(err).NotTo(HaveOccurred())
 						}
 
 						eth30 = &workload.Workload{
 							Name:          "eth30",
-							C:             tc.Felixes[1].Container,
+							C:             bt.tc.Felixes[1].Container,
 							IP:            eth30IP,
 							Ports:         "57005", // 0xdead
-							Protocol:      testOpts.protocol,
+							Protocol:      bt.testOpts.protocol,
 							InterfaceName: "eth30",
 							MTU:           1500, // Need to match host MTU or felix will restart.
 						}
-						err = eth30.Start(infra)
+						err = eth30.Start(bt.infra)
 						Expect(err).NotTo(HaveOccurred())
 
 						// assign address to eth30 and add route to the .30 network
-						if testOpts.ipv6 {
-							tc.Felixes[1].Exec("ip", "-6", "route", "add", eth30Route, "dev", "eth30")
-							tc.Felixes[1].Exec("ip", "-6", "addr", "add", eth30ExtIP+"/"+mask, "dev", "eth30")
+						if bt.testOpts.ipv6 {
+							bt.tc.Felixes[1].Exec("ip", "-6", "route", "add", eth30Route, "dev", "eth30")
+							bt.tc.Felixes[1].Exec("ip", "-6", "addr", "add", eth30ExtIP+"/"+mask, "dev", "eth30")
 							_, err = eth30.RunCmd("ip", "-6", "route", "add", eth30ExtIP+"/"+mask, "dev", "eth0")
 							Expect(err).NotTo(HaveOccurred())
 							// Add a route to the test workload to the fake external
 							// client emulated by the test-workload
-							_, err = eth30.RunCmd("ip", "-6", "route", "add", w[1][1].IP+"/"+mask, "via", eth30ExtIP)
+							_, err = eth30.RunCmd("ip", "-6", "route", "add", bt.w[1][1].IP+"/"+mask, "via", eth30ExtIP)
 							Expect(err).NotTo(HaveOccurred())
 						} else {
-							tc.Felixes[1].Exec("ip", "route", "add", eth30Route, "dev", "eth30")
-							tc.Felixes[1].Exec("ip", "addr", "add", eth30ExtIP+"/"+mask, "dev", "eth30")
+							bt.tc.Felixes[1].Exec("ip", "route", "add", eth30Route, "dev", "eth30")
+							bt.tc.Felixes[1].Exec("ip", "addr", "add", eth30ExtIP+"/"+mask, "dev", "eth30")
 							_, err = eth30.RunCmd("ip", "route", "add", eth30ExtIP+"/"+mask, "dev", "eth0")
 							Expect(err).NotTo(HaveOccurred())
 							// Add a route to the test workload to the fake external
 							// client emulated by the test-workload
-							_, err = eth30.RunCmd("ip", "route", "add", w[1][1].IP+"/"+mask, "via", eth30ExtIP)
+							_, err = eth30.RunCmd("ip", "route", "add", bt.w[1][1].IP+"/"+mask, "via", eth30ExtIP)
 							Expect(err).NotTo(HaveOccurred())
 						}
 
 						// Make sure Felix adds a BPF program before we run the test, otherwise the conntrack
 						// may be crated in the reverse direction.  Since we're pretending to be a host interface
 						// Felix doesn't block traffic by default.
-						Eventually(tc.Felixes[1].NumTCBPFProgsFn("eth20"), "30s", "200ms").Should(Equal(2))
-						Eventually(tc.Felixes[1].NumTCBPFProgsFn("eth30"), "30s", "200ms").Should(Equal(2))
+						Eventually(bt.tc.Felixes[1].NumTCBPFProgsFn("eth20"), "30s", "200ms").Should(Equal(2))
+						Eventually(bt.tc.Felixes[1].NumTCBPFProgsFn("eth30"), "30s", "200ms").Should(Equal(2))
 
 						// Make sure that networking with the .20 and .30 networks works
-						cc.ResetExpectations()
-						cc.ExpectSome(w[1][1], TargetIP(eth20.IP), 0xdead)
-						cc.ExpectSome(w[1][1], TargetIP(eth30.IP), 0xdead)
-						cc.CheckConnectivity()
+						bt.cc.ResetExpectations()
+						bt.cc.ExpectSome(bt.w[1][1], TargetIP(eth20.IP), 0xdead)
+						bt.cc.ExpectSome(bt.w[1][1], TargetIP(eth30.IP), 0xdead)
+						bt.cc.CheckConnectivity()
 					})
 
 					By("testing that external traffic updates the RPF check if routing changes", func() {
 						// set the route to the fake workload to .20 network
-						if testOpts.ipv6 {
-							tc.Felixes[1].Exec("ip", "-6", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth20")
+						if bt.testOpts.ipv6 {
+							bt.tc.Felixes[1].Exec("ip", "-6", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth20")
 						} else {
-							tc.Felixes[1].Exec("ip", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth20")
+							bt.tc.Felixes[1].Exec("ip", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth20")
 						}
 
-						tcpdump := w[1][1].AttachTCPDump()
+						tcpdump := bt.w[1][1].AttachTCPDump()
 						tcpdump.SetLogEnabled(true)
-						matcher := fmt.Sprintf("%s %s\\.30446 > %s\\.30446: UDP", ipVer, fakeWorkloadIP, w[1][1].IP)
+						matcher := fmt.Sprintf("%s %s\\.30446 > %s\\.30446: UDP", ipVer, fakeWorkloadIP, bt.w[1][1].IP)
 						tcpdump.AddMatcher("UDP-30446", regexp.MustCompile(matcher))
-						tcpdump.Start(infra)
+						tcpdump.Start(bt.infra)
 
-						_, err := eth20.RunCmd("pktgen", fakeWorkloadIP, w[1][1].IP, "udp",
+						_, err := eth20.RunCmd("pktgen", fakeWorkloadIP, bt.w[1][1].IP, "udp",
 							"--port-src", "30446", "--port-dst", "30446")
 						Expect(err).NotTo(HaveOccurred())
 
@@ -6230,14 +6248,14 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Eventually(func() int { return tcpdump.MatchCount("UDP-30446") }).
 							Should(BeNumerically("==", 1), matcher)
 
-						ctBefore := dumpCTMapsAny(family, tc.Felixes[1])
+						ctBefore := dumpCTMapsAny(family, bt.tc.Felixes[1])
 
 						var k conntrack.KeyInterface
-						if testOpts.ipv6 {
-							k = conntrack.NewKeyV6(17, net.ParseIP(w[1][1].IP).To16(), 30446,
+						if bt.testOpts.ipv6 {
+							k = conntrack.NewKeyV6(17, net.ParseIP(bt.w[1][1].IP).To16(), 30446,
 								net.ParseIP(fakeWorkloadIP).To16(), 30446)
 						} else {
-							k = conntrack.NewKey(17, net.ParseIP(w[1][1].IP).To4(), 30446,
+							k = conntrack.NewKey(17, net.ParseIP(bt.w[1][1].IP).To4(), 30446,
 								net.ParseIP(fakeWorkloadIP).To4(), 30446)
 						}
 						Expect(ctBefore).To(HaveKey(k))
@@ -6250,15 +6268,15 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						// packet was dropped by the RPF check.
 
 						// Change the routing to be from the .30
-						if testOpts.ipv6 {
-							tc.Felixes[1].Exec("ip", "-6", "route", "del", fakeWorkloadIP+"/"+mask, "dev", "eth20")
-							tc.Felixes[1].Exec("ip", "-6", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth30")
+						if bt.testOpts.ipv6 {
+							bt.tc.Felixes[1].Exec("ip", "-6", "route", "del", fakeWorkloadIP+"/"+mask, "dev", "eth20")
+							bt.tc.Felixes[1].Exec("ip", "-6", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth30")
 						} else {
-							tc.Felixes[1].Exec("ip", "route", "del", fakeWorkloadIP+"/"+mask, "dev", "eth20")
-							tc.Felixes[1].Exec("ip", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth30")
+							bt.tc.Felixes[1].Exec("ip", "route", "del", fakeWorkloadIP+"/"+mask, "dev", "eth20")
+							bt.tc.Felixes[1].Exec("ip", "route", "add", fakeWorkloadIP+"/"+mask, "dev", "eth30")
 						}
 
-						_, err = eth30.RunCmd("pktgen", fakeWorkloadIP, w[1][1].IP, "udp",
+						_, err = eth30.RunCmd("pktgen", fakeWorkloadIP, bt.w[1][1].IP, "udp",
 							"--port-src", "30446", "--port-dst", "30446")
 						Expect(err).NotTo(HaveOccurred())
 
@@ -6267,7 +6285,7 @@ func describeBPFTests(opts ...bpfTestOpt) bool {
 						Eventually(func() int { return tcpdump.MatchCount("UDP-30446") }).
 							Should(BeNumerically("==", 2), matcher)
 
-						ctAfter := dumpCTMapsAny(family, tc.Felixes[1])
+						ctAfter := dumpCTMapsAny(family, bt.tc.Felixes[1])
 						Expect(ctAfter).To(HaveKey(k))
 
 						// Ifindex must have changed
