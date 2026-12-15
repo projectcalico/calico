@@ -116,6 +116,7 @@ func orNone(s []string) string {
 type felixSettings struct {
 	CalicoDir          string
 	FVFocus            string
+	FVSkip             string
 	UTFocus            string
 	NFTables           string
 	Netkit             string
@@ -134,6 +135,7 @@ func felixEnv() (felixSettings, error) {
 	return felixSettings{
 		CalicoDir:          envOr("CALICO_DIR_NAME", "calico"),
 		FVFocus:            os.Getenv("FV_FOCUS"),
+		FVSkip:             os.Getenv("FV_SKIP"),
 		UTFocus:            os.Getenv("UT_FOCUS"),
 		NFTables:           os.Getenv("FELIX_FV_NFTABLES"),
 		Netkit:             os.Getenv("FELIX_FV_NETKIT"),
@@ -199,6 +201,7 @@ func felixJobs(s felixSettings, batches int, ut bool, utTypes []string, memoPref
 				"FV_EXTRA_REPORT_SUFFIX=" + s.ExtraReportSuffix,
 				"FELIX_FV_BPFATTACHTYPE=" + s.BPFAttachType,
 				"GINKGO_FOCUS=" + s.FVFocus,
+				"GINKGO_SKIP=" + s.FVSkip,
 				"FV_NUM_BATCHES=" + strconv.Itoa(batches),
 				"FV_BATCHES_TO_RUN=" + id,
 				"check-wireguard",
@@ -336,6 +339,7 @@ func runCmd(args []string) (int, error) {
 	arch := fs.String("arch", "amd64", "CPU architecture every machine type must have")
 	imageProject := fs.String("image-project", "ubuntu-os-cloud", "boot image project")
 	imageFamily := fs.String("image-family", "", "boot image family")
+	image := fs.String("image", "", "exact boot image; wins over --image-family")
 	spotTypes := fs.String("spot-types", "", "spot machine types, in order of preference")
 	odTypes := fs.String("ondemand-types", "", "on-demand machine types, in order of preference")
 	startupScript := fs.String("startup-script", "", "VM startup script")
@@ -371,7 +375,7 @@ func runCmd(args []string) (int, error) {
 	}
 	cfg, spec, err := buildConfig(runFlags{
 		prefix: *prefix, vms: *vms, profile: *profileName, arch: *arch, imageProject: *imageProject,
-		imageFamily: *imageFamily, spotTypes: *spotTypes, odTypes: *odTypes, startupScript: *startupScript,
+		imageFamily: *imageFamily, image: *image, spotTypes: *spotTypes, odTypes: *odTypes, startupScript: *startupScript,
 		setup: *setup, regions: *regions, odCap: *odCap, totalCap: *totalCap, deadline: *deadline,
 		artifacts: *artifacts, labels: *labels, sshKey: *sshKey, serviceAccount: *serviceAccount, nestedVirt: *nestedVirt,
 		diskGB: *diskGB, maxRun: *maxRun, scores: *scores, simulate: *simulate, runID: *runID, laneID: *laneID,
@@ -442,14 +446,14 @@ type Config struct {
 }
 
 type runFlags struct {
-	prefix, profile, arch, imageProject, imageFamily, spotTypes, odTypes string
-	startupScript, setup, regions, deadline, artifacts, labels, sshKey   string
-	serviceAccount, scores, simulate, runID, laneID                      string
-	vms, odCap, totalCap                                                 int
-	diskGB                                                               int64
-	maxRun                                                               time.Duration
-	model                                                                cloud.Model
-	nestedVirt                                                           bool
+	prefix, profile, arch, imageProject, imageFamily, image, spotTypes, odTypes string
+	startupScript, setup, regions, deadline, artifacts, labels, sshKey          string
+	serviceAccount, scores, simulate, runID, laneID                             string
+	vms, odCap, totalCap                                                        int
+	diskGB                                                                      int64
+	maxRun                                                                      time.Duration
+	model                                                                       cloud.Model
+	nestedVirt                                                                  bool
 }
 
 // buildConfig checks the flags and the profile; any error here is exit 2,
@@ -461,8 +465,8 @@ func buildConfig(f runFlags) (Config, cloud.GCESpec, error) {
 		return Config{}, zero, errors.New("--prefix is required")
 	case f.vms <= 0:
 		return Config{}, zero, errors.New("--vms must be positive")
-	case f.imageFamily == "":
-		return Config{}, zero, errors.New("--image-family is required")
+	case f.imageFamily == "" && f.image == "":
+		return Config{}, zero, errors.New("--image-family or --image is required")
 	case f.setup == "":
 		return Config{}, zero, errors.New("--setup is required")
 	case !isExecutable(f.setup):
@@ -479,7 +483,7 @@ func buildConfig(f runFlags) (Config, cloud.GCESpec, error) {
 		return Config{}, zero, fmt.Errorf("VM_PROVISIONING_MODEL=%s: want SPOT or STANDARD", f.model)
 	}
 	p := cloud.Profile{
-		Name: f.profile, Arch: f.arch, ImageProject: f.imageProject, ImageFamily: f.imageFamily,
+		Name: f.profile, Arch: f.arch, ImageProject: f.imageProject, ImageFamily: f.imageFamily, Image: f.image,
 		SpotTypes: strings.Fields(f.spotTypes), OnDemandTypes: strings.Fields(f.odTypes), Model: f.model,
 	}
 	if len(p.OnDemandTypes) == 0 {

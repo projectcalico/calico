@@ -82,6 +82,12 @@ if [[ $FELIX_TEST_GROUP =~ jitharden ]]; then
   ENABLE_JIT_HARDENING=true
 fi
 export ENABLE_JIT_HARDENING
+
+# Lanes that share a release and backend need their own VM names and reports.
+if [[ $FELIX_TEST_GROUP =~ -(generic|netkit|veth)$ ]]; then
+  JOB_TAG+="${BASH_REMATCH[1]}"
+  TEST_REPORT_NAME+="/${BASH_REMATCH[1]}"
+fi
 export JOB_TAG
 export CI_GROUP_LABEL="felix-fv"
 export CI_JOB_LABEL="${JOB_TAG}"
