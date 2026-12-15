@@ -34,7 +34,9 @@ func TestICMPCTPlain(t *testing.T) {
 
 	bpfIfaceName = "ICCT"
 
-	icmpEcho := makeICMPEcho(node1ip, srcIP, 8 /* Echo Request*/) // ping
+	const echoID = 0x1234
+
+	icmpEcho := makeICMPEchoWithID(node1ip, srcIP, 8 /* Echo Request*/, echoID) // ping
 
 	// Workload route for RPF check
 	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
@@ -55,13 +57,13 @@ func TestICMPCTPlain(t *testing.T) {
 
 		ct, err := conntrack.LoadMapMem(ctMap)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(ct).To(HaveLen(1))
 		for k := range ct {
-			Expect(k.PortA()).To(Equal(uint16(0)))
-			Expect(k.PortB()).To(Equal(uint16(0)))
+			expectICMPEchoCTKey(k, node1ip, echoID, 8<<8)
 		}
 	})
 
-	icmpEcho = makeICMPEcho(srcIP, node1ip, 0 /* Echo Reply */) // pong
+	icmpEcho = makeICMPEchoWithID(srcIP, node1ip, 0 /* Echo Reply */, echoID) // pong
 
 	skbMark = 0
 	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
@@ -72,17 +74,33 @@ func TestICMPCTPlain(t *testing.T) {
 
 		dumpCTMap(ctMap)
 
+		// The reply maps onto the request's entry.
 		ct, err := conntrack.LoadMapMem(ctMap)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(ct).To(HaveLen(1))
 		for k := range ct {
-			Expect(k.PortA()).To(Equal(uint16(0)))
-			Expect(k.PortB()).To(Equal(uint16(0)))
+			expectICMPEchoCTKey(k, node1ip, echoID, 8<<8)
 		}
 	})
 	expectMark(tcdefs.MarkSeen)
 }
 
+// expectICMPEchoCTKey checks the layout Linux conntrack also reports: the identifier on the
+// requester's side and the request's type<<8|code on the other.
+func expectICMPEchoCTKey(k conntrack.KeyInterface, requester net.IP, id, typeCode uint16) {
+	requesterPort, otherPort := k.PortA(), k.PortB()
+	if !k.AddrA().Equal(requester) {
+		requesterPort, otherPort = otherPort, requesterPort
+	}
+	Expect(requesterPort).To(Equal(id))
+	Expect(otherPort).To(Equal(typeCode))
+}
+
 func makeICMPEcho(src, dst net.IP, icmpType uint8) []byte {
+	return makeICMPEchoWithID(src, dst, icmpType, 0)
+}
+
+func makeICMPEchoWithID(src, dst net.IP, icmpType uint8, id uint16) []byte {
 	payload := make([]byte, 64)
 
 	eth := &layers.Ethernet{
@@ -104,6 +122,7 @@ func makeICMPEcho(src, dst net.IP, icmpType uint8) []byte {
 
 	icmp := &layers.ICMPv4{
 		TypeCode: layers.CreateICMPv4TypeCode(icmpType, 0),
+		Id:       id,
 	}
 
 	pkt := gopacket.NewSerializeBuffer()
