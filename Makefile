@@ -697,11 +697,13 @@ release-test:
 # hence why we have two separate jobs here that do almost the same thing.
 build-openstack:
 	$(eval VERSION=$(shell go tool yq '.version' charts/calico/values.yaml))
+	$(if $(VERSION),,$(error could not read .version from charts/calico/values.yaml))
 	$(info Building openstack packages for version $(VERSION))
 	$(MAKE) -C release/packaging release VERSION=$(VERSION)
 
 publish-openstack:
 	$(eval VERSION=$(shell go tool yq '.version' charts/calico/values.yaml))
+	$(if $(VERSION),,$(error could not read .version from charts/calico/values.yaml))
 	$(info Publishing openstack packages for version $(VERSION))
 	$(MAKE) -C release/packaging release-publish VERSION=$(VERSION)
 

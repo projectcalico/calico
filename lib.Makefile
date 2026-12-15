@@ -1599,10 +1599,11 @@ check-dirty:
 	@if [ "$$(git --no-pager diff --stat)" != "" ]; then \
 	echo "The following files are dirty"; git --no-pager diff; exit 1; fi
 
-# Host-run Go tools are built in the build container, at the version the root
-# go.mod's `tool` directives pin, so the host needs only docker - not a Go
-# toolchain. Depending on go.mod rebuilds them when Renovate bumps one; the
-# build cache makes that cheap when nothing they use changed. test2json ships
+# Host-run Go tools are built with the build container's Go (or natively
+# under NATIVE_GO_BUILD), at the version the root go.mod's `tool` directives
+# pin, so the host needs no Go toolchain of its own. Depending on go.mod
+# rebuilds them when Renovate bumps one; the build cache makes that cheap when
+# nothing they use changed. test2json ships
 # with the Go toolchain rather than in a module, so it has no `tool` directive
 # and its version follows the build image's Go.
 HOST_TOOLS              := gotestsum test2json
@@ -1613,8 +1614,8 @@ HOST_TOOL_PKG_test2json := cmd/test2json
 # bin/ocp.tgz that depend on it must not rebuild every time.
 $(addprefix bin/,$(HOST_TOOLS)): bin/%: $(REPO_ROOT)/bin/%
 $(addprefix $(REPO_ROOT)/bin/,$(HOST_TOOLS)): $(REPO_ROOT)/bin/%: $(REPO_ROOT)/go.mod
-	$(DOCKER_RUN) -e CGO_ENABLED=0 $(CALICO_BUILD) \
-		go -C $(CONTAINER_REPO_ROOT) build -o $(CONTAINER_REPO_ROOT)/bin/$* $(HOST_TOOL_PKG_$*)
+	$(DOCKER_GO_BUILD) env GOOS= GOARCH= CGO_ENABLED=0 \
+		go -C $(BUILD_REPO_ROOT) build -o $(BUILD_REPO_ROOT)/bin/$* $(HOST_TOOL_PKG_$*)
 
 ###############################################################################
 # Common functions for launching a local Kubernetes control plane.

@@ -84,11 +84,6 @@ endif
 # to interact with docker.
 TEST_BINARIES=$(addsuffix /ut.test,$(WHAT))
 
-# gotestsum converts test output with this, and the host it runs on has no Go
-# toolchain to reach `go tool test2json` in.
-bin/test2json:
-	$(DOCKER_GO_BUILD) go build -o $(BUILD_REPO_ROOT)/kube-controllers/bin/test2json cmd/test2json
-
 # Specs labelled "docker" run etcd, an API server and the calico/calico image in
 # containers, so they belong to fv, which needs a docker daemon and the image
 # (loaded from the calico-image prerequisite in CI, or built locally via the
