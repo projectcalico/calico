@@ -655,7 +655,11 @@ func (r *CalicoManager) chartsMetadata(d outputs.Digests) (*outputs.Charts, erro
 		return nil, fmt.Errorf("no helm chart registries specified")
 	}
 	chart := r.chart()
-	at := charts.Published{Registry: r.helmRegistries[0], DownloadURL: r.chartsURL()}
+	downloadURL, err := r.chartsURL()
+	if err != nil {
+		return nil, err
+	}
+	at := charts.Published{Registry: r.helmRegistries[0], DownloadURL: downloadURL}
 	switch {
 	case !r.helmIndex:
 	case r.isHashRelease:
@@ -758,7 +762,11 @@ func (r *CalicoManager) BuildHelm() error {
 	chart := r.chart()
 	opts := []charts.BuildOption{charts.WithRunner(r.runner)}
 	if r.helmIndex {
-		opts = append(opts, charts.WithIndex(r.chartsURL(), charts.IndexDir(r.uploadDir()), r.tmpDir))
+		u, err := r.chartsURL()
+		if err != nil {
+			return err
+		}
+		opts = append(opts, charts.WithIndex(u, charts.IndexDir(r.uploadDir()), r.tmpDir))
 	}
 	if r.isHashRelease {
 		opts = append(opts, charts.WithModifiedValues(charts.ValueEditsFor(r.calicoVersion.String(), r.imageRegistries[0], r.operatorImage, r.operatorVersion, r.operatorRegistry)))
@@ -766,11 +774,11 @@ func (r *CalicoManager) BuildHelm() error {
 	return charts.Build(chart, opts...)
 }
 
-func (r *CalicoManager) chartsURL() string {
+func (r *CalicoManager) chartsURL() (string, error) {
 	if r.isHashRelease {
-		return r.hashrelease.URL()
+		return charts.SiteURL(r.hashrelease.URL(), r.uploadDir())
 	}
-	return charts.ChartsURL(r.chart())
+	return charts.ChartsURL(r.chart()), nil
 }
 
 // chart identifies this release's charts to the charts package.
