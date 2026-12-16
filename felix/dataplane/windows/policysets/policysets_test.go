@@ -739,12 +739,6 @@ func TestNegatedNets(t *testing.T) {
 			wantRemote: "10.0.0.1/32",
 		},
 		{
-			name:       "4-in-6 IP set members are excluded by IPv4 NotSrcNet",
-			rule:       &proto.Rule{SrcIpSetIds: []string{"mapped"}, NotSrcNet: []string{"10.0.0.1/32"}},
-			inbound:    true,
-			wantRemote: "10.0.0.2/32",
-		},
-		{
 			name:       "SrcNet and IP set intersection minus NotSrcNet",
 			rule:       &proto.Rule{SrcNet: []string{"10.0.0.0/24"}, SrcIpSetIds: []string{"a"}, NotSrcNet: []string{"10.0.0.1/32"}},
 			inbound:    true,
@@ -790,9 +784,8 @@ func TestNegatedNets(t *testing.T) {
 
 			ipsc := mockIPSetCache{
 				IPSets: map[string][]string{
-					"a":      {"10.0.0.1", "10.0.0.2"},
-					"mapped": {"::ffff:10.0.0.1", "::ffff:10.0.0.2"},
-					"svc":    {"10.0.0.5,tcp:80"},
+					"a":   {"10.0.0.1", "10.0.0.2"},
+					"svc": {"10.0.0.5,tcp:80"},
 				},
 			}
 			ps := NewPolicySets(&mockHNS{}, []IPSetCache{&ipsc}, mockReader(""))

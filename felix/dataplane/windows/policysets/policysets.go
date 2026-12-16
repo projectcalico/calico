@@ -691,8 +691,6 @@ func anyAddr() netip.Prefix {
 }
 
 // parsePrefixOrAddr accepts a bare IP, as found in IP set members, as well as a CIDR.
-// It unmaps 4-in-6 addresses, which netip would otherwise treat as IPv6 and so
-// never exclude.
 func parsePrefixOrAddr(s string) (netip.Prefix, error) {
 	if strings.Contains(s, "/") {
 		return netip.ParsePrefix(s)
@@ -701,7 +699,6 @@ func parsePrefixOrAddr(s string) (netip.Prefix, error) {
 	if err != nil {
 		return netip.Prefix{}, err
 	}
-	a = a.Unmap()
 	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
