@@ -211,7 +211,9 @@ var _ = Describe("Mainline component function tests", func() {
 			By("Deleting CR after its tigera status becomes available")
 			err := c.Delete(context.Background(), instance)
 			Expect(err).NotTo(HaveOccurred())
-			ExpectResourceDestroyed(c, instance, 20*time.Second)
+
+			// Teardown waits for kube-controllers pods to terminate, then for the next poll, so allow it a minute.
+			ExpectResourceDestroyed(c, instance, 60*time.Second)
 
 			By("Verifying the tigera status is removed for deleted CR")
 			Eventually(func() error {
