@@ -15,6 +15,7 @@
 package policyscale_test
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"strconv"
@@ -23,10 +24,13 @@ import (
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	googleproto "google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
 
 	"github.com/projectcalico/calico/app-policy/checker"
 	. "github.com/projectcalico/calico/app-policy/policyscale"
 	"github.com/projectcalico/calico/felix/proto"
+	validator "github.com/projectcalico/calico/libcalico-go/lib/validator/v3"
 )
 
 // A Flow is handed to the engine as it is.
@@ -144,6 +148,11 @@ func TestMissingSets(t *testing.T) {
 	if got := fx.Expect(Ingress, fx.DeniedFlow(Ingress)); !equalVerdicts(got, wantDenied) {
 		t.Errorf("denied flow with absent sets: got %v, want %v", got, wantDenied)
 	}
+	// Every set is still rendered, the absent ones included: a cluster never lacks a set. None of
+	// these is big enough to be split over several network sets.
+	if got := countKind(fx.Resources(ResourceOptions{}), v3.KindGlobalNetworkSet); got != fx.IPSets() {
+		t.Errorf("rendered sets: got %d, want %d", got, fx.IPSets())
+	}
 }
 
 // The endpoint names every policy in walk order under the tier's default action, and carries the
@@ -257,6 +266,9 @@ func TestDeterministic(t *testing.T) {
 	a := Build(smallComposite())
 	if !same(a, Build(smallComposite())) {
 		t.Fatal("two builds of the same spec differ")
+	}
+	if !bytes.Equal(render(t, a), render(t, Build(smallComposite()))) {
+		t.Fatal("two builds of the same spec rendered differently")
 	}
 	other := smallComposite()
 	other.Seed++
@@ -415,6 +427,70 @@ func TestSampler(t *testing.T) {
 	}
 }
 
+func TestResourcesValidateAndRoundTrip(t *testing.T) {
+	fx := CompositeFixture()
+	opts := ResourceOptions{Selector: "policyscale.projectcalico.org/target == 'true'", Enforced: true}
+	objs := fx.Resources(opts)
+	if got := countKind(objs, v3.KindTier); got != 1 {
+		t.Errorf("tiers: %d", got)
+	}
+	if got := countKind(objs, v3.KindGlobalNetworkPolicy); got != 294+301 {
+		t.Errorf("policies: %d", got)
+	}
+	if got := countKind(objs, v3.KindGlobalNetworkSet); got != 3708+3862+5 { // The largest set is split in six.
+		t.Errorf("sets: %d", got)
+	}
+
+	// Validate a sample through the API validator: the tier, the first policies of each direction,
+	// the target policy, and a few sets including the largest.
+	validated := 0
+	for _, obj := range objs {
+		validate := false
+		switch o := obj.(type) {
+		case *v3.Tier:
+			validate = true
+		case *v3.GlobalNetworkPolicy:
+			validate = strings.HasSuffix(o.Name, "-000") || strings.HasSuffix(o.Name, "-001") || o.Name == fx.EgressTarget().Policy
+		case *v3.GlobalNetworkSet:
+			// The first of the network sets the largest set is split into is one of the biggest.
+			validate = strings.HasSuffix(o.Name, "-0000") || o.Name == "policyscale-base-3707"
+		}
+		if !validate {
+			continue
+		}
+		if err := validator.Validate(obj); err != nil {
+			t.Errorf("%T %s: %v", obj, obj.(interface{ GetName() string }).GetName(), err)
+		}
+		validated++
+	}
+	if validated < 8 {
+		t.Errorf("validated only %d objects", validated)
+	}
+
+	// Rendering the composite's 26 MB of YAML is slow under the race detector; the small composite
+	// renders through the same code.
+	small := Build(smallComposite())
+	docs := bytes.Split(render(t, small, opts), []byte("\n---\n"))
+	if want := len(small.Resources(opts)); len(docs) != want {
+		t.Fatalf("yaml documents: got %d, want %d", len(docs), want)
+	}
+	var gnp v3.GlobalNetworkPolicy
+	if err := yaml.Unmarshal(docs[1], &gnp); err != nil {
+		t.Fatal(err)
+	}
+	if gnp.Name != "policy-000" || gnp.Spec.Tier != "perimeter" || gnp.Spec.Selector != opts.Selector {
+		t.Errorf("first policy: %+v", gnp.ObjectMeta)
+	}
+	if len(gnp.Spec.Types) != 1 || gnp.Spec.Types[0] != v3.PolicyTypeIngress || len(gnp.Spec.Ingress) != 68 {
+		t.Errorf("first policy rules: types=%v ingress=%d", gnp.Spec.Types, len(gnp.Spec.Ingress))
+	}
+	for i, r := range gnp.Spec.Ingress {
+		if len(r.Destination.Ports) > 0 && (r.Protocol == nil || r.Protocol.String() != "TCP") {
+			t.Errorf("rule %d has ports but protocol %v", i, r.Protocol)
+		}
+	}
+}
+
 // Past the /24 pool the builder hands out /28s; every rule CIDR must still be unique, and the
 // reference presets keep their /24s.
 func TestWideCIDRPool(t *testing.T) {
@@ -463,13 +539,104 @@ func TestWideCIDRPool(t *testing.T) {
 	}
 }
 
-// smallComposite is the composite at a fraction of its size: the same code paths, quick to build.
+// Staged rendering is what a cluster run applies: the same policies, evaluated for the pending
+// verdict but programming no enforcement rules.
+func TestStagedResources(t *testing.T) {
+	fx := CompositeFixture()
+	objs := fx.Resources(ResourceOptions{})
+	if got := countKind(objs, v3.KindStagedGlobalNetworkPolicy); got != 294+301 {
+		t.Errorf("staged policies: %d, want %d", got, 294+301)
+	}
+	if got := countKind(objs, v3.KindGlobalNetworkPolicy); got != 0 {
+		t.Errorf("enforced policies rendered alongside staged: %d", got)
+	}
+	// Tiers and sets are the same either way.
+	if got := countKind(objs, v3.KindTier); got != 1 {
+		t.Errorf("tiers: %d", got)
+	}
+	if got := countKind(objs, v3.KindGlobalNetworkSet); got != 3708+3862+5 { // The largest set is split in six.
+		t.Errorf("sets: %d", got)
+	}
+	staged := 0
+	for _, o := range objs {
+		p, ok := o.(*v3.StagedGlobalNetworkPolicy)
+		if !ok {
+			continue
+		}
+		staged++
+		if p.Spec.StagedAction != v3.StagedActionSet {
+			t.Fatalf("%s: stagedAction %q, want Set", p.Name, p.Spec.StagedAction)
+		}
+		if len(p.Spec.Ingress)+len(p.Spec.Egress) == 0 {
+			t.Fatalf("%s: no rules", p.Name)
+		}
+		if err := validator.Validate(p); err != nil {
+			t.Fatalf("%s: %v", p.Name, err)
+		}
+		if staged >= 4 {
+			break
+		}
+	}
+
+	// The enforced and staged renderings differ only in kind and stagedAction.
+	enforced := fx.Resources(ResourceOptions{Enforced: true})
+	if len(enforced) != len(objs) {
+		t.Fatalf("object counts differ: %d enforced, %d staged", len(enforced), len(objs))
+	}
+	for i := range objs {
+		e, eok := enforced[i].(*v3.GlobalNetworkPolicy)
+		s, sok := objs[i].(*v3.StagedGlobalNetworkPolicy)
+		if !eok || !sok {
+			continue
+		}
+		if e.Name != s.Name || e.Spec.Tier != s.Spec.Tier || e.Spec.Selector != s.Spec.Selector ||
+			len(e.Spec.Ingress) != len(s.Spec.Ingress) || len(e.Spec.Egress) != len(s.Spec.Egress) {
+			t.Fatalf("%s: staged rendering differs beyond kind", e.Name)
+		}
+	}
+
+	// A cluster reports the policies under the kind they are rendered with; the profile keeps its.
+	trace := []Verdict{
+		{Kind: v3.KindGlobalNetworkPolicy, Tier: "perimeter", Policy: "policy-000", Index: 3, Action: "pass"},
+		{Kind: v3.KindProfile, Tier: ProfileName, Policy: DefaultProfile, Action: "allow"},
+	}
+	got := AsStaged(trace)
+	if got[0].Kind != v3.KindStagedGlobalNetworkPolicy || got[1].Kind != v3.KindProfile || trace[0].Kind != v3.KindGlobalNetworkPolicy {
+		t.Errorf("staged trace: %v from %v", got, trace)
+	}
+}
+
+// smallComposite is the composite at a fraction of its size: the same code paths, quick to build
+// and render.
 func smallComposite() Spec {
 	spec := Composite()
 	spec.Baseline.Policies, spec.Baseline.DenyRules = 20, 3
 	spec.Baseline.SizeHistogram = []SizeBucket{{40, 1, 9}, {5, 10, 99}, {1, 1000, 1000}}
 	spec.Egress.Policies, spec.Egress.IPSets = 20, 50
 	return spec
+}
+
+func render(t *testing.T, fx *Fixture, opts ...ResourceOptions) []byte {
+	t.Helper()
+	var o ResourceOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	var buf bytes.Buffer
+	if err := fx.WriteYAML(&buf, o); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func countKind(objs []runtime.Object, kind string) int {
+	n := 0
+	for _, o := range objs {
+		if o.GetObjectKind().GroupVersionKind().Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 func equalVerdicts(a, b []Verdict) bool {

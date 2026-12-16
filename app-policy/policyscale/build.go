@@ -104,8 +104,9 @@ type protocolModel struct {
 	name string
 }
 
-// tcpProtocol is the protocol of the presets' port rules. The Calico API takes ports only alongside
-// a protocol, so the generated port rules carry one, as any real rule must.
+// tcpProtocol is the protocol of the presets' port rules. The API only takes ports alongside a
+// protocol, so the model carries it too: a rendered rule and the store's copy must reject the same
+// flows.
 func tcpProtocol() *protocolModel { return &protocolModel{name: "TCP"} }
 
 type ipSetModel struct {
@@ -147,8 +148,9 @@ func Build(spec Spec) *Fixture {
 		for dir, policies := range t.policies {
 			for _, p := range policies {
 				for i, r := range p.rules {
-					// The API takes ports only alongside a protocol, so it would refuse a port
-					// rule without one.
+					// The API takes ports only alongside a protocol, so a rule without one
+					// couldn't be rendered, and adding one would make the cluster reject flows
+					// the store accepts.
 					if len(r.dstPorts) > 0 && r.protocol == nil {
 						panic(fmt.Sprintf("policyscale: rule %d of %s/%s has ports but no protocol", i, t.name, p.name))
 					}
