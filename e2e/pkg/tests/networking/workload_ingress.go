@@ -226,8 +226,10 @@ var ingressScenarioTable = []ingressScenario{
 		dest:          "node1NodePort",
 		requires:      []capability.Capability{capability.NodePortAcrossNodes, capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
-		xtablesExpect: snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
-		ipvsExpect:    snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
+		// node1 forwards to the server's node and SNATs to its own tunnel IP, which the
+		// allow-by-CIDR policy (node0's addresses only) doesn't list, so both clients stay blocked.
+		xtablesExpect: snatNoWorkingPolicy,
+		ipvsExpect:    snatNoWorkingPolicy,
 		vppExpect:     snatNoWorkingPolicy,
 	},
 	// Scenario 13 (localhost NodePort) is intentionally omitted.
@@ -354,7 +356,7 @@ var _ = describe.CalicoDescribe(
 			for _, fam := range families {
 				ips = append(ips, nodeIPs[fam][i], tunnelIPs[fam][i])
 			}
-			return ingressHostCIDRs(ips)
+			return utils.HostCIDRs(ips)
 		}
 
 		// buildTarget returns the connection target for the given scenario, using the
@@ -521,7 +523,7 @@ var _ = describe.CalicoDescribe(
 
 			extNode := externalnode.MustNewClient()
 
-			extIPs := requireExternalNodeIPs(extNode, families)
+			extIPs := extNode.RequireAddresses(families...)
 			logrus.Infof("External node IPs: %v", extIPs)
 
 			// Deploy the server on svcNode.
@@ -583,7 +585,7 @@ var _ = describe.CalicoDescribe(
 			Eventually(tryConnectBlocked, 30*time.Second, 2*time.Second).Should(Succeed())
 			Consistently(tryConnectBlocked, 5*time.Second, 1*time.Second).Should(Succeed())
 
-			cidrs := ingressHostCIDRs(extIPs)
+			cidrs := utils.HostCIDRs(extIPs)
 			By(fmt.Sprintf("Installing allow-by-CIDR policy for external node IPs: %v", cidrs))
 			allowExt := ingressCreateAllowByCIDRPolicy(f, cidrs)
 			DeferCleanup(ingressDeletePolicy, f, allowExt.Namespace, allowExt.Name)
@@ -731,38 +733,4 @@ func ingressDeletePolicy(f *framework.Framework, namespace, name string) {
 	if err != nil {
 		logrus.WithError(err).WithField("policy", name).Info("Failed to delete NetworkPolicy during cleanup")
 	}
-}
-
-// requireExternalNodeIPs fails up front when the external node lacks a family: without
-// a source address in it, every check in that family would fail and read as a
-// policy or dataplane bug.
-func requireExternalNodeIPs(ext *externalnode.Client, families []utils.IPFamily) []string {
-	var ips []string
-	for _, fam := range families {
-		got, err := ext.AddressesOf(fam)
-		if err != nil {
-			framework.Failf("could not read external node %s's %s addresses: %v", ext.SSHIP(), fam, err)
-		}
-		if len(got) == 0 {
-			framework.Failf("external node %s has no %s address, but pods get %s addresses", ext.SSHIP(), fam, fam)
-		}
-		ips = append(ips, got...)
-	}
-	return ips
-}
-
-// ingressHostCIDRs returns a single-address CIDR for each IP, deduplicating and
-// skipping empty or unparseable values.
-func ingressHostCIDRs(ips []string) []string {
-	seen := map[string]bool{}
-	var cidrs []string
-	for _, ip := range ips {
-		fam, ok := utils.FamilyOf(ip)
-		if !ok || seen[ip] {
-			continue
-		}
-		seen[ip] = true
-		cidrs = append(cidrs, fmt.Sprintf("%s/%d", ip, fam.HostBits()))
-	}
-	return cidrs
 }

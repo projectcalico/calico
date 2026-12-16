@@ -17,6 +17,7 @@ package ipam
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"sort"
@@ -219,14 +220,14 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 
 	// An IP allocated before it was reserved counts in both IN USE and RESERVED, so the percentages need not sum to 100.
 	// COOLING is the part of IN USE released and not yet reusable.
-	genRow := func(kind, cidr string, capacity, inUse, reserved, free, cooling int) table.Row {
-		withPercentage := func(n int) string {
-			return fmt.Sprintf("%.5g (%.f%%)", float64(n), 100*float64(n)/float64(capacity))
+	genRow := func(kind, cidr string, capacity, inUse, reserved, free, cooling float64) table.Row {
+		withPercentage := func(n float64) string {
+			return fmt.Sprintf("%.5g (%.f%%)", n, 100*n/capacity)
 		}
 		return table.Row{
 			kind,
 			cidr,
-			fmt.Sprintf("%.5g", float64(capacity)),
+			fmt.Sprintf("%.5g", capacity),
 			withPercentage(inUse),
 			withPercentage(reserved),
 			withPercentage(free),
@@ -236,12 +237,14 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 	for _, poolUse := range usage {
 		var blockRows []table.Row
 		for _, blockUse := range poolUse.Blocks {
-			blockRows = append(blockRows, genRow("Block", blockUse.CIDR.String(), blockUse.Capacity, blockUse.InUse, blockUse.Reserved, blockUse.Free, blockUse.Cooling))
+			blockRows = append(blockRows, genRow("Block", blockUse.CIDR.String(),
+				float64(blockUse.Capacity), float64(blockUse.InUse), float64(blockUse.Reserved), float64(blockUse.Free), float64(blockUse.Cooling)))
 		}
 		if ones, _ := poolUse.CIDR.Mask.Size(); ones > 0 {
 			// Only show the IP Pool row for a real IP Pool and not for the orphaned
 			// block case.
-			t.AppendRow(genRow("IP Pool", poolUse.CIDR.String(), poolUse.Capacity, poolUse.InUse, poolUse.Reserved, poolUse.Free, poolUse.Cooling))
+			t.AppendRow(genRow("IP Pool", poolUse.CIDR.String(),
+				bigToFloat(poolUse.Capacity), float64(poolUse.InUse), bigToFloat(poolUse.Reserved), bigToFloat(poolUse.Free), float64(poolUse.Cooling)))
 		}
 		if showBlocks {
 			t.AppendRows(blockRows)
@@ -250,6 +253,11 @@ func ShowBlockUtilization(ctx context.Context, ipamClient ipam.Interface, showBl
 	t.Render()
 
 	return nil
+}
+
+func bigToFloat(n *big.Int) float64 {
+	f, _ := new(big.Float).SetInt(n).Float64()
+	return f
 }
 
 func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {
