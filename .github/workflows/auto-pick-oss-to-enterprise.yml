@@ -17,7 +17,9 @@
 #                             encrypts the pick artifact            (Job A + B)
 #   TIGERA_BOT_PAT            write calico-private token              (Job B)
 #   SLACK_MERGE_CAT_TOKEN + SLACK_NOTIFY_MAP   author DM              (Job B)
-#   ALERT_SLACK_CHANNEL (var)  channel id for escalation/failure alerts (Job B)
+#   ALERT_SLACK_CHANNEL (var)  channel id for escalation/hold/failure alerts (Job B)
+#   MERGE_CAT_REF (var)        tigera/merge-queue-bot branch for the hold check
+#                             (default master; read with TIGERA_BOT_PAT_READONLY)
 
 name: Auto-pick OSS PR into Enterprise
 
@@ -98,6 +100,8 @@ jobs:
       severity: ${{ steps.escalation.outputs.severity }}
       export: ${{ steps.export.outputs.export }}
       artifact: ${{ steps.encrypt.outputs.artifact }}
+      hold: ${{ steps.deps.outputs.hold }}
+      waits_on: ${{ steps.deps.outputs.waits_on }}
     steps:
       # Fetch the vendored scripts without checking out the (large) repo; the
       # enterprise clone happens into the workspace root, so the scripts live
@@ -147,6 +151,54 @@ jobs:
           MERGE_SHA: ${{ steps.resolve.outputs.sha }}
         run: bash "$RUNNER_TEMP/oss-pick.sh" pick
 
+      # 1a. A conflict may wait on an earlier unmerged pick; hold=true skips the
+      #     agent. Errors leave hold unset.
+      - name: Set up Go for merge-cat
+        if: steps.pick.outputs.outcome == 'conflict'
+        continue-on-error: true
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Check unmerged dependencies
+        id: deps
+        if: steps.pick.outputs.outcome == 'conflict'
+        continue-on-error: true
+        env:
+          MERGE_CAT_REF: ${{ vars.MERGE_CAT_REF || 'master' }}
+          TRIGGERED_BY_ACTION: ee-pick-deps
+          TRIGGER_MERGE_SHA: ${{ steps.resolve.outputs.sha }}
+          BOT_GITHUB_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
+          ENT_OWNER: tigera
+          ENT_REPO: calico-private
+          ENT_REPO_URL: https://github.com/tigera/calico-private.git
+          OSS_OWNER: projectcalico
+          OSS_REPO: calico
+          OSS_REPO_URL: https://github.com/projectcalico/calico.git
+        run: |
+          # Both clones keep the token in .git/config, and the agent runs next on this runner.
+          trap 'rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise"' EXIT
+          export CONFLICTED_FILES="${PICK_CONFLICTS_FILE:-$RUNNER_TEMP/pick-conflicts}"
+          git clone --quiet --depth 1 --branch "$MERGE_CAT_REF" \
+            "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" \
+            "$RUNNER_TEMP/merge-cat"
+          # merge-cat clones Enterprise next to its build directory, i.e. RUNNER_TEMP/calico-enterprise.
+          cd "$RUNNER_TEMP/merge-cat"
+          go build -o merge-queue-bot .
+          # stdout carries Enterprise PR numbers and this log is public; outputs go to GITHUB_OUTPUT.
+          ./merge-queue-bot > /dev/null
+
+      # Belt and braces for the trap above: a killed step may skip it.
+      - name: Remove merge-cat clones
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise"
+
+      - name: Summarize hold
+        if: steps.deps.outputs.hold == 'true'
+        run: |
+          echo "### Auto-pick HELD: waits on earlier OSS PRs" >> "$GITHUB_STEP_SUMMARY"
+
       # 1b. Prepare the change context for Claude as UNTRUSTED data (PR title,
       #     body, commit messages) in a file, so the author-controlled text never
       #     enters Claude's instructions. Read-only token.
@@ -154,6 +206,7 @@ jobs:
         if: >
           steps.resolve.outputs.proceed == 'true' &&
           steps.resolve.outputs.trusted == 'true' &&
+          steps.deps.outputs.hold != 'true' &&
           steps.pick.outputs.outcome == 'conflict'
         env:
           PR_NUMBER: ${{ steps.resolve.outputs.pr }}
@@ -186,6 +239,7 @@ jobs:
         if: >
           steps.resolve.outputs.proceed == 'true' &&
           steps.resolve.outputs.trusted == 'true' &&
+          steps.deps.outputs.hold != 'true' &&
           steps.pick.outputs.outcome == 'conflict'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
 
@@ -194,6 +248,7 @@ jobs:
         if: >
           steps.resolve.outputs.proceed == 'true' &&
           steps.resolve.outputs.trusted == 'true' &&
+          steps.deps.outputs.hold != 'true' &&
           steps.pick.outputs.outcome == 'conflict'
         uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
         continue-on-error: true
@@ -319,6 +374,7 @@ jobs:
         if: >
           steps.resolve.outputs.proceed == 'true' &&
           steps.pick.outputs.outcome == 'conflict' &&
+          steps.deps.outputs.hold != 'true' &&
           steps.claude.outcome == 'success'
         env:
           PR_NUMBER: ${{ steps.resolve.outputs.pr }}
@@ -337,7 +393,10 @@ jobs:
       #     A non-member's conflict skips the agent and goes to the merger.
       - name: Detect escalation and severity
         id: escalation
-        if: steps.resolve.outputs.proceed == 'true' && steps.pick.outputs.outcome == 'conflict'
+        if: >
+          steps.resolve.outputs.proceed == 'true' &&
+          steps.pick.outputs.outcome == 'conflict' &&
+          steps.deps.outputs.hold != 'true'
         env:
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           TRUSTED: ${{ steps.resolve.outputs.trusted }}
@@ -376,6 +435,7 @@ jobs:
         if: >
           steps.resolve.outputs.proceed == 'true' &&
           steps.escalation.outputs.escalated != 'true' &&
+          steps.deps.outputs.hold != 'true' &&
           (steps.pick.outputs.outcome == 'clean' ||
            steps.pick.outputs.outcome == 'conflict')
         env:
@@ -393,6 +453,7 @@ jobs:
         if: >
           steps.resolve.outputs.proceed == 'true' &&
           steps.escalation.outputs.escalated != 'true' &&
+          steps.deps.outputs.hold != 'true' &&
           (steps.pick.outputs.outcome == 'clean' ||
            steps.pick.outputs.outcome == 'conflict')
         env:
@@ -410,8 +471,9 @@ jobs:
       - name: Encrypt pick artifact
         id: encrypt
         if: >
-          steps.export.outputs.export == 'ready' ||
-          steps.escalation.outputs.escalated == 'true'
+          steps.deps.outputs.hold != 'true' &&
+          (steps.export.outputs.export == 'ready' ||
+           steps.escalation.outputs.escalated == 'true')
         env:
           ARTIFACT_KEY: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
           ESCALATED: ${{ steps.escalation.outputs.escalated }}
@@ -430,7 +492,7 @@ jobs:
           echo "artifact=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload pick artifact
-        if: steps.encrypt.outputs.artifact == 'true'
+        if: steps.deps.outputs.hold != 'true' && steps.encrypt.outputs.artifact == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pick-export-${{ github.run_id }}
@@ -457,8 +519,13 @@ jobs:
     needs: pick
     if: always() && needs.pick.result != 'skipped' && needs.pick.result != 'cancelled'
     runs-on: ubuntu-latest
+    # issues: write only to label a held source PR, with github.token.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
     env:
-      # Common, NON-secret values. github.token is read-only here. The Slack BOT
+      # Common, NON-secret values. github.token here can only add labels. The Slack BOT
       # TOKEN is deliberately NOT job-wide: it stays per-notify step. (There is no
       # Claude step in this job, but keeping the pattern avoids a future slip.)
       GH_TOKEN: ${{ github.token }}
@@ -550,6 +617,28 @@ jobs:
           REPORT_FILE: /tmp/pick-export/report.md
         run: node "$RUNNER_TEMP/notify-slack.js"
 
+      # Held: the pick waits on earlier unmerged picks. Label the source PR so the
+      # hold is visible; soft, so the DM still goes out.
+      - name: Label held
+        if: needs.pick.outputs.hold == 'true'
+        continue-on-error: true
+        env:
+          PR: ${{ needs.pick.outputs.pr }}
+        run: gh api "repos/${SOURCE_REPO}/issues/${PR}/labels" -f 'labels[]=ee-pick-held' > /dev/null
+
+      - name: Notify author of hold on Slack
+        if: always() && needs.pick.outputs.hold == 'true'
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
+          ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
+          AUTHOR_LOGIN: ${{ needs.pick.outputs.owner }}
+          NOTIFY_AS: ${{ needs.pick.outputs.owner != needs.pick.outputs.login && 'merger' || 'author' }}
+          SRC_PR: ${{ needs.pick.outputs.pr }}
+          MODE: held
+          WAITS_ON: ${{ needs.pick.outputs.waits_on }}
+          EE_REPO: ${{ env.TARGET_REPO }}
+        run: node "$RUNNER_TEMP/notify-slack.js"
+
       # Nothing to pick (superseded / empty): informational DM to the author
       # only, not the errors channel. A re-run whose pick PR already exists
       # stays silent.
@@ -560,6 +649,7 @@ jobs:
           needs.pick.outputs.proceed == 'true' &&
           needs.pick.outputs.outcome != 'already' &&
           needs.pick.outputs.escalated != 'true' &&
+          needs.pick.outputs.hold != 'true' &&
           needs.pick.outputs.export != 'ready' &&
           steps.openpr.outputs.pr_url == '' &&
           needs.pick.outputs.login != ''
@@ -610,6 +700,7 @@ jobs:
           SEVERITY: ${{ needs.pick.outputs.severity }}
           ESCALATED: ${{ needs.pick.outputs.escalated }}
           EXPORTV: ${{ needs.pick.outputs.export }}
+          HELD: ${{ needs.pick.outputs.hold }}
           PRURL: ${{ steps.openpr.outputs.pr_url }}
         run: |
           {
@@ -617,5 +708,6 @@ jobs:
             echo "- resolved PR: ${PR:-none} (proceed=${PROCEED:-false})"
             echo "- outcome: ${OUTCOME:-n/a}, export: ${EXPORTV:-n/a}"
             echo "- severity: ${SEVERITY:-n/a}, escalated: ${ESCALATED:-false}"
+            echo "- held: ${HELD:-false}"
             echo "- pick PR: ${PRURL:-none}"
           } >> "$GITHUB_STEP_SUMMARY"
