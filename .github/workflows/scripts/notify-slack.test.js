@@ -77,3 +77,18 @@ test('picked unchanged', () => {
     ':warning:  Heavy conflict, AI-resolved. <https://github.com/x/y/pull/9|Please review> closely.',
   ].join('\n'));
 });
+
+test('held: null and non-object entries do not crash', () => {
+  const { text } = buildText({ ...base, MODE: 'held', WAITS_ON: '[null]' });
+  assert.strictEqual(text.split('\n')[2], '*Waiting on:* earlier OSS PRs');
+  const r = buildText({ ...base, MODE: 'held', WAITS_ON: JSON.stringify([null, 5, { oss_pr: 7, ee_pr: 0 }]) });
+  assert.strictEqual(r.text.split('\n')[2], '*Waiting on:* #7 (no pick yet)');
+});
+
+test('held: entry values are sanitized', () => {
+  const { text } = buildText({
+    ...base, MODE: 'held',
+    WAITS_ON: JSON.stringify([{ oss_pr: '1|x', sha: 'a<b>|*cdefgh', ee_pr: '9>y' }]),
+  });
+  assert.strictEqual(text.split('\n')[2], '*Waiting on:* abcdefg (no pick yet)');
+});

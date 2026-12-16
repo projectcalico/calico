@@ -24,10 +24,9 @@
 //   REPORT_FILE      resolution report (escalated mode). Posted as a threaded
 //                    reply under the notification (in both the DM and the
 //                    channel), so the main message stays short.
-//   ALERT_CHANNEL    Slack channel id; an escalation or failure is also posted
-//                    here (short reason + run link, with the report in a thread
-//                    reply), so an error is never invisible even when the author
-//                    is unmapped or unknown. A noop or picked success only DMs.
+//   ALERT_CHANNEL    Slack channel id; escalated and held messages are also
+//                    posted here (report in a thread reply), even when the
+//                    author is unmapped. A noop or picked success only DMs.
 //   TARGET_LABEL     Human label for the target (e.g. "Enterprise").
 //   TARGET_BRANCH    Target branch (e.g. "master").
 
@@ -71,9 +70,12 @@ function waitingOn(env) {
   const server = env.GITHUB_SERVER_URL || 'https://github.com';
   const eeRepo = env.EE_REPO || 'tigera/calico-private';
   const eeName = eeRepo.split('/').pop();
+  const pos = (n) => Number.isInteger(n) && n > 0;
+  entries = entries.filter((e) => e && typeof e === 'object');
+  if (entries.length === 0) return 'earlier OSS PRs';
   return entries.map((e) => {
-    const oss = e.oss_pr ? `#${e.oss_pr}` : String(e.sha || '').slice(0, 7);
-    const ee = e.ee_pr
+    const oss = pos(e.oss_pr) ? `#${e.oss_pr}` : String(e.sha || '').replace(/[<>|*]/g, '').slice(0, 7);
+    const ee = pos(e.ee_pr)
       ? `<${server}/${eeRepo}/pull/${e.ee_pr}|${eeName}#${e.ee_pr}>`
       : 'no pick yet';
     return `${oss} (${ee})${e.held ? ', held' : ''}`;
@@ -161,8 +163,7 @@ async function main() {
   // invisible even when the author is unmapped or unknown.
   const author = env.AUTHOR_LOGIN || '';
   const slackId = author ? slackIdFor(author, map) : '';
-  // Mirror errors (escalation, failure) to the alert channel; a noop or a plain
-  // "picked" success only DMs the author.
+  // Escalated and held messages also go to the alert channel; noop and picked only DM.
   const alertChannel = ((env.MODE === 'escalated' || env.MODE === 'held') && env.ALERT_CHANNEL) ? env.ALERT_CHANNEL : '';
   if (!slackId && !alertChannel) {
     console.log(`::notice::author ${author || '(none)'} not in PICK_NOTIFY_MAP and no alert channel -- skipping`);
