@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -263,14 +264,22 @@ func TestDeterministic(t *testing.T) {
 		}
 		return true
 	}
-	a := Build(smallComposite())
-	if !same(a, Build(smallComposite())) {
+	// The composite at a fraction of its size, with the rule shapes: every preset's code paths,
+	// without rendering tens of megabytes three times.
+	small := func() Spec {
+		spec := smallComposite()
+		shapes := DefaultShapes()
+		spec.Shapes = &shapes
+		return spec
+	}
+	a := Build(small())
+	if !same(a, Build(small())) {
 		t.Fatal("two builds of the same spec differ")
 	}
-	if !bytes.Equal(render(t, a), render(t, Build(smallComposite()))) {
+	if !bytes.Equal(render(t, a), render(t, Build(small()))) {
 		t.Fatal("two builds of the same spec rendered differently")
 	}
-	other := smallComposite()
+	other := small()
 	other.Seed++
 	if same(a, Build(other)) {
 		t.Fatal("a different seed built the same policy set")
@@ -787,6 +796,19 @@ func TestBuildKeepsItsSpec(t *testing.T) {
 	}
 	if got := fx.DeniedFlow(Egress).DstPort; got != 443 {
 		t.Errorf("denied flow port %d, want 443", got)
+	}
+
+	shapes := DefaultShapes()
+	shapes.LeaveOut = LeaveOutAt(Nftables)
+	want := slices.Clone(shapes.LeaveOut)
+	if len(want) == 0 {
+		t.Fatal("nothing left out for nftables")
+	}
+	sfx := Build(Spec{Seed: DefaultSeed, Shapes: &shapes})
+	shapes.Staged = true
+	shapes.LeaveOut[0] = "changed"
+	if sfx.Spec.Shapes.Staged || !slices.Equal(sfx.Spec.Shapes.LeaveOut, want) {
+		t.Errorf("fixture shapes changed with the caller's: %+v", *sfx.Spec.Shapes)
 	}
 }
 

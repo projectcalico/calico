@@ -41,6 +41,7 @@ type Spec struct {
 	Seed     int64
 	Baseline *BaselineParams
 	Egress   *EgressParams
+	Shapes   *ShapesParams
 	// Profile names a profile on the endpoint that allows everything, as the namespace profile
 	// kns.<namespace> of every Kubernetes pod does; a flow that gets past every tier ends there.
 	// Empty leaves the endpoint with no profile.
@@ -248,9 +249,9 @@ const (
 )
 
 // ScaleFromEnv returns spec with its egress dimensions overridden by the POLICYSCALE_POLICIES,
-// POLICYSCALE_RULES_PER_POLICY and POLICYSCALE_IPSETS environment variables where set, so that a
-// run can be pointed at a larger set than the presets without a code change. Unset or unparsable
-// variables leave the preset value alone.
+// POLICYSCALE_RULES_PER_POLICY and POLICYSCALE_IPSETS environment variables where set, so that
+// the benchmarks and the policyscale command can be pointed at a larger set than the presets
+// without a code change. Unset or unparsable variables leave the preset value alone.
 func ScaleFromEnv(spec Spec) Spec {
 	if spec.Egress == nil {
 		return spec

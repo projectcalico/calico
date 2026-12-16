@@ -48,16 +48,16 @@ func main() {
 
 func run() (err error) {
 	var (
-		preset    = flag.String("preset", "composite", "policy set to render: baseline, egress or composite")
-		seed      = flag.Int64("seed", policyscale.DefaultSeed, "generator seed")
+		preset    = flag.String("preset", "composite", "policy set to render: baseline, egress, composite or shapes")
+		seed      = flag.Int64("seed", policyscale.DefaultSeed, "generator seed; the shapes preset has no random choices")
 		selector  = flag.String("selector", policyscale.TargetSelector, "endpoint selector the policies apply to")
 		profile   = flag.String("profile", policyscale.DefaultProfile, "the endpoint's namespace profile, kns.<namespace>, which allows what gets past every tier; empty for an endpoint with none")
 		staged    = flag.Bool("staged", true, "render StagedGlobalNetworkPolicy rather than GlobalNetworkPolicy; staged policies are evaluated for the pending verdict but program no enforcement rules, so the set is safe to apply to a live cluster")
 		out       = flag.String("out", "-", "output file, - for stdout")
-		flows     = flag.Int("flows", 0, "instead of resources, print this many flows with their expected traces")
+		flows     = flag.Int("flows", 0, "instead of resources, print this many flows with their expected traces; the shapes preset prints every flow aimed at its rules")
 		direction = flag.String("direction", "egress", "direction of the printed flows: ingress or egress")
-		miss      = flag.Float64("miss-fraction", 0.1, "fraction of printed flows that match no rule")
-		repeat    = flag.Float64("repeat-fraction", 0.5, "fraction of printed flows that repeat an earlier one with a new source port")
+		miss      = flag.Float64("miss-fraction", 0.1, "fraction of printed flows that match no rule; not used by the shapes preset")
+		repeat    = flag.Float64("repeat-fraction", 0.5, "fraction of printed flows that repeat an earlier one with a new source port; not used by the shapes preset")
 	)
 	flag.Parse()
 
@@ -69,6 +69,8 @@ func run() (err error) {
 		spec = policyscale.EgressAllowList()
 	case "composite":
 		spec = policyscale.Composite()
+	case "shapes":
+		spec = policyscale.RuleShapes()
 	default:
 		return fmt.Errorf("unknown preset %q", *preset)
 	}
@@ -117,6 +119,14 @@ func run() (err error) {
 		return fx.Expect(dir, f)
 	}
 	pw := &printer{w: bw}
+	if spec.Shapes != nil {
+		pw.printf("protocol\tsrc\tsport\tdst\tdport\texpected\tflow\tdifferences\n")
+		for _, sf := range fx.ShapeFlows(dir) {
+			f := sf.Flow
+			pw.printf("%d\t%s\t%d\t%s\t%d\t%v\t%s\t%v\n", f.Protocol, f.SrcIP, f.SrcPort, f.DstIP, f.DstPort, expect(f), sf.Name, sf.Differences)
+		}
+		return pw.err
+	}
 	pw.printf("protocol\tsrc\tsport\tdst\tdport\texpected\n")
 	s := fx.NewSampler(*seed, policyscale.FlowModel{Direction: dir, MissFraction: *miss, RepeatFraction: *repeat})
 	for i := 0; i < *flows; i++ {
