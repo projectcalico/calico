@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"math/bits"
 	"runtime"
 	"slices"
@@ -2521,8 +2522,11 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 	var orphanedBlocks *PoolUtilization
 	if wantAllPools {
 		orphanedBlocks = &PoolUtilization{
-			Name: "orphaned allocation blocks",
-			CIDR: net.MustParseNetwork("0.0.0.0/0").IPNet,
+			Name:      "orphaned allocation blocks",
+			CIDR:      net.MustParseNetwork("0.0.0.0/0").IPNet,
+			Capacity:  big.NewInt(0),
+			Reserved:  big.NewInt(0),
+			Available: big.NewInt(0),
 		}
 		usage = append(usage, orphanedBlocks)
 	}
@@ -2572,9 +2576,10 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 			// meaningless.
 			continue
 		}
+		available := big.NewInt(0)
 		for _, b := range poolUse.Blocks {
 			poolUse.InUse += b.InUse
-			poolUse.Available += b.Available
+			available.Add(available, big.NewInt(int64(b.Available)))
 		}
 		capacity, reserved, availableOutsideBlocks, err := countPoolSpace(poolUse.CIDR, reservations, poolUse.Blocks)
 		if err != nil {
@@ -2582,7 +2587,7 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 		}
 		poolUse.Capacity = capacity
 		poolUse.Reserved = reserved
-		poolUse.Available += availableOutsideBlocks
+		poolUse.Available = available.Add(available, availableOutsideBlocks)
 	}
 	return usage, nil
 }
