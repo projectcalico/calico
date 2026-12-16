@@ -61,6 +61,13 @@ type Fixture struct {
 
 	missingRefs  int
 	egressTarget *EgressTarget
+
+	shapeRules     [2][]*ShapeRule
+	shapeUnmatched [2][]ShapeFlow
+	namedPorts     []NamedPort
+	services       []Service
+	namedPortBySet map[string]NamedPort
+	serviceBySet   map[string]Service
 }
 
 // EgressTarget describes the one egress rule a matching flow is built to hit when
@@ -84,6 +91,9 @@ type tierModel struct {
 type policyModel struct {
 	name  string
 	rules []*ruleModel
+	// staged policies are left out of the enforced verdict, and count as enforced in the pending
+	// one.
+	staged bool
 
 	id     *proto.PolicyID
 	policy *proto.Policy
@@ -93,15 +103,39 @@ type policyModel struct {
 // unconstrained. The oracle evaluates this, never the proto.
 type ruleModel struct {
 	action                               string // "allow", "deny" or "pass".
-	protocol                             *protocolModel
 	dstPorts                             []int32
 	dstNet                               netip.Prefix
 	srcSet, notSrcSet, dstSet, notDstSet string
+
+	// The criteria below are used by the rule-shape preset.
+	protocol, notProtocol *protocolModel
+	ipVersion             int // 0 for either family, else 4 or 6.
+	icmp, notICMP         *icmpModel
+	srcPortRanges         []portRange
+	notSrcPortRanges      []portRange
+	dstPortRanges         []portRange
+	notDstPortRanges      []portRange
+	srcNets, notSrcNets   []netip.Prefix
+	dstNets, notDstNets   []netip.Prefix
+	// IP+port sets: a named port on the destination, its negation, and a destination service.
+	dstNamedPortSet, notDstNamedPortSet string
+	srcNamedPortSet, notSrcNamedPortSet string
+	dstServiceSet                       string
+
+	// shape is set on the rules the rule-shape preset builds.
+	shape *ShapeRule
 }
 
-// protocolModel is a rule's protocol as the API spells it.
+func (r *ruleModel) hasPorts() bool {
+	return len(r.dstPorts) > 0 || len(r.srcPortRanges) > 0 || len(r.notSrcPortRanges) > 0 ||
+		len(r.dstPortRanges) > 0 || len(r.notDstPortRanges) > 0 ||
+		r.dstNamedPortSet != "" || r.notDstNamedPortSet != "" || r.srcNamedPortSet != "" || r.notSrcNamedPortSet != ""
+}
+
+// protocolModel is a rule's protocol as the API spells it: a name, or a number when name is empty.
 type protocolModel struct {
-	name string
+	name   string
+	number int
 }
 
 // tcpProtocol is the protocol of the presets' port rules. The API only takes ports alongside a
@@ -109,11 +143,28 @@ type protocolModel struct {
 // flows.
 func tcpProtocol() *protocolModel { return &protocolModel{name: "TCP"} }
 
+// icmpModel is a rule's ICMP type, and code when hasCode is set.
+type icmpModel struct {
+	typ, code int
+	hasCode   bool
+}
+
+type portRange struct{ first, last int32 }
+
 type ipSetModel struct {
 	id      string
-	members []string // CIDR strings, as the store takes them.
+	members []string // CIDR strings, or "ip,proto:port" for an IP+port set, as the store takes them.
 	addrs   map[netip.Addr]struct{}
+	// ipPorts holds the members of an IP+port set, which is the kind of set Felix sends for named
+	// ports and service matches.
+	ipPorts map[ipPortMember]struct{}
 	missing bool
+}
+
+type ipPortMember struct {
+	addr     netip.Addr
+	protocol int
+	port     int
 }
 
 // Build materialises a Spec. Each preset draws from its own generator seeded with Spec.Seed, so a
@@ -134,15 +185,25 @@ func Build(spec Spec) *Fixture {
 		c.PortWeights, c.PortsPerRule = slices.Clone(c.PortWeights), slices.Clone(c.PortsPerRule)
 		spec.Egress = &c
 	}
+	if s := spec.Shapes; s != nil {
+		c := *s
+		c.LeaveOut = slices.Clone(c.LeaveOut)
+		spec.Shapes = &c
+	}
 	fx := &Fixture{
-		Spec: spec,
-		sets: map[string]*ipSetModel{},
+		Spec:           spec,
+		sets:           map[string]*ipSetModel{},
+		namedPortBySet: map[string]NamedPort{},
+		serviceBySet:   map[string]Service{},
 	}
 	if spec.Baseline != nil {
 		fx.buildBaseline(rand.New(rand.NewSource(spec.Seed)), *spec.Baseline)
 	}
 	if spec.Egress != nil {
 		fx.buildEgress(rand.New(rand.NewSource(spec.Seed)), *spec.Egress)
+	}
+	if spec.Shapes != nil {
+		fx.buildShapes(*spec.Shapes)
 	}
 	for _, t := range fx.tiers {
 		for dir, policies := range t.policies {
@@ -151,7 +212,7 @@ func Build(spec Spec) *Fixture {
 					// The API takes ports only alongside a protocol, so a rule without one
 					// couldn't be rendered, and adding one would make the cluster reject flows
 					// the store accepts.
-					if len(r.dstPorts) > 0 && r.protocol == nil {
+					if r.hasPorts() && r.protocol == nil {
 						panic(fmt.Sprintf("policyscale: rule %d of %s/%s has ports but no protocol", i, t.name, p.name))
 					}
 				}
@@ -401,12 +462,32 @@ func (fx *Fixture) addSet(id string, members []string) {
 	fx.setOrder = append(fx.setOrder, id)
 }
 
+// addIPPortSet adds an IP+port set holding the given members.
+func (fx *Fixture) addIPPortSet(id string, members []ipPortMember) {
+	if _, ok := fx.sets[id]; ok {
+		return
+	}
+	s := &ipSetModel{id: id, ipPorts: make(map[ipPortMember]struct{}, len(members))}
+	for _, m := range members {
+		s.ipPorts[m] = struct{}{}
+		s.members = append(s.members, fmt.Sprintf("%s,%s:%d", m.addr, l4ProtocolName[m.protocol], m.port))
+	}
+	fx.sets[id] = s
+	fx.setOrder = append(fx.setOrder, id)
+}
+
+// isIPPort reports whether the set is an IP+port set rather than a set of CIDRs.
+func (s *ipSetModel) isIPPort() bool { return s.ipPorts != nil }
+
+// l4ProtocolName is how Felix spells the protocol of an IP+port set member.
+var l4ProtocolName = map[int]string{ProtocolTCP: "tcp", ProtocolUDP: "udp", ProtocolSCTP: "sctp"}
+
 func (p *policyModel) buildProto(tier string, dir Direction) {
 	protoRules := make([]*proto.Rule, len(p.rules))
 	for i, r := range p.rules {
 		protoRules[i] = r.proto()
 	}
-	p.id = &proto.PolicyID{Name: p.name, Kind: v3.KindGlobalNetworkPolicy}
+	p.id = &proto.PolicyID{Name: p.name, Kind: p.kind()}
 	p.policy = &proto.Policy{Tier: tier}
 	if dir == Egress {
 		p.policy.OutboundRules = protoRules
@@ -429,6 +510,45 @@ func (r *ruleModel) proto() *proto.Rule {
 		pr.DstNet = []string{r.dstNet.String()}
 	}
 	pr.Protocol = r.protocol.proto()
+	pr.NotProtocol = r.notProtocol.proto()
+	pr.IpVersion = r.protoIPVersion()
+	if r.icmp != nil {
+		if r.icmp.hasCode {
+			pr.Icmp = &proto.Rule_IcmpTypeCode{IcmpTypeCode: &proto.IcmpTypeAndCode{Type: int32(r.icmp.typ), Code: int32(r.icmp.code)}}
+		} else {
+			pr.Icmp = &proto.Rule_IcmpType{IcmpType: int32(r.icmp.typ)}
+		}
+	}
+	if r.notICMP != nil {
+		if r.notICMP.hasCode {
+			pr.NotIcmp = &proto.Rule_NotIcmpTypeCode{NotIcmpTypeCode: &proto.IcmpTypeAndCode{Type: int32(r.notICMP.typ), Code: int32(r.notICMP.code)}}
+		} else {
+			pr.NotIcmp = &proto.Rule_NotIcmpType{NotIcmpType: int32(r.notICMP.typ)}
+		}
+	}
+	pr.SrcPorts = append(pr.SrcPorts, protoPortRanges(r.srcPortRanges)...)
+	pr.DstPorts = append(pr.DstPorts, protoPortRanges(r.dstPortRanges)...)
+	pr.NotDstPorts = protoPortRanges(r.notDstPortRanges)
+	pr.SrcNet = prefixStrings(r.srcNets)
+	pr.NotSrcNet = prefixStrings(r.notSrcNets)
+	pr.DstNet = append(pr.DstNet, prefixStrings(r.dstNets)...)
+	pr.NotDstNet = prefixStrings(r.notDstNets)
+	if r.dstNamedPortSet != "" {
+		pr.DstNamedPortIpSetIds = []string{r.dstNamedPortSet}
+	}
+	if r.notDstNamedPortSet != "" {
+		pr.NotDstNamedPortIpSetIds = []string{r.notDstNamedPortSet}
+	}
+	pr.NotSrcPorts = protoPortRanges(r.notSrcPortRanges)
+	if r.srcNamedPortSet != "" {
+		pr.SrcNamedPortIpSetIds = []string{r.srcNamedPortSet}
+	}
+	if r.notSrcNamedPortSet != "" {
+		pr.NotSrcNamedPortIpSetIds = []string{r.notSrcNamedPortSet}
+	}
+	if r.dstServiceSet != "" {
+		pr.DstIpPortSetIds = []string{r.dstServiceSet}
+	}
 	if r.srcSet != "" {
 		pr.SrcIpSetIds = []string{r.srcSet}
 	}
@@ -444,12 +564,60 @@ func (r *ruleModel) proto() *proto.Rule {
 	return pr
 }
 
+func (p *policyModel) kind() string {
+	if p.staged {
+		return v3.KindStagedGlobalNetworkPolicy
+	}
+	return v3.KindGlobalNetworkPolicy
+}
+
 // proto returns the protocol as Felix sends it: names lower case, as the v1 data model has them.
 func (p *protocolModel) proto() *proto.Protocol {
-	if p == nil {
+	switch {
+	case p == nil:
 		return nil
+	case p.name != "":
+		return &proto.Protocol{NumberOrName: &proto.Protocol_Name{Name: strings.ToLower(p.name)}}
+	default:
+		return &proto.Protocol{NumberOrName: &proto.Protocol_Number{Number: int32(p.number)}}
 	}
-	return &proto.Protocol{NumberOrName: &proto.Protocol_Name{Name: strings.ToLower(p.name)}}
+}
+
+// protoIPVersion returns the IP version as Felix sends it, which takes it from the protocol name
+// when the rule doesn't give one: ICMP is IPv4 and ICMPv6 is IPv6.
+func (r *ruleModel) protoIPVersion() proto.IPVersion {
+	v := r.ipVersion
+	if v == 0 && r.protocol != nil {
+		switch strings.ToLower(r.protocol.name) {
+		case "icmp":
+			v = 4
+		case "icmpv6":
+			v = 6
+		}
+	}
+	switch v {
+	case 4:
+		return proto.IPVersion_IPV4
+	case 6:
+		return proto.IPVersion_IPV6
+	}
+	return proto.IPVersion_ANY
+}
+
+func protoPortRanges(ranges []portRange) []*proto.PortRange {
+	var out []*proto.PortRange
+	for _, r := range ranges {
+		out = append(out, &proto.PortRange{First: r.first, Last: r.last})
+	}
+	return out
+}
+
+func prefixStrings(prefixes []netip.Prefix) []string {
+	var out []string
+	for _, p := range prefixes {
+		out = append(out, p.String())
+	}
+	return out
 }
 
 // Tiers returns the tier names in evaluation order.

@@ -15,11 +15,14 @@
 package policyscale
 
 import (
+	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	"github.com/projectcalico/api/pkg/lib/numorstring"
 	googleproto "google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -27,9 +30,11 @@ import (
 	"github.com/projectcalico/calico/felix/labelindex"
 	"github.com/projectcalico/calico/felix/labelindex/ipsetmember"
 	"github.com/projectcalico/calico/felix/proto"
+	"github.com/projectcalico/calico/lib/std/uniquelabels"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/syncersv1/updateprocessors"
+	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
 )
 
 // The rendered resources, run through the update processors and Felix's rule scanner and IP set
@@ -42,10 +47,14 @@ func TestRenderedResourcesReachFelixAsTheStoreHasThem(t *testing.T) {
 	small.Baseline.Policies, small.Baseline.DenyRules = 20, 3
 	small.Baseline.SizeHistogram = []SizeBucket{{40, 1, 9}, {5, 10, 99}}
 	small.Egress.Policies, small.Egress.IPSets = 20, 50
+	staged := DefaultShapes()
+	staged.Staged = true
 	for _, c := range []struct {
 		name string
 		spec Spec
 	}{
+		{"shapes", RuleShapes()},
+		{"shapes with staged policies", Spec{Seed: DefaultSeed, Shapes: &staged}},
 		{"composite", small},
 	} {
 		fx := Build(c.spec)
@@ -56,7 +65,7 @@ func TestRenderedResourcesReachFelixAsTheStoreHasThem(t *testing.T) {
 				for dir, policies := range tm.policies {
 					for _, p := range policies {
 						compared++
-						kind := v3.KindGlobalNetworkPolicy
+						kind := p.kind()
 						if !enforced {
 							kind = AsStaged([]Verdict{{Kind: kind}})[0].Kind
 						}
@@ -107,7 +116,8 @@ func (f *felixView) members(id string) []string {
 }
 
 // felixPolicies runs the resources through the update processors, the rule scanner and the IP set
-// index, and returns the policy updates and set members Felix would send.
+// index, with an endpoint for each named port the fixture lists and the services' endpoints as
+// the fixture describes them, and returns the policy updates and set members Felix would send.
 func felixPolicies(t *testing.T, fx *Fixture, objs []runtime.Object) *felixView {
 	t.Helper()
 	out := &felixView{
@@ -158,8 +168,33 @@ func felixPolicies(t *testing.T, fx *Fixture, objs []runtime.Object) *felixView 
 			}
 		}
 	}
+	for i, np := range fx.NamedPorts() {
+		wep := &model.WorkloadEndpoint{State: "active", Name: fmt.Sprintf("np%d", i), Labels: uniquelabels.Make(nil)}
+		for _, a := range np.Addrs {
+			n := cnet.MustParseCIDR(netip.PrefixFrom(a, a.BitLen()).String())
+			if a.Is4() {
+				wep.IPv4Nets = append(wep.IPv4Nets, n)
+			} else {
+				wep.IPv6Nets = append(wep.IPv6Nets, n)
+			}
+		}
+		wep.Ports = []model.EndpointPort{{Name: np.Name, Protocol: numorstring.ProtocolFromString(np.Protocol), Port: uint16(np.Port)}}
+		key := model.WorkloadEndpointKey{Hostname: "node", OrchestratorID: "k8s", WorkloadID: fmt.Sprintf("np%d", i), EndpointID: "eth0"}
+		idx.OnUpdate(api.Update{KVPair: model.KVPair{Key: key, Value: wep}, UpdateType: api.UpdateTypeKVNew})
+	}
 	for id, d := range out.sets {
-		idx.UpdateIPSet(id, d.Selector, d.NamedPortProtocol, d.NamedPort)
+		if d.Service == "" {
+			idx.UpdateIPSet(id, d.Selector, d.NamedPortProtocol, d.NamedPort)
+			continue
+		}
+		out.byID[id] = map[string]bool{}
+		for _, svc := range fx.Services() {
+			if d.Service == svc.Namespace+"/"+svc.Name {
+				for _, a := range svc.Addrs {
+					out.byID[id][fmt.Sprintf("%s,%s:%d", a, strings.ToLower(svc.Protocol), svc.Port)] = true
+				}
+			}
+		}
 	}
 	for k, r := range parsed.byKey {
 		out.updates[k] = calc.ParsedRulesToActivePolicyUpdate(k, r)
@@ -184,7 +219,13 @@ func withSetMembers(r *proto.Rule, members func(id string) []string) *proto.Rule
 	c.OriginalSrcSelector, c.OriginalDstSelector = "", ""
 	c.OriginalNotSrcSelector, c.OriginalNotDstSelector = "", ""
 	c.OriginalSrcNamespaceSelector, c.OriginalDstNamespaceSelector = "", ""
-	for _, ids := range []*[]string{&c.SrcIpSetIds, &c.DstIpSetIds, &c.NotSrcIpSetIds, &c.NotDstIpSetIds} {
+	c.OriginalDstService, c.OriginalDstServiceNamespace = "", ""
+	c.OriginalSrcService, c.OriginalSrcServiceNamespace = "", ""
+	for _, ids := range []*[]string{
+		&c.SrcIpSetIds, &c.DstIpSetIds, &c.NotSrcIpSetIds, &c.NotDstIpSetIds,
+		&c.SrcNamedPortIpSetIds, &c.DstNamedPortIpSetIds, &c.NotSrcNamedPortIpSetIds, &c.NotDstNamedPortIpSetIds,
+		&c.DstIpPortSetIds,
+	} {
 		var out []string
 		for _, id := range *ids {
 			out = append(out, "{"+strings.Join(members(id), " ")+"}")
