@@ -71,16 +71,40 @@ func (c *retryClient) List(ctx context.Context, list client.ObjectList, opts ...
 	})
 }
 
+// Create retries a dropped create. The apiserver can apply a create and still
+// time out the response, so the retry finds the object this call made and gets
+// AlreadyExists. That case reads the object back into obj and succeeds.
 func (c *retryClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	return c.do(func() error {
+	attempts := 0
+	err := c.do(func() error {
+		attempts++
 		return c.Client.Create(ctx, obj, opts...)
 	})
+
+	// Only a retry can collide with this call's own write. AlreadyExists on the
+	// first attempt means the object was there before, so it stays an error.
+	if attempts > 1 && apierrors.IsAlreadyExists(err) {
+		return c.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+	}
+	return err
 }
 
+// Delete retries a dropped delete. As with Create, a delete the apiserver
+// applied before timing out leaves the retry with NotFound, which here means
+// the object is gone as asked.
 func (c *retryClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	return c.do(func() error {
+	attempts := 0
+	err := c.do(func() error {
+		attempts++
 		return c.Client.Delete(ctx, obj, opts...)
 	})
+
+	// NotFound on the first attempt means the object was never there, which the
+	// caller may want to know about.
+	if attempts > 1 && apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func (c *retryClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {

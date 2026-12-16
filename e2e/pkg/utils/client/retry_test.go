@@ -16,6 +16,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -147,6 +148,98 @@ func TestWithRetryDoesNotRetryNotFound(t *testing.T) {
 	err := c.Get(context.Background(), ctrlclient.ObjectKey{Name: "missing"}, &apiregistrationv1.APIService{})
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	g.Expect(gets).To(Equal(1))
+}
+
+// createThenTimeOut applies the first create and then reports a timeout, as an
+// apiserver does when it writes the object but the response is lost. The first
+// create works on a copy, since a lost response never reaches obj.
+func createThenTimeOut(creates *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		Create: func(ctx context.Context, cli ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			*creates++
+			if *creates > 1 {
+				return cli.Create(ctx, obj, opts...)
+			}
+
+			// The write lands, then the response is dropped on the way back.
+			copied, ok := obj.DeepCopyObject().(ctrlclient.Object)
+			if !ok {
+				return fmt.Errorf("%T does not copy to a client.Object", obj)
+			}
+			if err := cli.Create(ctx, copied, opts...); err != nil {
+				return err
+			}
+			return apierrors.NewTimeoutError("request did not complete within the allowed duration", 1)
+		},
+	}
+}
+
+func TestWithRetryCreateSurvivesItsOwnTimedOutWrite(t *testing.T) {
+	g := NewWithT(t)
+	shrinkRetry(t)
+
+	creates := 0
+	c := WithRetry(interceptor.NewClient(newFakeClient(t), createThenTimeOut(&creates)))
+
+	obj := &apiregistrationv1.APIService{ObjectMeta: metav1.ObjectMeta{Name: "v3.projectcalico.org"}}
+	g.Expect(c.Create(context.Background(), obj)).To(Succeed())
+	g.Expect(creates).To(Equal(2))
+	g.Expect(obj.ResourceVersion).NotTo(BeEmpty(), "the stored object should be read back into obj")
+}
+
+// Without a retry in between, AlreadyExists means somebody else made the object.
+func TestWithRetryCreateReportsAnObjectThatAlreadyExisted(t *testing.T) {
+	g := NewWithT(t)
+	shrinkRetry(t)
+
+	creates := 0
+	existing := &apiregistrationv1.APIService{ObjectMeta: metav1.ObjectMeta{Name: "v3.projectcalico.org"}}
+	c := WithRetry(interceptor.NewClient(newFakeClient(t, existing), createThenTimeOut(&creates)))
+
+	obj := &apiregistrationv1.APIService{ObjectMeta: metav1.ObjectMeta{Name: "v3.projectcalico.org"}}
+	err := c.Create(context.Background(), obj)
+	g.Expect(apierrors.IsAlreadyExists(err)).To(BeTrue())
+	g.Expect(creates).To(Equal(1))
+}
+
+// deleteThenFail applies the first delete and then reports the apiserver as unavailable.
+func deleteThenFail(deletes *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		Delete: func(ctx context.Context, cli ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
+			*deletes++
+			err := cli.Delete(ctx, obj, opts...)
+			if *deletes == 1 && err == nil {
+				return apierrors.NewServiceUnavailable("error trying to reach service: unexpected EOF")
+			}
+			return err
+		},
+	}
+}
+
+func TestWithRetryDeleteSurvivesItsOwnDroppedWrite(t *testing.T) {
+	g := NewWithT(t)
+	shrinkRetry(t)
+
+	deletes := 0
+	existing := &apiregistrationv1.APIService{ObjectMeta: metav1.ObjectMeta{Name: "v3.projectcalico.org"}}
+	c := WithRetry(interceptor.NewClient(newFakeClient(t, existing), deleteThenFail(&deletes)))
+
+	g.Expect(c.Delete(context.Background(), existing.DeepCopy())).To(Succeed())
+	g.Expect(deletes).To(Equal(2))
+}
+
+// Without a retry in between, NotFound means the object was never there.
+func TestWithRetryDeleteReportsAMissingObject(t *testing.T) {
+	g := NewWithT(t)
+	shrinkRetry(t)
+
+	deletes := 0
+	c := WithRetry(interceptor.NewClient(newFakeClient(t), deleteThenFail(&deletes)))
+
+	missing := &apiregistrationv1.APIService{ObjectMeta: metav1.ObjectMeta{Name: "v3.projectcalico.org"}}
+	err := c.Delete(context.Background(), missing)
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	g.Expect(deletes).To(Equal(1))
 }
 
 // A CRD-served v3 shows up in discovery with no aggregated apiserver behind it.
