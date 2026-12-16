@@ -281,11 +281,14 @@ func (s *PolicySets) protoRulesToHnsRules(policyId string, protoRules []*proto.R
 	return
 }
 
-// protoRuleToHnsRules converts a proto rule into equivalent hns rules (one or more resultant rules). For Windows RS3,
-// there are a few limitations to be aware of:
+// protoRuleToHnsRules converts a proto rule into equivalent hns rules (one or more resultant rules).
 //
-// The following types of rules are not supported in this release and will be logged+skipped:
-// Rules with: Negative match criteria other than NotSrcNet/NotDstNet, the 'log' action and ICMP type/codes.
+// The following rules are not supported and will be logged+skipped:
+//   - negative matches other than NotSrcNet/NotDstNet
+//   - the 'log' action
+//   - ICMP type/code matches
+//   - named ports
+//   - service matches combined with NotSrcNet/NotDstNet
 func (s *PolicySets) protoRuleToHnsRules(policyId string, pRule *proto.Rule, isInbound bool, ipPortsPerRule int) ([]*hns.ACLPolicy, error) {
 	log.WithField("policyId", policyId).Debug("protoRuleToHnsRules")
 
