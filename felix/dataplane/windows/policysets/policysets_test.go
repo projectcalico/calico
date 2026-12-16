@@ -774,6 +774,11 @@ func TestNegatedNets(t *testing.T) {
 			wantRemote: "0.0.0.0/1",
 		},
 		{
+			name:    "service match with NotSrcNet is unsupported",
+			rule:    &proto.Rule{DstIpPortSetIds: []string{"svc"}, NotSrcNet: []string{"10.0.0.0/8"}},
+			wantErr: ErrNotSupported,
+		},
+		{
 			name:    "invalid NotSrcNet skips the rule",
 			rule:    &proto.Rule{NotSrcNet: []string{"10.0.0.0/33"}},
 			inbound: true,
@@ -787,6 +792,7 @@ func TestNegatedNets(t *testing.T) {
 				IPSets: map[string][]string{
 					"a":      {"10.0.0.1", "10.0.0.2"},
 					"mapped": {"::ffff:10.0.0.1", "::ffff:10.0.0.2"},
+					"svc":    {"10.0.0.5,tcp:80"},
 				},
 			}
 			ps := NewPolicySets(&mockHNS{}, []IPSetCache{&ipsc}, mockReader(""))

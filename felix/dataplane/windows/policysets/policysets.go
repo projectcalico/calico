@@ -365,6 +365,11 @@ func (s *PolicySets) protoRuleToHnsRules(policyId string, pRule *proto.Rule, isI
 	// DstIpPort sets - these cannot co-exist with other fields, so do them first and short-circuit if set.
 	//
 	if len(ruleCopy.DstIpPortSetIds) > 0 {
+		// This branch renders only the IP+port members, so it would silently drop the exclusion.
+		if len(ruleCopy.NotSrcNet) > 0 || len(ruleCopy.NotDstNet) > 0 {
+			logCxt.Info("Skipping rule because it combines a service match with negated nets (currently unsupported).")
+			return nil, ErrNotSupported
+		}
 		ipsetMembers, err := s.getIPSetAddresses(ruleCopy.DstIpPortSetIds)
 		if err != nil {
 			logCxt.Warn("DstIpPortSetIds could not be resolved, rule will be skipped")
