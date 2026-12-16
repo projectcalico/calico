@@ -446,7 +446,9 @@ var _ = Describe("Webhooks rendering tests", func() {
 		It("should hand a decorating variant every server object", func() {
 			component := webhooks.Component(cfg)
 			Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
-			create, del := component.(render.Overridable).ObjectsBeforeOverrides()
+			overridable, ok := component.(render.Overridable)
+			Expect(ok).To(BeTrue())
+			create, del := overridable.ObjectsBeforeOverrides()
 
 			// A variant modifies these before deciding, so none may have moved to del yet.
 			rtest.ExpectResources(create, serverObjects())

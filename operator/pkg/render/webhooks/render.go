@@ -115,6 +115,7 @@ func (c *component) Objects() ([]client.Object, []client.Object) {
 // configuration in create points at the calico-webhooks Service, and moves them to del otherwise.
 // A variant decorating this component sees every server object, and calls this on its final lists.
 func ReconcileServer(create, del []client.Object) ([]client.Object, []client.Object) {
+	// The server is needed only if some webhook configuration we're creating sends requests to it.
 	needed := slices.ContainsFunc(create, sendsRequestsToServer)
 
 	var keep, drop []client.Object
