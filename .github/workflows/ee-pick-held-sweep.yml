@@ -1,0 +1,92 @@
+name: EE pick held sweep
+
+# Releases OSS PRs labelled ee-pick-held once the Enterprise picks they wait on have merged.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+concurrency:
+  group: ee-pick-held-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    if: github.repository == 'projectcalico/calico'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Go for merge-cat
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Find releasable held PRs
+        id: find
+        env:
+          MERGE_CAT_REF: ${{ vars.MERGE_CAT_REF || 'master' }}
+          TRIGGERED_BY_ACTION: ee-pick-release
+          BOT_GITHUB_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
+          ENT_OWNER: tigera
+          ENT_REPO: calico-private
+          ENT_REPO_URL: https://github.com/tigera/calico-private.git
+          OSS_OWNER: projectcalico
+          OSS_REPO: calico
+          OSS_REPO_URL: https://github.com/projectcalico/calico.git
+        run: |
+          trap 'rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*' EXIT
+          git clone --quiet --depth 1 --branch "$MERGE_CAT_REF" \
+            "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" \
+            "$RUNNER_TEMP/merge-cat"
+          # merge-cat clones Enterprise next to its build directory, i.e. RUNNER_TEMP/calico-enterprise.
+          cd "$RUNNER_TEMP/merge-cat"
+          go build -o merge-queue-bot .
+          # Its stdout and stderr name Enterprise PRs, and this log is public.
+          GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" ./merge-queue-bot \
+            > /dev/null 2> "$RUNNER_TEMP/merge-cat.log"
+          release="$(sed -n 's/^release=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          unlabel="$(sed -n 's/^unlabel=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          echo "release=${release:-[]}" >> "$GITHUB_OUTPUT"
+          echo "unlabel=${unlabel:-[]}" >> "$GITHUB_OUTPUT"
+
+      # Belt and braces for the trap above: a killed step may skip it.
+      - name: Remove merge-cat clones
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*
+
+      - name: Unlabel and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE: ${{ steps.find.outputs.release }}
+          UNLABEL: ${{ steps.find.outputs.unlabel }}
+        run: |
+          drop_label() {
+            # A 404 means the label is already gone; any other error fails the job.
+            if ! out="$(gh api -X DELETE "repos/$REPO/issues/$1/labels/ee-pick-held" 2>&1)"; then
+              case "$out" in *"404"*|*"Not Found"*) ;; *) echo "label removal failed for #$1" >&2; return 1 ;; esac
+            fi
+          }
+          n_unlabel=0
+          n_release=0
+          for n in $(jq -r '.[]' <<< "${UNLABEL:-[]}"); do
+            drop_label "$n"
+            echo "unlabelled #$n"
+            n_unlabel=$((n_unlabel + 1))
+          done
+          for n in $(jq -r '.[]' <<< "${RELEASE:-[]}"); do
+            drop_label "$n"
+            gh workflow run auto-pick-oss-to-enterprise.yml --ref master -f pr="$n"
+            echo "released #$n"
+            n_release=$((n_release + 1))
+          done
+          {
+            echo "### EE pick held sweep"
+            echo "- released: $n_release"
+            echo "- unlabelled only: $n_unlabel"
+          } >> "$GITHUB_STEP_SUMMARY"
