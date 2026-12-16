@@ -1167,6 +1167,7 @@ func (pc *PersistentConnection) Start() error {
 	}
 
 	timedOut := time.After(timeout)
+waitReady:
 	for {
 		err = pc.Runtime.ExecMayFail("stat", loopFile)
 		if err != nil {
@@ -1174,6 +1175,12 @@ func (pc *PersistentConnection) Start() error {
 		}
 		select {
 		case <-timedOut:
+			// Killing a connection that just became ready can RST it, holding its
+			// connlimit slot.
+			if pc.Runtime.ExecMayFail("stat", loopFile) != nil {
+				break waitReady
+			}
+			pc.abandon(runCmd, loopFile)
 			return fmt.Errorf("failed to wait for test-connection to be ready, the loop file did not disappear")
 		case <-time.After(time.Second):
 		}
@@ -1184,6 +1191,28 @@ func (pc *PersistentConnection) Start() error {
 	pc.Name = n
 
 	return nil
+}
+
+// abandon kills a test-connection that never became ready. It keeps retrying
+// its connect, so left running it could connect long after the caller gave up
+// and hold a connection nobody will close. Killing the docker exec client does
+// not reach the process inside the container, so it is targeted by its unique
+// loop file argument.
+func (pc *PersistentConnection) abandon(runCmd *exec.Cmd, loopFile string) {
+	if err := pc.Runtime.ExecMayFail("pkill", "-9", "-f", loopFile); err != nil {
+		// pkill exits 1 when nothing matched; anything else may leave the client running.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			log.WithField("loopfile", loopFile).Info("No test-connection to kill; it may have exited already")
+		} else {
+			log.WithError(err).WithField("loopfile", loopFile).Warn("Failed to kill test-connection; it may still connect later")
+		}
+	}
+	_ = runCmd.Process.Kill()
+	_ = runCmd.Wait()
+	if err := pc.Runtime.ExecMayFail("rm", "-f", loopFile); err != nil {
+		log.WithError(err).WithField("loopfile", loopFile).Warn("Failed to remove loop file")
+	}
 }
 
 func (pc *PersistentConnection) SinceLastPong() time.Duration {
