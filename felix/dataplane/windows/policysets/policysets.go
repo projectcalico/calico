@@ -676,12 +676,24 @@ func excludeNets(addrs, notNets []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	prefixes := remaining.Prefixes()
+	if len(prefixes) > largeExclusionPrefixes {
+		// Each scattered excluded IP costs up to ~22 prefixes, which chunking and
+		// tier flattening multiply further into HNS rules.
+		log.WithFields(log.Fields{
+			"numNets":     len(addrs),
+			"numNotNets":  len(notNets),
+			"numPrefixes": len(prefixes),
+		}).Warn("Excluding notNets produced a large number of CIDRs; HNS rule count may be high.")
+	}
 	var out []string
-	for _, p := range remaining.Prefixes() {
+	for _, p := range prefixes {
 		out = append(out, p.String())
 	}
 	return out, nil
 }
+
+const largeExclusionPrefixes = 1000
 
 func anyAddr() netip.Prefix {
 	if ipVersion == 6 {
