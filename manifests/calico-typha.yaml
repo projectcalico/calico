@@ -2813,7 +2813,7 @@ spec:
                         && ip(c).family() == 4))"
                 failsafeInboundHostPorts:
                   description: |-
-                    FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+                    FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
                     allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
                     cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
                     it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
@@ -2822,23 +2822,37 @@ spec:
                   items:
                     description:
                       ProtoPort is combination of protocol, port, and CIDR.
-                      Protocol and port must be specified.
+                      Port must be specified.
                     properties:
                       net:
+                        maxLength: 49
                         type: string
+                        x-kubernetes-validations:
+                          - message: net must be an IP address or CIDR
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || isCIDR(self) || isIP(self)
                       port:
                         maximum: 65535
                         minimum: 1
                         type: integer
                       protocol:
+                        description:
+                          Protocol is TCP or UDP, matched case-insensitively.
+                          Defaults to TCP if not specified.
+                        maxLength: 16
                         type: string
+                        x-kubernetes-validations:
+                          - message: protocol must be TCP or UDP
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']
                     required:
                       - port
                     type: object
+                  maxItems: 1000
                   type: array
                 failsafeOutboundHostPorts:
                   description: |-
-                    FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+                    FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
                     will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
                     cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
                     to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
@@ -2848,19 +2862,33 @@ spec:
                   items:
                     description:
                       ProtoPort is combination of protocol, port, and CIDR.
-                      Protocol and port must be specified.
+                      Port must be specified.
                     properties:
                       net:
+                        maxLength: 49
                         type: string
+                        x-kubernetes-validations:
+                          - message: net must be an IP address or CIDR
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || isCIDR(self) || isIP(self)
                       port:
                         maximum: 65535
                         minimum: 1
                         type: integer
                       protocol:
+                        description:
+                          Protocol is TCP or UDP, matched case-insensitively.
+                          Defaults to TCP if not specified.
+                        maxLength: 16
                         type: string
+                        x-kubernetes-validations:
+                          - message: protocol must be TCP or UDP
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']
                     required:
                       - port
                     type: object
+                  maxItems: 1000
                   type: array
                 featureDetectOverride:
                   description: |-

@@ -33,6 +33,7 @@ import (
 	"github.com/projectcalico/calico/felix/idalloc"
 	"github.com/projectcalico/calico/felix/testutils"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
+	"github.com/projectcalico/calico/libcalico-go/lib/backend/syncersv1/updateprocessors"
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
 
@@ -230,6 +231,31 @@ var _ = Describe("Config override empty", func() {
 var (
 	nilServerPortSlice []config.ServerPort
 	t                  bool = true
+)
+
+var (
+	defaultFailsafeInboundHostPorts = []config.ProtoPort{
+		{Protocol: "tcp", Port: 22},
+		{Protocol: "udp", Port: 68},
+		{Protocol: "tcp", Port: 179},
+		{Protocol: "tcp", Port: 2379},
+		{Protocol: "tcp", Port: 2380},
+		{Protocol: "tcp", Port: 5473},
+		{Protocol: "tcp", Port: 6443},
+		{Protocol: "tcp", Port: 6666},
+		{Protocol: "tcp", Port: 6667},
+	}
+	defaultFailsafeOutboundHostPorts = []config.ProtoPort{
+		{Protocol: "udp", Port: 53},
+		{Protocol: "udp", Port: 67},
+		{Protocol: "tcp", Port: 179},
+		{Protocol: "tcp", Port: 2379},
+		{Protocol: "tcp", Port: 2380},
+		{Protocol: "tcp", Port: 5473},
+		{Protocol: "tcp", Port: 6443},
+		{Protocol: "tcp", Port: 6666},
+		{Protocol: "tcp", Port: 6667},
+	}
 )
 
 var _ = DescribeTable("Config parsing",
@@ -530,6 +556,25 @@ var _ = DescribeTable("Config parsing",
 		},
 		true,
 	),
+
+	// The syncer passes invalid failsafe entries through as placeholders that
+	// Felix must reject; the API no longer blocks every such value.
+	Entry("FailsafeInboundHostPorts syncer invalid net placeholder -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:"+updateprocessors.InvalidFailsafeNet+":22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts syncer invalid protocol placeholder -> defaulted", "FailsafeInboundHostPorts",
+		updateprocessors.InvalidFailsafeProtocol+":22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeOutboundHostPorts syncer invalid net placeholder -> defaulted", "FailsafeOutboundHostPorts",
+		"tcp:"+updateprocessors.InvalidFailsafeNet+":22", defaultFailsafeOutboundHostPorts, true),
+	Entry("FailsafeOutboundHostPorts syncer invalid protocol placeholder -> defaulted", "FailsafeOutboundHostPorts",
+		updateprocessors.InvalidFailsafeProtocol+":22", defaultFailsafeOutboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts prefix out of range -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:10.0.0.0/33:22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts bracketed garbage -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:[garbage]:22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts unterminated IPv6 brackets -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:[fd00::1]/64:22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeOutboundHostPorts unterminated IPv6 brackets -> defaulted", "FailsafeOutboundHostPorts",
+		"tcp:[fd00::1]/64:22", defaultFailsafeOutboundHostPorts, true),
 
 	Entry("FailsafeInboundHostPorts none", "FailsafeInboundHostPorts", "none", []config.ProtoPort(nil)),
 	Entry("FailsafeOutboundHostPorts none", "FailsafeOutboundHostPorts", "none", []config.ProtoPort(nil)),
