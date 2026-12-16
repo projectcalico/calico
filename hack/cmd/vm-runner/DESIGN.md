@@ -80,7 +80,8 @@ a drop-in for the bash fleet `run-tests-on-vms`; a lane picks it with
 
 ## Boundaries
 
-Felix knowledge stays out of the runner. `felix-jobs` writes the jobs file
+Felix knowledge stays out of the runner. The jobs file's schema is the public
+`jobfile` package; `felix-jobs` and `felix-bpf-kernels-plan` write the file
 (batch commands, the `ut` job, memo keys); the setup script
 (`configure-test-vm`) and clean script (`felix/.semaphore/clean-fv-vm`) run
 in the pod and reach the VM over SSH. The one piece of test-runner knowledge
