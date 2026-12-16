@@ -35,6 +35,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/controller/certificatemanager"
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
 	"github.com/projectcalico/calico/operator/pkg/dns"
+	"github.com/projectcalico/calico/operator/pkg/render"
 	rtest "github.com/projectcalico/calico/operator/pkg/render/common/test"
 	"github.com/projectcalico/calico/operator/pkg/render/webhooks"
 	"github.com/projectcalico/calico/webhooks/pkg/validation"
@@ -70,9 +71,11 @@ var _ = Describe("Webhooks rendering tests", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		cfg = &webhooks.Configuration{
-			Installation: installation,
-			APIServer:    apiServerSpec,
-			KeyPair:      kp,
+			Installation:         installation,
+			APIServer:            apiServerSpec,
+			KeyPair:              kp,
+			UseV3CRDs:            true,
+			IncludeNetworkPolicy: true,
 		}
 	})
 
@@ -424,4 +427,95 @@ var _ = Describe("Webhooks rendering tests", func() {
 		// Network policy should not be installed for host-networked pods.
 		Expect(rtest.GetResource(resources, webhooks.WebhooksPolicyName, common.CalicoNamespace, "projectcalico.org", "v3", "NetworkPolicy")).To(BeNil())
 	})
+
+	Context("in API server mode", func() {
+		BeforeEach(func() {
+			cfg.UseV3CRDs = false
+		})
+
+		It("should run no server and remove Calico's webhook configuration", func() {
+			component := webhooks.Component(cfg)
+			Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+			create, del := component.Objects()
+
+			// The aggregated API server runs these checks itself, so nothing points at the server.
+			Expect(create).To(BeEmpty())
+			rtest.ExpectResources(del, append(serverObjects(), calicoWebhookConfiguration()))
+		})
+
+		It("should hand a decorating variant every server object", func() {
+			component := webhooks.Component(cfg)
+			Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+			create, del := component.(render.Overridable).ObjectsBeforeOverrides()
+
+			// A variant modifies these before deciding, so none may have moved to del yet.
+			rtest.ExpectResources(create, serverObjects())
+			rtest.ExpectResources(del, []client.Object{calicoWebhookConfiguration()})
+		})
+
+		It("should bring the server back when a variant adds a configuration that points at it", func() {
+			component := webhooks.Component(cfg)
+			Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+			create, del := component.Objects()
+
+			create, del = webhooks.ReconcileServer(append(create, webhookConfigurationFor(webhooks.WebhooksName)), del)
+
+			rtest.ExpectResources(create, append(serverObjects(), webhookConfigurationFor(webhooks.WebhooksName)))
+			rtest.ExpectResources(del, []client.Object{calicoWebhookConfiguration()})
+		})
+
+		It("should not bring the server back for a configuration that points at another Service", func() {
+			component := webhooks.Component(cfg)
+			Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+			create, del := component.Objects()
+
+			create, del = webhooks.ReconcileServer(append(create, webhookConfigurationFor("some-other-webhook")), del)
+
+			rtest.ExpectResources(create, []client.Object{webhookConfigurationFor("some-other-webhook")})
+			rtest.ExpectResources(del, append(serverObjects(), calicoWebhookConfiguration()))
+		})
+	})
+
+	It("should leave out the network policy until the aggregated API server can store it", func() {
+		cfg.IncludeNetworkPolicy = false
+		component := webhooks.Component(cfg)
+		Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+		create, del := component.Objects()
+
+		// The server still runs; only its policy waits.
+		Expect(rtest.GetResource(create, webhooks.WebhooksName, common.CalicoNamespace, "apps", "v1", "Deployment")).NotTo(BeNil())
+		Expect(rtest.GetResource(create, webhooks.WebhooksPolicyName, common.CalicoNamespace, "projectcalico.org", "v3", "NetworkPolicy")).To(BeNil())
+		Expect(del).To(BeEmpty())
+	})
 })
+
+// serverObjects lists the objects that run the calico-webhooks server, by kind and name.
+func serverObjects() []client.Object {
+	return []client.Object{
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: webhooks.WebhooksName, Namespace: common.CalicoNamespace}},
+		&v3.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: webhooks.WebhooksPolicyName, Namespace: common.CalicoNamespace}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: webhooks.WebhooksName, Namespace: common.CalicoNamespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: webhooks.WebhooksName, Namespace: common.CalicoNamespace}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: webhooks.WebhooksName}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: webhooks.WebhooksName}},
+	}
+}
+
+// calicoWebhookConfiguration is Calico's own ValidatingWebhookConfiguration, by kind and name.
+func calicoWebhookConfiguration() client.Object {
+	return &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "api.projectcalico.org"}}
+}
+
+// webhookConfigurationFor is a variant's ValidatingWebhookConfiguration whose one webhook is
+// served by the named Service in calico-system.
+func webhookConfigurationFor(service string) client.Object {
+	return &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "variant." + service},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name: "variant.example.org",
+			ClientConfig: admissionregistrationv1.WebhookClientConfig{
+				Service: &admissionregistrationv1.ServiceReference{Namespace: common.CalicoNamespace, Name: service},
+			},
+		}},
+	}
+}

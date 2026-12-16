@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	apiregv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -46,9 +47,11 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/controller/utils"
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
 	"github.com/projectcalico/calico/operator/pkg/dns"
+	"github.com/projectcalico/calico/operator/pkg/extensions"
 	"github.com/projectcalico/calico/operator/pkg/render"
 	rmeta "github.com/projectcalico/calico/operator/pkg/render/common/meta"
 	"github.com/projectcalico/calico/operator/pkg/render/common/secret"
+	"github.com/projectcalico/calico/operator/pkg/render/webhooks"
 	"github.com/projectcalico/calico/operator/pkg/tls"
 	"github.com/projectcalico/calico/operator/test"
 )
@@ -806,6 +809,38 @@ var _ = Describe("apiserver controller tests", func() {
 			Expect(kerror.IsNotFound(err)).To(BeTrue())
 		})
 
+		It("should create webhook deployment without v3 CRDs when an extension points a configuration at it", func() {
+			Expect(cli.Create(ctx, installation)).To(BeNil())
+
+			r := ReconcileAPIServer{
+				ext:                 webhookConfigExtension{APIServerExtension: noopExtensions.APIServer()},
+				client:              cli,
+				scheme:              scheme,
+				status:              mockStatus,
+				tierWatchReady:      ready,
+				migrationWatchReady: &utils.ReadyFlag{},
+				opts: options.ControllerOptions{
+					Variant:          operatorv1.Calico,
+					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        false,
+				},
+			}
+			_, err := r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).ShouldNot(HaveOccurred())
+
+			// The extension's configuration brings the server up.
+			d := appsv1.Deployment{
+				TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
+				ObjectMeta: metav1.ObjectMeta{Name: "calico-webhooks", Namespace: common.CalicoNamespace},
+			}
+			Expect(test.GetResource(cli, &d)).To(BeNil())
+			Expect(test.GetResource(cli, variantWebhookConfiguration())).To(BeNil())
+
+			// Calico's own configuration stays off, since the aggregated API server runs those checks.
+			calicoVWC := &admregv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "api.projectcalico.org"}}
+			Expect(kerror.IsNotFound(test.GetResource(cli, calicoVWC))).To(BeTrue())
+		})
+
 		It("should reject invalid CalicoWebhooksDeployment on APIServer CR", func() {
 			instance := &operatorv1.APIServer{
 				ObjectMeta: metav1.ObjectMeta{Name: "tigera-secure"},
@@ -932,4 +967,36 @@ func indexOf(names []string, name string) int {
 		}
 	}
 	return -1
+}
+
+// webhookConfigExtension is an API server extension that adds one ValidatingWebhookConfiguration
+// served by calico-webhooks, the way a variant registers its own admission checks.
+type webhookConfigExtension struct {
+	extensions.APIServerExtension
+}
+
+// Modify adds the configuration to the webhooks component and lets the server follow it.
+func (webhookConfigExtension) Modify(c render.Component, ri render.Inputs) render.Component {
+	if _, ok := c.(webhooks.WebhooksComponent); !ok {
+		return c
+	}
+	return extensions.Decorate(c, ri, extensions.Is(operatorv1.Calico), func(create, del []client.Object) ([]client.Object, []client.Object) {
+		return webhooks.ReconcileServer(append(create, variantWebhookConfiguration()), del)
+	})
+}
+
+// variantWebhookConfiguration is the configuration webhookConfigExtension adds.
+func variantWebhookConfiguration() *admregv1.ValidatingWebhookConfiguration {
+	return &admregv1.ValidatingWebhookConfiguration{
+		TypeMeta:   metav1.TypeMeta{Kind: "ValidatingWebhookConfiguration", APIVersion: "admissionregistration.k8s.io/v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "variant.example.org"},
+		Webhooks: []admregv1.ValidatingWebhook{{
+			Name:                    "variant.example.org",
+			AdmissionReviewVersions: []string{"v1"},
+			SideEffects:             ptr.To(admregv1.SideEffectClassNone),
+			ClientConfig: admregv1.WebhookClientConfig{
+				Service: &admregv1.ServiceReference{Namespace: common.CalicoNamespace, Name: webhooks.WebhooksName},
+			},
+		}},
+	}
 }

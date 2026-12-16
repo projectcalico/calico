@@ -314,6 +314,7 @@ var _ = Describe("Overridable components", func() {
 					KeyPair:      e.keyPair(webhooks.WebhooksTLSSecretName),
 					Installation: e.installation,
 					APIServer:    spec,
+					UseV3CRDs:    true,
 				}), named[*appsv1.Deployment](webhooks.WebhooksName)
 			},
 		}),

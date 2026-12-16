@@ -16,6 +16,7 @@ package webhooks
 
 import (
 	"fmt"
+	"slices"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -59,6 +60,15 @@ type Configuration struct {
 	Installation *operatorv1.InstallationSpec
 	APIServer    *operatorv1.APIServerSpec
 	OpenShift    bool
+
+	// UseV3CRDs reports that kube-apiserver serves projectcalico.org/v3 as CRDs. Only then does
+	// calico-webhooks register Calico's own webhooks, because the aggregated API server runs the
+	// same checks itself.
+	UseV3CRDs bool
+
+	// IncludeNetworkPolicy renders the webhook's projectcalico.org/v3 NetworkPolicy. The controller
+	// sets it false while the aggregated API server that would store the policy isn't available.
+	IncludeNetworkPolicy bool
 }
 
 // WebhooksComponent is the webhooks component paired with the configuration it rendered
@@ -95,8 +105,72 @@ func (c *component) SupportedOSType() rmeta.OSType {
 	return rmeta.OSTypeLinux
 }
 
+// Objects renders calico-webhooks, then runs its server only if a webhook configuration points at
+// it, so a cluster with nothing for the server to check runs no webhook pods.
 func (c *component) Objects() ([]client.Object, []client.Object) {
-	return render.ObjectsWithOverrides(c)
+	return ReconcileServer(render.ObjectsWithOverrides(c))
+}
+
+// ReconcileServer keeps the calico-webhooks server objects in create only while a webhook
+// configuration in create points at the calico-webhooks Service, and moves them to del otherwise.
+// A variant decorating this component sees every server object, and calls this on its final lists.
+func ReconcileServer(create, del []client.Object) ([]client.Object, []client.Object) {
+	needed := slices.ContainsFunc(create, sendsRequestsToServer)
+
+	var keep, drop []client.Object
+	for _, obj := range slices.Concat(create, del) {
+		switch {
+		// Server objects go wherever the decision says, whichever list they arrived in.
+		case isServerObject(obj) && needed:
+			keep = append(keep, obj)
+		case isServerObject(obj):
+			drop = append(drop, obj)
+
+		// Everything else stays in the list it came from.
+		case slices.Contains(create, obj):
+			keep = append(keep, obj)
+		default:
+			drop = append(drop, obj)
+		}
+	}
+	return keep, drop
+}
+
+// sendsRequestsToServer reports whether obj is a webhook configuration with at least one webhook
+// served by the calico-webhooks Service.
+func sendsRequestsToServer(obj client.Object) bool {
+	switch cfg := obj.(type) {
+	case *admissionregistrationv1.ValidatingWebhookConfiguration:
+		return slices.ContainsFunc(cfg.Webhooks, func(w admissionregistrationv1.ValidatingWebhook) bool {
+			return isServerService(w.ClientConfig.Service)
+		})
+	case *admissionregistrationv1.MutatingWebhookConfiguration:
+		return slices.ContainsFunc(cfg.Webhooks, func(w admissionregistrationv1.MutatingWebhook) bool {
+			return isServerService(w.ClientConfig.Service)
+		})
+	default:
+		return false
+	}
+}
+
+// isServerService reports whether a webhook's Service reference is the calico-webhooks Service.
+func isServerService(svc *admissionregistrationv1.ServiceReference) bool {
+	return svc != nil && svc.Namespace == common.CalicoNamespace && svc.Name == WebhooksName
+}
+
+// isServerObject reports whether obj is one of the objects that run the calico-webhooks server:
+// its ServiceAccount, Deployment, Service, NetworkPolicy and RBAC.
+func isServerObject(obj client.Object) bool {
+	switch obj.(type) {
+	case *corev1.ServiceAccount, *appsv1.Deployment, *corev1.Service:
+		return obj.GetNamespace() == common.CalicoNamespace && obj.GetName() == WebhooksName
+	case *v3.NetworkPolicy:
+		return obj.GetNamespace() == common.CalicoNamespace && obj.GetName() == WebhooksPolicyName
+	case *rbacv1.ClusterRole, *rbacv1.ClusterRoleBinding:
+		return obj.GetName() == WebhooksName
+	default:
+		return false
+	}
 }
 
 var _ render.Overridable = (*component)(nil)
@@ -224,7 +298,7 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 	// Network policy to allow traffic to/from the webhook pod. Skip if host networking is
 	// enabled, since network policy is ineffective for host-networked pods.
 	var np *v3.NetworkPolicy
-	if !c.hostNetwork() {
+	if c.cfg.IncludeNetworkPolicy && !c.hostNetwork() {
 		egressRules := networkpolicy.AppendDNSEgressRules(nil, c.cfg.OpenShift)
 		egressRules = append(egressRules,
 			v3.Rule{
@@ -486,9 +560,14 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 	if np != nil {
 		objs = append(objs, np)
 	}
-	objs = append(objs, dep, svc, vwc, cr, crb)
+	objs = append(objs, dep, svc, cr, crb)
 
-	return objs, nil
+	// The aggregated API server would also call these webhooks for projectcalico.org/v3 writes, so
+	// they are removed there rather than left to duplicate its checks.
+	if !c.cfg.UseV3CRDs {
+		return objs, []client.Object{vwc}
+	}
+	return append(objs, vwc), nil
 }
 
 func (c *component) Ready() bool {
