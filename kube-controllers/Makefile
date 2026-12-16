@@ -26,15 +26,12 @@ clean:
 ###############################################################################
 # Building the binary
 ###############################################################################
-# The kube-controllers and check-status binaries are only built standalone
-# here for local development; in CI they ship inside the combined calico image.
-build: $(BINDIR)/kube-controllers-linux-$(ARCH) $(BINDIR)/check-status-linux-$(ARCH)
+# The kube-controllers binary is only built standalone here for local
+# development; in CI it ships inside the combined calico image.
+build: $(BINDIR)/kube-controllers-linux-$(ARCH)
 
 $(BINDIR)/kube-controllers-linux-$(ARCH): $(SRC_FILES)
 	$(call build_binary, ./cmd/kube-controllers/, $@)
-
-$(BINDIR)/check-status-linux-$(ARCH): $(SRC_FILES)
-	$(call build_binary, ./cmd/check-status, $@)
 
 ###############################################################################
 # Static checks

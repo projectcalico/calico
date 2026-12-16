@@ -17,6 +17,7 @@ package kubecontrollers
 import (
 	"context"
 
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/projectcalico/calico/pkg/cmdwrapper"
@@ -53,11 +54,15 @@ func NewCommand() *cobra.Command {
 		},
 	}
 
-	// The status file is off by default. The combined calico image has no
-	// writable /status for the non-root user, and the probes use the health
-	// port instead.
-	cmd.Flags().StringVar(&cfg.StatusFile, "status-file", "", "File to write status information to (empty to disable)")
 	cmd.Flags().IntVar(&cfg.HealthPort, "health-port", 0, "Port to serve HTTP health checks on (0 to disable)")
+
+	// --status-file is accepted and ignored, so manifests that pass it keep
+	// starting. Probes use the health port instead of a status file.
+	var ignoredStatusFile string
+	cmd.Flags().StringVar(&ignoredStatusFile, "status-file", "", "Ignored; kube-controllers no longer writes a status file")
+	if err := cmd.Flags().MarkDeprecated("status-file", "kube-controllers no longer writes a status file; use --health-port instead"); err != nil {
+		logrus.WithError(err).Warn("Failed to mark --status-file deprecated")
+	}
 
 	return cmd
 }

@@ -59,7 +59,6 @@ import (
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/tier"
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/utils"
 	"github.com/projectcalico/calico/kube-controllers/pkg/converter"
-	"github.com/projectcalico/calico/kube-controllers/pkg/status"
 	"github.com/projectcalico/calico/lib/logrusr"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
@@ -74,7 +73,6 @@ import (
 
 // Config holds the CLI-provided configuration for kube-controllers.
 type Config struct {
-	StatusFile string
 	HealthPort int
 }
 
@@ -118,9 +116,7 @@ func run(parentCtx context.Context, cliCfg Config) {
 	stop := make(chan struct{})
 	ctx, cancel := context.WithCancel(parentCtx)
 
-	s := status.New(cliCfg.StatusFile)
-
-	// Start the HTTP health aggregator alongside the file-based status.
+	// Start the HTTP health aggregator, which backs the readiness and liveness probes.
 	healthAggregator := health.NewHealthAggregator()
 	healthAggregator.RegisterReporter("Startup", &health.HealthReport{Live: true, Ready: true}, 0)
 	healthAggregator.RegisterReporter("CalicoDatastore", &health.HealthReport{Live: true, Ready: true}, 0)
@@ -133,13 +129,11 @@ func run(parentCtx context.Context, cliCfg Config) {
 	}
 
 	logrus.Info("Ensuring Calico datastore is initialized")
-	s.SetReady("Startup", false, "initialized to false")
 	initCtx, cancelInit := context.WithTimeout(ctx, 60*time.Second)
 	for {
 		err := libcalicoClient.EnsureInitialized(initCtx, "", "k8s")
 		if err != nil {
 			logrus.WithError(err).Info("Failed to initialize datastore")
-			s.SetReady("Startup", false, fmt.Sprintf("Error initializing datastore: %v", err))
 		} else {
 			break
 		}
@@ -151,7 +145,6 @@ func run(parentCtx context.Context, cliCfg Config) {
 		}
 	}
 	logrus.Info("Calico datastore is initialized")
-	s.SetReady("Startup", true, "")
 	healthAggregator.Report("Startup", &health.HealthReport{Live: true, Ready: true})
 	cancelInit()
 
@@ -199,7 +192,7 @@ func run(parentCtx context.Context, cliCfg Config) {
 
 	if runCfg.HealthEnabled {
 		logrus.Info("Starting status report routine")
-		go runHealthChecks(ctx, s, healthAggregator, k8sClientset, libcalicoClient)
+		go runHealthChecks(ctx, healthAggregator, k8sClientset, libcalicoClient)
 	}
 
 	logrus.SetLevel(runCfg.LogLevelScreen)
@@ -226,10 +219,11 @@ func run(parentCtx context.Context, cliCfg Config) {
 	os.Exit(cmdwrapper.RestartReturnCode)
 }
 
-func runHealthChecks(ctx context.Context, s *status.Status, ha *health.HealthAggregator, k8sClientset *kubernetes.Clientset, calicoClient client.Interface) {
-	s.SetReady("CalicoDatastore", false, "initialized to false")
-	s.SetReady("KubeAPIServer", false, "initialized to false")
-
+// runHealthChecks polls the Calico datastore and the Kubernetes API server and
+// reports each one's readiness to the health aggregator, which serves the
+// readiness probe. It polls every 10 seconds while both are healthy, and
+// retries faster with a growing timeout while either is not.
+func runHealthChecks(ctx context.Context, ha *health.HealthAggregator, k8sClientset *kubernetes.Clientset, calicoClient client.Interface) {
 	defaultTimeout := 4 * time.Second
 	maxTimeout := 16 * time.Second
 	timeout := defaultTimeout
@@ -241,32 +235,32 @@ func runHealthChecks(ctx context.Context, s *status.Status, ha *health.HealthAgg
 		default:
 		}
 
+		// Check that the Calico datastore is reachable and initialized.
 		healthCtx, cancel := context.WithTimeout(ctx, timeout)
-		err := calicoClient.EnsureInitialized(healthCtx, "", "k8s")
-		if err != nil {
-			logrus.WithError(err).Errorf("Failed to verify datastore")
-			s.SetReady("CalicoDatastore", false, fmt.Sprintf("Error verifying datastore: %v", err))
-			ha.Report("CalicoDatastore", &health.HealthReport{Live: true, Ready: false, Detail: err.Error()})
+		datastoreErr := calicoClient.EnsureInitialized(healthCtx, "", "k8s")
+		cancel()
+		if datastoreErr != nil {
+			logrus.WithError(datastoreErr).Errorf("Failed to verify datastore")
+			ha.Report("CalicoDatastore", &health.HealthReport{Live: true, Ready: false, Detail: datastoreErr.Error()})
 		} else {
-			s.SetReady("CalicoDatastore", true, "")
 			ha.Report("CalicoDatastore", &health.HealthReport{Live: true, Ready: true})
 		}
-		cancel()
 
+		// Check that the Kubernetes API server answers /healthz with a 200.
 		healthCtx, cancel = context.WithTimeout(ctx, timeout)
 		healthStatus := 0
 		result := k8sClientset.Discovery().RESTClient().Get().AbsPath("/healthz").Do(healthCtx).StatusCode(&healthStatus)
 		cancel()
-		if healthStatus != http.StatusOK {
+		apiServerOK := healthStatus == http.StatusOK
+		if !apiServerOK {
 			logrus.WithError(result.Error()).WithField("status", healthStatus).Errorf("Received bad status code from apiserver")
-			s.SetReady("KubeAPIServer", false, fmt.Sprintf("Error reaching apiserver: %v with http status code: %d", result.Error(), healthStatus))
 			ha.Report("KubeAPIServer", &health.HealthReport{Live: true, Ready: false, Detail: fmt.Sprintf("status %d", healthStatus)})
 		} else {
-			s.SetReady("KubeAPIServer", true, "")
 			ha.Report("KubeAPIServer", &health.HealthReport{Live: true, Ready: true})
 		}
 
-		if !s.GetReadiness() {
+		// While either check fails, retry after 2 seconds with a doubled timeout.
+		if datastoreErr != nil || !apiServerOK {
 			timeout = min(2*timeout, maxTimeout)
 			logrus.Infof("Health check is not ready, retrying in 2 seconds with new timeout: %s", timeout)
 			time.Sleep(2 * time.Second)
