@@ -1703,6 +1703,72 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 		}
 	}
 
+	// Pending policies are re-evaluated for live flows and the latest verdict replaces the earlier one
+	// in the next flow log, so the staged policy may only change once the round-1 flow has been
+	// exported with its original end-of-tier deny verdict.
+	waitForStagedDenyFlows := func() {
+		flowTester := flowlogs.NewFlowTester(flowlogs.FlowTesterOptions{
+			ExpectLabels:           true,
+			ExpectEnforcedPolicies: true,
+			ExpectPendingPolicies:  true,
+			MatchEnforcedPolicies:  true,
+			MatchPendingPolicies:   true,
+			Includes: []flowlogs.IncludeFilter{
+				flowlogs.IncludeByDestPort(wepPort),
+				flowlogs.IncludeByDestPort(wep2Port),
+			},
+		})
+
+		ep1_1_Meta := endpoint.Metadata{
+			Type:           "wep",
+			Namespace:      "default",
+			Name:           flowlog.FieldNotIncluded,
+			AggregatedName: ep1_1.Name,
+		}
+		ep2_1_Meta := endpoint.Metadata{
+			Type:           "wep",
+			Namespace:      "default",
+			Name:           flowlog.FieldNotIncluded,
+			AggregatedName: ep2_1.Name,
+		}
+
+		aggrTuple := tuple.Make(flowlog.EmptyIP, flowlog.EmptyIP, 6, flowlogs.SourcePortIsNotIncluded, wepPort)
+
+		Eventually(func() error {
+			for ii, reporter := range []flowlog.ReporterType{flowlog.ReporterSrc, flowlog.ReporterDst} {
+				if err := flowTester.PopulateFromFlowLogs(tc.Felixes[ii]); err != nil {
+					return fmt.Errorf("Unable to populate flow tester from flow logs: %v", err)
+				}
+
+				flowTester.CheckFlow(
+					flowlog.FlowLog{
+						FlowMeta: flowlog.FlowMeta{
+							Tuple:      aggrTuple,
+							SrcMeta:    ep1_1_Meta,
+							DstMeta:    ep2_1_Meta,
+							DstService: flowlog.EmptyService,
+							Action:     "allow",
+							Reporter:   reporter,
+						},
+						FlowEnforcedPolicySet: flowlog.FlowPolicySet{
+							"0|tier1|np:default/tier1.np1-1|pass|0": {},
+							"1|__PROFILE__|pro:kns.default|allow|0": {},
+						},
+						FlowPendingPolicySet: flowlog.FlowPolicySet{
+							"0|tier1|np:default/tier1.np1-1|pass|0":   {},
+							"1|tier2|snp:default/tier2.np2-1|deny|-1": {},
+						},
+					},
+				)
+
+				if err := flowTester.Finish(); err != nil {
+					return fmt.Errorf("Staged deny flow not yet reported by Felix[%d]:\n%v", ii, err)
+				}
+			}
+			return nil
+		}, "30s", "1s").ShouldNot(HaveOccurred())
+	}
+
 	It("get expected flow logs with pending policies", func() {
 		// Describe the connectivity that we now expect.
 		// For ep1_1 -> ep2_1 we use the service cluster IP to test service info in the flow log
@@ -1713,6 +1779,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 		cc.CheckConnectivity()
 
 		flowlogs.WaitForConntrackScan(bpfEnabled)
+		waitForStagedDenyFlows()
 
 		// Configured staged allow.
 		configureStagedAllow()
@@ -1872,6 +1939,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 		cc.CheckConnectivity()
 
 		flowlogs.WaitForConntrackScan(bpfEnabled)
+		waitForStagedDenyFlows()
 
 		// Configured staged pass.
 		configureStagedPass()
