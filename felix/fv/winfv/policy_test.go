@@ -278,13 +278,19 @@ var _ = Describe("Windows policy test", func() {
 		})
 	})
 
-	// Each spec asserts only connectivity that differs from the baseline policy, so
-	// it can't pass before Felix has programmed the tiered policy.
+	// A blocked connection doesn't show that a policy is programmed: a leftover tier
+	// or a transient drop during an HNS update looks the same.  So each spec first
+	// waits for a connection that only its new policy allows, and only then checks
+	// what that policy blocks.
 	Context("notNets tests", func() {
 		var calicoClient clientv3.Interface
 
 		BeforeEach(func() {
 			calicoClient = newClient()
+
+			By("waiting for the previous spec's tier to leave the dataplane")
+			Eventually(func() error { return porterGet(nginx) }, "60s", "2s").Should(Succeed())
+			Eventually(func() error { return wgetFrom("client", porter) }, "60s", "2s").Should(Succeed())
 		})
 
 		It("ingress allow with source notNets admits everything but the excluded pod", func() {
@@ -318,19 +324,28 @@ var _ = Describe("Windows policy test", func() {
 		})
 
 		It("egress deny with destination notNets denies everything but the excluded pod", func() {
+			// The allow for nginx-b gives the spec a connection that only this policy permits.
 			setNotNets := func(p *v3.NetworkPolicy, notNets ...string) {
 				p.Spec.Types = []v3.PolicyType{v3.PolicyTypeEgress}
-				p.Spec.Egress = []v3.Rule{{
-					Action:      v3.Deny,
-					Destination: v3.EntityRule{NotNets: notNets},
-				}}
+				p.Spec.Egress = []v3.Rule{
+					{
+						Action:      v3.Allow,
+						Destination: v3.EntityRule{Nets: []string{nginxB + "/32"}},
+					},
+					{
+						Action:      v3.Deny,
+						Destination: v3.EntityRule{NotNets: notNets},
+					},
+				}
 			}
 			policy := createTierWithPorterPolicy(calicoClient, "notnets-deny", v3.Pass, func(p *v3.NetworkPolicy) {
 				setNotNets(p, nginxB+"/32")
 			})
 
+			Eventually(func() error { return porterGet(nginxB) }, "60s", "2s").Should(Succeed(),
+				"nginx-b should be allowed by the policy's first rule")
 			Eventually(func() error { return porterGet(nginx) }, "60s", "2s").ShouldNot(Succeed(),
-				"nginx should be denied: it is outside the rule's notNets")
+				"nginx should be denied: it is outside the deny rule's notNets")
 
 			By("excluding nginx from the deny instead")
 			policy, err := calicoClient.NetworkPolicies().Get(context.Background(), policy.Namespace, policy.Name, options.GetOptions{})
