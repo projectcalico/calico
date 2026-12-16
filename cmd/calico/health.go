@@ -15,53 +15,37 @@
 package main
 
 import (
-	"fmt"
-	"net/http"
-	"os"
-	"time"
-
 	"github.com/spf13/cobra"
+
+	"github.com/projectcalico/calico/pkg/healthcheck"
 )
 
+// newHealthCommand returns the `calico health` subcommand. Probes rendered by
+// the operator use the lighter calico-health binary instead; this subcommand
+// stays for scripts and manual checks that already call it.
 func newHealthCommand() *cobra.Command {
-	var host string
-	var port int
-	var checkType string
-	var timeout time.Duration
+	var opts healthcheck.Options
 
 	cmd := &cobra.Command{
 		Use:   "health",
 		Short: "Check component health via HTTP",
 		Long: `Generic HTTP health check for any component using the standard
 HealthAggregator pattern. Sends an HTTP GET to the component's
-/readiness or /liveness endpoint and exits with code 0 on success.`,
-		Run: func(cmd *cobra.Command, args []string) {
-			if checkType != "readiness" && checkType != "liveness" {
-				fmt.Fprintf(os.Stderr, "Invalid check type %q, expected \"readiness\" or \"liveness\"\n", checkType)
-				os.Exit(1)
-			}
+/readiness or /liveness endpoint and exits with code 0 on success.
 
-			url := fmt.Sprintf("http://%s:%d/%s", host, port, checkType)
-			client := &http.Client{Timeout: timeout}
-			resp, err := client.Get(url)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Health check failed: %v\n", err)
-				os.Exit(1)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-				os.Exit(0)
-			}
-			fmt.Fprintf(os.Stderr, "Health check failed with status code: %d\n", resp.StatusCode)
-			os.Exit(1)
+Kubernetes probes should run /usr/bin/calico-health with the same flags,
+which starts much faster than this combined binary.`,
+		// main prints the returned error once, so cobra shouldn't print it too.
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return healthcheck.Check(opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&host, "host", "localhost", "Host to check")
-	cmd.Flags().IntVar(&port, "port", 0, "Port to check")
-	cmd.Flags().StringVar(&checkType, "type", "readiness", "Check type: readiness or liveness")
-	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "Request timeout")
+	cmd.Flags().StringVar(&opts.Host, "host", healthcheck.DefaultHost, "Host to check")
+	cmd.Flags().IntVar(&opts.Port, "port", 0, "Port to check")
+	cmd.Flags().StringVar(&opts.Type, "type", healthcheck.Readiness, "Check type: readiness or liveness")
+	cmd.Flags().DurationVar(&opts.Timeout, "timeout", healthcheck.DefaultTimeout, "Request timeout")
 	_ = cmd.MarkFlagRequired("port")
 
 	return cmd
