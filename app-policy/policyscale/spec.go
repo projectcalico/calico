@@ -89,7 +89,9 @@ type PortWeight struct {
 	Fraction float64
 }
 
-// PortCount is the fraction of egress rules that carry Count destination ports.
+// PortCount is one entry of the spread of port counts. A rule tries the entries in order, each
+// coming up with its Fraction, and the first that comes up gives it Count ports, topped up from
+// the tail. A rule no entry comes up for keeps its popular ports, or one tail port if it has none.
 type PortCount struct {
 	Count    int
 	Fraction float64
@@ -102,9 +104,9 @@ type EgressParams struct {
 	Tier           string
 	Policies       int
 	RulesPerPolicy int
-	// IPSetRuleFraction is the fraction of rules whose destination is an IP set (a selector, once
-	// it reaches the engine); the rest carry a CIDR. CIDRs are handed out sequentially from
-	// 10.0.0.0/9 so that no two rules share one.
+	// IPSetRuleFraction is the fraction of rules whose destination is an IP set, which is what a
+	// selector becomes by the time it reaches the engine; the rest carry a CIDR. CIDRs are handed
+	// out sequentially from 10.0.0.0/9 so that no two rules share one.
 	IPSetRuleFraction float64
 	// IPSets and MembersPerSet size the destination sets. Members are unique /32s from
 	// 10.128.0.0/9, disjoint from the rule CIDRs.
@@ -115,8 +117,8 @@ type EgressParams struct {
 	PortWeights  []PortWeight
 	PortsPerRule []PortCount
 	// TargetDepth, when positive, turns the rule at this fraction of the walk into an Allow with a
-	// CIDR and a port of its own, so that a flow aimed at it matches nothing earlier. The
-	// benchmarks use it to measure a match at a known depth; see Fixture.EgressTarget.
+	// CIDR and a port of its own, so that a flow aimed at it matches nothing earlier and measures a
+	// match at a known depth; see Fixture.EgressTarget.
 	TargetDepth float64
 }
 
@@ -146,7 +148,8 @@ func DefaultBaseline() BaselineParams {
 // DefaultEgress returns the second rule-set shape measured in production: 301 policies of 62
 // egress rules (18,662 in all), 4,644 of 18,675 measured rules with a selector destination, and
 // the measured port distribution (443 on 18% of rules, 11001 and 27054 on 12% each, 80 on 8%;
-// median 2 ports per rule, mean ~5). The target sits at 65% of the walk.
+// median 2 ports per rule, mean ~5). Drawn as PortCount describes, the preset's rules carry fewer
+// ports than measured: median 1, mean about 2. The target sits at 65% of the walk.
 func DefaultEgress() EgressParams {
 	return EgressParams{
 		Tier:              "perimeter",
@@ -184,19 +187,53 @@ func EgressAllowList() Spec {
 	return Spec{Seed: DefaultSeed, Egress: &p, Profile: DefaultProfile}
 }
 
-// Validate reports a Spec that Build can't turn into a faithful policy set: a policy with more
-// rules than the API takes, or an egress allow-list with more rules than distinct CIDRs to give
-// them, which would make later rules repeat earlier rules' destinations.
+// Validate reports a Spec that Build can't turn into a faithful policy set: a negative count, more
+// deny and allow rules than baseline rules, rules that reference IP sets when there are none, a
+// policy with more rules than the API takes, an egress target with no popular port or at the end
+// of the walk, or more egress CIDRs than the range they draw from holds, which would make later
+// rules repeat earlier rules' destinations.
 func (s Spec) Validate() error {
-	if b := s.Baseline; b != nil && b.RulesPerPolicy > maxRulesPerPolicy {
-		return fmt.Errorf("policyscale: %d rules per baseline policy, more than the API's %d", b.RulesPerPolicy, maxRulesPerPolicy)
+	if b := s.Baseline; b != nil {
+		if b.RulesPerPolicy > maxRulesPerPolicy {
+			return fmt.Errorf("policyscale: %d rules per baseline policy, more than the API's %d", b.RulesPerPolicy, maxRulesPerPolicy)
+		}
+		if min(b.Policies, b.RulesPerPolicy, b.DenyRules, b.AllowRules, b.MissingIPSets) < 0 {
+			return fmt.Errorf("policyscale: negative baseline count")
+		}
+		if n := b.Policies * b.RulesPerPolicy; b.DenyRules+b.AllowRules > n {
+			return fmt.Errorf("policyscale: %d deny and allow rules, more than the %d baseline rules", b.DenyRules+b.AllowRules, n)
+		}
+		sets := 0
+		for _, bk := range b.SizeHistogram {
+			if bk.Sets < 0 || bk.MinSize < 0 || bk.MaxSize < bk.MinSize {
+				return fmt.Errorf("policyscale: bad size bucket %+v", bk)
+			}
+			sets += bk.Sets
+		}
+		if b.IPSetRefFraction > 0 && sets == 0 {
+			return fmt.Errorf("policyscale: baseline rules reference IP sets but the histogram has none")
+		}
 	}
 	if e := s.Egress; e != nil {
 		if e.RulesPerPolicy > maxRulesPerPolicy {
 			return fmt.Errorf("policyscale: %d rules per egress policy, more than the API's %d", e.RulesPerPolicy, maxRulesPerPolicy)
 		}
-		if n := e.Policies * e.RulesPerPolicy; n > egressCIDRPool {
-			return fmt.Errorf("policyscale: %d egress rules, more than the %d distinct CIDRs they draw from", n, egressCIDRPool)
+		if min(e.Policies, e.RulesPerPolicy, e.IPSets, e.MembersPerSet) < 0 {
+			return fmt.Errorf("policyscale: negative egress count")
+		}
+		if e.IPSetRuleFraction > 0 && e.IPSets == 0 {
+			return fmt.Errorf("policyscale: egress rules reference IP sets but there are none")
+		}
+		n := e.Policies * e.RulesPerPolicy
+		if e.TargetDepth > 0 {
+			if e.TargetDepth >= 1 || len(e.PortWeights) == 0 {
+				return fmt.Errorf("policyscale: an egress target needs a depth below 1 and a popular port")
+			}
+			// The target takes a CIDR of its own on top of the one its slot may have drawn.
+			n++
+		}
+		if n > egressCIDRPool {
+			return fmt.Errorf("policyscale: %d egress CIDRs, more than the %d distinct ones they draw from", n, egressCIDRPool)
 		}
 	}
 	return nil
@@ -232,8 +269,7 @@ func ScaleFromEnv(spec Spec) Spec {
 }
 
 // Composite applies both presets to one endpoint: the baseline set governs its ingress
-// evaluations and the allow-list its egress evaluations. This is the reference set the
-// pending-evaluation targets are quoted against.
+// evaluations and the allow-list its egress evaluations.
 func Composite() Spec {
 	b, e := DefaultBaseline(), DefaultEgress()
 	return Spec{Seed: DefaultSeed, Baseline: &b, Egress: &e, Profile: DefaultProfile}

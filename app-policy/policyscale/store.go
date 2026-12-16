@@ -30,7 +30,7 @@ func (fx *Fixture) NewStore() *policystore.PolicyStore {
 }
 
 // LoadStore adds the fixture's policies and IP sets to an existing store, for callers that own
-// the store's lifecycle (a policystore.PolicyStoreManager, say).
+// the store's lifecycle.
 func (fx *Fixture) LoadStore(store *policystore.PolicyStore) {
 	for _, id := range fx.setOrder {
 		s := fx.sets[id]
@@ -63,7 +63,8 @@ func (fx *Fixture) profile() *proto.Profile {
 
 // Updates returns the fixture as the dataplane messages Felix would send to load it into a store
 // through PolicyStore.ProcessUpdate: IP sets first, then policies, as Felix orders them. The
-// endpoint is not included; callers add it under the ID of their choice.
+// endpoint is not included; callers add it under the ID of their choice. The updates share the
+// fixture's policies, so a caller must not change them.
 func (fx *Fixture) Updates() []*proto.ToDataplane {
 	var updates []*proto.ToDataplane
 	for _, id := range fx.setOrder {

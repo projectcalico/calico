@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package policyscale generates the large synthetic policy sets used to benchmark and test the
+// Package policyscale generates large synthetic policy sets for benchmarking and testing the
 // user-mode policy engine in app-policy/checker and its caller in Felix's flow-log collector.
 //
 // A Fixture built from a Spec can be materialised as a policystore.PolicyStore plus a
@@ -31,8 +31,7 @@
 //     rules, each matching a destination address (a CIDR for ~75%, a selector-derived IP set for
 //     ~25%) and a handful of destination ports drawn from the measured port distribution. See
 //     DefaultEgress.
-//   - Composite: both applied to one endpoint, the reference set the pending-evaluation targets
-//     are quoted against.
+//   - Composite: both applied to one endpoint.
 //
 // The fixture also knows the answer. Fixture.Expect computes the verdict the engine must reach
 // for a flow from the generator's own model of each rule, independently of the engine's matching

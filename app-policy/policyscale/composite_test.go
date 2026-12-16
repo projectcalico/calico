@@ -15,13 +15,15 @@
 package policyscale
 
 import (
+	"slices"
 	"testing"
 
+	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	googleproto "google.golang.org/protobuf/proto"
 )
 
 // The composite holds each measured preset's policies exactly as the preset builds them alone, so
-// tests and benchmarks of the composite stand in for both.
+// a test of the composite stands in for both.
 func TestCompositeHoldsEachPresetUnchanged(t *testing.T) {
 	composite := compositeFixture()
 	for _, c := range []struct {
@@ -40,5 +42,22 @@ func TestCompositeHoldsEachPresetUnchanged(t *testing.T) {
 				t.Fatalf("%s: policy %d differs: %s against %s", c.dir, i, got[i].name, want[i].name)
 			}
 		}
+	}
+}
+
+// No preset has a tier whose default is Pass, so reach in to check the oracle hands a flow that
+// matches none of the tier's policies on to the profile.
+func TestExpectPassDefault(t *testing.T) {
+	fx := Build(Spec{Seed: 1, Egress: &EgressParams{Tier: "t", Policies: 1, RulesPerPolicy: 1, PortWeights: []PortWeight{{443, 1}}}, Profile: DefaultProfile})
+	fx.tiers[0].defaultAction = "Pass"
+	want := []Verdict{
+		{Kind: v3.KindGlobalNetworkPolicy, Tier: "t", Policy: "egress-000", Index: TierDefaultIndex, Action: "pass"},
+		{Kind: v3.KindProfile, Tier: ProfileName, Policy: DefaultProfile, Index: 0, Action: "allow"},
+	}
+	if got := fx.Expect(Egress, fx.DeniedFlow(Egress)); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := fx.Endpoint().Tiers[0].DefaultAction; got != "Pass" {
+		t.Errorf("endpoint tier default %q, want Pass", got)
 	}
 }

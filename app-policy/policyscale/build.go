@@ -104,9 +104,8 @@ type protocolModel struct {
 	name string
 }
 
-// tcpProtocol is the protocol of the presets' port rules. The API only takes ports alongside a
-// protocol, so the model carries it too: a rule applied to a cluster and the store's copy must
-// reject the same flows.
+// tcpProtocol is the protocol of the presets' port rules. The Calico API takes ports only alongside
+// a protocol, so the generated port rules carry one, as any real rule must.
 func tcpProtocol() *protocolModel { return &protocolModel{name: "TCP"} }
 
 type ipSetModel struct {
@@ -122,6 +121,18 @@ func Build(spec Spec) *Fixture {
 	if err := spec.Validate(); err != nil {
 		panic(err)
 	}
+	// The fixture keeps its own copy of the presets, so a caller that reuses one Spec for a sweep
+	// doesn't rewrite the Spec of fixtures it has already built.
+	if b := spec.Baseline; b != nil {
+		c := *b
+		c.SizeHistogram = slices.Clone(c.SizeHistogram)
+		spec.Baseline = &c
+	}
+	if e := spec.Egress; e != nil {
+		c := *e
+		c.PortWeights, c.PortsPerRule = slices.Clone(c.PortWeights), slices.Clone(c.PortsPerRule)
+		spec.Egress = &c
+	}
 	fx := &Fixture{
 		Spec: spec,
 		sets: map[string]*ipSetModel{},
@@ -136,9 +147,8 @@ func Build(spec Spec) *Fixture {
 		for dir, policies := range t.policies {
 			for _, p := range policies {
 				for i, r := range p.rules {
-					// The API takes ports only alongside a protocol, so a rule without one
-					// couldn't be applied to a cluster, and adding one would make the cluster
-					// reject flows the store accepts.
+					// The API takes ports only alongside a protocol, so it would refuse a port
+					// rule without one.
 					if len(r.dstPorts) > 0 && r.protocol == nil {
 						panic(fmt.Sprintf("policyscale: rule %d of %s/%s has ports but no protocol", i, t.name, p.name))
 					}
@@ -153,7 +163,6 @@ func Build(spec Spec) *Fixture {
 func (fx *Fixture) buildBaseline(rng *rand.Rand, p BaselineParams) {
 	setIDs := fx.makeBaselineIPSets(rng, p.SizeHistogram)
 
-	// Pick the rule slots that get the few non-Pass actions.
 	numRules := p.Policies * p.RulesPerPolicy
 	specialAction := map[int]string{}
 	for len(specialAction) < p.DenyRules {
@@ -223,7 +232,7 @@ func (fx *Fixture) buildBaseline(rng *rand.Rand, p BaselineParams) {
 		}
 	}
 	if !guarded {
-		// Felix sends only the sets rules reference.
+		// Felix sends only the sets rules reference, and no rule references the sentinel.
 		delete(fx.sets, SentinelIPSetID)
 		fx.setOrder = slices.DeleteFunc(fx.setOrder, func(id string) bool { return id == SentinelIPSetID })
 	}
@@ -262,9 +271,9 @@ func (fx *Fixture) buildEgress(rng *rand.Rand, p EgressParams) {
 	}
 
 	tier := fx.tier(p.Tier, "Deny")
-	// Rule CIDRs are /24s while the set fits the /24 pool, and /28s from the same range past
-	// that. The wide form is keyed on the rule count, not on
-	// how many CIDRs end up being used, so a fixture's addressing never depends on the RNG.
+	// Rule CIDRs are /24s while the set fits the /24 pool, and /28s from the same range past that.
+	// The wide form is keyed on the rule count, not on how many CIDRs end up being used, so a
+	// fixture's addressing never depends on the RNG.
 	wide := numRules+1 > egressCIDRPool24
 	nextCIDR := 0
 	ruleIdx := 0
@@ -307,8 +316,8 @@ func (fx *Fixture) buildEgress(rng *rand.Rand, p EgressParams) {
 	}
 }
 
-// makeEgressIPSets adds the NET sets the selector-matching egress rules reference. Members are
-// /32s from 10.128.0.0/9, kept clear of the rule CIDRs handed out from 10.0.0.0/9.
+// makeEgressIPSets adds the NET sets the egress rules with an IP set destination reference.
+// Members are /32s from 10.128.0.0/9, kept clear of the rule CIDRs handed out from 10.0.0.0/9.
 func (fx *Fixture) makeEgressIPSets(numSets, membersPerSet int) []string {
 	ids := make([]string, 0, numSets)
 	member := 0
@@ -470,8 +479,10 @@ func (fx *Fixture) Rules(dir Direction) int {
 	return n
 }
 
-// IPSets returns the number of IP sets the policies reference, including any left out of the
-// store; MissingIPSets says how many of those are left out.
+// IPSets returns the number of generated IP sets, including any left out of the store;
+// MissingIPSets says how many of those are left out. Rules draw their sets at random, so some sets
+// are referenced by no rule. The store and the updates hold them anyway, though Felix would not
+// send a node a set no rule references.
 func (fx *Fixture) IPSets() int { return len(fx.setOrder) }
 
 // MissingIPSets returns how many of the referenced sets are left out of the store.
@@ -506,6 +517,9 @@ func (fx *Fixture) EgressTarget() *EgressTarget { return fx.egressTarget }
 
 // ruleAt returns the policy and rule at the given position of the walk in a direction.
 func (fx *Fixture) ruleAt(dir Direction, ordinal int) (*policyModel, *ruleModel, bool) {
+	if ordinal < 0 {
+		return nil, nil, false
+	}
 	for _, t := range fx.tiers {
 		for _, p := range t.policies[dir] {
 			if ordinal < len(p.rules) {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"slices"
 )
 
 // The addresses and ports the denied flows use. TEST-NET addresses: generated IP set members and
@@ -45,6 +46,17 @@ type Flow struct {
 	Protocol         int
 }
 
+// NewFlow builds a TCP flow.
+func NewFlow(srcIP string, srcPort int, dstIP string, dstPort int) *Flow {
+	return &Flow{
+		SrcIP:    net.ParseIP(srcIP),
+		DstIP:    net.ParseIP(dstIP),
+		SrcPort:  srcPort,
+		DstPort:  dstPort,
+		Protocol: ProtocolTCP,
+	}
+}
+
 func (f *Flow) GetSourceIP() net.IP                { return f.SrcIP }
 func (f *Flow) GetDestIP() net.IP                  { return f.DstIP }
 func (f *Flow) GetSourcePort() int                 { return f.SrcPort }
@@ -59,17 +71,6 @@ func (f *Flow) GetDestLabels() map[string]string   { return nil }
 
 func (f *Flow) String() string {
 	return fmt.Sprintf("%d %s:%d->%s:%d", f.Protocol, f.SrcIP, f.SrcPort, f.DstIP, f.DstPort)
-}
-
-// NewFlow builds a TCP flow.
-func NewFlow(srcIP string, srcPort int, dstIP string, dstPort int) *Flow {
-	return &Flow{
-		SrcIP:    net.ParseIP(srcIP),
-		DstIP:    net.ParseIP(dstIP),
-		SrcPort:  srcPort,
-		DstPort:  dstPort,
-		Protocol: ProtocolTCP,
-	}
 }
 
 // DeniedFlow returns a flow that no rule in the given direction matches, so an evaluation walks
@@ -95,18 +96,23 @@ func (fx *Fixture) MatchingFlow(dir Direction, ordinal int) *Flow {
 	if !ok {
 		return f
 	}
+	aimed := *f
 	if len(r.dstPorts) > 0 {
-		f.DstPort = int(r.dstPorts[0])
+		aimed.DstPort = int(r.dstPorts[0])
 	}
 	switch {
 	case r.dstNet.IsValid():
-		f.DstIP = net.ParseIP(r.dstNet.Addr().Next().Next().String())
+		aimed.DstIP = net.ParseIP(r.dstNet.Addr().Next().Next().String())
 	case r.dstSet != "":
-		f.DstIP = fx.addrMatching(r.dstSet)
+		aimed.DstIP = fx.addrMatching(r.dstSet)
 	case r.srcSet != "":
-		f.SrcIP = fx.addrMatching(r.srcSet)
+		aimed.SrcIP = fx.addrMatching(r.srcSet)
 	}
-	return f
+	if aimed.SrcIP == nil || aimed.DstIP == nil {
+		// No address satisfies an empty set, and a nil one would slip past the sentinel guard.
+		return f
+	}
+	return &aimed
 }
 
 // addrMatching returns an address that satisfies a positive reference to the set: its first
@@ -162,9 +168,9 @@ func (fx *Fixture) NewSampler(seed int64, model FlowModel) *Sampler {
 // Next returns the next flow. The returned flow is the caller's to keep.
 func (s *Sampler) Next() *Flow {
 	if len(s.recent) > 0 && s.rng.Float64() < s.model.RepeatFraction {
-		f := *s.recent[s.rng.Intn(len(s.recent))]
+		f := s.recent[s.rng.Intn(len(s.recent))].clone()
 		f.SrcPort = s.ephemeralPort()
-		return &f
+		return f
 	}
 	// The sampler keeps its own copy for later repeats, so a caller may change the flow it gets.
 	var f *Flow
@@ -174,13 +180,19 @@ func (s *Sampler) Next() *Flow {
 		f = s.fx.MatchingFlow(s.model.Direction, s.rng.Intn(rules))
 	}
 	f.SrcPort = s.ephemeralPort()
-	kept := *f
+	kept := f.clone()
 	if len(s.recent) < s.model.RecentWindow {
-		s.recent = append(s.recent, &kept)
+		s.recent = append(s.recent, kept)
 	} else {
-		s.recent[s.rng.Intn(len(s.recent))] = &kept
+		s.recent[s.rng.Intn(len(s.recent))] = kept
 	}
 	return f
+}
+
+func (f *Flow) clone() *Flow {
+	c := *f
+	c.SrcIP, c.DstIP = slices.Clone(f.SrcIP), slices.Clone(f.DstIP)
+	return &c
 }
 
 func (s *Sampler) ephemeralPort() int {

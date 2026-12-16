@@ -27,10 +27,10 @@ import (
 // Verdict is one entry of the rule trace the engine is expected to report: a Pass on the way, or
 // the final Allow or Deny, with the fields that identify the rule in a flow log.
 type Verdict struct {
-	Kind   string // GlobalNetworkPolicy, or Profile for the end-of-profiles deny.
+	Kind   string // GlobalNetworkPolicy, or Profile for the profile's allow and the no-profile deny.
 	Tier   string
 	Policy string
-	Index  int    // Rule index in the policy; TierDefaultIndex for a tier or profile default.
+	Index  int    // Rule index in the policy; TierDefaultIndex for a tier default; 0 for a profile.
 	Action string // allow, deny or pass.
 }
 
@@ -54,8 +54,9 @@ func (v Verdict) String() string {
 // first matching rule decides; Allow or Deny ends the evaluation; Pass moves to the next tier; a
 // tier none of whose policies matched applies its default action, reported against the tier's last
 // policy, with anything but Pass denying; and a flow that gets past every tier ends in the
-// endpoint's profile, which allows, or with none, in the deny the dataplane reports when no
-// profile matches.
+// endpoint's profile, which allows, or with none, in the deny iptables and nftables report when no
+// profile matches. A set the store doesn't hold, which no dataplane ever lacks, is handled as the
+// evaluator handles it.
 func (fx *Fixture) Expect(dir Direction, f *Flow) []Verdict {
 	var trace []Verdict
 	for _, t := range fx.tiers {
@@ -97,7 +98,7 @@ func (fx *Fixture) Expect(dir Direction, f *Flow) []Verdict {
 }
 
 // ruleMatches evaluates a rule's criteria against the flow, the way the dataplanes render them:
-//   - a protocol outside 1..255 matches no rule;
+//   - a protocol outside 1..255 matches no policy rule (the profile still allows it);
 //   - a positive IP set reference requires the address to be a member; a negated one requires it
 //     not to be;
 //   - a reference to a set the store doesn't hold, which a node never sees, is skipped, as the
@@ -141,12 +142,11 @@ func (fx *Fixture) setAllows(setID string, ip net.IP, positive bool) bool {
 	return member == positive
 }
 
-// num is the protocol's number.
 func (p *protocolModel) num() int {
 	return protocolNumbers[strings.ToLower(p.name)]
 }
 
-var protocolNumbers = map[string]int{"tcp": ProtocolTCP, "udp": ProtocolUDP}
+var protocolNumbers = map[string]int{"tcp": ProtocolTCP}
 
 func toAddr(ip net.IP) (netip.Addr, bool) {
 	a, ok := netip.AddrFromSlice(ip)

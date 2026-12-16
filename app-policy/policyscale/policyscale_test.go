@@ -16,6 +16,7 @@ package policyscale_test
 
 import (
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,24 +24,29 @@ import (
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	googleproto "google.golang.org/protobuf/proto"
 
+	"github.com/projectcalico/calico/app-policy/checker"
 	. "github.com/projectcalico/calico/app-policy/policyscale"
+	"github.com/projectcalico/calico/felix/proto"
 )
+
+// A Flow is handed to the engine as it is.
+var _ checker.Flow = (*Flow)(nil)
 
 func TestPresetScale(t *testing.T) {
 	cases := []struct {
 		name                       string
-		spec                       Spec
+		fixture                    func() *Fixture
 		ingressRules, egressRules  int
 		ingressPolicies, egressPol int
 		sets                       int
 	}{
-		{"baseline", Baseline(), 294 * 68, 0, 294, 0, 3708},
-		{"egress", EgressAllowList(), 0, 301 * 62, 0, 301, 3862},
-		{"composite", Composite(), 294 * 68, 301 * 62, 294, 301, 3708 + 3862},
+		{"baseline", BaselineFixture, 294 * 68, 0, 294, 0, 3708},
+		{"egress", EgressFixture, 0, 301 * 62, 0, 301, 3862},
+		{"composite", CompositeFixture, 294 * 68, 301 * 62, 294, 301, 3708 + 3862},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			fx := map[string]*Fixture{"baseline": BaselineFixture(), "egress": EgressFixture(), "composite": CompositeFixture()}[c.name]
+			fx := c.fixture()
 			if got := fx.Rules(Ingress); got != c.ingressRules {
 				t.Errorf("ingress rules: got %d, want %d", got, c.ingressRules)
 			}
@@ -77,7 +83,7 @@ func TestPresetScale(t *testing.T) {
 	}
 }
 
-func TestBaselineMembersMatchMeasurement(t *testing.T) {
+func TestBaselineMemberTotal(t *testing.T) {
 	fx := BaselineFixture()
 	// The histogram sums to 3,708 sets. Sizes are drawn uniformly within each bucket, so the
 	// 1,000-9,999 bucket alone contributes ~870k members and the set holds about 1M in all, four
@@ -89,7 +95,9 @@ func TestBaselineMembersMatchMeasurement(t *testing.T) {
 }
 
 func TestMissingSets(t *testing.T) {
-	spec := Baseline()
+	// The behaviour doesn't depend on scale, so a small baseline keeps the race run short.
+	spec := smallComposite()
+	spec.Egress = nil
 	spec.Baseline.MissingIPSets = 8
 	fx := Build(spec)
 	if got := fx.MissingIPSets(); got != 8 {
@@ -98,8 +106,138 @@ func TestMissingSets(t *testing.T) {
 	if fx.MissingSetReferences() < 8 {
 		t.Errorf("missing references: got %d, want at least one per missing set", fx.MissingSetReferences())
 	}
-	if got := len(fx.NewStore().IPSetByID); got != 3709-8 {
-		t.Errorf("store sets: got %d, want %d", got, 3709-8)
+	store := fx.NewStore()
+	if got := len(store.IPSetByID); got != fx.IPSets()-8 {
+		t.Errorf("store sets: got %d, want %d", got, fx.IPSets()-8)
+	}
+
+	// Count the references to the absent sets in the proto the engine reads, and aim a flow at
+	// each rule that has one: the engine skips the absent set, so that rule (or an earlier one with
+	// an absent set) matches it, while the sentinel keeps the denied flow walking the whole set.
+	refs, ordinal := 0, 0
+	for _, u := range fx.Updates() {
+		p := u.GetActivePolicyUpdate()
+		if p == nil {
+			continue
+		}
+		for _, r := range p.Policy.InboundRules {
+			missing := false
+			for _, id := range append(append([]string{}, r.SrcIpSetIds...), r.DstIpSetIds...) {
+				if _, ok := store.IPSetByID[id]; !ok {
+					refs++
+					missing = true
+				}
+			}
+			if missing {
+				got := fx.Expect(Ingress, fx.MatchingFlow(Ingress, ordinal))
+				if got[0].Index == TierDefaultIndex || baselineOrdinal(got[0]) > ordinal {
+					t.Errorf("flow aimed at rule %d, whose set is absent: %v", ordinal, got)
+				}
+			}
+			ordinal++
+		}
+	}
+	if got := fx.MissingSetReferences(); got != refs {
+		t.Errorf("missing references: got %d, want %d", got, refs)
+	}
+	wantDenied := []Verdict{{Kind: v3.KindGlobalNetworkPolicy, Tier: "perimeter", Policy: "policy-019", Index: TierDefaultIndex, Action: "deny"}}
+	if got := fx.Expect(Ingress, fx.DeniedFlow(Ingress)); !equalVerdicts(got, wantDenied) {
+		t.Errorf("denied flow with absent sets: got %v, want %v", got, wantDenied)
+	}
+}
+
+// The endpoint names every policy in walk order under the tier's default action, and carries the
+// profile, which allows; Updates sends the IP sets before the policies that reference them.
+func TestEndpointAndUpdates(t *testing.T) {
+	fx := CompositeFixture()
+	ep := fx.Endpoint()
+	if len(ep.ProfileIds) != 1 || ep.ProfileIds[0] != DefaultProfile {
+		t.Errorf("endpoint profiles %v, want [%s]", ep.ProfileIds, DefaultProfile)
+	}
+	if len(ep.Tiers) != 1 || ep.Tiers[0].Name != "perimeter" || ep.Tiers[0].DefaultAction != "Deny" {
+		t.Fatalf("endpoint tiers: %v", ep.Tiers)
+	}
+	for _, c := range []struct {
+		ids    []string
+		prefix string
+		n      int
+	}{
+		{policyNames(ep.Tiers[0].IngressPolicies), "policy-", 294},
+		{policyNames(ep.Tiers[0].EgressPolicies), "egress-", 301},
+	} {
+		if len(c.ids) != c.n {
+			t.Errorf("%s policies on the endpoint: got %d, want %d", c.prefix, len(c.ids), c.n)
+		}
+		for i, name := range c.ids {
+			if name != fmt.Sprintf("%s%03d", c.prefix, i) {
+				t.Errorf("endpoint policy %d is %s", i, name)
+				break
+			}
+		}
+	}
+
+	policySeen := false
+	for _, u := range fx.Updates() {
+		switch {
+		case u.GetIpsetUpdate() != nil && policySeen:
+			t.Fatalf("IP set %s sent after a policy", u.GetIpsetUpdate().Id)
+		case u.GetActivePolicyUpdate() != nil:
+			policySeen = true
+		case u.GetActiveProfileUpdate() != nil:
+			p := u.GetActiveProfileUpdate().Profile
+			for _, rules := range [][]*proto.Rule{p.InboundRules, p.OutboundRules} {
+				if len(rules) != 1 || rules[0].Action != "allow" {
+					t.Errorf("profile rules: %v", rules)
+				}
+			}
+		}
+	}
+}
+
+func policyNames(ids []*proto.PolicyID) []string {
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = id.Name
+	}
+	return names
+}
+
+// The rule mix of the measured shapes, as the engine receives it. Like the member count, a change
+// to it should be deliberate.
+func TestPresetRuleMix(t *testing.T) {
+	actions := map[string]int{}
+	inSets, outSets, upperProto := 0, 0, 0
+	for _, u := range CompositeFixture().Updates() {
+		p := u.GetActivePolicyUpdate()
+		if p == nil {
+			continue
+		}
+		for dir, rules := range map[string][]*proto.Rule{"in": p.Policy.InboundRules, "out": p.Policy.OutboundRules} {
+			for _, r := range rules {
+				actions[dir+" "+r.Action]++
+				if len(r.SrcIpSetIds)+len(r.DstIpSetIds) > 0 {
+					if dir == "in" {
+						inSets++
+					} else {
+						outSets++
+					}
+				}
+				if r.Protocol != nil && r.Protocol.GetName() != "tcp" {
+					upperProto++
+				}
+			}
+		}
+	}
+	want := map[string]int{"in deny": 10, "in allow": 1, "in next-tier": 294*68 - 11, "out allow": 1, "out next-tier": 301*62 - 1}
+	if fmt.Sprint(actions) != fmt.Sprint(want) {
+		t.Errorf("rule actions: got %v, want %v", actions, want)
+	}
+	// 24.2% of 19,992 ingress rules and 25% of 18,662 egress rules, give or take.
+	if inSets < 4600 || inSets > 5100 || outSets < 4400 || outSets > 4950 {
+		t.Errorf("rules with an IP set: %d ingress, %d egress", inSets, outSets)
+	}
+	if upperProto != 0 {
+		t.Errorf("%d rules with a protocol name other than tcp", upperProto)
 	}
 }
 
@@ -155,11 +293,21 @@ func TestEgressTargetAndOracle(t *testing.T) {
 	}
 
 	// The rules carry the protocol the API requires with ports, so a UDP copy of the aimed flow
-	// meets the tier default, on a cluster as in the store.
+	// meets the tier default.
 	udp := *fx.MatchingFlow(Egress, tgt.Ordinal)
 	udp.Protocol = ProtocolUDP
 	if got := fx.Expect(Egress, &udp); !equalVerdicts(got, wantDenied) {
 		t.Errorf("UDP copy of the aimed flow: got %v, want %v", got, wantDenied)
+	}
+
+	// An address that is not an IP is inside no CIDR and in no set.
+	nilDst := *fx.MatchingFlow(Egress, tgt.Ordinal)
+	nilDst.DstIP = nil
+	if got := fx.Expect(Egress, &nilDst); !equalVerdicts(got, wantDenied) {
+		t.Errorf("aimed flow with no destination IP: got %v, want %v", got, wantDenied)
+	}
+	if f := fx.DeniedFlow(Egress); f.DstPort != int(tgt.PopularPort) {
+		t.Errorf("denied flow port %d, want the popular port %d", f.DstPort, tgt.PopularPort)
 	}
 
 	// A flow aimed at any rule is matched by that rule or an earlier one, never a later one.
@@ -182,6 +330,12 @@ func TestBaselineOracle(t *testing.T) {
 	wantDenied := []Verdict{{Kind: v3.KindGlobalNetworkPolicy, Tier: "perimeter", Policy: "policy-293", Index: TierDefaultIndex, Action: "deny"}}
 	if !equalVerdicts(denied, wantDenied) {
 		t.Errorf("denied flow: got %v, want %v", denied, wantDenied)
+	}
+
+	nilSrc := fx.DeniedFlow(Ingress)
+	nilSrc.SrcIP = nil
+	if got := fx.Expect(Ingress, nilSrc); !equalVerdicts(got, wantDenied) {
+		t.Errorf("denied flow with no source IP: got %v, want %v", got, wantDenied)
 	}
 
 	// The set-guarded rules match a flow drawn from their set; the port-guarded ones never do,
@@ -239,10 +393,15 @@ func TestSampler(t *testing.T) {
 			t.Fatalf("unexpected flow %v", f)
 		}
 		key := fmt.Sprintf("%s>%s:%d", f.SrcIP, f.DstIP, f.DstPort)
-		seen[key]++
-		if v := fx.Expect(Egress, f); v[0].Index == TierDefaultIndex {
+		v := fx.Expect(Egress, f)
+		// The sampler keeps its own copy, so a caller may reuse the flow it gets.
+		*f = Flow{}
+		if v[0].Index == TierDefaultIndex {
+			// Every miss has the same addresses and port, so only matching flows show repeats.
 			denied++
+			continue
 		}
+		seen[key]++
 	}
 	if denied < 50 || denied > 250 {
 		t.Errorf("denied flows: %d of 500, want roughly 20%% plus their repeats", denied)
@@ -346,7 +505,7 @@ func policyNumber(name, prefix string) int {
 // With no profile on the endpoint, the walk ends as the dataplane reports it: a deny by no profile
 // at all, index 0.
 func TestExpectWithNoProfile(t *testing.T) {
-	spec := Baseline()
+	spec := smallComposite()
 	spec.Profile = ""
 	fx := Build(spec)
 	if ep := fx.Endpoint(); len(ep.ProfileIds) != 0 {
@@ -378,13 +537,16 @@ func TestScaleFromEnv(t *testing.T) {
 		spec.Baseline.Policies != DefaultBaseline().Policies {
 		t.Errorf("scaled spec: egress %+v, baseline policies %d", *e, spec.Baseline.Policies)
 	}
+	t.Setenv("POLICYSCALE_IPSETS", "100")
+	if got := ScaleFromEnv(Composite()); got.Egress.IPSets != 100 {
+		t.Errorf("scaled IP sets: got %d, want 100", got.Egress.IPSets)
+	}
 	if got := ScaleFromEnv(Baseline()); got.Egress != nil || got.Baseline.Policies != DefaultBaseline().Policies {
 		t.Errorf("a spec with no egress allow-list changed: %+v", got)
 	}
 }
 
-// A Spec Build can't make faithful is refused: too many rules for one policy, or for the CIDRs the
-// egress rules draw from.
+// A Spec Build can't make faithful is refused, and so is one it would hang or panic on.
 func TestValidate(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -396,11 +558,86 @@ func TestValidate(t *testing.T) {
 		{"10,000 policies of 120 rules", func(s *Spec) { s.Egress.Policies, s.Egress.RulesPerPolicy = 10000, 120 }, false},
 		{"1,025 egress rules in a policy", func(s *Spec) { s.Egress.Policies, s.Egress.RulesPerPolicy = 10, 1025 }, false},
 		{"1,025 baseline rules in a policy", func(s *Spec) { s.Baseline.RulesPerPolicy = 1025 }, false},
+		{"more deny and allow rules than rules", func(s *Spec) { s.Baseline.Policies, s.Baseline.RulesPerPolicy = 1, 5 }, false},
+		{"negative missing sets", func(s *Spec) { s.Baseline.MissingIPSets = -1 }, false},
+		{"negative egress sets", func(s *Spec) { s.Egress.IPSets = -1 }, false},
+		{"size bucket upside down", func(s *Spec) { s.Baseline.SizeHistogram = []SizeBucket{{10, 9, 1}} }, false},
+		{"baseline references with no sets", func(s *Spec) { s.Baseline.SizeHistogram = nil }, false},
+		{"egress references with no sets", func(s *Spec) { s.Egress.IPSets = 0 }, false},
+		{"egress with no sets or references", func(s *Spec) { s.Egress.IPSets, s.Egress.IPSetRuleFraction = 0, 0 }, true},
+		{"target at the end of the walk", func(s *Spec) { s.Egress.TargetDepth = 1 }, false},
+		{"target with no popular port", func(s *Spec) { s.Egress.PortWeights = nil }, false},
+		// The target's own CIDR comes on top of one per rule.
+		{"every CIDR given to a rule", func(s *Spec) { s.Egress.Policies, s.Egress.RulesPerPolicy = 512, 1024 }, false},
+		{"one CIDR left for the target", func(s *Spec) { s.Egress.Policies, s.Egress.RulesPerPolicy = 511, 1024 }, true},
 	} {
 		spec := Composite()
 		c.scale(&spec)
 		if err := spec.Validate(); (err == nil) != c.ok {
 			t.Errorf("%s: Validate() = %v", c.name, err)
+		}
+	}
+}
+
+// A flow aimed at a rule no address can satisfy, or at no rule at all, is the denied flow. An
+// empty set has no member to use, and a nil address would pass the guard of a rule whose set is
+// left out of the store.
+func TestMatchingFlowWithNothingToAimAt(t *testing.T) {
+	spec := smallComposite()
+	spec.Egress = nil
+	spec.Baseline.SizeHistogram = append([]SizeBucket{{4, 0, 0}}, spec.Baseline.SizeHistogram...)
+	spec.Baseline.MissingIPSets = 8
+	fx := Build(spec)
+	denied := fx.DeniedFlow(Ingress).String()
+	empty := 0
+	for ordinal := 0; ordinal < fx.Rules(Ingress); ordinal++ {
+		f := fx.MatchingFlow(Ingress, ordinal)
+		if f.SrcIP == nil || f.DstIP == nil {
+			t.Fatalf("flow aimed at rule %d has no address: %v", ordinal, f)
+		}
+		if f.String() == denied {
+			empty++
+		}
+	}
+	if empty == 0 {
+		t.Error("no rule references an empty set; the test needs one")
+	}
+	for _, ordinal := range []int{-1, fx.Rules(Ingress)} {
+		if got := fx.MatchingFlow(Ingress, ordinal).String(); got != denied {
+			t.Errorf("flow aimed at rule %d: %s, want the denied flow %s", ordinal, got, denied)
+		}
+	}
+}
+
+// A fixture keeps the Spec it was built from, whatever the caller does with its own afterwards.
+func TestBuildKeepsItsSpec(t *testing.T) {
+	spec := smallComposite()
+	fx := Build(spec)
+	spec.Baseline.Policies = 10
+	spec.Egress.PortWeights[0].Port = 1
+	if fx.Spec.Baseline.Policies != 20 || fx.Spec.Egress.PortWeights[0].Port != 443 {
+		t.Errorf("fixture spec changed with the caller's: %+v %+v", *fx.Spec.Baseline, *fx.Spec.Egress)
+	}
+	if got := fx.DeniedFlow(Egress).DstPort; got != 443 {
+		t.Errorf("denied flow port %d, want 443", got)
+	}
+}
+
+// The sampler's flows are the caller's to change, addresses included: two samplers with the same
+// seed give the same flows even when the caller scribbles over one's addresses.
+func TestSamplerFlowsAreTheCallers(t *testing.T) {
+	fx := EgressFixture()
+	model := FlowModel{Direction: Egress, MissFraction: 0.2, RepeatFraction: 0.5, RecentWindow: 16}
+	a, b := fx.NewSampler(3, model), fx.NewSampler(3, model)
+	for i := 0; i < 500; i++ {
+		fa, fb := a.Next(), b.Next()
+		if fa.String() != fb.String() {
+			t.Fatalf("flow %d: %v from the sampler whose flows were changed, %v from the other", i, fa, fb)
+		}
+		for _, ip := range []net.IP{fa.SrcIP, fa.DstIP} {
+			for j := range ip {
+				ip[j] = 0xff
+			}
 		}
 	}
 }
