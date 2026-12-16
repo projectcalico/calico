@@ -1521,8 +1521,9 @@ var _ = Describe("With an in-process Server with short write timeout", func() {
 					defer clientCancel()
 					recorder := NewRecorderChanSize(0) // Need a small channel so we can give back pressure.
 
-					// Make the client block after it reads the first update.
-					recorder.BlockAfterNUpdates(1, 1*time.Second)
+					// Make the client block after it reads the first update. Typha only drops a client after a
+					// write timeout that sends nothing, and partial writes can push that past a second.
+					recorder.BlockAfterNUpdates(1, 2500*time.Millisecond)
 
 					client := syncclient.New(
 						h.Discoverer(),
