@@ -245,3 +245,32 @@ func TestGitDiff(t *testing.T) {
 		t.Error("a range with a missing base diffed")
 	}
 }
+
+func TestRunWritesTheJobsFile(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "jobs.json")
+	if err := run(out, "NIGHTLY", "", kernelsList, "calico-private"); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := jobfile.Load(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != len(ranges)+1 {
+		t.Errorf("%d jobs, want the matrix's %d", len(jobs), len(ranges)+1)
+	}
+	for _, j := range jobs {
+		if !slices.Contains(j.Command, "calico-private/felix") || !slices.Contains(j.Command, "REPO_ROOT=$(HOME)/calico-private") {
+			t.Errorf("job %s does not run in calico-private: %v", j.ID, j.Command)
+		}
+	}
+}
+
+func TestBadKernelsListFails(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "kernels.list")
+	if err := os.WriteFile(p, []byte("# comment\n6.12 image load,full yes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readKernels(p); err == nil || !strings.Contains(err.Error(), ":2:") {
+		t.Errorf("got %v, want an error naming line 2", err)
+	}
+}

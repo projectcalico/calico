@@ -18,10 +18,11 @@
 //
 // Usage:
 //
-//	felix-bpf-kernels-plan -out <jobs.json> [-kernels <kernels.list>] [-calico-dir <dir>]
+//	felix-bpf-kernels-plan -out <jobs.json> [-ref-type <type>] [-commit-range <range>]
+//	    [-kernels <kernels.list>] [-calico-dir <dir>]
 //
-// It reads CI_GIT_REF_TYPE and CI_GIT_COMMIT_RANGE, and diffs the range in the
-// current directory's git repo.
+// CI passes its CI_GIT_REF_TYPE and CI_GIT_COMMIT_RANGE; the range is diffed in
+// the current directory's git repo.
 package main
 
 import (
@@ -87,23 +88,25 @@ func main() {
 	out := flag.String("out", "", "jobs file to write")
 	kernelsList := flag.String("kernels", "felix/hack/bpf-kernels/kernels.list", "the kernel matrix")
 	calicoDir := flag.String("calico-dir", "calico", "the working copy's directory under the VM's home")
+	refType := flag.String("ref-type", "", "the run's ref type; NIGHTLY runs the matrix")
+	commitRange := flag.String("commit-range", "", "the git range whose changes pick the jobs; empty runs the matrix")
 	flag.Parse()
 	if *out == "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*out, *kernelsList, *calicoDir); err != nil {
+	if err := run(*out, *refType, *commitRange, *kernelsList, *calicoDir); err != nil {
 		fmt.Fprintln(os.Stderr, "felix-bpf-kernels-plan:", err)
 		os.Exit(1)
 	}
 }
 
-func run(out, kernelsList, calicoDir string) error {
+func run(out, refType, commitRange, kernelsList, calicoDir string) error {
 	kernels, err := readKernels(kernelsList)
 	if err != nil {
 		return err
 	}
-	reason, specs := plan(os.Getenv("CI_GIT_REF_TYPE"), os.Getenv("CI_GIT_COMMIT_RANGE"), gitDiff, kernels)
+	reason, specs := plan(refType, commitRange, gitDiff, kernels)
 	fmt.Fprintln(os.Stderr, "felix-bpf-kernels-plan:", reason)
 	for _, s := range specs {
 		fmt.Fprintln(os.Stderr, " ", s.id, strings.Join(s.vars, " "))
