@@ -692,6 +692,8 @@ func TestNegatedNets(t *testing.T) {
 		wantErr    error
 		wantLocal  string
 		wantRemote string
+		// Empty means hns.Allow, which is how a rule with no Action renders.
+		wantAction hns.ActionType
 	}{
 		{
 			name:       "inbound NotSrcNet alone excludes from any address",
@@ -719,6 +721,14 @@ func TestNegatedNets(t *testing.T) {
 			name:       "deny with NotDstNet is rendered, not skipped",
 			rule:       &proto.Rule{Action: "deny", NotDstNet: []string{"10.0.0.0/8"}},
 			wantRemote: allBut10Slash8,
+			wantAction: hns.Block,
+		},
+		{
+			name:       "pass with NotSrcNet is rendered, not skipped",
+			rule:       &proto.Rule{Action: "pass", NotSrcNet: []string{"128.0.0.0/1"}},
+			inbound:    true,
+			wantRemote: "0.0.0.0/1",
+			wantAction: ActionPass,
 		},
 		{
 			name:       "SrcNet minus overlapping NotSrcNet",
@@ -805,6 +815,11 @@ func TestNegatedNets(t *testing.T) {
 			Expect(rules).To(HaveLen(1))
 			Expect(rules[0].LocalAddresses).To(Equal(tc.wantLocal))
 			Expect(rules[0].RemoteAddresses).To(Equal(tc.wantRemote))
+			wantAction := tc.wantAction
+			if wantAction == "" {
+				wantAction = hns.Allow
+			}
+			Expect(rules[0].Action).To(Equal(wantAction))
 		})
 	}
 }
