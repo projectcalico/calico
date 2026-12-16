@@ -20,6 +20,7 @@ package healthcheck
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -66,16 +67,26 @@ func Check(opts Options) error {
 		return fmt.Errorf("invalid port %d, a health port is required", opts.Port)
 	}
 
+	// Ask the component for the endpoint, giving up once the timeout passes.
 	url := fmt.Sprintf("http://%s:%d/%s", opts.Host, opts.Port, opts.Type)
 	client := &http.Client{Timeout: opts.Timeout}
 	resp, err := client.Get(url)
 	if err != nil {
 		return fmt.Errorf("health check request failed: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		// A failed close doesn't change the verdict, but we report it on
+		// stderr, since this package can't use a logging library.
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			fmt.Fprintln(os.Stderr, "failed to close health check response body:", closeErr)
+		}
+	}()
 
+	// A 2xx or 3xx status means the component reports itself healthy.
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		return nil
 	}
+
+	// Any other status means the component reports itself unhealthy.
 	return fmt.Errorf("health check failed with status code %d", resp.StatusCode)
 }

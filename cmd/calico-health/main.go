@@ -34,6 +34,7 @@ func main() {
 	flag.DurationVar(&opts.Timeout, "timeout", healthcheck.DefaultTimeout, "Request timeout")
 	flag.Parse()
 
+	// An unhealthy or unreachable component fails the probe: print why and exit non-zero.
 	if err := healthcheck.Check(opts); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
