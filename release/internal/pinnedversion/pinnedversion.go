@@ -38,7 +38,7 @@ const pinnedVersionFileName = "pinned_versions.yml"
 const (
 	apiComponentName              = "api"
 	calicoComponentName           = "calico"
-	flannelComponentName          = "flannel"
+	FlannelComponentName          = "flannel"
 	networkingCalicoComponentName = "networking-calico"
 )
 
@@ -151,7 +151,7 @@ func calicoComponents(cfg Config, branchName, productVer string) (map[string]reg
 		apiComponentName:              {Version: productVer},
 		calicoComponentName:           {Version: productVer},
 		networkingCalicoComponentName: {Version: networkingCalico},
-		flannelComponentName:          FlannelComponent,
+		FlannelComponentName:          FlannelComponent,
 	}
 	if cfg.ReleaseImages == nil {
 		return nil, fmt.Errorf("release images are required to generate a pin")

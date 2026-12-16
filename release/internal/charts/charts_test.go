@@ -72,7 +72,7 @@ func (f *fakeRunner) reply(c command.Call) (string, error) {
 				f.staged = append(f.staged, e.Name())
 			}
 		}
-		_ = os.WriteFile(filepath.Join(c.Args[2], indexFileName), []byte("entries:"), 0o644)
+		_ = os.WriteFile(filepath.Join(c.Args[2], IndexFileName), []byte("entries:"), 0o644)
 	}
 	key := failKey(c.Name, c.Args)
 	if n := f.failures[key]; n > 0 {
@@ -139,10 +139,14 @@ func resolvesAny() registry.DigestResolver {
 func testChart(t *testing.T) Chart {
 	t.Helper()
 	dir := t.TempDir()
+	names := []string{"chart-one", "chart-two"}
+	orig := Indexed
+	t.Cleanup(func() { Indexed = orig })
+	Indexed = func() []string { return names }
 	return Chart{
 		RepoRoot:       dir,
 		ProductVersion: "v3.30.0",
-		Names:          []string{"chart-one", "chart-two"},
+		Names:          names,
 		BaseDir:        filepath.Join(dir, "output"),
 		RepoURL:        serveIndex(t, nil),
 	}
@@ -156,7 +160,7 @@ func serveIndex(t *testing.T, gets *atomic.Int32, statuses ...int) string {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := int(gets.Add(1)) - 1
-		if r.URL.Path != "/"+indexFileName {
+		if r.URL.Path != "/"+IndexFileName {
 			http.NotFound(w, r)
 			return
 		}
@@ -380,8 +384,26 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 			t.Errorf("expected %s staged for the index, got %v", name, f.staged)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(indexDir, indexFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(indexDir, IndexFileName)); err != nil {
 		t.Errorf("expected the finished index in %s: %v", indexDir, err)
+	}
+}
+
+func TestBuildIndexLeavesOutChartsNotIndexed(t *testing.T) {
+	c := testChart(t)
+	Indexed = func() []string { return []string{"chart-one"} }
+	writeCharts(t, c, c.Names...)
+	f := newFakeRunner(nil)
+
+	if err := Build(c, WithRunner(f),
+		WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir())); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !slices.Contains(f.staged, FileName("chart-one", c.Version())) {
+		t.Errorf("expected chart-one staged for the index, got %v", f.staged)
+	}
+	if slices.Contains(f.staged, FileName("chart-two", c.Version())) {
+		t.Errorf("expected chart-two left out of the index, got %v", f.staged)
 	}
 }
 
@@ -817,6 +839,31 @@ func TestDir(t *testing.T) {
 	}
 }
 
+func TestSiteURL(t *testing.T) {
+	const site = "https://h.example.test"
+	orig := OutputDir
+	t.Cleanup(func() { OutputDir = orig })
+	for _, tc := range []struct {
+		name      string
+		outputDir func(string) string
+		want      string
+	}{
+		{"charts at the site root", func(dir string) string { return dir }, site},
+		{"charts in their own dir", Dir, site + "/charts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			OutputDir = tc.outputDir
+			got, err := SiteURL(site, "out")
+			if err != nil {
+				t.Fatalf("SiteURL: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("SiteURL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The version is what keeps one release's charts apart from another's in a
 // shared directory, so an empty one is a caller mistake rather than a default.
 func TestVersionedDir(t *testing.T) {
@@ -906,7 +953,7 @@ func TestBuildLeavesTheIndexWhereAsked(t *testing.T) {
 		WithIndex(testChartURL, indexDir, filepath.Join(c.RepoRoot, "tmp"))); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(indexDir, indexFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(indexDir, IndexFileName)); err != nil {
 		t.Errorf("expected the index in %s: %v", indexDir, err)
 	}
 }
@@ -1199,7 +1246,7 @@ func TestIndexUpload(t *testing.T) {
 	u := IndexUpload(IndexOptions{OutputDir: dir, Handler: distribution.S3{URL: url.URL{Scheme: "s3", Host: "bucket"}, Profile: "prof", DryRun: true}})
 
 	t.Run("uploads the index from the charts dir", func(t *testing.T) {
-		if want := filepath.Join(dir, DirName, indexFileName); u.Source != want {
+		if want := filepath.Join(dir, DirName, IndexFileName); u.Source != want {
 			t.Errorf("Source = %q, want %q", u.Source, want)
 		}
 	})
