@@ -425,41 +425,35 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 	for _, kp := range extraKeyPairs {
 		certKeyPairOptions = append(certKeyPairOptions, rcertificatemanagement.NewKeyPairOption(kp, true, true))
 	}
-	if r.opts.UseV3CRDs {
-		// If using v3 CRDs, we render the webhooks component that handles various RBAC and validation
-		// responsibilities. The ordering of resources here is important to avoid a deadlock:
-		//
-		// 1. The webhook's network policy must be installed before the webhook pod starts, because
-		//    the default-deny policy will block traffic to the webhook. If the webhook pod starts
-		//    first, it will register itself with the API server but be unreachable, blocking all
-		//    matching API requests (including the request to create the network policy).
-		//
-		// 2. The webhook's TLS keypair must be provisioned before the pod will launch, since the
-		//    pod mounts the keypair as a volume.
-		//
-		// The network policy is included within the webhooks component so it is reconciled alongside
-		// the Deployment. The TLS keypair is provisioned by the CertificateManagement component below.
-		webhooksTLS, err = certificateManager.GetOrCreateKeyPair(
-			r.client,
-			webhooks.WebhooksTLSSecretName,
-			common.OperatorNamespace(),
-			dns.GetServiceDNSNames(webhooks.WebhooksName, common.CalicoNamespace, r.opts.ClusterDomain),
-		)
-		if err != nil {
-			r.status.SetDegraded(operatorv1.ResourceCreateError, "Error creating TLS certificate for webhooks", err, reqLogger)
-			return reconcile.Result{}, err
-		}
 
-		webhooksCfg := webhooks.Configuration{
-			PullSecrets:  pullSecrets,
-			KeyPair:      webhooksTLS,
-			Installation: installationSpec,
-			APIServer:    &instance.Spec,
-			OpenShift:    r.opts.DetectedProvider.IsOpenShift(),
-		}
-		components = append(components, webhooks.Component(&webhooksCfg))
-		certKeyPairOptions = append(certKeyPairOptions, rcertificatemanagement.NewKeyPairOption(webhooksTLS, true, true))
+	// The webhooks component renders in both modes, and runs its server only while a webhook
+	// configuration points at it. The pod mounts this keypair, which CertificateManagement below provisions.
+	webhooksTLS, err = certificateManager.GetOrCreateKeyPair(
+		r.client,
+		webhooks.WebhooksTLSSecretName,
+		common.OperatorNamespace(),
+		dns.GetServiceDNSNames(webhooks.WebhooksName, common.CalicoNamespace, r.opts.ClusterDomain),
+	)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceCreateError, "Error creating TLS certificate for webhooks", err, reqLogger)
+		return reconcile.Result{}, err
 	}
+
+	webhooksCfg := webhooks.Configuration{
+		PullSecrets:  pullSecrets,
+		KeyPair:      webhooksTLS,
+		Installation: installationSpec,
+		APIServer:    &instance.Spec,
+		OpenShift:    r.opts.DetectedProvider.IsOpenShift(),
+		UseV3CRDs:    r.opts.UseV3CRDs,
+		// The policy follows the same rule as the API server's own, below.
+		IncludeNetworkPolicy: r.opts.UseV3CRDs || includeV3NetworkPolicy,
+	}
+
+	// The component lists its network policy before its Deployment. A webhook pod that starts
+	// unreachable would block every matching write, including the one that creates that policy.
+	components = append(components, webhooks.Component(&webhooksCfg))
+	certKeyPairOptions = append(certKeyPairOptions, rcertificatemanagement.NewKeyPairOption(webhooksTLS, true, true))
 
 	// Add in the API server component itself.
 	component, err := render.APIServer(&apiServerCfg)
