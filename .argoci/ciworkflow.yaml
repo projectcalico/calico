@@ -465,15 +465,12 @@ includes:
       dependsOn: [node]
       in: ['^\.argoci/modules/20-node\.yaml$']
 
-  # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan picks
-  # the full matrix or 6.12 alone from these.
+  # The BPF UTs import much of Felix, and this is their only PR run;
+  # felix-bpf-kernels-plan picks the full matrix or 6.12 alone.
   - path: .argoci/modules/20-felix-bpf-kernels.yaml
     changes:
+      dependsOn: [felix]
       in:
-        - ^felix/bpf-gpl/
-        - ^felix/bpf/
-        - ^felix/hack/
-        - ^felix/Makefile$
         - ^lib\.Makefile$
         # The go-build image is every kernel VM's rootfs.
         - ^metadata\.mk$
