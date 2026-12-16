@@ -188,7 +188,8 @@ jobs:
           cd "$RUNNER_TEMP/merge-cat"
           go build -o merge-queue-bot .
           # Its stdout, stderr and waits_on name Enterprise PRs, and this log is public.
-          GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" ./merge-queue-bot \
+          # No GITHUB_ENV/GITHUB_PATH: the binary must not change later steps.
+          GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null ./merge-queue-bot \
             > /dev/null 2> "$RUNNER_TEMP/merge-cat.log"
           hold="$(sed -n 's/^hold=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
           echo "hold check: hold=${hold:-unset}"

@@ -20,7 +20,26 @@ jobs:
     if: github.repository == 'projectcalico/calico'
     runs-on: ubuntu-latest
     steps:
+      - name: Look for held PRs
+        id: any
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # A failed lookup runs the sweep anyway, so no held PR is skipped.
+          if ! count="$(gh api -X GET search/issues -f q="repo:$REPO is:pr label:ee-pick-held" --jq .total_count)"; then
+            echo "::warning::held PR lookup failed, sweeping anyway"
+            count=unknown
+          fi
+          if [ "$count" = "0" ]; then
+            echo "### EE pick held sweep: no held PRs" >> "$GITHUB_STEP_SUMMARY"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Go for merge-cat
+        if: steps.any.outputs.found == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.24"
@@ -28,6 +47,7 @@ jobs:
 
       - name: Find releasable held PRs
         id: find
+        if: steps.any.outputs.found == 'true'
         env:
           MERGE_CAT_REF: ${{ vars.MERGE_CAT_REF || 'master' }}
           TRIGGERED_BY_ACTION: ee-pick-release
@@ -47,7 +67,8 @@ jobs:
           cd "$RUNNER_TEMP/merge-cat"
           go build -o merge-queue-bot .
           # Its stdout and stderr name Enterprise PRs, and this log is public.
-          GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" ./merge-queue-bot \
+          # No GITHUB_ENV/GITHUB_PATH: the binary must not change later steps.
+          GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null ./merge-queue-bot \
             > /dev/null 2> "$RUNNER_TEMP/merge-cat.log"
           release="$(sed -n 's/^release=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
           unlabel="$(sed -n 's/^unlabel=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
@@ -60,28 +81,52 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*
 
       - name: Unlabel and release
+        if: steps.any.outputs.found == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RELEASE: ${{ steps.find.outputs.release }}
           UNLABEL: ${{ steps.find.outputs.unlabel }}
         run: |
+          # Prints "gone" when the label was already removed (HTTP 404); other errors fail.
           drop_label() {
-            # A 404 means the label is already gone; any other error fails the job.
             if ! out="$(gh api -X DELETE "repos/$REPO/issues/$1/labels/ee-pick-held" 2>&1)"; then
-              case "$out" in *"404"*|*"Not Found"*) ;; *) echo "label removal failed for #$1" >&2; return 1 ;; esac
+              case "$out" in *"HTTP 404"*) echo gone; return 0 ;; esac
+              echo "label removal failed for #$1" >&2
+              return 1
             fi
           }
+          # Bad JSON fails the step; anything but a plain PR number is dropped.
+          prs() {
+            local out
+            out="$(jq -r '.[] | numbers' <<< "${1:-[]}")" || return 1
+            grep -E '^[0-9]+$' <<< "$out" || true
+          }
+          unlabel_prs="$(prs "$UNLABEL")"
+          release_prs="$(prs "$RELEASE")"
           n_unlabel=0
           n_release=0
-          for n in $(jq -r '.[]' <<< "${UNLABEL:-[]}"); do
-            drop_label "$n"
+          n_failed=0
+          for n in $unlabel_prs; do
+            drop_label "$n" > /dev/null
             echo "unlabelled #$n"
             n_unlabel=$((n_unlabel + 1))
           done
-          for n in $(jq -r '.[]' <<< "${RELEASE:-[]}"); do
-            drop_label "$n"
-            gh workflow run auto-pick-oss-to-enterprise.yml --ref master -f pr="$n"
+          for n in $release_prs; do
+            # Gone means another sweep already released this PR.
+            dropped="$(drop_label "$n")"
+            if [ "$dropped" = "gone" ]; then
+              echo "skipped #$n: already released"
+              continue
+            fi
+            if ! gh workflow run auto-pick-oss-to-enterprise.yml --ref master -f pr="$n"; then
+              # Put the label back so the next sweep retries this PR.
+              gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held' > /dev/null ||
+                echo "::error::could not re-add ee-pick-held to #$n"
+              echo "::warning::dispatch failed for #$n"
+              n_failed=$((n_failed + 1))
+              continue
+            fi
             echo "released #$n"
             n_release=$((n_release + 1))
           done
@@ -89,4 +134,6 @@ jobs:
             echo "### EE pick held sweep"
             echo "- released: $n_release"
             echo "- unlabelled only: $n_unlabel"
+            echo "- dispatch failed: $n_failed"
           } >> "$GITHUB_STEP_SUMMARY"
+          [ "$n_failed" -eq 0 ]
