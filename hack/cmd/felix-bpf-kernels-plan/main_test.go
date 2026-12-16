@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -117,9 +118,40 @@ func TestPlanWithoutAUsableRange(t *testing.T) {
 	}
 }
 
-func TestScheduledRunRunsTheMatrix(t *testing.T) {
-	if reason, specs := plan("NIGHTLY", "a...b", diffOf("felix/bpf/ipsets/map.go"), realKernels(t)); !isMatrix(specs) {
-		t.Errorf("%s, %v; want the matrix", reason, ids(specs))
+func TestScheduledRunAddsTheNightlyKernels(t *testing.T) {
+	kernels := realKernels(t)
+	reason, specs := plan("NIGHTLY", "a...b", diffOf("felix/bpf/ipsets/map.go"), kernels)
+	if len(specs) != len(ranges)+1 {
+		t.Fatalf("%s, %v; want the matrix's jobs", reason, ids(specs))
+	}
+	var want []string
+	for _, k := range kernels {
+		if slices.Contains(k.suites, "full") || slices.Contains(k.suites, "nightly") {
+			want = append(want, k.name)
+		}
+	}
+	if !slices.Contains(want, "bpf-next") {
+		t.Fatalf("kernels.list has no nightly bpf-next: %v", want)
+	}
+	for _, s := range specs {
+		if s.id == "load" {
+			if slices.ContainsFunc(s.vars, isKernels) {
+				t.Errorf("load job pins kernels: %v", s.vars)
+			}
+			continue
+		}
+		if !slices.Contains(s.vars, "KERNELS="+strings.Join(want, ",")) || !slices.Contains(s.vars, "PARALLEL="+strconv.Itoa(len(want))) {
+			t.Errorf("%s: %v; want KERNELS=%v", s.id, s.vars, want)
+		}
+	}
+}
+
+func TestPRMatrixLeavesOutTheNightlyKernels(t *testing.T) {
+	_, specs := plan("PR", "", nil, realKernels(t))
+	for _, s := range specs {
+		if slices.Contains(s.vars, "KERNELS=bpf-next") || slices.ContainsFunc(s.vars, isKernels) {
+			t.Errorf("%s pins kernels on a PR: %v", s.id, s.vars)
+		}
 	}
 }
 
