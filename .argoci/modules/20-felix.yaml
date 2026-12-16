@@ -349,6 +349,8 @@ steps:
         - ^felix/iptables/
         - ^felix/generictables/
         - ^felix/rules/
+        # Where BPF mode picks and programs the iptables backend.
+        - ^felix/dataplane/linux/
         - ^felix/fv/run-batches$
         - ^felix/\.semaphore/
         - ^\.semaphore/vms/
