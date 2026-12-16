@@ -157,12 +157,17 @@ aggregator in `libcalico-go/lib/health`.
    — this exposes `/readiness` and `/liveness` on the given
    port.
 
-For Kubernetes probes, use the generic
-`calico health --port=<port> --type=readiness|liveness` exec
-command (`cmd/calico/health.go`) rather than adding a
-per-component healthcheck binary or a bare `httpGet` probe. It
-does the HTTP GET and exits 0 on 2xx/3xx — the standard for pods
-running the combined image.
+For Kubernetes probes, exec the shared
+`/usr/bin/calico-health --port=<port> --type=readiness|liveness`
+binary (`cmd/calico-health`) rather than adding a per-component
+healthcheck binary or a bare `httpGet` probe. It does the HTTP
+GET and exits 0 on 2xx/3xx — the standard for pods running the
+combined image. Don't probe with `calico health`: it takes the
+same flags, but the combined binary runs over a thousand package
+init functions before `main`, which costs hundreds of
+milliseconds per probe under a tight CPU limit and counts
+against the container's limits. Keep `pkg/healthcheck`
+standard-library only for the same reason.
 
 Examples worth copying from:
 `kube-controllers/pkg/kubecontrollers/run.go` (Startup /
