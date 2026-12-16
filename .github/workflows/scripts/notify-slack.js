@@ -18,6 +18,7 @@
 //   CONFLICT_SEVERITY 'light' | 'heavy' (conflict picks; shown in the DM).
 //   MODE             'picked' (default) | 'escalated' | 'noop' | 'held'.
 //   WAITS_ON         JSON list of earlier OSS PRs (held mode).
+//   WAITS_ON_FILE    File holding that JSON; wins over WAITS_ON when set.
 //   EE_REPO          Enterprise repo, for links to the waited-on picks.
 //   ESCALATION_REASON short reason string (escalated mode).
 //   RUN_URL          workflow run URL (escalated mode; link for the human).
@@ -56,6 +57,16 @@ function readReport(path) {
   }
   s = s.replace(/```/g, "'''").trim();
   return s.length > 2800 ? `${s.slice(0, 2800)}\n[truncated]` : s;
+}
+
+// The list names Enterprise PRs, so the workflow passes it in a file, not public step env.
+function withWaitsOn(env) {
+  if (!env.WAITS_ON_FILE) return env;
+  let waits = '';
+  try {
+    waits = fs.readFileSync(env.WAITS_ON_FILE, 'utf8');
+  } catch { /* an unreadable file degrades to the generic phrase */ }
+  return { ...env, WAITS_ON: waits };
 }
 
 // Renders the WAITS_ON JSON; malformed or empty input degrades to a generic phrase.
@@ -178,7 +189,7 @@ async function main() {
         { encoding: 'utf8' }).trim();
     } catch { /* best-effort; the DM is still useful without the title */ }
   }
-  const { text, report } = buildText({ ...env, SRC_TITLE: srcTitle });
+  const { text, report } = buildText({ ...withWaitsOn(env), SRC_TITLE: srcTitle });
 
   async function post(channel, body, kind, threadTs) {
     try {
@@ -224,4 +235,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildText };
+module.exports = { buildText, withWaitsOn };

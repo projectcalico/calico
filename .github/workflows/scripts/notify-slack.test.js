@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildText } = require('./notify-slack.js');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { buildText, withWaitsOn } = require('./notify-slack.js');
 
 const base = {
   SRC_PR: '15000',
@@ -91,4 +94,23 @@ test('held: entry values are sanitized', () => {
     WAITS_ON: JSON.stringify([{ oss_pr: '1|x', sha: 'a<b>|*cdefgh', ee_pr: '9>y' }]),
   });
   assert.strictEqual(text.split('\n')[2], '*Waiting on:* abcdefg (no pick yet)');
+});
+
+test('held: WAITS_ON_FILE wins over WAITS_ON', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-'));
+  const f = path.join(dir, 'waits-on.json');
+  fs.writeFileSync(f, JSON.stringify([{ oss_pr: 14805, ee_pr: 16240 }]) + '\n');
+  try {
+    const { text } = buildText(withWaitsOn({ ...base, MODE: 'held', WAITS_ON: '[]', WAITS_ON_FILE: f }));
+    assert.match(text, /\*Waiting on:\* #14805 \(<https:\/\/github.com\/tigera\/calico-private\/pull\/16240\|calico-private#16240>\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('held: missing WAITS_ON_FILE degrades; unset falls back to WAITS_ON', () => {
+  const missing = withWaitsOn({ ...base, MODE: 'held', WAITS_ON_FILE: '/nonexistent/waits-on.json' });
+  assert.match(buildText(missing).text, /\*Waiting on:\* earlier OSS PRs/);
+  const envOnly = withWaitsOn({ ...base, MODE: 'held', WAITS_ON: JSON.stringify([{ oss_pr: 7, ee_pr: 0 }]) });
+  assert.match(buildText(envOnly).text, /\*Waiting on:\* #7 \(no pick yet\)/);
 });

@@ -18,8 +18,9 @@
 #   TIGERA_BOT_PAT            write calico-private token              (Job B)
 #   SLACK_MERGE_CAT_TOKEN + SLACK_NOTIFY_MAP   author DM              (Job B)
 #   ALERT_SLACK_CHANNEL (var)  channel id for escalation/hold/failure alerts (Job B)
-#   MERGE_CAT_REF (var)        tigera/merge-queue-bot branch for the hold check
-#                             (default master; read with TIGERA_BOT_PAT_READONLY)
+#   MERGE_CAT_REF (var)        tigera/merge-queue-bot branch or tag (not a SHA)
+#                             for the hold check (default master; read with
+#                             TIGERA_BOT_PAT_READONLY)
 
 name: Auto-pick OSS PR into Enterprise
 
@@ -38,7 +39,8 @@ on:
 
 # Least privilege: every target write (push, gh pr create, labels) uses
 # TIGERA_BOT_PAT in Job B; github.token is read-only here (source reads, the
-# Claude action's actor-permission check). So no pull-requests: write.
+# Claude action's actor-permission check). So no pull-requests: write. Job B
+# alone adds issues: write, to label a held source PR.
 permissions:
   contents: read
   pull-requests: read
@@ -101,7 +103,6 @@ jobs:
       export: ${{ steps.export.outputs.export }}
       artifact: ${{ steps.encrypt.outputs.artifact }}
       hold: ${{ steps.deps.outputs.hold }}
-      waits_on: ${{ steps.deps.outputs.waits_on }}
     steps:
       # Fetch the vendored scripts without checking out the (large) repo; the
       # enterprise clone happens into the workspace root, so the scripts live
@@ -178,7 +179,7 @@ jobs:
           OSS_REPO_URL: https://github.com/projectcalico/calico.git
         run: |
           # Both clones keep the token in .git/config, and the agent runs next on this runner.
-          trap 'rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise"' EXIT
+          trap 'rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*' EXIT
           export CONFLICTED_FILES="${PICK_CONFLICTS_FILE:-$RUNNER_TEMP/pick-conflicts}"
           git clone --quiet --depth 1 --branch "$MERGE_CAT_REF" \
             "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" \
@@ -186,13 +187,21 @@ jobs:
           # merge-cat clones Enterprise next to its build directory, i.e. RUNNER_TEMP/calico-enterprise.
           cd "$RUNNER_TEMP/merge-cat"
           go build -o merge-queue-bot .
-          # stdout carries Enterprise PR numbers and this log is public; outputs go to GITHUB_OUTPUT.
-          ./merge-queue-bot > /dev/null
+          # Its stdout, stderr and waits_on name Enterprise PRs, and this log is public.
+          GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" ./merge-queue-bot \
+            > /dev/null 2> "$RUNNER_TEMP/merge-cat.log"
+          hold="$(sed -n 's/^hold=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          echo "hold check: hold=${hold:-unset}"
+          echo "hold=${hold}" >> "$GITHUB_OUTPUT"
+          # Shipped to Job B only inside the encrypted pick artifact.
+          if [ "$hold" = "true" ]; then
+            sed -n 's/^waits_on=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1 > "$RUNNER_TEMP/waits-on.json"
+          fi
 
       # Belt and braces for the trap above: a killed step may skip it.
       - name: Remove merge-cat clones
         if: always()
-        run: rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise"
+        run: rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*
 
       - name: Summarize hold
         if: steps.deps.outputs.hold == 'true'
@@ -467,20 +476,25 @@ jobs:
 
       # This repo's artifacts are public, and the patch and report carry
       # Enterprise code. The read-only PAT as passphrase grants nothing new.
-      # An escalation ships only the report, for the DM.
+      # An escalation ships only the report, a hold only waits-on.json, for the DM.
       - name: Encrypt pick artifact
         id: encrypt
         if: >
-          steps.deps.outputs.hold != 'true' &&
-          (steps.export.outputs.export == 'ready' ||
-           steps.escalation.outputs.escalated == 'true')
+          steps.deps.outputs.hold == 'true' ||
+          steps.export.outputs.export == 'ready' ||
+          steps.escalation.outputs.escalated == 'true'
         env:
           ARTIFACT_KEY: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
           ESCALATED: ${{ steps.escalation.outputs.escalated }}
+          HELD: ${{ steps.deps.outputs.hold }}
           REPORT: /tmp/resolution-report.md
+          WAITS_ON: ${{ runner.temp }}/waits-on.json
         run: |
           d=/tmp/pick-export
-          if [ "$ESCALATED" = "true" ]; then
+          if [ "$HELD" = "true" ]; then
+            rm -rf "$d" && mkdir -p "$d"
+            if [ -s "$WAITS_ON" ]; then cp "$WAITS_ON" "$d/waits-on.json"; fi
+          elif [ "$ESCALATED" = "true" ]; then
             rm -rf "$d"
             [ -s "$REPORT" ] || exit 0
             mkdir -p "$d" && cp "$REPORT" "$d/report.md"
@@ -492,7 +506,7 @@ jobs:
           echo "artifact=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload pick artifact
-        if: steps.deps.outputs.hold != 'true' && steps.encrypt.outputs.artifact == 'true'
+        if: steps.encrypt.outputs.artifact == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pick-export-${{ github.run_id }}
@@ -525,7 +539,8 @@ jobs:
       pull-requests: read
       issues: write
     env:
-      # Common, NON-secret values. github.token here can only add labels. The Slack BOT
+      # Common, NON-secret values. github.token is read-only here apart from
+      # issues: write (the held label). The Slack BOT
       # TOKEN is deliberately NOT job-wide: it stays per-notify step. (There is no
       # Claude step in this job, but keeping the pattern avoids a future slip.)
       GH_TOKEN: ${{ github.token }}
@@ -635,7 +650,7 @@ jobs:
           NOTIFY_AS: ${{ needs.pick.outputs.owner != needs.pick.outputs.login && 'merger' || 'author' }}
           SRC_PR: ${{ needs.pick.outputs.pr }}
           MODE: held
-          WAITS_ON: ${{ needs.pick.outputs.waits_on }}
+          WAITS_ON_FILE: /tmp/pick-export/waits-on.json
           EE_REPO: ${{ env.TARGET_REPO }}
         run: node "$RUNNER_TEMP/notify-slack.js"
 
