@@ -14,7 +14,7 @@
 
 // felix-bpf-kernels-plan writes felix-bpf-kernels' vm-runner jobs file: the
 // full kernel matrix, or the full suite on 6.12 alone when no kernel-sensitive
-// path changed.  Scheduled runs always run the matrix.
+// path changed.  Scheduled runs always run the matrix, with the nightly kernels.
 //
 // Usage:
 //
@@ -118,7 +118,7 @@ func run(out, refType, commitRange, kernelsList, calicoDir string) error {
 func plan(refType, commitRange string, diff func(string) ([]string, error), kernels []kernel) (string, []spec) {
 	// ArgoCI marks a CronWorkflow's runs NIGHTLY, whatever their schedule.
 	if refType == "NIGHTLY" {
-		return "full matrix: scheduled run", matrix(kernels)
+		return "full matrix with the nightly kernels: scheduled run", scheduledMatrix(kernels)
 	}
 	if commitRange == "" {
 		return "full matrix: no commit range", matrix(kernels)
@@ -153,13 +153,29 @@ func kernelSensitive(path string) bool {
 // hangs.  The load job goes fourth, behind the longest ranges.
 func matrix(kernels []kernel) []spec {
 	// Every full-suite kernel's 3G VM runs at once on the 8-CPU, 32G host.
-	full := "PARALLEL=" + strconv.Itoa(countSuite(kernels, "full"))
+	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(countSuite(kernels, "full")))
+}
+
+// scheduledMatrix adds the nightly kernels to every full job; scheduled runs get
+// 16-CPU hosts for the extra VMs.
+func scheduledMatrix(kernels []kernel) []spec {
+	var names []string
+	for _, k := range kernels {
+		if slices.Contains(k.suites, "full") || slices.Contains(k.suites, "nightly") {
+			names = append(names, k.name)
+		}
+	}
+	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(len(names)), "KERNELS="+strings.Join(names, ","))
+}
+
+func matrixOf(kernels []kernel, fullVars ...string) []spec {
 	var specs []spec
 	for i, r := range ranges {
 		if i == 3 {
 			specs = append(specs, spec{"load", []string{"SUITE=load", "PARALLEL=" + strconv.Itoa(countSuite(kernels, "load")), "DEADLINE=8m"}})
 		}
-		specs = append(specs, spec{"full-" + r.name, []string{"SUITE=full", full, "DEADLINE=10m", "FOCUS=" + r.focus}})
+		vars := append([]string{"SUITE=full"}, fullVars...)
+		specs = append(specs, spec{"full-" + r.name, append(vars, "DEADLINE=10m", "FOCUS="+r.focus)})
 	}
 	return specs
 }
