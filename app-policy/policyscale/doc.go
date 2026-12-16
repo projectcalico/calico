@@ -15,11 +15,14 @@
 // Package policyscale generates large synthetic policy sets for benchmarking and testing the
 // user-mode policy engine in app-policy/checker and its caller in Felix's flow-log collector.
 //
-// A Fixture built from a Spec can be materialised as a policystore.PolicyStore plus a
-// proto.WorkloadEndpoint, which is what the engine and the collector evaluate against, or as the
-// ToDataplane updates Felix would send to load it. Both come from the same model, so a number
-// measured at the engine level and one measured at the collector level describe the same policy
-// set.
+// One generator, three outputs. A Fixture built from a Spec can be materialised as a
+// policystore.PolicyStore plus a proto.WorkloadEndpoint (what the engine and the collector
+// evaluate against, in unit tests and Go benchmarks), as the ToDataplane updates Felix would send
+// to load it, or as Calico resources (Tier, StagedGlobalNetworkPolicy or GlobalNetworkPolicy,
+// GlobalNetworkSet) that apply the same policy set to a real cluster, staged by default. All
+// three come from the same model, and a test checks that Felix makes of the resources exactly the
+// policies the store holds, so a number measured at the engine level, at the collector level and
+// on a node all describe the same policy set.
 //
 // The presets are the two rule-set shapes measured in production diagnostics from a large
 // deployment, anonymised:
