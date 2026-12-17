@@ -32,7 +32,7 @@ const (
 )
 
 // cacheKey wraps the canonical FlowKey type with a start and end time, as well as a scope (typically
-// set to be the the originating node) since this cache stores flows across multiple
+// set to be the originating node) since this cache stores flows across multiple
 // sources and aggregation intervals.
 type cacheKey struct {
 	fk        types.FlowKey
