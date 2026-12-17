@@ -18,11 +18,9 @@ import (
 	"context"
 	"fmt"
 
-	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	v1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -348,25 +346,6 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 	}
 	trustedBundle := ci.RenderInputs.TrustedBundle
 
-	includeV3NetworkPolicy := false
-
-	// Ensure the calico-system tier exists, before rendering any network policies within it.
-	//
-	// The creation of the Tier depends on this controller to reconcile it's non-NetworkPolicy resources so that
-	// the API Server becomes available. Therefore, if we fail to query the Tier, we exclude NetworkPolicy from
-	// reconciliation and tolerate errors arising from the Tier not being created or the API server not being available.
-	// We also exclude NetworkPolicy and do not degrade when the Tier watch is not ready, as this means the API server is not available.
-	if r.tierWatchReady.IsReady() {
-		if err := r.client.Get(ctx, client.ObjectKey{Name: networkpolicy.CalicoTierName}, &v3.Tier{}); err != nil {
-			if !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
-				r.status.SetDegraded(operatorv1.ResourceReadError, "Error querying calico-system tier", err, reqLogger)
-				return reconcile.Result{}, err
-			}
-		} else {
-			includeV3NetworkPolicy = true
-		}
-	}
-
 	err = utils.PopulateK8sServiceEndPoint(r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error reading services endpoint configmap", err, reqLogger)
@@ -388,15 +367,6 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		utils.WithExtension(r.ext, ci.RenderInputs),
 	)
 
-	var holdCutover bool
-	if !r.opts.UseV3CRDs {
-		holdCutover, err = holdAPIServiceCutover(ctx, r.client)
-		if err != nil {
-			r.status.SetDegraded(operatorv1.ResourceReadError, "Error querying the projectcalico.org/v3 APIService", err, reqLogger)
-			return reconcile.Result{}, err
-		}
-	}
-
 	// Render the desired objects from the CRD and create or update them.
 	reqLogger.V(3).Info("rendering components")
 
@@ -412,8 +382,7 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		TrustedBundle:                trustedBundle,
 		KubernetesVersion:            r.opts.KubernetesVersion,
 		ClusterDomain:                r.opts.ClusterDomain,
-		RequiresAggregationServer:    !r.opts.UseV3CRDs,
-		HoldAPIServiceCutover:        holdCutover,
+		RequiresAggregationServer:    false,
 	}
 
 	var components []render.Component
@@ -478,23 +447,10 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		}),
 	)
 
-	// If the projectcalico.org/v3 API group is being backed by our aggregated API server, then v3 NetworkPolicy will fail to reconcile until the Calico API server is healthy.
-	// Thus, we only render v3.NetworkPolicy after the aggregated API server becomes available to avoid a chicken-and-egg scenario.
-	//
-	// If the projectcalico.org/v3 API group is implemented using CRDs natively, we can install network policies immediately, as there is no
-	// dependency on the API server deployment.
-	//
-	// We do this last to avoid transient errors with policy preventing progression of the controller.
-	//
-	// While the cutover is held the previous API server is still serving, so the policy can go first
-	// instead, closing the window in which the new workload runs with no policy of its own.
-	if r.opts.UseV3CRDs || includeV3NetworkPolicy {
-		policy := render.APIServerPolicy(&apiServerCfg)
-		if holdCutover {
-			components = append([]render.Component{policy}, components...)
-		} else {
-			components = append(components, policy)
-		}
+	// The policy is a projectcalico.org/v3 object, which only v3 CRD mode can serve. It goes last so
+	// a transient policy error doesn't hold up the rest of the controller.
+	if r.opts.UseV3CRDs {
+		components = append(components, render.APIServerPolicy(&apiServerCfg))
 	}
 
 	if err = imageset.ApplyImageSet(ctx, r.client, components...); err != nil {
@@ -518,11 +474,6 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		keyPairWarnings[kp.GetName()] = kp
 	}
 	certificatemanagement.CheckKeyPairWarnings(keyPairWarnings, r.status)
-
-	if holdCutover {
-		r.status.SetDegraded(operatorv1.ResourceNotReady, "Waiting for the Calico API server to become ready before repointing the projectcalico.org/v3 APIService", nil, reqLogger)
-		return reconcile.Result{RequeueAfter: utils.StandardRetry}, nil
-	}
 
 	// Clear the degraded bit if we've reached this far.
 	r.status.ClearDegraded()
