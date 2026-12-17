@@ -86,6 +86,7 @@ require (
 	go.etcd.io/etcd/client/v2 v2.305.36
 	go.etcd.io/etcd/client/v3 v3.6.17
 	go.yaml.in/yaml/v3 v3.0.5
+	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba
 	golang.org/x/mod v0.42.0
 	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.37.0
