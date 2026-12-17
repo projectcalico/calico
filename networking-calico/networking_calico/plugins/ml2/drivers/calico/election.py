@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Copyright (c) 2014-2018 Tigera, Inc. All rights reserved.
+# Copyright (c) 2014-2026 Tigera, Inc. All rights reserved.
 # All Rights Reserved.
 #
 #    Licensed under the Apache License, Version 2.0 (the "License"); you may
@@ -20,35 +20,17 @@ Calico election code.
 import os
 import random
 import re
-import socket
 import threading
 import time
 
 from etcd3gw.exceptions import Etcd3Exception
 
-from oslo_config import cfg
-
 from oslo_log import log
 
 from networking_calico import etcdv3
-from networking_calico.common import config as calico_config
 
 
 LOG = log.getLogger(__name__)
-
-
-# The node hostname is used as the default identity for leader election
-_hostname = socket.gethostname()
-
-# Elector configuration;
-elector_opt = cfg.StrOpt(
-    "elector_name",
-    default=_hostname,
-    help="A unique name to identify this node in leader election",
-)
-
-# Register Calico related configuration options
-calico_config.register_options(cfg.CONF, additional_options=[elector_opt])
 
 
 ETCD_DELETE_ACTIONS = set(["delete", "expire", "compareAndDelete"])

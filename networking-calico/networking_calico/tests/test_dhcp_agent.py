@@ -106,7 +106,7 @@ class TestDhcpAgent(base.BaseTestCase):
     def setUp(self):
         super(TestDhcpAgent, self).setUp()
         register_options(cfg.CONF)
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
         self.mock_makedirs_p = mock.patch("os.makedirs")
         self.mock_makedirs = self.mock_makedirs_p.start()
         self.hostname = socket.gethostname()

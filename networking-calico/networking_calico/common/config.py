@@ -160,13 +160,6 @@ SHARED_OPTS = [
 ]
 
 
-def register_options(conf, additional_options=None):
-    options_to_register = (
-        SHARED_OPTS if additional_options is None else SHARED_OPTS + additional_options
-    )
-    conf.register_opts(options_to_register, "calico")
-
-
 def read_deprecated_options(conf, opts, group="calico"):
     """Read the deprecated-for-removal options in OPTS, for the warning side effect.
 

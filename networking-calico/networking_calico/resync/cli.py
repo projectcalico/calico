@@ -153,7 +153,7 @@ def main(argv=None) -> int:
     config_files = args.config_file or ["/etc/neutron/neutron.conf"]
 
     # Register options before parsing config so cfg.CONF.calico exists.
-    calico_config.register_options(cfg.CONF)
+    cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
 
     # Register Neutron's core options (base_mac, etc) before init() — it validates
     # cfg.CONF.base_mac immediately but does NOT register the core opts itself.  In

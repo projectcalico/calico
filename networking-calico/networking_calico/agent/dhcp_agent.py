@@ -1086,7 +1086,7 @@ def setup_logging():
 
 def main():
     register_options(cfg.CONF)
-    calico_config.register_options(cfg.CONF)
+    cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
     common_config.init(sys.argv[1:])
     setup_logging()
     try:

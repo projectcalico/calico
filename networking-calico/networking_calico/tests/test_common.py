@@ -25,7 +25,7 @@ from oslo_log import versionutils
 
 import networking_calico.common as common
 from networking_calico.common import config
-from networking_calico.plugins.ml2.drivers.calico.mech_calico import calico_opts
+from networking_calico.plugins.ml2.drivers.calico.mech_calico import calico_driver_opts
 
 
 class _WarningCollector(logging.Handler):
@@ -43,7 +43,7 @@ class TestConfig(unittest.TestCase):
 
     def test_additional_options_registered(self):
         add_opt = cfg.StrOpt("test_option", default="test")
-        config.register_options(cfg.CONF, additional_options=[add_opt])
+        cfg.CONF.register_opts(config.SHARED_OPTS + [add_opt], "calico")
         self.assertEqual(cfg.CONF["calico"]["test_option"], "test")
 
     def _deprecation_warnings(self, opts, conf_file_body):
@@ -95,7 +95,7 @@ class TestConfig(unittest.TestCase):
         # off its value differing from the default, so both must warn -- the
         # 0 is still a setting the operator has to remove.
         warnings = self._deprecation_warnings(
-            calico_opts,
+            calico_driver_opts,
             "resync_interval_secs = 60\nresync_max_interval_secs = 0\n",
         )
 
@@ -117,7 +117,7 @@ class TestConfig(unittest.TestCase):
         # options set in the first place; they must not be nagged.  The live
         # options they do set are read without complaint.
         warnings = self._deprecation_warnings(
-            calico_opts,
+            calico_driver_opts,
             "startup_resync = never\nnum_port_status_threads = 8\n",
         )
         self.assertEqual(warnings, [])
