@@ -22,13 +22,13 @@ import (
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	log "github.com/sirupsen/logrus"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	scheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/cache"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s/conversion"
@@ -364,6 +364,17 @@ func (c *customResourceClient) List(ctx context.Context, list model.ListInterfac
 	listFunc := func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 		out := reflect.New(c.k8sListType).Interface().(ResourceList)
 
+		// Only a list of everything tells which skipped objects are still there.
+		fullList := key == nil
+		if fullList && opts.Continue == "" {
+			skipped.beginList(c.resource)
+		}
+		endList := func(listed runtime.Object) {
+			if acc, err := meta.ListAccessor(listed); fullList && err == nil && acc.GetContinue() == "" {
+				skipped.endList(c.resource, namespace)
+			}
+		}
+
 		if key != nil {
 			// Being asked to list a single resource, add the filter.
 			key := key.(model.ResourceKey)
@@ -382,7 +393,19 @@ func (c *customResourceClient) List(ctx context.Context, list model.ListInterfac
 			VersionedParams(&opts, scheme.ParameterCodec)
 
 		// Perform the request.
-		err := req.Do(ctx).Into(out)
+		res := req.Do(ctx)
+		err := res.Into(out)
+		if err != nil && res.Error() == nil {
+			// The response arrived but can't be decoded as a whole.  One bad item
+			// shouldn't hide the others, so retry item by item.
+			if body, rawErr := res.Raw(); rawErr == nil {
+				lenient := reflect.New(c.k8sListType).Interface().(ResourceList)
+				if decodeListSkippingBadItems(body, lenient, c.k8sResourceType, c.resource, logContext) == nil {
+					endList(lenient)
+					return lenient, nil
+				}
+			}
+		}
 		if err != nil {
 			// Don't return errors for "not found".  This just
 			// means there are no matching Custom K8s Resources, and we should return
@@ -392,6 +415,7 @@ func (c *customResourceClient) List(ctx context.Context, list model.ListInterfac
 				return nil, err
 			}
 		}
+		endList(out)
 		return out, nil
 	}
 
@@ -422,9 +446,8 @@ func (c *customResourceClient) Watch(ctx context.Context, list model.ListInterfa
 		}
 	}
 
-	k8sWatchClient := cache.NewListWatchFromClient(c.restClient, c.resource, rlo.Namespace, fieldSelector)
 	k8sOpts := watchOptionsToK8sListOptions(options)
-	k8sWatch, err := k8sWatchClient.WatchFunc(k8sOpts)
+	k8sWatch, err := c.watchSkippingBadItems(rlo.Namespace, fieldSelector, k8sOpts)
 	if err != nil {
 		return nil, K8sErrorToCalico(err, list)
 	}
