@@ -29,7 +29,7 @@ steps:
     commands: |
       # The VMs unpack this checkout, so the jobs run in its directory.
       GOFLAGS=-buildvcs=false go run ./hack/cmd/felix-bpf-kernels-plan -ref-type "${CI_GIT_REF_TYPE:-}" \
-        -commit-range "${CI_GIT_COMMIT_RANGE:-}" -calico-dir "${CI_GIT_DIR}" -out /tmp/bpf-kernels-jobs.json
+        -cron "${CI_CRON_NAME:-}" -commit-range "${CI_GIT_COMMIT_RANGE:-}" -calico-dir "${CI_GIT_DIR}" -out /tmp/bpf-kernels-jobs.json
       tar -xf /cache/calico-build/libbpf-amd64.tar -C felix/bpf-gpl
       make -C felix REMOTE_DEPS= ut-bpf-prereqs
       cd ..
