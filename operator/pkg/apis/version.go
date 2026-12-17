@@ -49,10 +49,10 @@ var (
 
 var log = ctrl.Log.WithName("apis")
 
-// errV3RequiresMAP is returned when we've concluded v3 CRD mode but the cluster can't serve
+// errV3RequiresMAP is returned when the cluster needs v3 CRD mode but can't serve
 // MutatingAdmissionPolicy. v3 mode relies on a MAP to default policy types, so we refuse to
 // operate rather than run in a degraded state where defaulting silently doesn't happen.
-var errV3RequiresMAP = errors.New("v3 CRD mode requires MutatingAdmissionPolicy support (Kubernetes 1.32+), which this cluster does not serve")
+var errV3RequiresMAP = errors.New("Calico requires MutatingAdmissionPolicy, which is GA from Kubernetes 1.36 and a beta feature gate on 1.34 and 1.35; this cluster does not serve it")
 
 // UseV3CRDS detects whether we should use the crd.projectcalico.org/v1 or
 // projectcalico.org/v3 API group for Calico CRDs.
@@ -81,8 +81,8 @@ func UseV3CRDS(cfg *rest.Config) (bool, error) {
 //     v3.projectcalico.org APIService is Local (no service behind it), the v3 CRDs exist, and no
 //     DatastoreMigration CR is in flight. An aggregated, missing or unreadable APIService, or any
 //     other DatastoreMigration CR, is ambiguous and keeps v1.
-//   - If neither is present, this is a brand-new install. Default to v3, but only when the cluster
-//     can serve MutatingAdmissionPolicy (needed to default policy types in v3 mode); otherwise v1.
+//   - If neither is present, this is a brand-new install, which always uses v3. A cluster that
+//     can't serve MutatingAdmissionPolicy is refused with an error.
 func useV3CRDs(disco discovery.DiscoveryInterface, dyn dynamic.Interface) (bool, error) {
 	if apiGroup := os.Getenv("CALICO_API_GROUP"); apiGroup != "" {
 		log.Info("CALICO_API_GROUP environment variable is set, using its value to determine API group", "CALICO_API_GROUP", apiGroup)
@@ -138,19 +138,10 @@ func useV3CRDs(disco discovery.DiscoveryInterface, dyn dynamic.Interface) (bool,
 		return requireMAPForV3(true, disco)
 	}
 
-	// v1 is absent, so v3 is still in play: either an existing v3 install we must not downgrade,
-	// or a greenfield install we default to v3. Both need MutatingAdmissionPolicy to default policy
-	// types, so its availability decides the outcome.
-	mapServed := isMutatingAdmissionPolicyServed(disco)
-	log.Info("Detected API groups from API server", "v3present", v3present, "v1present", v1present, "mapServed", mapServed)
-
-	if v3present {
-		if !mapServed {
-			return false, errV3RequiresMAP
-		}
-		return true, nil
-	}
-	return mapServed, nil
+	// v1 is absent, so this is either an existing v3 install or a new install. Both use v3, which
+	// needs MutatingAdmissionPolicy to default policy types.
+	log.Info("Detected API groups from API server", "v3present", v3present, "v1present", v1present)
+	return requireMAPForV3(true, disco)
 }
 
 // requireMAPForV3 gates a v3 decision on MutatingAdmissionPolicy support. When v3 is chosen but
@@ -158,7 +149,7 @@ func useV3CRDs(disco discovery.DiscoveryInterface, dyn dynamic.Interface) (bool,
 // through untouched (and skips the discovery call). Used by the paths that assert v3 without
 // cluster CRD evidence - the CALICO_API_GROUP override and a converged DatastoreMigration.
 func requireMAPForV3(useV3 bool, disco discovery.DiscoveryInterface) (bool, error) {
-	if useV3 && !isMutatingAdmissionPolicyServed(disco) {
+	if useV3 && !MutatingAdmissionPolicyServed(disco) {
 		return false, errV3RequiresMAP
 	}
 	return useV3, nil
@@ -273,10 +264,10 @@ func runningModeEvidence(dyn dynamic.Interface, migration migrationStatus, migra
 	return result
 }
 
-// isMutatingAdmissionPolicyServed reports whether the cluster serves the MutatingAdmissionPolicy
+// MutatingAdmissionPolicyServed reports whether the cluster serves the MutatingAdmissionPolicy
 // API (any version). v3 CRD mode relies on a MutatingAdmissionPolicy to default policy types, so
-// a greenfield install only defaults to v3 when this is available (k8s 1.32+).
-func isMutatingAdmissionPolicyServed(disco discovery.DiscoveryInterface) bool {
+// the operator refuses to run in v3 mode, or migrate to it, without one.
+func MutatingAdmissionPolicyServed(disco discovery.DiscoveryInterface) bool {
 	_, resourceLists, err := disco.ServerGroupsAndResources()
 	if err != nil {
 		// A partial ErrGroupDiscoveryFailed just means some aggregated APIService is unhealthy; the

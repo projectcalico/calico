@@ -66,7 +66,7 @@ func TestUseV3CRDs(t *testing.T) {
 		{"v3 present with MAP stays v3", "", []*metav1.APIResourceList{v3, mapResourceList()}, true, false},
 		{"v3 present without MAP errors", "", []*metav1.APIResourceList{v3}, false, true},
 		{"greenfield capable goes v3", "", []*metav1.APIResourceList{mapResourceList()}, true, false},
-		{"greenfield not capable stays v1", "", []*metav1.APIResourceList{}, false, false},
+		{"greenfield not capable errors", "", []*metav1.APIResourceList{}, false, true},
 
 		{"override v3 with MAP goes v3", "projectcalico.org/v3", []*metav1.APIResourceList{mapResourceList()}, true, false},
 		{"override v3 without MAP errors", "projectcalico.org/v3", []*metav1.APIResourceList{}, false, true},
@@ -185,9 +185,9 @@ func TestIsMutatingAdmissionPolicyServed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewClientset()
 			c.Resources = tc.resources
-			got := isMutatingAdmissionPolicyServed(c.Discovery())
+			got := MutatingAdmissionPolicyServed(c.Discovery())
 			if got != tc.want {
-				t.Errorf("isMutatingAdmissionPolicyServed() = %t, want %t", got, tc.want)
+				t.Errorf("MutatingAdmissionPolicyServed() = %t, want %t", got, tc.want)
 			}
 		})
 	}
