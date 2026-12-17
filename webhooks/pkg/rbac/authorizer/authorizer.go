@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 
 package authorizer
 
@@ -87,7 +87,9 @@ func (a *authorizer) AuthorizeTierOperation(
 
 		logrus.Trace("Checking authorization using tier resource type (user can get tier)")
 		logAuthorizerAttributes(attrs)
+		// Each check gets its own err, since the three run concurrently.
 		var reason string
+		var err error
 		decisionGetTier, reason, err = a.Authorize(ctx, attrs)
 		if err != nil {
 			logrus.WithField("reason", reason).Errorf("Error authorizing tier GET request: %v", err)
@@ -124,6 +126,7 @@ func (a *authorizer) AuthorizeTierOperation(
 
 		logrus.Trace("Checking authorization using tier scoped resource type (policy name match)")
 		logAuthorizerAttributes(attrs)
+		var err error
 		decisionPolicy, _, err = a.Authorize(ctx, attrs)
 		if err != nil {
 			logrus.Errorf("Error authorizing tiered policy request: %v", err)
@@ -148,6 +151,7 @@ func (a *authorizer) AuthorizeTierOperation(
 
 		logrus.Trace("Checking authorization using tier scoped resource type (tier name match)")
 		logAuthorizerAttributes(attrs)
+		var err error
 		decisionTierWildcard, _, err = a.Authorize(ctx, attrs)
 		if err != nil {
 			logrus.Errorf("Error authorizing tier wildcard request: %v", err)
