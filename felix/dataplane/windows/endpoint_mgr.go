@@ -257,8 +257,8 @@ func (m *endpointManager) refreshPendingWlEpUpdates(updatedPolicies []string) {
 			continue
 		}
 
-		// Profiles are included even where policies shadow them: an unneeded refresh
-		// recomputes rules that compare equal to the applied ones, so nothing is reapplied.
+		// Profiles are included even when policies take precedence over them: an
+		// unneeded refresh produces rules equal to the applied ones, so nothing is reapplied.
 		var activePolicies []string
 		for _, t := range workload.Tiers {
 			activePolicies = append(activePolicies, policyIDsToStrings(policysets.PolicyNamePrefix, t.IngressPolicies)...)
