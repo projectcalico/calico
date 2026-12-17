@@ -156,8 +156,7 @@ func matrix(kernels []kernel) []spec {
 	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(countSuite(kernels, "full")))
 }
 
-// scheduledMatrix adds the nightly kernels to every full job; scheduled runs get
-// 16-CPU hosts for the extra VMs.
+// scheduledMatrix adds the nightly kernels to every full job.
 func scheduledMatrix(kernels []kernel) []spec {
 	var names []string
 	for _, k := range kernels {

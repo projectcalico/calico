@@ -76,10 +76,6 @@ steps:
       export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
       (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz && artifact pull workflow bpf-kernels-jobs.json)
       export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz BPF_KERNEL_JOBS_FILE=/tmp/bpf-kernels-jobs.json
-      # Scheduled runs add the nightly kernels' VMs to every full job, so they get 16-CPU hosts.
-      if [ "${CI_GIT_REF_TYPE:-}" = NIGHTLY ]; then
-        export VM_MACHINE_TYPES="n2-standard-16 c3-standard-22" VM_SPOT_MACHINE_TYPES="n2-standard-16 c3-standard-22"
-      fi
       # The VMs unpack the build step's checkout, whose name can differ from this step's.
       CALICO_DIR_NAME=$(tar -tzf "$WORKING_COPY_TGZ" | awk -F/ 'NR == 1 { d = $1 } END { print d }')
       export CALICO_DIR_NAME
