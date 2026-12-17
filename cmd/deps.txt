@@ -254,7 +254,6 @@ local:apiserver/cmd/apiserver/server
 local:apiserver/pkg/apiserver
 local:apiserver/pkg/printers/projectcalico
 local:apiserver/pkg/rbac
-local:apiserver/pkg/registry/projectcalico/authorizer
 local:apiserver/pkg/registry/projectcalico/bgpconfiguration
 local:apiserver/pkg/registry/projectcalico/bgpfilter
 local:apiserver/pkg/registry/projectcalico/bgppeer
@@ -587,6 +586,7 @@ local:typha/pkg/tlsutils
 local:typha/pkg/validator/v1
 local:webhooks/pkg/clusterinfo
 local:webhooks/pkg/rbac
+local:webhooks/pkg/rbac/authorizer
 local:webhooks/pkg/utils
 local:webhooks/pkg/validation
 local:webhooks/pkg/webhook
