@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/elastic/cloud-on-k8s/v2/pkg/utils/maps"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
@@ -35,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	operator "github.com/projectcalico/calico/operator/api/v1"
-	"github.com/projectcalico/calico/operator/pkg/controller/utils"
 )
 
 // This test suite covers the installation of IP pools. The vast majority should be covered in the pkg/controller/ippool UTs
@@ -43,7 +41,6 @@ import (
 // controller and the IP pool controller, making an FV appropriate for testing those interactions.
 var _ = Describe("IPPool FV tests", func() {
 	var c client.Client
-	var clientv3 client.Client
 	var mgr manager.Manager
 	var shutdownContext context.Context
 	var cancel context.CancelFunc
@@ -51,11 +48,6 @@ var _ = Describe("IPPool FV tests", func() {
 
 	BeforeEach(func() {
 		c, shutdownContext, cancel, mgr = setupManager(ManageCRDsDisable, operator.Calico)
-
-		// We need a v3 client as well.
-		var err error
-		clientv3, err = utils.V3Client(AdminConfig())
-		Expect(err).NotTo(HaveOccurred())
 
 		By("Cleaning up resources before the test")
 		CleanupResources(c)
@@ -69,7 +61,7 @@ var _ = Describe("IPPool FV tests", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "tigera-operator"},
 			Spec:       corev1.NamespaceSpec{},
 		}
-		err = c.Create(context.Background(), ns)
+		err := c.Create(context.Background(), ns)
 		if err != nil && !errors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
@@ -201,7 +193,7 @@ var _ = Describe("IPPool FV tests", func() {
 		Expect(*ipPools.Items[0].Spec.AssignmentMode).To(Equal(v3.Automatic))
 	})
 
-	It("should assume ownership of legacy default IP pools", func() {
+	It("should leave legacy default IP pools alone in v1 mode", func() {
 		// Create an IP pool directly - this simulates a pre-existing IP pool created by Calico prior to
 		// the operator supporting direct IP pool management.
 		ipPool := v3.IPPool{
@@ -258,8 +250,8 @@ var _ = Describe("IPPool FV tests", func() {
 		Expect(instance.Status.Computed.CalicoNetwork.IPPools).To(HaveLen(1))
 		Expect(instance.Status.Computed.CalicoNetwork.IPPools[0].Name).To(Equal("default-ipv4-ippool"))
 
-		// In order to modify IP pools, the operator needs the API server. We can assert the IP pool has not yet
-		// been controlled by the operator at this point.
+		// In order to modify IP pools, the operator needs the projectcalico.org/v3 API, which v1 mode
+		// doesn't serve. So the operator hasn't taken control of the pool.
 
 		// Get IP pools installed in the cluster.
 		ipPools := &v3.IPPoolList{}
@@ -272,37 +264,10 @@ var _ = Describe("IPPool FV tests", func() {
 		// This proves the operator has not assumed control.
 		Expect(ipPools.Items[0].Labels).NotTo(HaveKey("app.kubernetes.io/managed-by"))
 
-		// Now, install the API server.
+		// An APIServer CR used to bring up the aggregated API server, through which the operator took
+		// the pool over. v1 mode runs none, so the pool stays untouched until the cluster migrates.
 		createAPIServer(c, mgr, shutdownContext, nil)
-		verifyAPIServerHasDeployed(c)
-
-		// We can now query using the v3 API!
-		// This proves that the operator has assumed ownership of the legacy IP pool.
-		v3Pools := &v3.IPPoolList{}
-		Eventually(func() error {
-			err := clientv3.List(context.Background(), v3Pools)
-			if err != nil {
-				return err
-			}
-			if len(v3Pools.Items) != 1 {
-				return fmt.Errorf("Expected 1 IP pool, but got: %+v", v3Pools.Items)
-			}
-			if !maps.ContainsKeys(v3Pools.Items[0].Labels, "app.kubernetes.io/managed-by") {
-				return fmt.Errorf("Expected app.kubernetes.io/managed-by label, but got: %+v", v3Pools.Items[0].Labels)
-			}
-			return nil
-		}, 5*time.Second, 1*time.Second).ShouldNot(HaveOccurred())
-
-		// Verify that the default IPv4 pool has been subsumed by the operator.
-		Expect(v3Pools.Items[0].Name).To(Equal("default-ipv4-ippool"))
-		Expect(v3Pools.Items[0].Spec.CIDR).To(Equal("192.168.0.0/24"))
-		Expect(v3Pools.Items[0].Spec.NATOutgoing).To(Equal(true))
-		Expect(v3Pools.Items[0].Spec.Disabled).To(Equal(false))
-		Expect(v3Pools.Items[0].Spec.BlockSize).To(Equal(26))
-		Expect(v3Pools.Items[0].Spec.NodeSelector).To(Equal("all()"))
-		Expect(v3Pools.Items[0].Spec.IPIPMode).To(Equal(v3.IPIPMode(v3.IPIPModeAlways)))
-		Expect(v3Pools.Items[0].Spec.VXLANMode).To(Equal(v3.VXLANMode(v3.VXLANModeNever)))
-		Expect(*ipPools.Items[0].Spec.AssignmentMode).To(Equal(v3.Automatic))
+		expectPoolUnowned(c)
 	})
 
 	// This test verifies that the IP pool controller doesn't assume ownership of IP pools that may exist in the
@@ -367,8 +332,8 @@ var _ = Describe("IPPool FV tests", func() {
 		Expect(instance.Status.Computed.CalicoNetwork.IPPools[0].Name).To(Equal("default-ipv4-ippool"))
 		Expect(instance.Status.Computed.CalicoNetwork.IPPools[0].NodeSelector).To(Equal("all()"))
 
-		// In order to modify IP pools, the operator needs the API server. We can assert the IP pool has not yet
-		// been controlled by the operator at this point.
+		// In order to modify IP pools, the operator needs the projectcalico.org/v3 API, which v1 mode
+		// doesn't serve. So the operator hasn't taken control of the pool.
 
 		// Get IP pools installed in the cluster.
 		ipPools := &v3.IPPoolList{}
@@ -381,38 +346,8 @@ var _ = Describe("IPPool FV tests", func() {
 		// This proves the operator has not assumed control.
 		Expect(ipPools.Items[0].Labels).NotTo(HaveKey("app.kubernetes.io/managed-by"))
 
-		// Now, install the API server.
 		createAPIServer(c, mgr, shutdownContext, nil)
-		verifyAPIServerHasDeployed(c)
-
-		// We can now query using the v3 API!
-		// Verify that the IP pool has not been modified by the operator.
-		v3Pools := &v3.IPPoolList{}
-		Consistently(func() error {
-			err := clientv3.List(context.Background(), v3Pools)
-			if err != nil {
-				return err
-			}
-			if len(v3Pools.Items) != 1 {
-				return fmt.Errorf("Expected 1 IP pool, but got: %+v", v3Pools.Items)
-			}
-			if len(v3Pools.Items[0].Labels) != 0 {
-				return fmt.Errorf("Expected no labels on IP pool, but got: %+v", v3Pools.Items[0].Labels)
-			}
-			return nil
-		}, 5*time.Second, 1*time.Second).ShouldNot(HaveOccurred())
-
-		Expect(v3Pools.Items[0].Labels).NotTo(HaveKey("app.kubernetes.io/managed-by"))
-
-		// Verify that the default IPv4 pool has NOT been modified by the operator.
-		Expect(v3Pools.Items[0].Name).To(Equal("default-ipv4-ippool"))
-		Expect(v3Pools.Items[0].Spec.CIDR).To(Equal("192.168.0.0/24"))
-		Expect(v3Pools.Items[0].Spec.NATOutgoing).To(Equal(true))
-		Expect(v3Pools.Items[0].Spec.Disabled).To(Equal(false))
-		Expect(v3Pools.Items[0].Spec.BlockSize).To(Equal(26))
-		Expect(v3Pools.Items[0].Spec.NodeSelector).To(Equal("has(kubernetes.io/os)"))
-		Expect(v3Pools.Items[0].Spec.IPIPMode).To(Equal(v3.IPIPMode(v3.IPIPModeAlways)))
-		Expect(v3Pools.Items[0].Spec.VXLANMode).To(Equal(v3.VXLANMode(v3.VXLANModeNever)))
+		expectPoolUnowned(c)
 	})
 
 	// The operator applies its IP pool list under its own field manager, so these tests cover what
@@ -527,4 +462,22 @@ func managerOwningPools(instance *operator.Installation) string {
 		}
 	}
 	return ""
+}
+
+// expectPoolUnowned checks that the one IP pool in the cluster stays free of the operator's
+// managed-by label, which it adds when it takes a pool over.
+func expectPoolUnowned(c client.Client) {
+	Consistently(func() error {
+		pools := &v3.IPPoolList{}
+		if err := c.List(context.Background(), pools); err != nil {
+			return err
+		}
+		if len(pools.Items) != 1 {
+			return fmt.Errorf("expected 1 IP pool, but got: %+v", pools.Items)
+		}
+		if _, ok := pools.Items[0].Labels["app.kubernetes.io/managed-by"]; ok {
+			return fmt.Errorf("operator took over IP pool %s: %+v", pools.Items[0].Name, pools.Items[0].Labels)
+		}
+		return nil
+	}, 5*time.Second, 1*time.Second).ShouldNot(HaveOccurred())
 }

@@ -349,33 +349,6 @@ func createAPIServer(c client.Client, mgr manager.Manager, ctx context.Context, 
 	Expect(err).NotTo(HaveOccurred())
 }
 
-func verifyAPIServerHasDeployed(c client.Client) {
-	By("Verifying API server was created")
-	apiserver := &apps.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "calico-apiserver", Namespace: "calico-system"}}
-	ExpectResourceCreated(c, apiserver)
-
-	By("Verifying the API server resources are ready")
-	Eventually(func() error {
-		err := GetResource(c, apiserver)
-		if err != nil {
-			return err
-		}
-		if apiserver.Status.AvailableReplicas >= 1 {
-			return nil
-		}
-		return fmt.Errorf("apiserver not yet ready")
-	}, 240*time.Second).Should(BeNil())
-
-	By("Verifying the apiserver tigera status CRD is updated")
-	Eventually(func() error {
-		ts, err := getTigeraStatus(c, "apiserver")
-		if err != nil {
-			return err
-		}
-		return assertAvailable(ts)
-	}, 120*time.Second).Should(BeNil())
-}
-
 func verifyCalicoHasDeployed(c client.Client) {
 	By("Verifying calico-system resources were created")
 	ds := &apps.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "calico-node", Namespace: "calico-system"}}
