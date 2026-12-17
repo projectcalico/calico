@@ -50,7 +50,7 @@ require (
 	github.com/google/nftables v0.3.0
 	github.com/google/safetext v0.1.0
 	github.com/google/uuid v1.6.0
-	github.com/gopacket/gopacket v1.7.3
+	github.com/gopacket/gopacket v1.8.1
 	github.com/gruntwork-io/terratest v1.0.1
 	github.com/hashicorp/go-version v1.9.0
 	github.com/hashicorp/yamux v0.1.2
