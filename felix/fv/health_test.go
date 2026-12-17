@@ -39,6 +39,7 @@ import (
 	"math/rand"
 	gonet "net"
 	"net/http"
+	"regexp"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -189,6 +190,10 @@ var _ = infrastructure.DatastoreDescribe("_HEALTH_ _BPF-SAFE_ health tests", []a
 		typhaLiveness = healthStatusFn(typhaContainer.IP, "9098", "liveness")
 	}
 
+	// felixTyphaConnectC is closed when Felix logs its first attempt to connect to Typha, which is
+	// when its 30s give-up timer starts.
+	var felixTyphaConnectC chan struct{}
+
 	type felixParams struct {
 		dataplaneTimeout, calcGraphTimeout, calcGraphHangTime, dataplaneHangTime, healthHost string
 	}
@@ -216,6 +221,11 @@ var _ = infrastructure.DatastoreDescribe("_HEALTH_ _BPF-SAFE_ health tests", []a
 			// In BPF mode, felix needs the Node to be configured.
 			ipPoolCIDR := net.MustParseCIDR("10.70.0.0/24")
 			infra.AddNode(felix, &ipPoolCIDR.IPNet, nil, 0, true)
+		}
+		felixTyphaConnectC = nil
+		if typhaAddr != "" {
+			// A watch only sees lines logged after it is registered, so register it before the trigger.
+			felixTyphaConnectC = felix.WatchStdoutFor(regexp.MustCompile("Starting the Typha connection"))
 		}
 		felix.TriggerDelayedStart()
 	}
@@ -399,8 +409,11 @@ var _ = infrastructure.DatastoreDescribe("_HEALTH_ _BPF-SAFE_ health tests", []a
 		})
 		It("should become unready, then die", func() {
 			Eventually(felixReady, "5s", "1s").ShouldNot(BeGood())
-			Consistently(felix.Stopped, "20s").Should(BeFalse()) // Should stay up for 20+s
-			Eventually(felix.Stopped, "15s").Should(BeTrue())    // Should die at roughly 30s.
+			// Felix's give-up timer starts at its first Typha connection attempt, which comes after
+			// start-up (several seconds in BPF mode), so time the checks below from that attempt.
+			Eventually(felixTyphaConnectC, "30s").Should(BeClosed())
+			Consistently(felix.Stopped, "20s").Should(BeFalse()) // Should stay up for 20+s after the first attempt.
+			Eventually(felix.Stopped, "15s").Should(BeTrue())    // Should die at roughly 30s after the first attempt.
 		})
 	})
 })
