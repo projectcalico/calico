@@ -15,6 +15,7 @@
 package policysets
 
 import (
+	"errors"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -632,9 +633,9 @@ func TestNegativeTestCases(t *testing.T) {
 	ps.AddOrReplacePolicySet("negative-match", &proto.Policy{
 		InboundRules: []*proto.Rule{
 			{
-				Action:    "Allow",
-				NotSrcNet: []string{"10.0.0.0/24"},
-				RuleId:    "rule-1",
+				Action:      "Allow",
+				NotSrcPorts: []*proto.PortRange{{First: 80, Last: 80}},
+				RuleId:      "rule-1",
 			},
 		},
 		OutboundRules: []*proto.Rule{},
@@ -659,52 +660,171 @@ func TestNegativeTestCases(t *testing.T) {
 	//Negative test for protoRuleToHnsRules
 	chunkSize := 2
 
-	var aclPolicy []*hns.ACLPolicy
-	//Negative test: Policy with NotSrcNet
-	aclPolicy, _ = ps.protoRuleToHnsRules("policy-with-NotSrcNet",
+	//Negative test: Policy with the unsupported log action
+	aclPolicy, err := ps.protoRuleToHnsRules("policy-with-unsupported-action",
 		&proto.Rule{
-			Action:    "Allow",
-			NotSrcNet: []string{"10.0.0.0/24"},
-			RuleId:    "rule-1",
-		}, true, chunkSize)
-
-	//Rule should be skipped
-	Expect(aclPolicy).To(Equal([]*hns.ACLPolicy(nil)), "incorrect rules returned for policy with NotSrcNet")
-
-	//Negative test: Policy with NotDstNet
-	aclPolicy, _ = ps.protoRuleToHnsRules("policy-with-NotDstNet",
-		&proto.Rule{
-			Action:    "Allow",
-			NotDstNet: []string{"10.0.0.0/24"},
-			RuleId:    "rule-1",
-		}, true, chunkSize)
-
-	//Rule should be skipped
-	Expect(aclPolicy).To(Equal([]*hns.ACLPolicy(nil)), "incorrect rules returned for NotDstNet")
-
-	//Negative test: Policy where Action is pass/next-tier/log
-	aclPolicy, _ = ps.protoRuleToHnsRules("policy-with-unsupported-action",
-		&proto.Rule{
-			Action:    "pass",
-			NotDstNet: []string{"10.0.0.0/24"},
-			RuleId:    "rule-1",
+			Action: "log",
+			RuleId: "rule-1",
 		}, true, chunkSize)
 
 	// Rule should be skipped
-	Expect(aclPolicy).To(Equal([]*hns.ACLPolicy(nil)), "incorrect rules returned for Policy with unsupported action")
+	Expect(err).To(Equal(ErrNotSupported))
+	Expect(aclPolicy).To(BeNil(), "incorrect rules returned for Policy with unsupported action")
 
 	//Negative test: Policy with invalid Action
-	aclPolicy, _ = ps.protoRuleToHnsRules("policy-with-invalid-action",
-		&proto.Rule{
-			Action:    "abc",
-			NotDstNet: []string{"10.0.0.0/24"},
-			RuleId:    "rule-1",
-		}, true, chunkSize)
-
-	//Rule should be skipped
-	Expect(aclPolicy).To(Equal([]*hns.ACLPolicy(nil)), "incorrect rules returned for Policy with invalid action")
-
+	Expect(func() {
+		_, _ = ps.protoRuleToHnsRules("policy-with-invalid-action",
+			&proto.Rule{
+				Action: "abc",
+				RuleId: "rule-1",
+			}, true, chunkSize)
+	}).To(Panic(), "expected panic for Policy with invalid action")
 }
+
+func TestNegatedNets(t *testing.T) {
+	// Covers 0.0.0.0/0 minus 10.0.0.0/8.
+	allBut10Slash8 := "0.0.0.0/5,8.0.0.0/7,11.0.0.0/8,12.0.0.0/6,16.0.0.0/4,32.0.0.0/3,64.0.0.0/2,128.0.0.0/1"
+
+	for _, tc := range []struct {
+		name       string
+		rule       *proto.Rule
+		inbound    bool
+		wantErr    error
+		wantLocal  string
+		wantRemote string
+		// Empty means hns.Allow, which is how a rule with no Action renders.
+		wantAction hns.ActionType
+	}{
+		{
+			name:       "inbound NotSrcNet alone excludes from any address",
+			rule:       &proto.Rule{NotSrcNet: []string{"128.0.0.0/1"}},
+			inbound:    true,
+			wantRemote: "0.0.0.0/1",
+		},
+		{
+			name:      "inbound NotDstNet maps to local addresses",
+			rule:      &proto.Rule{NotDstNet: []string{"128.0.0.0/1"}},
+			inbound:   true,
+			wantLocal: "0.0.0.0/1",
+		},
+		{
+			name:      "outbound NotSrcNet maps to local addresses",
+			rule:      &proto.Rule{NotSrcNet: []string{"128.0.0.0/1"}},
+			wantLocal: "0.0.0.0/1",
+		},
+		{
+			name:       "outbound NotDstNet maps to remote addresses",
+			rule:       &proto.Rule{NotDstNet: []string{"10.0.0.0/8"}},
+			wantRemote: allBut10Slash8,
+		},
+		{
+			name:       "deny with NotDstNet is rendered, not skipped",
+			rule:       &proto.Rule{Action: "deny", NotDstNet: []string{"10.0.0.0/8"}},
+			wantRemote: allBut10Slash8,
+			wantAction: hns.Block,
+		},
+		{
+			name:       "pass with NotSrcNet is rendered, not skipped",
+			rule:       &proto.Rule{Action: "pass", NotSrcNet: []string{"128.0.0.0/1"}},
+			inbound:    true,
+			wantRemote: "0.0.0.0/1",
+			wantAction: ActionPass,
+		},
+		{
+			name:       "SrcNet minus overlapping NotSrcNet",
+			rule:       &proto.Rule{SrcNet: []string{"10.0.0.0/24"}, NotSrcNet: []string{"10.0.0.0/25"}},
+			inbound:    true,
+			wantRemote: "10.0.0.128/25",
+		},
+		{
+			name:       "SrcNet minus disjoint NotSrcNet",
+			rule:       &proto.Rule{SrcNet: []string{"10.0.0.0/24"}, NotSrcNet: []string{"192.168.0.0/16"}},
+			inbound:    true,
+			wantRemote: "10.0.0.0/24",
+		},
+		{
+			name:       "IP set members minus NotSrcNet",
+			rule:       &proto.Rule{SrcIpSetIds: []string{"a"}, NotSrcNet: []string{"10.0.0.2"}},
+			inbound:    true,
+			wantRemote: "10.0.0.1/32",
+		},
+		{
+			name:       "SrcNet and IP set intersection minus NotSrcNet",
+			rule:       &proto.Rule{SrcNet: []string{"10.0.0.0/24"}, SrcIpSetIds: []string{"a"}, NotSrcNet: []string{"10.0.0.1/32"}},
+			inbound:    true,
+			wantRemote: "10.0.0.2/32",
+		},
+		{
+			name:    "NotSrcNet covering SrcNet is a no-op",
+			rule:    &proto.Rule{SrcNet: []string{"10.0.0.0/24"}, NotSrcNet: []string{"10.0.0.0/8"}},
+			inbound: true,
+			wantErr: ErrRuleIsNoOp,
+		},
+		{
+			name:    "NotDstNet of everything is a no-op",
+			rule:    &proto.Rule{NotDstNet: []string{"0.0.0.0/0"}},
+			wantErr: ErrRuleIsNoOp,
+		},
+		{
+			name:    "NotSrcNet of only the other IP version is a no-op",
+			rule:    &proto.Rule{NotSrcNet: []string{"fd00::/8"}},
+			inbound: true,
+			wantErr: ErrRuleIsNoOp,
+		},
+		{
+			name:       "other-IP-version entries in NotSrcNet are ignored",
+			rule:       &proto.Rule{NotSrcNet: []string{"fd00::/8", "128.0.0.0/1"}},
+			inbound:    true,
+			wantRemote: "0.0.0.0/1",
+		},
+		{
+			name:    "service match with NotSrcNet is unsupported",
+			rule:    &proto.Rule{DstIpPortSetIds: []string{"svc"}, NotSrcNet: []string{"10.0.0.0/8"}},
+			wantErr: ErrNotSupported,
+		},
+		{
+			name:    "invalid NotSrcNet skips the rule",
+			rule:    &proto.Rule{NotSrcNet: []string{"10.0.0.0/33"}},
+			inbound: true,
+			wantErr: errAny,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			ipsc := mockIPSetCache{
+				IPSets: map[string][]string{
+					"a":   {"10.0.0.1", "10.0.0.2"},
+					"svc": {"10.0.0.5,tcp:80"},
+				},
+			}
+			ps := NewPolicySets(&mockHNS{}, []IPSetCache{&ipsc}, mockReader(""))
+
+			rules, err := ps.protoRuleToHnsRules("policy", tc.rule, tc.inbound, 4000)
+
+			switch tc.wantErr {
+			case nil:
+				Expect(err).NotTo(HaveOccurred())
+			case errAny:
+				Expect(err).To(HaveOccurred())
+				return
+			default:
+				Expect(err).To(Equal(tc.wantErr))
+				return
+			}
+			Expect(rules).To(HaveLen(1))
+			Expect(rules[0].LocalAddresses).To(Equal(tc.wantLocal))
+			Expect(rules[0].RemoteAddresses).To(Equal(tc.wantRemote))
+			wantAction := tc.wantAction
+			if wantAction == "" {
+				wantAction = hns.Allow
+			}
+			Expect(rules[0].Action).To(Equal(wantAction))
+		})
+	}
+}
+
+var errAny = errors.New("any error")
 
 func TestMultiIpPortChunks(t *testing.T) {
 	RegisterTestingT(t)
@@ -1246,7 +1366,8 @@ func TestRuleHasNegativeMatches(t *testing.T) {
 	Expect(ruleHasNegativeMatches(&proto.Rule{
 		Action:    "Allow",
 		NotSrcNet: []string{"10.0.0.0/24"},
-	})).To(Equal(true), "Unexpected result with NotSrcNet")
+		NotDstNet: []string{"10.0.0.0/24"},
+	})).To(Equal(false), "NotSrcNet/NotDstNet are supported, not negative matches")
 
 	Expect(ruleHasNegativeMatches(&proto.Rule{
 		Action:      "Allow",
