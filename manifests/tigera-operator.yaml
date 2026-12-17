@@ -117,6 +117,16 @@ rules:
       - stagedkubernetesnetworkpolicies.projectcalico.org
       - networksets.projectcalico.org
       - tiers.projectcalico.org
+  # Allow updating the DatastoreMigration CRD, which the operator installs on a v1-mode
+  # cluster so the move to projectcalico.org/v3 CRDs can run.
+  - apiGroups:
+      - apiextensions.k8s.io
+    resources:
+      - customresourcedefinitions
+    verbs:
+      - update
+    resourceNames:
+      - datastoremigrations.migration.projectcalico.org
   # Allow updating the operator.tigera.io CRDs.
   - apiGroups:
       - apiextensions.k8s.io

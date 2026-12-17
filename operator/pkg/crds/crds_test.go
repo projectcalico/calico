@@ -18,11 +18,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing/fstest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
 
 	opv1 "github.com/projectcalico/calico/operator/api/v1"
 )
@@ -146,6 +149,19 @@ var _ = Describe("test crds pkg", func() {
 		})
 	}
 
+	// The operator updates each CRD it installs on every reconcile, and its ClusterRole
+	// grants update by name, so a CRD missing from that list degrades the install.
+	for _, v3 := range []bool{true, false} {
+		It(fmt.Sprintf("lets the operator update every CRD it installs (v3=%t)", v3), func() {
+			updatable := operatorUpdatableCRDs("../../../manifests/tigera-operator.yaml")
+
+			clear(crdCache)
+			for _, crd := range GetCRDs(opv1.Calico, v3) {
+				Expect(updatable).To(HaveKey(crd.Name))
+			}
+		})
+	}
+
 	It("installs exactly those on Calico, whatever else the build generated", func() {
 		installed := map[string]bool{}
 		for key := range getOperatorCRDSource(opv1.Calico) {
@@ -155,6 +171,33 @@ var _ = Describe("test crds pkg", func() {
 		Expect(installed).To(Equal(calicoOperatorCRDs))
 	})
 })
+
+// operatorUpdatableCRDs returns the CRD names the tigera-operator ClusterRole in the
+// given manifest lets the operator update.
+func operatorUpdatableCRDs(manifest string) map[string]bool {
+	raw, err := os.ReadFile(manifest)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+	names := map[string]bool{}
+	for _, doc := range strings.Split(string(raw), "\n---") {
+		// Only the operator's own ClusterRole matters; skip every other document.
+		var role rbacv1.ClusterRole
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil || role.Kind != "ClusterRole" || role.Name != "tigera-operator" {
+			continue
+		}
+		for _, rule := range role.Rules {
+			if slices.Contains(rule.APIGroups, "apiextensions.k8s.io") &&
+				slices.Contains(rule.Resources, "customresourcedefinitions") &&
+				slices.Contains(rule.Verbs, "update") {
+				for _, n := range rule.ResourceNames {
+					names[n] = true
+				}
+			}
+		}
+	}
+	ExpectWithOffset(1, names).NotTo(BeEmpty(), "no CRD update rules found in %s", manifest)
+	return names
+}
 
 const wafPolicyCRD = `apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
