@@ -192,6 +192,11 @@ than pinned to a specific device.
   `bpf_skb_set_tunnel_key` (or equivalent) on a flow-based device;
   the device will not apply anything that does not come in via the
   tunnel key.
+- The inner frame of an overlay packet carries the VTEP MACs. The
+  kernel writes them from a neighbour for each remote node IP on the
+  tunnel device. A `*tables` receiver drops any other inner frame as
+  `PACKET_OTHERHOST`; a BPF receiver accepts it, so BPF-only tests
+  do not catch a regression.
 - Keep the positional arguments to `bpf_tc_set_globals` in
   `felix/bpf/libbpf/libbpf.go` aligned with its signature in
   `felix/bpf/libbpf/libbpf_api.h`. The C global-data struct is

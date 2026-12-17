@@ -22,6 +22,9 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"github.com/projectcalico/calico/felix/bpf/conntrack"
+	ctv4 "github.com/projectcalico/calico/felix/bpf/conntrack/v4"
+	"github.com/projectcalico/calico/felix/bpf/counters"
+	"github.com/projectcalico/calico/felix/bpf/hook"
 	"github.com/projectcalico/calico/felix/bpf/routes"
 	tcdefs "github.com/projectcalico/calico/felix/bpf/tc/defs"
 	"github.com/projectcalico/calico/felix/ip"
@@ -126,4 +129,68 @@ func TestTunnelBypassForwardSetsKey(t *testing.T) {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RetvalStr()).To(Equal("TC_ACT_UNSPEC"))
 	}, withIfaceEncaps())
+}
+
+// A receiver that does not run BPF accepts an inner frame only when it is
+// addressed to its tunnel device. A tunneled packet must therefore leave
+// through a neighbour redirect, so the kernel writes the VTEP MACs.
+func TestTunnelRedirectNeigh(t *testing.T) {
+	RegisterTestingT(t)
+
+	vtepIP := net.IPv4(10, 65, 0, 2).To4()
+
+	// Routes the destination through the tunnel device the way the VXLAN
+	// manager does.
+	setup := func(t *testing.T, name string) ctPinFixture {
+		f := setupCtPinFixture(t, name)
+		f.tunneledCaliRoute(t, ctPinDstCIDR())
+
+		rt := &netlink.Route{
+			Dst:       ctPinDstCIDR(),
+			LinkIndex: f.tunl.Attrs().Index,
+			Gw:        vtepIP,
+			Flags:     int(netlink.FLAG_ONLINK),
+		}
+		Expect(netlink.RouteAdd(rt)).NotTo(HaveOccurred())
+		t.Cleanup(func() { _ = netlink.RouteDel(rt) })
+		return f
+	}
+
+	run := func(t *testing.T, pkt []byte, mark int) {
+		Expect(counters.Flush(countersMap, ctPinWlIfindex, hook.Ingress)).NotTo(HaveOccurred())
+
+		runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+			res, err := bpfrun(pkt)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+		})
+		expectMark(mark)
+
+		c, err := counters.Read(countersMap, ctPinWlIfindex, hook.Ingress)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c[counters.RedirectNeigh]).To(BeNumerically("==", 1))
+		Expect(c[counters.Redirect]).To(BeZero())
+	}
+
+	pkt := ctPinUDPPacket(srcIP, dstIP)
+
+	t.Run("new flow", func(t *testing.T) {
+		setup(t, "TNEIGH1")
+		run(t, pkt, tcdefs.MarkSeenTunnelKeySet)
+	})
+
+	// Conntrack already names the tunnel device, so the program skips the FIB.
+	t.Run("flow with a tunnel hint in conntrack", func(t *testing.T) {
+		f := setup(t, "TNEIGH2")
+
+		key := ctv4.NewKey(17, srcIP, uint16(udpDefault.SrcPort), dstIP, uint16(udpDefault.DstPort))
+		legSrcToDst := ctv4.Leg{SynSeen: true, AckSeen: true, Approved: true, Opener: true,
+			Workload: true, Ifindex: ctPinWlIfindex}
+		legDstToSrc := ctv4.Leg{SynSeen: true, AckSeen: true, Approved: true,
+			Tunnel: true, Checked: true, Ifindex: uint32(f.tunl.Attrs().Index)}
+		val := ctv4.NewValueNormal(0, 0, legSrcToDst, legDstToSrc)
+		Expect(f.ctMap.Update(key.AsBytes(), val.AsBytes())).NotTo(HaveOccurred())
+
+		run(t, pkt, tcdefs.MarkSeenTunnelKeySet|tcdefs.MarkSeenBypass)
+	})
 }
