@@ -18,11 +18,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing/fstest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
 
 	opv1 "github.com/projectcalico/calico/operator/api/v1"
 )
@@ -68,6 +71,25 @@ var _ = Describe("test crds pkg", func() {
 			Expect(crdNames).To(HaveKey("wafpolicies.applicationlayer.projectcalico.org"))
 		})
 	}
+
+	It("installs the DatastoreMigration CRD for a v1 Calico install", func() {
+		clear(crdCache)
+		Expect(crdNamesFor(opv1.Calico, false)).To(HaveKey(datastoreMigrationCRDName))
+	})
+
+	It("leaves the DatastoreMigration CRD out once a v1 result is cached", func() {
+		// Ask for v1 first, so a cache keyed only by variant would hand the v1 set to v3.
+		clear(crdCache)
+		Expect(crdNamesFor(opv1.Calico, false)).To(HaveKey(datastoreMigrationCRDName))
+		Expect(crdNamesFor(opv1.Calico, true)).ToNot(HaveKey(datastoreMigrationCRDName))
+	})
+
+	It("installs the DatastoreMigration CRD in v1 mode for a variant with no CRDs of its own", func() {
+		clear(crdCache)
+		DeferCleanup(func() { clear(crdCache) })
+		Expect(crdNamesFor(extendedVariant, false)).To(HaveKey(datastoreMigrationCRDName))
+		Expect(crdNamesFor(extendedVariant, true)).ToNot(HaveKey(datastoreMigrationCRDName))
+	})
 
 	It("can parse the operator's own CRDs", func() {
 		Expect(func() { Expect(getOperatorCRDSource(opv1.Calico)).ToNot(BeEmpty()) }).ToNot(Panic())
@@ -127,6 +149,19 @@ var _ = Describe("test crds pkg", func() {
 		})
 	}
 
+	// The operator updates each CRD it installs on every reconcile, and its ClusterRole
+	// grants update by name, so a CRD missing from that list degrades the install.
+	for _, v3 := range []bool{true, false} {
+		It(fmt.Sprintf("lets the operator update every CRD it installs (v3=%t)", v3), func() {
+			updatable := operatorUpdatableCRDs("../../../manifests/tigera-operator.yaml")
+
+			clear(crdCache)
+			for _, crd := range GetCRDs(opv1.Calico, v3) {
+				Expect(updatable).To(HaveKey(crd.Name))
+			}
+		})
+	}
+
 	It("installs exactly those on Calico, whatever else the build generated", func() {
 		installed := map[string]bool{}
 		for key := range getOperatorCRDSource(opv1.Calico) {
@@ -136,6 +171,33 @@ var _ = Describe("test crds pkg", func() {
 		Expect(installed).To(Equal(calicoOperatorCRDs))
 	})
 })
+
+// operatorUpdatableCRDs returns the CRD names the tigera-operator ClusterRole in the
+// given manifest lets the operator update.
+func operatorUpdatableCRDs(manifest string) map[string]bool {
+	raw, err := os.ReadFile(manifest)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+	names := map[string]bool{}
+	for _, doc := range strings.Split(string(raw), "\n---") {
+		// Only the operator's own ClusterRole matters; skip every other document.
+		var role rbacv1.ClusterRole
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil || role.Kind != "ClusterRole" || role.Name != "tigera-operator" {
+			continue
+		}
+		for _, rule := range role.Rules {
+			if slices.Contains(rule.APIGroups, "apiextensions.k8s.io") &&
+				slices.Contains(rule.Resources, "customresourcedefinitions") &&
+				slices.Contains(rule.Verbs, "update") {
+				for _, n := range rule.ResourceNames {
+					names[n] = true
+				}
+			}
+		}
+	}
+	ExpectWithOffset(1, names).NotTo(BeEmpty(), "no CRD update rules found in %s", manifest)
+	return names
+}
 
 const wafPolicyCRD = `apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -157,3 +219,15 @@ spec:
         openAPIV3Schema:
           type: object
 `
+
+// datastoreMigrationCRDName is the CRD a v1-mode operator installs so it can migrate to v3.
+const datastoreMigrationCRDName = "datastoremigrations.migration.projectcalico.org"
+
+// crdNamesFor returns the names of the CRDs GetCRDs gives the variant in the given mode.
+func crdNamesFor(variant opv1.ProductVariant, v3 bool) map[string]bool {
+	names := map[string]bool{}
+	for _, crd := range GetCRDs(variant, v3) {
+		names[crd.Name] = true
+	}
+	return names
+}

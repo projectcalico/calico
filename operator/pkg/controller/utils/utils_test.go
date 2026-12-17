@@ -88,7 +88,6 @@ var _ = Describe("Utils APIServer type tests", func() {
 		c      client.Client
 		ctx    context.Context
 		scheme *runtime.Scheme
-		log    logr.Logger
 	)
 
 	BeforeEach(func() {
@@ -103,7 +102,6 @@ var _ = Describe("Utils APIServer type tests", func() {
 
 		c = ctrlrfake.DefaultFakeClientBuilder(scheme).Build()
 		ctx = context.Background()
-		log = logf.Log.WithName("utils-test-logger")
 	})
 
 	DescribeTable("GetAPIServer variant", func(resourceName string) {
@@ -121,18 +119,19 @@ var _ = Describe("Utils APIServer type tests", func() {
 		Entry("wth default name", "default"),
 	)
 
-	DescribeTable("IsAPIServerReady variant", func(resourceName string) {
+	It("reports the projectcalico.org/v3 API unavailable in v1 mode, even with a ready APIServer", func() {
 		inst := &opv1.APIServer{
-			ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+			ObjectMeta: metav1.ObjectMeta{Name: "default"},
 			Status:     opv1.APIServerStatus{State: "Ready"},
 		}
 		Expect(c.Create(ctx, inst)).ShouldNot(HaveOccurred())
 
-		Expect(IsProjectCalicoV3Available(c, options.ControllerOptions{}, log)).Should(BeTrue())
-	},
-		Entry("with tigera-secure name", "tigera-secure"),
-		Entry("wth default name", "default"),
-	)
+		Expect(IsProjectCalicoV3Available(options.ControllerOptions{UseV3CRDs: false})).Should(BeFalse())
+	})
+
+	It("reports the projectcalico.org/v3 API available in v3 mode", func() {
+		Expect(IsProjectCalicoV3Available(options.ControllerOptions{UseV3CRDs: true})).Should(BeTrue())
+	})
 })
 
 var _ = Describe("ValidateResourceNameIsQualified", func() {
