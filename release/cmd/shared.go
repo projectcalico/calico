@@ -313,7 +313,7 @@ func (p postreleaseChecks) args() ([]string, error) {
 		"-github-org=" + p.Org,
 		"-github-repo=" + p.Repo,
 		"-github-repo-remote=" + p.Remote,
-		"-images=" + strings.Join(p.Images, " "),
+		"-images=" + strings.Join(p.Images, ","),
 		"-operator-registry=" + p.OperatorRegistry,
 		"-download-url=" + p.DownloadURL,
 		"-chart-index-url=" + p.ChartIndexURL,

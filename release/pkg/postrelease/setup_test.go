@@ -114,11 +114,15 @@ type imageEntry struct {
 	name, version string
 }
 
-// parseImages reads an -images list. An image built outside the product
-// carries its own version as name:version.
+// parseImages reads a comma-separated -images list. An image built outside
+// the product carries its own version as name:version.
 func parseImages(images, defaultVersion string) []imageEntry {
 	var out []imageEntry
-	for entry := range strings.FieldsSeq(images) {
+	for entry := range strings.SplitSeq(images, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
 		name, ver, ok := strings.Cut(entry, ":")
 		if !ok {
 			ver = defaultVersion
@@ -129,7 +133,7 @@ func parseImages(images, defaultVersion string) []imageEntry {
 }
 
 func TestParseImages(t *testing.T) {
-	got := parseImages("node  addon:v1.2.3", "v3.31.0")
+	got := parseImages("node,,addon:v1.2.3", "v3.31.0")
 	want := []imageEntry{{name: "node", version: "v3.31.0"}, {name: "addon", version: "v1.2.3"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("parseImages = %v, want %v", got, want)
