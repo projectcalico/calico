@@ -81,7 +81,8 @@ type BGPConfigurationSpec struct {
 
 	// ASNumber is the default AS number used by a node. [Default: 64512]
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self != 0",message="asNumber must not be 0",reason=FieldValueInvalid
+	// +kubebuilder:validation:Type=integer
+	// +kubebuilder:validation:Minimum=1
 	ASNumber *numorstring.ASNumber `json:"asNumber,omitempty" validate:"omitempty" confignamev1:"as_num"`
 
 	// ServiceLoadBalancerIPs are the CIDR blocks for Kubernetes Service LoadBalancer IPs.
