@@ -32,7 +32,6 @@ from networking_calico import etcdv3
 
 LOG = log.getLogger(__name__)
 
-
 ETCD_DELETE_ACTIONS = set(["delete", "expire", "compareAndDelete"])
 
 # How long Elector.stop() waits for the election thread to exit.
