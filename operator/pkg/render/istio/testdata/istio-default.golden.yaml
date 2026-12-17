@@ -9,8 +9,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Cni
@@ -38,8 +38,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Cni
@@ -72,8 +72,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Cni
@@ -106,8 +106,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-reader
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istio-reader-clusterrole-calico-system
 rules:
@@ -222,8 +222,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod-clusterrole-calico-system
 rules:
@@ -467,8 +467,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod-gateway-controller-calico-system
 rules:
@@ -543,8 +543,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Cni
@@ -568,8 +568,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     k8s-app: istio-cni-repair
@@ -594,8 +594,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     k8s-app: istio-cni-repair
@@ -621,8 +621,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-reader
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istio-reader-clusterrole-calico-system
 roleRef:
@@ -644,8 +644,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod-clusterrole-calico-system
 roleRef:
@@ -667,8 +667,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod-gateway-controller-calico-system
 roleRef:
@@ -712,8 +712,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Pilot
@@ -742,7 +742,7 @@ data:
   AMBIENT_IPV6: "true"
   AMBIENT_RECONCILE_POD_RULES_ON_STARTUP: "true"
   CHAINED_CNI_PLUGIN: "true"
-  CURRENT_AGENT_VERSION: 1.31.3
+  CURRENT_AGENT_VERSION: 1.31.5
   ENABLE_AMBIENT_DETECTION_RETRY: "false"
   EXCLUDE_NAMESPACES: kube-system
   ISTIO_OWNED_CNI_CONFIG: "false"
@@ -762,8 +762,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Cni
@@ -1539,6 +1539,8 @@ data:
             {{- if eq .Values.global.pilotCertProvider "istiod" }}
             - mountPath: /var/run/secrets/istio
               name: istiod-ca-cert
+            - mountPath: /var/run/secrets/istio/crl
+              name: istio-ca-crl
             {{- end }}
             - mountPath: /var/lib/istio/data
               name: istio-data
@@ -1612,6 +1614,10 @@ data:
               name: {{ .Values.global.trustBundleName | default "istio-ca-root-cert" }}
           {{- end }}
           {{- end }}
+          - name: istio-ca-crl
+            configMap:
+              name: {{ .Values.pilot.crlConfigMapName | default "istio-ca-crl" }}
+              optional: true
           {{- if .Values.global.mountMtlsCerts }}
           # Use the key and cert mounted to /etc/certs/ for the in-cluster mTLS communications.
           - name: istio-certs
@@ -2276,6 +2282,8 @@ data:
                   name: workload-socket
                 - mountPath: /var/run/secrets/istio
                   name: istiod-ca-cert
+                - mountPath: /var/run/secrets/istio/crl
+                  name: istio-ca-crl
                 - mountPath: /var/lib/istio/data
                   name: istio-data
                 - mountPath: /etc/istio/proxy
@@ -2324,6 +2332,10 @@ data:
                 configMap:
                   name: {{ .Values.global.trustBundleName | default "istio-ca-root-cert" }}
               {{- end }}
+              - name: istio-ca-crl
+                configMap:
+                  name: {{ (.Values.pilot).crlConfigMapName | default "istio-ca-crl" }}
+                  optional: true
               {{- if .Values.global.imagePullSecrets }}
               imagePullSecrets:
                 {{- range .Values.global.imagePullSecrets }}
@@ -2683,6 +2695,8 @@ data:
                 {{- if eq .Values.global.pilotCertProvider "istiod" }}
                 - mountPath: /var/run/secrets/istio
                   name: istiod-ca-cert
+                - mountPath: /var/run/secrets/istio/crl
+                  name: istio-ca-crl
                 {{- end }}
                 - mountPath: /var/lib/istio/data
                   name: istio-data
@@ -2741,6 +2755,10 @@ data:
                   name: {{ .Values.global.trustBundleName | default "istio-ca-root-cert" }}
               {{- end }}
               {{- end }}
+              - name: istio-ca-crl
+                configMap:
+                  name: {{ (.Values.pilot).crlConfigMapName | default "istio-ca-crl" }}
+                  optional: true
               {{- if .Values.global.imagePullSecrets }}
               imagePullSecrets:
                 {{- range .Values.global.imagePullSecrets }}
@@ -3565,7 +3583,8 @@ data:
         "sts": {
           "servicePort": 0
         },
-        "tag": "1.31.3",
+        "tag": "1.31.5",
+        "trustBundleName": "",
         "variant": "distroless",
         "waypoint": {
           "affinity": {},
@@ -3616,8 +3635,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Pilot
@@ -3759,7 +3778,8 @@ data:
         "sts": {
           "servicePort": 0
         },
-        "tag": "1.31.3",
+        "tag": "1.31.5",
+        "trustBundleName": "",
         "variant": "distroless",
         "waypoint": {
           "affinity": {},
@@ -3930,8 +3950,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Pilot
@@ -3939,35 +3959,35 @@ metadata:
   name: values
   namespace: calico-system
 ---
-# CustomResourceDefinition authorizationpolicies.security.istio.io sha256:aebe5ad4b50049a6215835fc46ad47aac6b9d908625902bc9bcb49215292f2ca
+# CustomResourceDefinition authorizationpolicies.security.istio.io sha256:fd3e15f7e03537479ff803af77707e1d3d9d35978e8213cc8353c341a7bdf6da
 ---
-# CustomResourceDefinition destinationrules.networking.istio.io sha256:e08650bd2aa5ffd6ad47be4009eff474e3a5197cf71b5bed6fa74d57831c15fd
+# CustomResourceDefinition destinationrules.networking.istio.io sha256:d0f8b158cc817f55ea32b58e5553018e0d9974fc5230ef5366217be910ada2fb
 ---
-# CustomResourceDefinition envoyfilters.networking.istio.io sha256:eeb39309f0bff438ba291ad078f67d56896bf7bb3435ce49c7cb213fbcef0804
+# CustomResourceDefinition envoyfilters.networking.istio.io sha256:b0cc779d0c7acdd49daf957daef6a552861cbb738a2de6a0481fdb3893e66a3e
 ---
-# CustomResourceDefinition gateways.networking.istio.io sha256:38f667109d66e519f97e2cb03c2f78c93bcd385b4185f0c0ae0c92e65eccd892
+# CustomResourceDefinition gateways.networking.istio.io sha256:57c5e22688017d6bbff9c51c60232d143af49337905d4195a57a887ad68ed4fe
 ---
-# CustomResourceDefinition peerauthentications.security.istio.io sha256:1323039912930348c715ded63cc1caea285fa18221bfca4164fca73cd8c52f15
+# CustomResourceDefinition peerauthentications.security.istio.io sha256:5b69d3e51b5b72f194a12caf606cb28d07cb81bc9ad1596e3ce9275fbb139886
 ---
-# CustomResourceDefinition proxyconfigs.networking.istio.io sha256:bade8724e7a4612b24f7ae255d79017aebf61b7e1e8e46064acb25dd065688c5
+# CustomResourceDefinition proxyconfigs.networking.istio.io sha256:dbaa686d156ff034653f96ecc4deee08eb63acde95c656f8e1609e27cfaf4905
 ---
-# CustomResourceDefinition requestauthentications.security.istio.io sha256:c24cbd78337b5853e9873339dfa96c19aaf9ecd6e2b899764ebf5e1923b861c1
+# CustomResourceDefinition requestauthentications.security.istio.io sha256:973688d68d2d35995ba4e7f192be042e626c9999ae9b9b4a5ab9e4654c5a8336
 ---
-# CustomResourceDefinition serviceentries.networking.istio.io sha256:e72a04f4a89b24aba16ab831504f91bed409bcddfeb0017ece385ea181bda29a
+# CustomResourceDefinition serviceentries.networking.istio.io sha256:a278bc7940429eb6e7401bc4c48a36ac2236b82c8581d4b2dbbde24700ac4028
 ---
-# CustomResourceDefinition sidecars.networking.istio.io sha256:35cab8a8da79dfae619b40f94aba0d88884d15e491b61fba6305e9e2b861a470
+# CustomResourceDefinition sidecars.networking.istio.io sha256:0b8c356cc24471586a2c2728c421ca691cc90b063c62391cc10c89ec822aafc2
 ---
-# CustomResourceDefinition telemetries.telemetry.istio.io sha256:88a6b5f4604d8064dd4b6e92e55ea50261588c104b001be51cd9677812e2fe00
+# CustomResourceDefinition telemetries.telemetry.istio.io sha256:1fe631f1ac271580fc623103f05cc027ab4c29c0f3d367dcad150d8bfae787b6
 ---
-# CustomResourceDefinition trafficextensions.extensions.istio.io sha256:96177ab15ce709d3bb00923e0f1eed9784a51a5297ed93b5438ed0836c1bcad7
+# CustomResourceDefinition trafficextensions.extensions.istio.io sha256:923f3b5c5d0631cf31563ef5df4b82a95f1c48eb7de1b996fc58e24073b9d5ae
 ---
-# CustomResourceDefinition virtualservices.networking.istio.io sha256:8d26662973f84ec770a85a2cb6e72506b8c3fd1ae764490181527a238f33b264
+# CustomResourceDefinition virtualservices.networking.istio.io sha256:0c2817fe5e0f79cdaa912c2599e88de32fb2844860b1e0019e0559391cd20eef
 ---
-# CustomResourceDefinition wasmplugins.extensions.istio.io sha256:b35d70c4f899334da7b76be922a6c1278bc5e1027a0be36df741ab16b2f48bee
+# CustomResourceDefinition wasmplugins.extensions.istio.io sha256:e6486b240192e863212e7adb2a0497115129a457384a7c4c0d96393e34089dba
 ---
-# CustomResourceDefinition workloadentries.networking.istio.io sha256:4799cbc1c98707eaa77ced6b32428d1b742274a6e61f39aa1c8b7606b83b1d70
+# CustomResourceDefinition workloadentries.networking.istio.io sha256:9994429cad7a48dec4779cfc874b5bb00978f90db3d423988fe4f4093e80b598
 ---
-# CustomResourceDefinition workloadgroups.networking.istio.io sha256:b378599be84ed7df992695c46abc9abc9d9fc820c7f0f3f33c6a1ba8b5dde36c
+# CustomResourceDefinition workloadgroups.networking.istio.io sha256:e568e9a522536838929e943d5656ff71cfc8e776bb60cc6dfef48b8f9cd2d368
 ---
 # DaemonSet calico-system/istio-cni-node
 apiVersion: apps/v1
@@ -3978,8 +3998,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     k8s-app: istio-cni-node
@@ -3994,6 +4014,7 @@ spec:
   template:
     metadata:
       annotations:
+        checksum/cni-config: 10e250e443931fcaeb1db011bbba74c4e297a0d66ffaf5541741cfe37622eea7
         container.apparmor.security.beta.kubernetes.io/install-cni: unconfined
         prometheus.io/path: /metrics
         prometheus.io/port: "15014"
@@ -4004,8 +4025,8 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: istio-cni
         app.kubernetes.io/part-of: istio
-        app.kubernetes.io/version: 1.31.3
-        helm.sh/chart: cni-1.31.3
+        app.kubernetes.io/version: 1.31.5
+        helm.sh/chart: cni-1.31.5
         istio.io/dataplane-mode: none
         k8s-app: istio-cni-node
         sidecar.istio.io/inject: "false"
@@ -4052,7 +4073,7 @@ spec:
         envFrom:
         - configMapRef:
             name: istio-cni-config
-        image: docker.io/istio/install-cni:1.31.3
+        image: docker.io/istio/install-cni:1.31.5
         name: install-cni
         ports:
         - containerPort: 15014
@@ -4148,8 +4169,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: ztunnel
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: ztunnel-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: ztunnel-1.31.5
   name: ztunnel
   namespace: calico-system
 spec:
@@ -4168,8 +4189,8 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: ztunnel
         app.kubernetes.io/part-of: istio
-        app.kubernetes.io/version: 1.31.3
-        helm.sh/chart: ztunnel-1.31.3
+        app.kubernetes.io/version: 1.31.5
+        helm.sh/chart: ztunnel-1.31.5
         istio.io/dataplane-mode: none
         sidecar.istio.io/inject: "false"
     spec:
@@ -4222,7 +4243,7 @@ spec:
             resourceFieldRef:
               divisor: "1"
               resource: requests.cpu
-        image: docker.io/istio/ztunnel:1.31.3
+        image: docker.io/istio/ztunnel:1.31.5
         name: istio-proxy
         ports:
         - containerPort: 15020
@@ -4309,8 +4330,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio: pilot
     istio.io/rev: default
@@ -4338,8 +4359,8 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: istiod
         app.kubernetes.io/part-of: istio
-        app.kubernetes.io/version: 1.31.3
-        helm.sh/chart: istiod-1.31.3
+        app.kubernetes.io/version: 1.31.5
+        helm.sh/chart: istiod-1.31.5
         install.operator.istio.io/owning-resource: unknown
         istio: pilot
         istio.io/dataplane-mode: none
@@ -4397,7 +4418,7 @@ spec:
               divisor: "1"
               resource: limits.cpu
         - name: PLATFORM
-        image: docker.io/istio/pilot:1.31.3-distroless
+        image: docker.io/istio/pilot:1.31.5-distroless
         name: discovery
         ports:
         - containerPort: 8080
@@ -4495,8 +4516,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Pilot
@@ -4531,8 +4552,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod
   namespace: calico-system
@@ -4580,8 +4601,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod
   namespace: calico-system
@@ -4604,8 +4625,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio: pilot
     istio.io/rev: default
@@ -4647,8 +4668,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-cni
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: cni-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: cni-1.31.5
     install.operator.istio.io/owning-resource: unknown
     istio.io/rev: default
     operator.istio.io/component: Cni
@@ -4666,8 +4687,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istio-reader
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: base-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: base-1.31.5
     release: calico-istio
   name: istio-reader-service-account
   namespace: calico-system
@@ -4682,8 +4703,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     release: calico-istio
   name: istiod
   namespace: calico-system
@@ -4697,8 +4718,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: ztunnel
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: ztunnel-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: ztunnel-1.31.5
   name: ztunnel
   namespace: calico-system
 ---
@@ -4712,8 +4733,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: istiod-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: istiod-1.31.5
     istio: istiod
     istio.io/rev: default
     release: calico-istio
@@ -4759,8 +4780,8 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: istiod
     app.kubernetes.io/part-of: istio
-    app.kubernetes.io/version: 1.31.3
-    helm.sh/chart: base-1.31.3
+    app.kubernetes.io/version: 1.31.5
+    helm.sh/chart: base-1.31.5
     istio: istiod
     istio.io/rev: default
     release: calico-istio

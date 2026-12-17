@@ -190,9 +190,7 @@ spec:
 
 ## Updating the bundled version of Envoy Gateway
 
-1. In the repo root `go.mod`, update `github.com/envoyproxy/gateway`, and `sigs.k8s.io/gateway-api` (plus `/conformance`) to the version that Envoy Gateway release requires. Run `make mod-tidy`. If the new version needs a newer Go than `GO_BUILD_VER` in `metadata.mk` provides, that has to move first.
-
-1. In `operator/Makefile`, update `ENVOY_GATEWAY_VERSION`.
+1. In the repo root `go.mod`, update `github.com/envoyproxy/gateway`, which sets the chart and image version everywhere, and `sigs.k8s.io/gateway-api` (plus `/conformance`) to the version that Envoy Gateway release requires. Run `make mod-tidy`. If the new version needs a newer Go than `GO_BUILD_VER` in `metadata.mk` provides, that has to move first.
 
 1. Delete `operator/pkg/render/gatewayapi/gateway-helm.tgz`. It is gitignored and only downloaded when absent, so a stale chart is otherwise reused silently.
 
@@ -201,8 +199,6 @@ spec:
 1. Identify the matching `proxy` and `ratelimit` images. Read them from `charts/gateway-helm/values.tmpl.yaml` in the envoyproxy/gateway repo at the exact tag you are moving to; the [compatibility matrix](https://gateway.envoyproxy.io/news/releases/matrix/) can lag behind patch releases.
 
 1. Update `third_party/` at the repo root to build those images:
-
-   - `third_party/envoy-gateway/Makefile`: `ENVOY_GATEWAY_VERSION`.
 
    - `third_party/envoy-ratelimit/Makefile`: `ENVOY_RATELIMIT_VERSION`, as a full commit SHA.
 
@@ -220,15 +216,15 @@ spec:
 
 ## Updating the bundled version of Istio
 
-Istio is pinned in two places that move together. `ISTIO_VERSION` in `istio/Makefile` builds the istiod, ztunnel, istio-cni and proxyv2 images from the upstream istio and ztunnel source tags; Renovate tracks that pin as `istio/istio` (see `renovate.json`). `ISTIO_VERSION` and `ISTIO_HELM_REPO` in `operator/Makefile` fetch the `base`, `istiod`, `cni` and `ztunnel` Helm charts the operator renders; nothing tracks that pin, so move it by hand. With the two on different tags, one version's charts render the Deployment, DaemonSets and environment around another version's binaries.
+`ISTIO_VERSION` in the root `metadata.mk` sets both the istiod, ztunnel, istio-cni and proxyv2 images that `istio/` builds from the upstream source tags, and the `base`, `istiod`, `cni` and `ztunnel` Helm charts the operator renders. Renovate tracks it as `istio/istio` (see `renovate.json`).
 
-1. In `istio/Makefile`, update `ISTIO_VERSION`.
+1. In `metadata.mk`, update `ISTIO_VERSION`.
 
 1. Rebase the hand-written patches in `istio/patches/01-custom-patches/` and `istio/ztunnel-patches/01-custom-patches/` onto the new source tags. `make -C istio init-sources` downloads both trees into `istio/istio` and `istio/ztunnel` and applies the patches with `-F0`, so a hunk whose context no longer matches fails instead of landing somewhere approximate (offsets are fine); `make -C istio clean` removes the trees and the stamps so it can be re-run. Regenerate a patch whose hunks only moved so it applies cleanly, and explain any content change in the commit body. A patch that carries an open upstream fix says so in its header; drop it once the new tag ships the fix. Prove the result compiles without building the images: `go build ./cni/...` and `go test ./pilot/pkg/credentials/kube/` in `istio/istio`, `cargo check` in `istio/ztunnel`.
 
 1. Regenerate `istio/patches/02-auto-gen-patches/` with `make -C istio regen-dep-patches`: the dependency patch is derived from `istio/dep-pins.txt` against the new tag's `go.mod`, and a pin the new tag already satisfies drops out of it. `make -C istio check-dep-patches` confirms the checked-in patch matches. Do not edit the generated patch by hand.
 
-1. In `operator/Makefile`, update `ISTIO_VERSION`, and `ISTIO_HELM_REPO` if the chart host moved. From 1.31 the charts are published at `https://blob.istio.io/istio-release/charts`; the old `istio-release.storage.googleapis.com` host carries no 1.31 charts.
+1. In `operator/Makefile`, update `ISTIO_HELM_REPO` if the chart host moved. From 1.31 the charts are published at `https://blob.istio.io/istio-release/charts`; the old `istio-release.storage.googleapis.com` host carries no 1.31 charts.
 
 1. Delete `operator/pkg/render/istio/*.tgz`. They are gitignored and only downloaded when absent, so stale charts are otherwise reused silently. `make -C operator istio_charts` fetches the new ones.
 

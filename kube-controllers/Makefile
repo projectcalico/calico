@@ -1,3 +1,17 @@
+# Copyright (c) 2016-2026 Tigera, Inc. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 include ../metadata.mk
 
 PACKAGE_NAME = github.com/projectcalico/calico/kube-controllers
@@ -111,7 +125,7 @@ fv: fv-prereqs
 fv-prereqs: $(REPO_ROOT)/cmd/calico/.image.created-$(ARCH)
 
 # Plain go tests never need docker, so fv leaves them to ut.
-fv-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json
+fv-no-prereqs: $(TEST_BINARIES) setup-envtest bin/gotestsum bin/test2json $(K8S_BIN_FILES)
 	GINKGO_ONLY=true REPORT_SUFFIX=_fv $(call run_uts,docker)
 
 ut-no-prereqs: ut fv-no-prereqs
@@ -120,6 +134,7 @@ ut-no-prereqs: ut fv-no-prereqs
 # here, to be combined with the docker split. No spaces: run-uts word-splits it.
 GINKGO_LABEL_FILTER ?=
 run_uts = KUBE_IMAGE=$(CALICO_BUILD) \
+		   K8S_BIN_DIR=$(K8S_BIN_DIR) \
 		   ETCD_IMAGE=$(ETCD_IMAGE) \
 		   CALICO_API_GROUP=$(CALICO_API_GROUP) \
 		   CONTAINER_NAME=calico/calico:latest-$(ARCH) \
