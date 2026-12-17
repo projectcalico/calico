@@ -806,7 +806,8 @@ rules:
     resourceNames:
       - istiod
   # The operator checks DatastoreMigration CRs at startup and during reconciliation
-  # to determine whether a v1-to-v3 CRD migration is in progress or complete.
+  # to determine whether a v1-to-v3 CRD migration is in progress or complete, and
+  # creates one to start that migration on a v1-mode cluster.
   - apiGroups:
       - migration.projectcalico.org
     resources:
@@ -815,6 +816,7 @@ rules:
       - get
       - list
       - watch
+      - create
 ---
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
