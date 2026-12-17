@@ -544,7 +544,16 @@ func createAndAttachVxlanHostEP(epName string, hnsNetwork *hcsshim.HNSNetwork, s
 		if _, err := existingEndpoint.Delete(); err != nil {
 			return nil, errors.Annotatef(err, "failed to delete existing remote HNSEndpoint %s", epName)
 		}
-		logger.Infof("Deleted stale HNSEndpoint %s", epName)
+		policies := make([]string, len(existingEndpoint.Policies))
+		for i, p := range existingEndpoint.Policies {
+			policies[i] = string(p)
+		}
+		logger.WithFields(logrus.Fields{
+			"endpointNetwork":  existingEndpoint.VirtualNetwork,
+			"expectedNetwork":  hnsNetwork.Id,
+			"endpointPolicies": policies,
+			"expectedPA":       hnsNetwork.ManagementIP,
+		}).Infof("Deleted stale HNSEndpoint %s", epName)
 	}
 
 	macAddr := GetMacAddr(hnsNetwork.ManagementIP)
@@ -560,7 +569,7 @@ func createAndAttachVxlanHostEP(epName string, hnsNetwork *hcsshim.HNSNetwork, s
 		},
 	}
 	if _, err := newEndpoint.Create(); err != nil {
-		return nil, errors.Annotatef(err, "failed to create remote HNSEndpoint %s", epName)
+		return nil, errors.Annotatef(err, "failed to create remote HNSEndpoint %s (IP %s, PA %q)", epName, endpointAddress, hnsNetwork.ManagementIP)
 	}
 	logger.Infof("Created HNSEndpoint %s", epName)
 
