@@ -15,12 +15,18 @@
 package outputs
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	approvals "github.com/approvals/go-approval-tests"
+	"github.com/google/go-github/v53/github"
+
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func TestOutputReleaseNotes(t *testing.T) {
@@ -73,6 +79,48 @@ func TestCheckReleaseNotes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := CheckReleaseNotes(tc.path); (err != nil) != tc.wantErr {
 				t.Errorf("CheckReleaseNotes(%s) = %v, want error %v", tc.path, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+type fakeMilestones map[string]string
+
+func (f fakeMilestones) ListMilestones(_ context.Context, _, _ string, opts *github.MilestoneListOptions) ([]*github.Milestone, *github.Response, error) {
+	var out []*github.Milestone
+	for title, state := range f {
+		if state == opts.State {
+			out = append(out, &github.Milestone{Title: github.String(title), Number: github.Int(1)})
+		}
+	}
+	return out, &github.Response{}, nil
+}
+
+func TestCheckMilestones(t *testing.T) {
+	ver, err := version.New("v3.30.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	this, next := ver.Milestone(defaults.ProductName), defaults.ProductName+" v3.30.2"
+	for _, tc := range []struct {
+		name       string
+		milestones fakeMilestones
+		wantErr    string
+	}{
+		{name: "this one closed and the next open", milestones: fakeMilestones{this: "closed", next: "open"}},
+		{name: "this one still open", milestones: fakeMilestones{this: "open", next: "open"}, wantErr: "closed milestone"},
+		{name: "no next milestone", milestones: fakeMilestones{this: "closed"}, wantErr: "open milestone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckMilestones(tc.milestones, "projectcalico", "calico", ver)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("CheckMilestones() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("CheckMilestones() = %v, want an error naming the %s", err, tc.wantErr)
 			}
 		})
 	}
