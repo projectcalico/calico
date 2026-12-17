@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml" // gopkg.in/yaml.v2 didn't parse all the fields but this package did
 
+	migrationcrd "github.com/projectcalico/calico/kube-controllers/pkg/apis/migration/v1/crd"
 	v1crd "github.com/projectcalico/calico/libcalico-go/config/crd"
 	opv1 "github.com/projectcalico/calico/operator/api/v1"
 )
@@ -63,8 +64,15 @@ var (
 
 	// Parsing a variant's CRDs takes around 40ms, against 1ms for a cache hit.
 	lock     sync.Mutex
-	crdCache = map[opv1.ProductVariant][]*apiextenv1.CustomResourceDefinition{}
+	crdCache = map[crdCacheKey][]*apiextenv1.CustomResourceDefinition{}
 )
+
+// crdCacheKey identifies one cached CRD set. The set differs by API mode as well as
+// by variant, so both are part of the key.
+type crdCacheKey struct {
+	variant opv1.ProductVariant
+	v3      bool
+}
 
 // CRDSource returns CRD YAML documents keyed by a name unique within the source.
 type CRDSource func(v3 bool) map[string][]byte
@@ -132,6 +140,12 @@ func getK8sPolicyCRDSource() map[string][]byte {
 	})
 }
 
+// getMigrationCRDSource returns the DatastoreMigration CRD, which kube-controllers
+// generates alongside the controller that carries out the migration.
+func getMigrationCRDSource() map[string][]byte {
+	return readCRDs(migrationcrd.FS(), "DatastoreMigration", func(string) bool { return true })
+}
+
 // getOperatorCRDSource returns the operator's own CRDs, trimmed to the set a
 // Calico install ships.
 func getOperatorCRDSource(variant opv1.ProductVariant) map[string][]byte {
@@ -166,21 +180,28 @@ func GetCRDs(variant opv1.ProductVariant, v3 bool) []*apiextenv1.CustomResourceD
 	lock.Lock()
 	defer lock.Unlock()
 
-	if len(crdCache[variant]) == 0 {
+	key := crdCacheKey{variant: variant, v3: v3}
+	if len(crdCache[key]) == 0 {
 		yamls := []map[string][]byte{getOperatorCRDSource(variant)}
 		if variant == opv1.Calico {
 			yamls = append(yamls, getCalicoCRDSource(v3), getK8sPolicyCRDSource())
 		}
+
+		// A v1-mode cluster must migrate to v3, whatever the variant, so it gets the CRD
+		// that drives the migration.
+		if !v3 {
+			yamls = append(yamls, getMigrationCRDSource())
+		}
 		for _, source := range variantCRDs[variant] {
 			yamls = append(yamls, source(v3))
 		}
-		crdCache[variant] = convertYamlsToCRDs(yamls...)
+		crdCache[key] = convertYamlsToCRDs(yamls...)
 	}
 
 	// Make a cp of the slice so that when we use the resource to Create or Update
 	// our original cp of the definitions are not tainted with a ResourceVersion
 	cp := []*apiextenv1.CustomResourceDefinition{}
-	for _, crd := range crdCache[variant] {
+	for _, crd := range crdCache[key] {
 		cp = append(cp, crd.DeepCopy())
 	}
 

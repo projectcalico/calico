@@ -69,6 +69,25 @@ var _ = Describe("test crds pkg", func() {
 		})
 	}
 
+	It("installs the DatastoreMigration CRD for a v1 Calico install", func() {
+		clear(crdCache)
+		Expect(crdNamesFor(opv1.Calico, false)).To(HaveKey(datastoreMigrationCRDName))
+	})
+
+	It("leaves the DatastoreMigration CRD out once a v1 result is cached", func() {
+		// Ask for v1 first, so a cache keyed only by variant would hand the v1 set to v3.
+		clear(crdCache)
+		Expect(crdNamesFor(opv1.Calico, false)).To(HaveKey(datastoreMigrationCRDName))
+		Expect(crdNamesFor(opv1.Calico, true)).ToNot(HaveKey(datastoreMigrationCRDName))
+	})
+
+	It("installs the DatastoreMigration CRD in v1 mode for a variant with no CRDs of its own", func() {
+		clear(crdCache)
+		DeferCleanup(func() { clear(crdCache) })
+		Expect(crdNamesFor(extendedVariant, false)).To(HaveKey(datastoreMigrationCRDName))
+		Expect(crdNamesFor(extendedVariant, true)).ToNot(HaveKey(datastoreMigrationCRDName))
+	})
+
 	It("can parse the operator's own CRDs", func() {
 		Expect(func() { Expect(getOperatorCRDSource(opv1.Calico)).ToNot(BeEmpty()) }).ToNot(Panic())
 	})
@@ -157,3 +176,15 @@ spec:
         openAPIV3Schema:
           type: object
 `
+
+// datastoreMigrationCRDName is the CRD a v1-mode operator installs so it can migrate to v3.
+const datastoreMigrationCRDName = "datastoremigrations.migration.projectcalico.org"
+
+// crdNamesFor returns the names of the CRDs GetCRDs gives the variant in the given mode.
+func crdNamesFor(variant opv1.ProductVariant, v3 bool) map[string]bool {
+	names := map[string]bool{}
+	for _, crd := range GetCRDs(variant, v3) {
+		names[crd.Name] = true
+	}
+	return names
+}

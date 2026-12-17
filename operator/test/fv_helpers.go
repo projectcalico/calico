@@ -33,12 +33,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	operator "github.com/projectcalico/calico/operator/api/v1"
+	"github.com/projectcalico/calico/operator/pkg/controller/migration/datastoremigration"
 	"github.com/projectcalico/calico/operator/pkg/crds"
 )
 
 func VerifyCRDsExist(c client.Client, variant operator.ProductVariant) {
 	crdNames := []string{}
 	for _, x := range crds.GetCRDs(variant, false) {
+		// The cluster setup doesn't install the migration CRD; only an operator that manages CRDs does.
+		if x.Spec.Group == datastoremigration.GroupVersionV1.Group {
+			continue
+		}
 		crdNames = append(crdNames, fmt.Sprintf("%s.%s", x.Spec.Names.Plural, x.Spec.Group))
 	}
 
