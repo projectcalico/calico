@@ -75,7 +75,7 @@ func TestPlanByChangedPaths(t *testing.T) {
 		"felix/bpf/ut/nat_test.go", "felix/bpf/bpf_test.go", "felix/bpf/bpf_defs.go", "felix/bpf/newpkg/new.go",
 		"felix/hack/bpf-kernels/kernels.list", "felix/hack/run-ut-bpf", "metadata.mk",
 	} {
-		if reason, specs := plan("PR", "a...b", diffOf(p), kernels); !isMatrix(specs) {
+		if reason, specs := plan("PR", "", "a...b", diffOf(p), kernels); !isMatrix(specs) {
 			t.Errorf("%s: %s, %v; want the matrix", p, reason, ids(specs))
 		}
 	}
@@ -84,7 +84,7 @@ func TestPlanByChangedPaths(t *testing.T) {
 		".semaphore/vms/run-vm-runner", "felix/.semaphore/clean-fv-vm", "hack/cmd/vm-runner/main.go",
 		"hack/cmd/felix-bpf-kernels-plan/main.go", ".argoci/modules/20-felix-bpf-kernels.yaml", "felix/Makefile", "lib.Makefile",
 	} {
-		if reason, specs := plan("PR", "a...b", diffOf(p), kernels); !is612(specs) {
+		if reason, specs := plan("PR", "", "a...b", diffOf(p), kernels); !is612(specs) {
 			t.Errorf("%s: %s, %v; want 6.12 alone", p, reason, ids(specs))
 		}
 	}
@@ -92,11 +92,11 @@ func TestPlanByChangedPaths(t *testing.T) {
 
 func TestPlanForMixedChanges(t *testing.T) {
 	kernels := realKernels(t)
-	reason, specs := plan("PR", "a...b", diffOf("felix/bpf/ipsets/map.go", "felix/bpf/polprog/pol_prog_builder.go"), kernels)
+	reason, specs := plan("PR", "", "a...b", diffOf("felix/bpf/ipsets/map.go", "felix/bpf/polprog/pol_prog_builder.go"), kernels)
 	if !isMatrix(specs) || !strings.Contains(reason, "felix/bpf/polprog/pol_prog_builder.go") {
 		t.Errorf("%s, %v; want the matrix, naming polprog", reason, ids(specs))
 	}
-	if _, specs := plan("PR", "a...b", diffOf("felix/bpf/ipsets/map.go", "felix/bpf/proxy/syncer.go", "felix/Makefile"), kernels); !is612(specs) {
+	if _, specs := plan("PR", "", "a...b", diffOf("felix/bpf/ipsets/map.go", "felix/bpf/proxy/syncer.go", "felix/Makefile"), kernels); !is612(specs) {
 		t.Errorf("userspace paths together: %v; want 6.12 alone", ids(specs))
 	}
 }
@@ -111,15 +111,22 @@ func TestPlanWithoutAUsableRange(t *testing.T) {
 		"diff fails":      {"a...b", func(string) ([]string, error) { return nil, errors.New("no base") }},
 		"nothing changed": {"a...b", diffOf()},
 	} {
-		if reason, specs := plan("PR", tc.rng, tc.diff, kernels); !isMatrix(specs) {
+		if reason, specs := plan("PR", "", tc.rng, tc.diff, kernels); !isMatrix(specs) {
 			t.Errorf("%s: %s, %v; want the matrix", name, reason, ids(specs))
 		}
 	}
 }
 
 func TestScheduledRunRunsTheMatrix(t *testing.T) {
-	if reason, specs := plan("NIGHTLY", "a...b", diffOf("felix/bpf/ipsets/map.go"), realKernels(t)); !isMatrix(specs) {
+	if reason, specs := plan("NIGHTLY", "", "a...b", diffOf("felix/bpf/ipsets/map.go"), realKernels(t)); !isMatrix(specs) {
 		t.Errorf("%s, %v; want the matrix", reason, ids(specs))
+	}
+}
+
+func TestCronRunRunsTheMatrix(t *testing.T) {
+	reason, specs := plan("PR", "calico-nightly", "a...b", diffOf("felix/bpf/ipsets/map.go"), realKernels(t))
+	if !isMatrix(specs) || !strings.Contains(reason, "calico-nightly") {
+		t.Errorf("%s, %v; want the matrix, naming the cron", reason, ids(specs))
 	}
 }
 
@@ -181,7 +188,7 @@ func TestRangesPartitionTheTests(t *testing.T) {
 
 func TestJobsAreValidMakeRuns(t *testing.T) {
 	kernels := realKernels(t)
-	_, specs := plan("NIGHTLY", "", nil, kernels)
+	_, specs := plan("NIGHTLY", "", "", nil, kernels)
 	jobs := toJobs(specs, "calico")
 	if err := jobfile.Validate(jobs); err != nil {
 		t.Fatal(err)
@@ -248,7 +255,7 @@ func TestGitDiff(t *testing.T) {
 
 func TestRunWritesTheJobsFile(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "jobs.json")
-	if err := run(out, "NIGHTLY", "", kernelsList, "calico-private"); err != nil {
+	if err := run(out, "NIGHTLY", "", "", kernelsList, "calico-private"); err != nil {
 		t.Fatal(err)
 	}
 	jobs, err := jobfile.Load(out)
