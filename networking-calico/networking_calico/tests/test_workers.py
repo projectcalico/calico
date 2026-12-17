@@ -13,7 +13,7 @@
 # implied.  See the License for the specific language governing
 # permissions and limitations under the License.
 
-"""Unit tests for ``CalicoManagerWorker.stop()``.
+"""Unit tests for the Calico workers, including ``CalicoManagerWorker.stop()``.
 
 The shutdown path is the regression fix in
 https://github.com/projectcalico/calico/pull/13069 -- ``stop()`` must ask
@@ -26,7 +26,9 @@ path: elector present, elector absent, and elector raising.
 import unittest
 
 import mock
+from oslo_config import cfg
 
+from networking_calico.plugins.ml2.drivers.calico import mech_calico
 from networking_calico.plugins.ml2.drivers.calico import workers
 
 
@@ -106,6 +108,74 @@ class TestCalicoManagerWorkerStop(unittest.TestCase):
 
         mock_log_exc.assert_called_once()
         self.super_stop.assert_called_once_with()
+
+
+class TestCalicoWorker(unittest.TestCase):
+    """Verify the behaviour common to all of our workers."""
+
+    def test_worker_process_count(self):
+        # One process each under eventlet (Neutron before 2026.1); otherwise 0, which
+        # is the only kind of plugin worker that Neutron 2026.1 starts.
+        for patched, expected in [(True, 1), (False, 0)]:
+            with mock.patch("eventlet.patcher.is_monkey_patched", return_value=patched):
+                self.assertEqual(expected, workers.worker_process_count())
+                worker = workers.CalicoAgentStatusWatcherWorker(
+                    driver=mock.Mock(), set_proctitle="off"
+                )
+                self.assertEqual(expected, worker.worker_process_count)
+
+    def test_start_starts_driver_activity(self):
+        driver = mock.Mock()
+        for worker_cls in [
+            workers.CalicoStartupResyncWorker,
+            workers.CalicoManagerWorker,
+            workers.CalicoAgentStatusWatcherWorker,
+            workers.CalicoEndpointStatusWatcherWorker,
+        ]:
+            driver.reset_mock()
+            worker = worker_cls(driver=driver, set_proctitle="off")
+            with mock.patch.object(workers.worker.BaseWorker, "start") as m_start:
+                worker.start()
+            m_start.assert_called_once_with(worker_cls.name, None)
+            driver.start_worker.assert_called_once_with(worker)
+
+    def test_startup_resync_worker_waits_until_stopped(self):
+        worker = workers.CalicoStartupResyncWorker(
+            driver=mock.Mock(), set_proctitle="off"
+        )
+        worker.stop()
+        worker.wait()  # must return, now that stop() has been called
+
+
+class TestNeutronStartsOurWorkers(unittest.TestCase):
+    """Check our workers against the rule that Neutron uses to choose which to start."""
+
+    def setUp(self):
+        super(TestNeutronStartsOurWorkers, self).setUp()
+        cfg.CONF.set_override("startup_resync", "always", group="calico")
+        self.addCleanup(cfg.CONF.clear_override, "startup_resync", group="calico")
+
+    def test_periodic_workers_start_all_of_ours(self):
+        # From Neutron 2026.1, neutron-periodic-workers is the only process that starts
+        # plugin workers, and it starts only those that ask for no process of their
+        # own.  Earlier Neutron starts them all in neutron-server.
+        from neutron import service
+
+        if not hasattr(service, "start_periodic_workers"):
+            self.skipTest("This Neutron starts plugin workers in neutron-server")
+
+        # neutron-periodic-workers isn't monkey-patched by eventlet.
+        with mock.patch("eventlet.patcher.is_monkey_patched", return_value=False):
+            ours = mech_calico.CalicoMechanismDriver.get_workers(mock.Mock())
+        self.assertEqual(4, len(ours))
+
+        with mock.patch.object(
+            service, "_get_plugins_workers", return_value=ours
+        ), mock.patch.object(service, "_start_workers") as m_start, mock.patch.object(
+            service.registry, "publish"
+        ):
+            service.start_periodic_workers()
+        self.assertEqual(ours, m_start.call_args[0][0])
 
 
 if __name__ == "__main__":

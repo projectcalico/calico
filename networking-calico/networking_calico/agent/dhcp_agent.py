@@ -132,12 +132,15 @@ class FakePlugin(object):
 
 def empty_network(network_id=NETWORK_ID):
     """Construct and return an empty network model."""
+    # Neutron reads the network's project_id when creating the DHCP port.  Before 2026.1
+    # NetModel fell back to tenant_id for that, but now we must set project_id too.
     return make_net_model(
         {
             "id": network_id,
             "subnets": [],
             "ports": [],
             "tenant_id": "calico",
+            "project_id": "calico",
             "mtu": constants.DEFAULT_NETWORK_MTU,
         }
     )
@@ -151,6 +154,7 @@ def copy_network(source_net):
             "subnets": source_net.subnets,
             "ports": source_net.ports,
             "tenant_id": source_net.tenant_id,
+            "project_id": source_net.project_id,
             "mtu": source_net.mtu,
         }
     )
@@ -518,7 +522,8 @@ class CalicoEtcdWatcher(etcdutils.EtcdWatcher):
           'id': <network ID>,
           'namespace': None,
           'ports: [ <port object> ],
-          'tenant_id': ? }
+          'tenant_id': ?,
+          'project_id': ? }
 
         Subnet properties are:
 

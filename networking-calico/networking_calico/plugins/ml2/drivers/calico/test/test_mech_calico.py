@@ -22,6 +22,7 @@ from oslo_config import cfg
 
 import networking_calico.plugins.ml2.drivers.calico.test.lib as lib
 from networking_calico.plugins.ml2.drivers.calico import mech_calico
+from networking_calico.plugins.ml2.drivers.calico import workers
 from networking_calico import etcdv3
 
 
@@ -60,7 +61,7 @@ class TestMechanismDriver(lib.Lib):
         self.assertIsNotNone(self.driver.policy_syncer)
         self.assertIsNotNone(self.driver.endpoint_syncer)
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_driver_init_calico_resource_syncer(self, m_spawn):
         m_spawn.return_value = True
 
@@ -68,7 +69,7 @@ class TestMechanismDriver(lib.Lib):
 
         self.assertTrue(self.driver.start_up_resync_thread)
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     @mock.patch.object(mech_calico, "Elector")
     def test_driver_init_calico_manager(self, m_elector, m_spawn):
         m_spawn.return_value = True
@@ -107,7 +108,7 @@ class TestMechanismDriver(lib.Lib):
 
         self.assertFalse(self.driver.is_master())
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_driver_init_calico_agent_status_watcher(self, m_spawn):
         m_spawn.return_value = True
 
@@ -115,7 +116,7 @@ class TestMechanismDriver(lib.Lib):
 
         self.assertTrue(self.driver.agent_status_watch_thread)
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_driver_init_calico_endpoint_status_watcher(self, m_spawn):
         m_spawn.return_value = True
 
@@ -132,6 +133,56 @@ class TestMechanismDriver(lib.Lib):
         self.assertIsNotNone(self.driver._port_status_cache)
         self.assertIsNotNone(self.driver._port_status_queue)
         self.assertIsNotNone(self.driver._port_status_queue_too_long)
+
+    def test_post_fork_initialize_leaves_calico_workers_alone(self):
+        # Our own workers initialise themselves, from start(); see start_worker().
+        worker = workers.CalicoManagerWorker(driver=self.driver, set_proctitle="off")
+        with mock.patch.object(self.driver, "_post_fork_init") as m_init:
+            self.driver.post_fork_initialize(None, None, worker.start)
+        m_init.assert_not_called()
+
+    def test_post_fork_initialize_other_process(self):
+        # For example, an API or RPC worker.
+        trigger = mock.Mock()
+        with mock.patch.object(self.driver, "_post_fork_init") as m_init:
+            self.driver.post_fork_initialize(None, None, trigger)
+        m_init.assert_called_once_with()
+
+    def test_start_worker(self):
+        for worker_cls, init, post_fork_init in [
+            (
+                workers.CalicoStartupResyncWorker,
+                "_init_start_calico_resource_syncer",
+                False,
+            ),
+            (workers.CalicoManagerWorker, "_init_start_calico_manager", True),
+            (
+                workers.CalicoAgentStatusWatcherWorker,
+                "_init_start_agent_status_watcher",
+                True,
+            ),
+            (
+                workers.CalicoEndpointStatusWatcherWorker,
+                "_init_start_endpoint_status_watcher",
+                True,
+            ),
+        ]:
+            worker = worker_cls(driver=self.driver, set_proctitle="off")
+            with mock.patch.object(
+                self.driver, "_post_fork_init"
+            ) as m_post_fork_init, mock.patch.object(self.driver, init) as m_init:
+                self.driver.start_worker(worker)
+            m_init.assert_called_once_with()
+            self.assertEqual(post_fork_init, m_post_fork_init.called)
+
+    def test_get_workers(self):
+        self.cfg_fixture.config(group="calico", startup_resync="always")
+        services = self.driver.get_workers()
+        self.assertEqual(4, len(services))
+        for worker in services:
+            self.assertIs(self.driver, worker._driver)
+            # This test process isn't monkey-patched by eventlet.
+            self.assertEqual(0, worker.worker_process_count)
 
     def _handle_qos_policy_update(self, bound_networks, bound_ports):
         self.osdb_ports = [
