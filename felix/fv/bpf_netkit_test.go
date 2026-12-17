@@ -36,10 +36,8 @@ import (
 // and is required before downgrading to a release that cannot remove netkit
 // programs. These tests drive that migration and the way back.
 //
-// "BPF-SAFE" in the name below is load-bearing: BPF jobs run with
-// GINKGO_FOCUS=BPF-SAFE, so a name without it is silently filtered out in CI
-// while still running locally.
-var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ BPF netkit attach transition",
+// CI runs _BPF_ specs only in the netkit lane, the one place this registers specs.
+var _ = infrastructure.DatastoreDescribe("_BPF_ _BPF-SAFE_ BPF netkit attach transition",
 	[]apiconfig.DatastoreType{apiconfig.EtcdV3}, func(getInfra infrastructure.InfraFactory) {
 
 		// Only the netkit test group has netkit workload devices to migrate.
