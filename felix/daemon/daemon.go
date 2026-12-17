@@ -955,13 +955,10 @@ func manageShutdown(
 	exitWithCustomRC(0, "Exiting after shutdown signal")
 }
 
+// exitWithCustomRC exits through logrus so that its exit handlers write out
+// the queued logs first.
 func exitWithCustomRC(rc int, message string) {
-	// Since log writing is done a background thread, we set the force-flush flag on this log to ensure that
-	// all the in-flight logs get written before we exit.
-	log.WithFields(log.Fields{
-		"rc":                    rc,
-		logrusr.FieldForceFlush: true,
-	}).Info(message)
+	log.WithField("rc", rc).Info(message)
 	log.StandardLogger().Exit(rc)
 }
 
