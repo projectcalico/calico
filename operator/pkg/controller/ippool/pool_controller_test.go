@@ -502,7 +502,7 @@ var _ = Describe("IP Pool controller tests", func() {
 	})
 
 	It("should write pools through the v1 CRDs in v1 mode, even with a ready APIServer", func() {
-		// An APIServer CR reporting Ready used to mean the aggregated API server served projectcalico.org/v3.
+		// A Ready APIServer CR doesn't imply projectcalico.org/v3 is served.
 		Expect(c.Create(ctx, &operator.APIServer{
 			ObjectMeta: metav1.ObjectMeta{Name: "default"},
 			Status:     operator.APIServerStatus{State: operator.TigeraStatusReady},

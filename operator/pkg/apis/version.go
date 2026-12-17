@@ -49,10 +49,9 @@ var (
 
 var log = ctrl.Log.WithName("apis")
 
-// errV3RequiresMAP is returned when the cluster needs v3 CRD mode but can't serve
-// MutatingAdmissionPolicy. v3 mode relies on a MAP to default policy types, so we refuse to
-// operate rather than run in a degraded state where defaulting silently doesn't happen.
-var errV3RequiresMAP = errors.New("Calico requires MutatingAdmissionPolicy, which is GA from Kubernetes 1.36 and a beta feature gate on 1.34 and 1.35; this cluster does not serve it")
+// errV3RequiresMAP is returned when v3 CRD mode is needed but the cluster can't serve
+// MutatingAdmissionPolicy. v3 mode relies on it to default policy types, so we refuse to run degraded.
+var errV3RequiresMAP = errors.New("calico requires MutatingAdmissionPolicy, which is GA from Kubernetes 1.36 and a beta feature gate on 1.34 and 1.35; this cluster does not serve it")
 
 // UseV3CRDS detects whether we should use the crd.projectcalico.org/v1 or
 // projectcalico.org/v3 API group for Calico CRDs.

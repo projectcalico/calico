@@ -143,7 +143,13 @@ func AddWindowsController(mgr manager.Manager, opts options.ControllerOptions) e
 
 	// Watch for changes to IPAMConfiguration, a projectcalico.org/v3 type only v3 CRD mode serves.
 	if opts.UseV3CRDs {
-		go utils.WaitToAddResourceWatch(c, opts.K8sClientset, logw, ri.ipamConfigWatchReady, []client.Object{&v3.IPAMConfiguration{TypeMeta: metav1.TypeMeta{Kind: v3.KindIPAMConfiguration}}})
+		go utils.WaitToAddResourceWatch(
+			c,
+			opts.K8sClientset,
+			logw,
+			ri.ipamConfigWatchReady,
+			[]client.Object{&v3.IPAMConfiguration{TypeMeta: metav1.TypeMeta{Kind: v3.KindIPAMConfiguration}}},
+		)
 	}
 
 	if err = opts.Extensions.Windows().Watches(c); err != nil {
@@ -277,9 +283,8 @@ func (r *ReconcileWindows) Reconcile(ctx context.Context, request reconcile.Requ
 		return reconcile.Result{}, err
 	}
 
-	// Fetch and validate default IPAMConfiguration for StrictAffinity when using Calico IPAM. A v1-mode
-	// cluster can't serve it while it migrates; it passed this check before, and the operator checks
-	// again once it restarts into v3 mode.
+	// Validate the default IPAMConfiguration's StrictAffinity when using Calico IPAM. A v1-mode
+	// cluster can't serve it while migrating; the operator checks again once it restarts into v3 mode.
 	calicoIPAM := defaulted.Spec.CNI.Type == operatorv1.PluginCalico && defaulted.Spec.CNI.IPAM.Type == operatorv1.IPAMPluginCalico
 	if calicoIPAM && utils.IsProjectCalicoV3Available(r.opts) {
 		if !r.ipamConfigWatchReady.IsReady() {

@@ -264,8 +264,8 @@ var _ = Describe("IPPool FV tests", func() {
 		// This proves the operator has not assumed control.
 		Expect(ipPools.Items[0].Labels).NotTo(HaveKey("app.kubernetes.io/managed-by"))
 
-		// An APIServer CR used to bring up the aggregated API server, through which the operator took
-		// the pool over. v1 mode runs none, so the pool stays untouched until the cluster migrates.
+		// An APIServer CR doesn't give the operator a way to take over the pool, since v1 mode runs
+		// no aggregated API server. The pool stays untouched until the cluster migrates.
 		createAPIServer(c, mgr, shutdownContext, nil)
 		expectPoolUnowned(c)
 	})

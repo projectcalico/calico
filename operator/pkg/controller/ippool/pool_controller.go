@@ -348,9 +348,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	}
 	reqLogger.V(1).Info("Reconciling IP pools for installation", "installation", computed)
 
-	// Pools are managed through the projectcalico.org/v3 API when the cluster serves it. A v1-mode
-	// cluster doesn't, so it uses the internal v1 API, which this controller never deletes pools
-	// through: deletion is a complex process only the v3 API handles properly.
+	// Pools are managed through the v3 API when the cluster serves it. A v1-mode cluster uses the
+	// internal v1 API instead, and never deletes pools through it: only the v3 API deletes them safely.
 	apiAvailable := utils.IsProjectCalicoV3Available(r.opts)
 
 	// Create a lookup map of pools owned by this controller for easy access.

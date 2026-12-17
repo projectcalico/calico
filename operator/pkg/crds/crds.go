@@ -186,6 +186,7 @@ func GetCRDs(variant opv1.ProductVariant, v3 bool) []*apiextenv1.CustomResourceD
 		if variant == opv1.Calico {
 			yamls = append(yamls, getCalicoCRDSource(v3), getK8sPolicyCRDSource())
 		}
+
 		// A v1-mode cluster must migrate to v3, whatever the variant, so it gets the CRD
 		// that drives the migration.
 		if !v3 {

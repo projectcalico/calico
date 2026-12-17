@@ -164,11 +164,8 @@ var _ = Describe("apiserver controller tests", func() {
 			Expect(d.Spec.Template.Spec.Containers).To(HaveLen(1))
 			webhooks := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-webhooks")
 			Expect(webhooks).ToNot(BeNil())
-			Expect(webhooks.Image).To(Equal(
-				fmt.Sprintf("some.registry.org/%s%s:%s",
-					components.CalicoImagePath,
-					components.ComponentCalico.Image,
-					components.ComponentCalico.Version)))
+			expectedImage := fmt.Sprintf("some.registry.org/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)
+			Expect(webhooks.Image).To(Equal(expectedImage))
 		})
 		It("should use images from imageset", func() {
 			installation.Spec.CertificateManagement = certificateManagement
@@ -211,11 +208,8 @@ var _ = Describe("apiserver controller tests", func() {
 			Expect(d.Spec.Template.Spec.Containers).To(HaveLen(1))
 			webhooks := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-webhooks")
 			Expect(webhooks).ToNot(BeNil())
-			Expect(webhooks.Image).To(Equal(
-				fmt.Sprintf("some.registry.org/%s%s@%s",
-					components.CalicoImagePath,
-					components.ComponentCalico.Image,
-					"sha256:calicohash")))
+			expectedImage := fmt.Sprintf("some.registry.org/%s%s@%s", components.CalicoImagePath, components.ComponentCalico.Image, "sha256:calicohash")
+			Expect(webhooks.Image).To(Equal(expectedImage))
 		})
 
 		It("should not add OwnerReference to user-supplied apiserver TLS cert secrets", func() {

@@ -97,10 +97,11 @@ func (r *ReconcileInstallation) reconcileDatastoreMigration(ctx context.Context,
 // reportDatastoreMigration sets the calico TigeraStatus from a migration's phase. A blocked
 // migration degrades it with the migration's own message, and one still running shows a warning.
 func (r *ReconcileInstallation) reportDatastoreMigration(migration *unstructured.Unstructured, log logr.Logger) {
-	phase, _, _ := unstructured.NestedString(migration.Object, "status", "phase")
+	// A missing status leaves the value empty, which the default branch handles.
+	phase, _, _ := unstructured.NestedString(migration.Object, "status", "phase") //nolint:errcheck
 	switch phase {
 	case datastoremigration.PhaseFailed, datastoremigration.PhaseWaitingForConflictResolution:
-		message, _, _ := unstructured.NestedString(migration.Object, "status", "message")
+		message, _, _ := unstructured.NestedString(migration.Object, "status", "message") //nolint:errcheck
 		r.status.ClearWarning(datastoreMigrationWarningKey)
 		r.status.SetDegraded(operatorv1.ResourceNotReady, msgMigrationBlocked+message, nil, log)
 	case datastoremigration.PhaseComplete:
