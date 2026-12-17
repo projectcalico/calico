@@ -17,9 +17,7 @@ steps:
     commands: |
       cd "${CI_HOME}/${CI_GIT_DIR}/release"
       make hashrelease
-      if [ -f _output/hashrelease/hashrelease.yaml ]; then
-        artifact push workflow _output/hashrelease/hashrelease.yaml --destination hashrelease.yaml
-      fi
+      artifact push workflow tmp/pinned_versions.yml --destination hashrelease-pin.yml
     epilogue: |
       cd "${CI_HOME}/${CI_GIT_DIR}"
       artifact push job release/_logs --destination hashrelease-logs || true
