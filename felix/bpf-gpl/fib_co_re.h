@@ -246,8 +246,16 @@ skip_redir_ifindex:
 			state->ct_result.ifindex_fwd = CT_INVALID_IFINDEX;
 		}
 
-		if (state->ct_result.ifindex_fwd == CT_INVALID_IFINDEX) {
-			CALI_DEBUG("ifindex_fwd is CT_INVALID_IFINDEX, doing FIB lookup");
+		/* A receiver that does not run BPF drops an inner frame that is not
+		 * addressed to its tunnel device. Only the FIB knows the MACs that
+		 * routing through the tunnel would write, so a tunneled packet pays
+		 * for the lookup even when conntrack already names the device.
+		 */
+		bool fib_has_macs = false;
+		bool want_macs = !CALI_F_L3 && cali_rt_needs_tunnel_egress(dest_rt);
+
+		if (state->ct_result.ifindex_fwd == CT_INVALID_IFINDEX || want_macs) {
+			CALI_DEBUG("ifindex_fwd is %d, doing FIB lookup", state->ct_result.ifindex_fwd);
 			__u32 __fib_ifindex = ctx->skb->ifindex;
 			if (CALI_F_FROM_WEP && ctx->globals->data.host_ifindex) {
 				__fib_ifindex = ctx->globals->data.host_ifindex;
@@ -285,14 +293,20 @@ skip_redir_ifindex:
 #endif
 
 			rc = bpf_fib_lookup(ctx->skb, fib_params(ctx), sizeof(struct bpf_fib_lookup), fib_flags);
-			switch (rc) {
-			case 0:
-			case BPF_FIB_LKUP_RET_NO_NEIGH:
-				state->ct_result.ifindex_fwd = fib_params(ctx)->ifindex;
-				break;
-			default:
-				goto try_fib_external;
+			if (state->ct_result.ifindex_fwd == CT_INVALID_IFINDEX) {
+				switch (rc) {
+				case 0:
+				case BPF_FIB_LKUP_RET_NO_NEIGH:
+					state->ct_result.ifindex_fwd = fib_params(ctx)->ifindex;
+					break;
+				default:
+					goto try_fib_external;
+				}
 			}
+			/* The FIB fills in the MACs only when the neighbour resolved,
+			 * and they belong to the device it chose. */
+			fib_has_macs = want_macs && rc == 0 &&
+				fib_params(ctx)->ifindex == state->ct_result.ifindex_fwd;
 		}
 
 		if (cali_rt_flags_local_workload(dest_rt->flags)) {
@@ -329,10 +343,23 @@ skip_redir_ifindex:
 			CALI_DEBUG("bpf_skb_set_tunnel_key %d nh " IP_FMT, err, &dest_rt->next_hop);
 			ctx->state->fwd.mark |= CALI_SKB_MARK_TUNNEL_KEY_SET;
 
+			if (fib_has_macs) {
+				skb_refresh_start_end(ctx);
+				if (ctx->data_start + sizeof(struct ethhdr) > ctx->data_end) {
+					deny_reason(ctx, CALI_REASON_SHORT);
+					CALI_DEBUG("Too short");
+					goto deny;
+				}
+
+				struct ethhdr *eth = ctx->data_start;
+				__builtin_memcpy(&eth->h_dest, fib_params(ctx)->dmac, ETH_ALEN);
+				__builtin_memcpy(&eth->h_source, fib_params(ctx)->smac, ETH_ALEN);
+			}
+
 			rc = bpf_redirect(state->ct_result.ifindex_fwd, 0);
 			if (rc == TC_ACT_REDIRECT) {
 				counter_inc(ctx, CALI_REDIRECT);
-				CALI_DEBUG("Redirect to dev %d without fib lookup",
+				CALI_DEBUG("Redirect to dev %d with a tunnel key",
 						state->ct_result.ifindex_fwd);
 				goto skip_fib;
 			}
