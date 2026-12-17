@@ -287,8 +287,8 @@ steps:
             value: "24"
           - name: VM_RUNNER_BATCHES
             value: "72"
-      # veth with TC attach, under the production default: connect-time load
-      # balancing for TCP, not for UDP.
+      # veth with TC attach: every _BPF_ spec, with the matrix under the production
+      # default of connect-time load balancing for TCP, not for UDP.
       - name: bpf-2604-veth
         env:
           - name: FELIX_TEST_GROUP
@@ -296,13 +296,15 @@ steps:
           - name: FELIX_FV_BPFATTACHTYPE
             value: tc
           - name: FV_FOCUS_OVERRIDE
-            value: _BPF_.*(tcp, ct=true|udp[^,]*, ct=false)
+            value: _BPF_
+          - name: FV_SKIP_OVERRIDE
+            value: tcp, ct=false|udp[^,]*, ct=true
           - name: FV_BATCHES_OVERRIDE
-            value: "16"
+            value: "21"
           - name: VM_POOL_SIZE
-            value: "10"
+            value: "13"
           - name: VM_RUNNER_BATCHES
-            value: "30"
+            value: "39"
     commands: &felix-fv-commands |
       source .argoci/scripts/vm-fleet-setup.sh
       source felix/.semaphore/fv-prologue
