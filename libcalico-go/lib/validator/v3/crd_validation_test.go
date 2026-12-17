@@ -1081,6 +1081,25 @@ func TestCRDValidation_FelixConfiguration(t *testing.T) {
 func TestCRDValidation_BGPConfiguration(t *testing.T) {
 	runCRDTests(t, []crdTestCase{
 		{
+			name: "asNumber 0 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					ASNumber: ptr.To(numorstring.ASNumber(0)),
+				},
+			},
+			errSubstr: "asNumber",
+		},
+		{
+			name: "asNumber 1 passes",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					ASNumber: ptr.To(numorstring.ASNumber(1)),
+				},
+			},
+		},
+		{
 			name: "nodeMeshPassword with nodeToNodeMeshEnabled false fails",
 			obj: &apiv3.BGPConfiguration{
 				ObjectMeta: metav1.ObjectMeta{Name: "default"},
