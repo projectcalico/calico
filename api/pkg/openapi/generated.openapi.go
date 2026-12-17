@@ -3301,7 +3301,7 @@ func schema_pkg_apis_projectcalico_v3_FelixConfigurationSpec(ref common.Referenc
 					},
 					"vxlanVNI": {
 						SchemaProps: spec.SchemaProps{
-							Description: "VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is in use on your system. [Default: 4096]",
+							Description: "VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},

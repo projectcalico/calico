@@ -2743,7 +2743,7 @@ If unset (or zero), the kernel/dataplane default is used.
 ### `VXLANVNI` (config file) / `vxlanVNI` (YAML)
 
 The VXLAN VNI to use for VXLAN traffic. You may need to change this if the default value is
-in use on your system.
+in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding.
 
 | Detail |   |
 | --- | --- |
