@@ -2681,10 +2681,12 @@ func init() {
 			IPv4Address: netv4_1,
 			ASNumber:    &as61234,
 		}}, true),
-		Entry("should reject node with AS number 0", internalapi.NodeSpec{BGP: &internalapi.NodeBGPSpec{
+		// Rejecting AS 0 here would stop calico-node starting on a node that already has it,
+		// because calico-node rewrites its Node at startup.  The BGP syncer ignores it instead.
+		Entry("should accept node with AS number 0", internalapi.NodeSpec{BGP: &internalapi.NodeBGPSpec{
 			IPv4Address: netv4_1,
 			ASNumber:    ptr.To(numorstring.ASNumber(0)),
-		}}, false),
+		}}, true),
 
 		// Wireguard config field tests
 		Entry("should allow valid Wireguard public-key", internalapi.NodeStatus{

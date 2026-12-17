@@ -23,6 +23,7 @@ import (
 	"time"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	"github.com/projectcalico/api/pkg/lib/numorstring"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/projectcalico/calico/confd/pkg/backends/types"
 	"github.com/projectcalico/calico/confd/pkg/resource/template"
+	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 )
 
 // newTestClient creates a client suitable for testing peer processing functions.
@@ -1492,6 +1494,23 @@ func TestProcessGlobalPeers_PeerWithoutASUsesGlobalAS(t *testing.T) {
 
 	require.Len(t, config.Peers, 1)
 	assert.Equal(t, "64513", config.Peers[0].ASNumber)
+}
+
+func TestGetASNumberKVPair_ZeroGlobalASUsesDefault(t *testing.T) {
+	c := newTestClient(map[string]string{
+		"/calico/bgp/v1/global/as_num": "65000",
+	}, nil)
+
+	bgpConfig := v3.NewBGPConfiguration()
+	bgpConfig.Name = "default"
+	bgpConfig.Spec.ASNumber = ptr.To(numorstring.ASNumber(0))
+
+	var updatePeers bool
+	var updateReasons []string
+	c.getASNumberKVPair(bgpConfig, model.GlobalBGPConfigKey{}, &updatePeers, &updateReasons)
+
+	assert.Equal(t, "64512", c.globalAS())
+	assert.True(t, updatePeers)
 }
 
 func TestProcessGlobalPeers_IPv6Peer(t *testing.T) {
