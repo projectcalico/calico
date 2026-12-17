@@ -524,11 +524,10 @@ const (
 	envPublishGitRefLegacy  = "PUBLISH_GIT_TAG"
 	envPublishGitRef        = "PUBLISH_GIT_REF"
 	envReleaseGitRef        = "RELEASE_GIT_REF"
-	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
-	envReleaseGithub        = "RELEASE_GITHUB"
-	envReleaseGithubRelease = "RELEASE_GITHUB_RELEASE"
-	envGithubReleasePublish = "GITHUB_RELEASE_PUBLISH"
+	envCreateGithubRelease  = "CREATE_GITHUB_RELEASE"
+	envReleaseGithubCreate  = "RELEASE_GITHUB_CREATE"
 	envReleaseGithubPublish = "RELEASE_GITHUB_PUBLISH"
+	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
 )
 
 var (
@@ -703,14 +702,14 @@ var (
 		Name:     "publish-github-release",
 		Category: stepControlCategory,
 		Usage:    "Publish the GitHub release; the inverse leaves it as a draft",
-		Sources:  cli.EnvVars(envGithubReleasePublish, envReleaseGithubPublish),
+		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithubPublish),
 		Value:    true,
 	}
 	githubReleaseFlag = &cli.BoolWithInverseFlag{
 		Name:     "github-release",
 		Category: stepControlCategory,
 		Usage:    "Create the GitHub release",
-		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithub, envReleaseGithubRelease),
+		Sources:  cli.EnvVars(envCreateGithubRelease, envReleaseGithubCreate),
 		Value:    true,
 		Action: func(_ context.Context, _ *cli.Command, b bool) error {
 			if !b {

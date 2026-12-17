@@ -15,6 +15,7 @@
 package calico
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -1003,6 +1004,15 @@ func (r *CalicoManager) releasePrereqs() error {
 		return fmt.Errorf("failed to determine branch: %s", err)
 	} else if branch == defaultBranch {
 		return fmt.Errorf("cannot cut release from branch: %s", branch)
+	}
+	if r.planOptions.Local {
+		logrus.Info("Skipping the milestone check for a local release")
+		return nil
+	}
+	if milestone, err := github.GetMilestone(context.Background(), github.Client(r.runner).Issues, r.repo, r.calicoVersion); err != nil {
+		return fmt.Errorf("%s milestone: %w", r.calicoVersion, err)
+	} else if milestone.State != github.MilestoneClosed {
+		return fmt.Errorf("%s milestone must be closed", r.calicoVersion)
 	}
 	return nil
 }

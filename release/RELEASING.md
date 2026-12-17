@@ -154,6 +154,13 @@ You need them for the steps you run yourself.
 5. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
    open in it to the next milestone first.
 
+   **Check:** this prints `Calico vX.Y.Z`.
+
+   ```sh
+   gh api 'repos/projectcalico/calico/milestones?state=closed&per_page=100' \
+     --jq '.[].title' | grep -x 'Calico vX.Y.Z'
+   ```
+
 ### 2. Build and publish
 
 1. **Run (Manual):** in CI, find the head commit of `build-vX.Y.Z`. Confirm its
