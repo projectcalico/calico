@@ -34,6 +34,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	gogithub "github.com/google/go-github/v53/github"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
@@ -2254,6 +2255,18 @@ func TestMustBuildValidation(t *testing.T) {
 	}
 }
 
+type fakeMilestones map[string]string
+
+func (f fakeMilestones) ListMilestones(_ context.Context, _, _ string, opts *gogithub.MilestoneListOptions) ([]*gogithub.Milestone, *gogithub.Response, error) {
+	var out []*gogithub.Milestone
+	for title, state := range f {
+		if state == opts.State {
+			out = append(out, &gogithub.Milestone{Title: gogithub.String(title)})
+		}
+	}
+	return out, &gogithub.Response{}, nil
+}
+
 func TestPublishPrereqs(t *testing.T) {
 	t.Run("a missing GitHub repo fails with validation off", func(t *testing.T) {
 		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Remote: "origin"}, outputDir: t.TempDir(), recordsDir: t.TempDir()}
@@ -2266,6 +2279,37 @@ func TestPublishPrereqs(t *testing.T) {
 		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Owner: "projectcalico", Name: "calico"}, outputDir: t.TempDir(), recordsDir: t.TempDir()}
 		if err := r.publishPrereqs(); err == nil {
 			t.Error("publishPrereqs() = nil, want an error")
+		}
+	})
+
+	t.Run("milestones", func(t *testing.T) {
+		this, next := defaults.ProductName+" v3.30.0", defaults.ProductName+" v3.30.1"
+		for _, tc := range []struct {
+			name       string
+			milestones fakeMilestones
+			local      bool
+			wantErr    bool
+		}{
+			{name: "closed with the next open", milestones: fakeMilestones{this: "closed", next: "open"}},
+			{name: "still open", milestones: fakeMilestones{this: "open", next: "open"}, wantErr: true},
+			{name: "a local release skips the check", milestones: fakeMilestones{this: "open"}, local: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &CalicoManager{
+					runner:      newFakeRunner().on("git rev-parse --abbrev-ref HEAD", "release-v3.30\n", nil),
+					repoRoot:    "/repo",
+					repo:        github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
+					outputDir:   t.TempDir(),
+					recordsDir:  t.TempDir(),
+					validate:    true,
+					milestones:  tc.milestones,
+					planOptions: plan.Options{Local: tc.local},
+				}
+				r.calicoVersion = testVersion(t, "v3.30.0")
+				if err := r.publishPrereqs(); (err != nil) != tc.wantErr {
+					t.Errorf("publishPrereqs() = %v, want error %v", err, tc.wantErr)
+				}
+			})
 		}
 	})
 }

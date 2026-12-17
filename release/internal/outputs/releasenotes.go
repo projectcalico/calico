@@ -17,6 +17,7 @@ package outputs
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,10 +72,37 @@ type ReleaseNoteData struct {
 	OtherChanges []*ReleaseNoteIssueData
 }
 
+// MilestoneLister lists a repository's milestones.
+type MilestoneLister interface {
+	ListMilestones(ctx context.Context, owner, repo string, opts *github.MilestoneListOptions) ([]*github.Milestone, *github.Response, error)
+}
+
+// CheckMilestones fails unless ver's milestone is closed and the next
+// release's is open.
+func CheckMilestones(svc MilestoneLister, owner, repo string, ver version.Version) error {
+	next, err := ver.NextReleaseVersion()
+	if err != nil {
+		return fmt.Errorf("next release version: %w", err)
+	}
+	var errs []error
+	for _, m := range []struct {
+		title string
+		state issueState
+	}{
+		{ver.Milestone(defaults.ProductName), closedState},
+		{next.Milestone(defaults.ProductName), openState},
+	} {
+		if _, err := milestoneNumber(svc, owner, repo, m.title, &github.MilestoneListOptions{State: string(m.state)}); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s needs %s milestone %q: %w", owner, repo, m.state, m.title, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // milestoneNumber returns the milestone number for a given milestone
-func milestoneNumber(client *github.Client, owner, repo, milestone string, opts *github.MilestoneListOptions) (int, error) {
+func milestoneNumber(svc MilestoneLister, owner, repo, milestone string, opts *github.MilestoneListOptions) (int, error) {
 	for {
-		milestones, resp, err := client.Issues.ListMilestones(context.Background(), owner, repo, opts)
+		milestones, resp, err := svc.ListMilestones(context.Background(), owner, repo, opts)
 		if err != nil {
 			return -1, err
 		}
@@ -219,7 +247,7 @@ func ReleaseNotes(githubClient *github.Client, owner, repoRootDir, outputDir str
 	}
 	prIssues := []*github.Issue{}
 	for _, repo := range repos {
-		milestoneNumber, err := milestoneNumber(githubClient, owner, repo, milestone, opts)
+		milestoneNumber, err := milestoneNumber(githubClient.Issues, owner, repo, milestone, opts)
 		if err != nil {
 			logrus.WithError(err).Warnf("Failed to retrieve milestone for %s", repo)
 			continue

@@ -160,6 +160,8 @@ type CalicoManager struct {
 	// releaseImages defaults to sweeping the release dirs with make.
 	releaseImages func() ([]string, error)
 
+	milestones outputs.MilestoneLister
+
 	// The product code for the release.
 	productCode string
 
@@ -1004,7 +1006,18 @@ func (r *CalicoManager) releasePrereqs() error {
 	} else if branch == defaultBranch {
 		return fmt.Errorf("cannot cut release from branch: %s", branch)
 	}
-	return nil
+	if r.planOptions.Local {
+		logrus.Info("Skipping the milestone check for a local release")
+		return nil
+	}
+	return outputs.CheckMilestones(r.milestoneLister(), r.repo.Owner, r.repo.Name, r.calicoVersion)
+}
+
+func (r *CalicoManager) milestoneLister() outputs.MilestoneLister {
+	if r.milestones != nil {
+		return r.milestones
+	}
+	return github.Client(r.runner).Issues
 }
 
 func (r *CalicoManager) checkTagAtHEAD() error {

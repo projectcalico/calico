@@ -152,7 +152,15 @@ You need them for the steps you run yourself.
 4. **Run (Manual):** for a `vX.Y.0` release only, create a Calico X.Y.x PPA in
    Launchpad.
 5. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
-   open in it to the next milestone first.
+   open in it to the next milestone first. The release build and publish stop
+   at validation until this milestone is closed and the next one is open.
+
+   **Check:** this prints `Calico vX.Y.Z`.
+
+   ```sh
+   gh api 'repos/projectcalico/calico/milestones?state=closed&per_page=100' \
+     --jq '.[].title' | grep -x 'Calico vX.Y.Z'
+   ```
 
 ### 2. Build and publish
 
