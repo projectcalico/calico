@@ -18,6 +18,7 @@ import (
 	"iter"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ import (
 	apispec "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	log "github.com/sirupsen/logrus"
+	"k8s.io/utils/clock"
 
 	"github.com/projectcalico/calico/felix/config"
 	"github.com/projectcalico/calico/felix/dispatcher"
@@ -145,9 +147,10 @@ type EndpointLookupsCache struct {
 	// memory.
 	remoteEndpointData map[model.EndpointKey]*RemoteEndpointData
 
+	// Lists are edited in place: use one only under epMutex, and never keep it.
 	ipToEndpoints map[[16]byte][]endpointData
 
-	endpointDeletionTimers map[model.Key]*time.Timer
+	endpointDeletionTimers map[model.Key]clock.Timer
 
 	// Map to track which endpoints are marked for deletion
 	markedForDeletion map[model.EndpointKey]bool
@@ -157,6 +160,7 @@ type EndpointLookupsCache struct {
 	nodes         map[string]internalapi.NodeSpec
 	nodeIPToNames map[[16]byte][]string
 	deletionDelay time.Duration
+	clock         clock.WithDelayedExecution
 }
 
 type EndpointLookupsCacheOption func(*EndpointLookupsCache)
@@ -164,6 +168,12 @@ type EndpointLookupsCacheOption func(*EndpointLookupsCache)
 func WithDeletionDelay(d time.Duration) EndpointLookupsCacheOption {
 	return func(ec *EndpointLookupsCache) {
 		ec.deletionDelay = d
+	}
+}
+
+func WithClock(c clock.WithDelayedExecution) EndpointLookupsCacheOption {
+	return func(ec *EndpointLookupsCache) {
+		ec.clock = c
 	}
 }
 
@@ -175,11 +185,12 @@ func NewEndpointLookupsCache(opts ...EndpointLookupsCacheOption) *EndpointLookup
 		localEndpointData:  map[model.EndpointKey]*LocalEndpointData{},
 		remoteEndpointData: map[model.EndpointKey]*RemoteEndpointData{},
 
-		endpointDeletionTimers: map[model.Key]*time.Timer{},
+		endpointDeletionTimers: map[model.Key]clock.Timer{},
 		markedForDeletion:      map[model.EndpointKey]bool{},
 		nodeIPToNames:          make(map[[16]byte][]string),
 		nodes:                  make(map[string]internalapi.NodeSpec),
 		deletionDelay:          endpointDataDeletionDelay,
+		clock:                  clock.RealClock{},
 	}
 
 	for _, opt := range opts {
@@ -543,25 +554,29 @@ func (ec *EndpointLookupsCache) removeEndpointWithDelay(key model.EndpointKey) {
 	// mark the endpoint to be deleted and attach a timer to delegate the actual deletion
 	ec.markedForDeletion[key] = true
 
-	endpointDeletionTimer := time.AfterFunc(ec.deletionDelay, func() { ec.removeEndpoint(key) })
-	ec.endpointDeletionTimers[key] = endpointDeletionTimer
+	var timer clock.Timer
+	timer = ec.clock.AfterFunc(ec.deletionDelay, func() {
+		ec.epMutex.Lock()
+		defer ec.epMutex.Unlock()
+		// Stop() can't recall a timer that has already fired, so this may run
+		// after the endpoint was re-added, or re-added and deleted again under
+		// a new timer. timer was assigned under epMutex, so it is safe to read.
+		if ec.endpointDeletionTimers[key] != timer {
+			return
+		}
+		ec.removeEndpoint(key)
+	})
+	ec.endpointDeletionTimers[key] = timer
 }
 
-// removeEndpoint removes all EndpointData that were previously marked for deletion
-// captures all IPs and removes all correspondoing IP to EndpointData mapping as well.
+// removeEndpoint removes the endpoint and its IP mappings once its deletion delay has passed.
+//
+// This method isn't safe to be used concurrently and the caller should acquire the
+// EndpointLookupsCache.epMutex before calling this method.
 func (ec *EndpointLookupsCache) removeEndpoint(key model.EndpointKey) {
-	ec.epMutex.Lock()
-	defer ec.epMutex.Unlock()
-
 	// update ip mapping to remove all endpoints
 	currentEndpointData, ok := ec.lookupEndpoint(key)
 	if !ok {
-		return
-	}
-
-	// If the endpoint has not been marked for deletion ignore it as it may have been
-	// updated before the deletion timer has been triggered.
-	if !ec.markedForDeletion[key] {
 		return
 	}
 
@@ -578,32 +593,22 @@ func (ec *EndpointLookupsCache) removeEndpoint(key model.EndpointKey) {
 	ec.reportEndpointCacheMetrics()
 }
 
-// removeEndpointDataIpMapping checks if  there is an existing
-//   - IP to WEP/HEP relation that is being tracked and removes it if there is one.
-//   - Endpoint to IP relation that is being tracked and removes it if there is one.
+// removeEndpointDataIpMapping removes the endpoint with the given key from the
+// endpoints mapped to the given IP.
 //
 // This method isn't safe to be used concurrently and the caller should acquire the
 // EndpointLookupsCache.epMutex before calling this method.
 func (ec *EndpointLookupsCache) removeEndpointDataIpMapping(key model.Key, ip [16]byte) {
-	// Remove existing IP to endpoint mapping.
-	existingEps, ok := ec.ipToEndpoints[ip]
-	if !ok || len(existingEps) == 1 {
-		// There are no entries or only a single endpoint corresponding
-		// to this IP address so it is safe to remove this mapping.
+	// The IP may already belong to an endpoint that reused it while this one
+	// was pending deletion; that endpoint's mapping must survive this removal.
+	eps := slices.DeleteFunc(ec.ipToEndpoints[ip], func(ep endpointData) bool {
+		return ep.Key() == key
+	})
+	if len(eps) == 0 {
 		delete(ec.ipToEndpoints, ip)
-	} else {
-		// If there is more than one endpoint, then keep the reverse ip
-		// to endpoint mapping but only remove the endpoint corresponding
-		// to this remove call.
-		newEps := make([]endpointData, 0, len(existingEps)-1)
-		for _, ep := range existingEps {
-			if ep.Key() == key {
-				continue
-			}
-			newEps = append(newEps, ep)
-		}
-		ec.ipToEndpoints[ip] = newEps
+		return
 	}
+	ec.ipToEndpoints[ip] = eps
 }
 
 // GetEndpoint returns an endpoint matching the given IP, if there is one.
