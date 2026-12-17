@@ -36,6 +36,7 @@ const (
 	msgMigrationNeedsMAP = "This version of Calico requires Kubernetes 1.36 or later, or the MutatingAdmissionPolicy beta on 1.34 and 1.35, to migrate to projectcalico.org/v3 CRDs. The dataplane keeps running, but the projectcalico.org/v3 API is unavailable until then."
 	msgMigrating         = "Migrating Calico resources to projectcalico.org/v3 CRDs. The projectcalico.org/v3 API is unavailable until it finishes; see 'kubectl get datastoremigration v1-to-v3'."
 	msgMigrationBlocked  = "The datastore migration to projectcalico.org/v3 is blocked: "
+	msgMigrationNeedsCRD = "Install the DatastoreMigration CRD (datastoremigrations.migration.projectcalico.org) to migrate to projectcalico.org/v3 CRDs; the operator doesn't manage CRDs on this cluster. The projectcalico.org/v3 API is unavailable until then."
 )
 
 // reconcileDatastoreMigration moves a v1-mode cluster onto projectcalico.org/v3 CRDs. It starts a
@@ -43,14 +44,18 @@ const (
 // progress in the calico TigeraStatus. It returns true when it is waiting on something a later
 // reconcile should check again, such as the rollout finishing.
 func (r *ReconcileInstallation) reconcileDatastoreMigration(ctx context.Context, log logr.Logger) (bool, error) {
-	// A v3-mode cluster has nothing to migrate.
-	if r.opts.UseV3CRDs {
+	// A v3-mode cluster has nothing to migrate, and an in-process operator can't finish a migration.
+	if r.opts.UseV3CRDs || r.opts.SkipDatastoreMigration {
 		return false, nil
 	}
 
-	// Without the watch, a cache read could miss a migration that already exists, and we'd start a
-	// second. It is ready seconds after startup, well before a rollout finishes, so no requeue.
+	// Until the DatastoreMigration CRD exists the watch isn't up, and a read could miss a migration.
+	// The CRD normally lands well before a rollout finishes, so no requeue.
 	if !r.migrationWatchReady.IsReady() {
+		// An operator that doesn't manage CRDs never installs this one, so say what's missing.
+		if !r.opts.ManageCRDs {
+			r.status.SetWarning(datastoreMigrationWarningKey, msgMigrationNeedsCRD)
+		}
 		return false, nil
 	}
 

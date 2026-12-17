@@ -225,6 +225,16 @@ func v3CRDObject() *unstructured.Unstructured {
 	}}
 }
 
+// v3ClusterInfoObject builds the projectcalico.org/v3 ClusterInformation that kube-controllers keeps
+// in every running v3 cluster, and that aborting a migration removes.
+func v3ClusterInfoObject() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "projectcalico.org/v3",
+		"kind":       "ClusterInformation",
+		"metadata":   map[string]interface{}{"name": "default"},
+	}}
+}
+
 // migrationObject builds a DatastoreMigration CR in the given phase, optionally already being deleted.
 func migrationObject(phase string, terminating bool) *unstructured.Unstructured {
 	meta := map[string]interface{}{"name": "v1-to-v3"}
@@ -268,17 +278,18 @@ func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
 	local := apiServiceObject(false)
 	aggregated := apiServiceObject(true)
 	crd := v3CRDObject()
+	clusterInfo := v3ClusterInfoObject()
 	cases := []bothGroupsCase{
 		{
 			name:      "native v3 handed the v1 CRDs goes v3",
 			resources: groups,
-			objs:      []runtime.Object{local, crd},
+			objs:      []runtime.Object{local, crd, clusterInfo},
 			want:      true,
 		},
 		{
 			name:      "native v3 handed the v1 CRDs without MAP errors",
 			resources: noMAP,
-			objs:      []runtime.Object{local, crd},
+			objs:      []runtime.Object{local, crd, clusterInfo},
 			wantErr:   true,
 		},
 		{
@@ -300,6 +311,13 @@ func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
 			name:      "aborted migration left the APIService Local, CR migrating, stays v1",
 			resources: groups,
 			objs:      []runtime.Object{local, crd, migrationObject(datastoremigration.PhaseMigrating, false)},
+		},
+		{
+			// The abort had no aggregated APIService to restore, so the leftover v3 CRDs got a Local one.
+			// Only the missing v3 ClusterInformation tells this apart from native v3.
+			name:      "aborted migration with its CR gone stays v1",
+			resources: groups,
+			objs:      []runtime.Object{local, crd},
 		},
 		{
 			name:      "Local APIService with a pending CR stays v1",

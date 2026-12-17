@@ -150,12 +150,6 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		return fmt.Errorf("apiserver-controller failed to watch Deployment: %w", err)
 	}
 
-	// The cutover is gated on this Deployment's readiness, so react to it rather than waiting for the
-	// next periodic reconcile.
-	if err = utils.AddDeploymentWatch(c, render.APIServerName, render.APIServerNamespace); err != nil {
-		return fmt.Errorf("apiserver-controller failed to watch Deployment: %w", err)
-	}
-
 	if err = utils.AddDeploymentWatch(c, webhooks.WebhooksName, common.CalicoNamespace); err != nil {
 		return fmt.Errorf("apiserver-controller failed to watch webhooks Deployment: %w", err)
 	}

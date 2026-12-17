@@ -1687,14 +1687,6 @@ func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, reque
 		r.status.SetDegraded(operatorv1.ResourceUpdateError, "Shared configuration modified outside the operator", conflict, reqLogger)
 	}
 
-	// Move a v1-mode cluster to v3 CRDs. This goes after ClearDegraded so a blocked migration
-	// stays visible, and the rest of the reconcile has already rendered either way.
-	migrationWaiting, err := r.reconcileDatastoreMigration(ctx, reqLogger)
-	if err != nil {
-		r.status.SetDegraded(operatorv1.ResourceReadError, "Error reconciling the datastore migration", err, reqLogger)
-		return reconcile.Result{}, err
-	}
-
 	if !r.status.IsAvailable() {
 		// Schedule a kick to check again in the near future. Hopefully by then
 		// things will be available.
@@ -1715,6 +1707,14 @@ func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, reque
 		instance.Status.ImageSet = imageSet.Name
 	}
 	if err = r.client.Status().Update(ctx, instance); err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// Move a v1-mode cluster to v3 CRDs. This goes last: a blocked migration degrades the status,
+	// which would otherwise stop the status write above, and with it the version it records.
+	migrationWaiting, err := r.reconcileDatastoreMigration(ctx, reqLogger)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceReadError, "Error reconciling the datastore migration", err, reqLogger)
 		return reconcile.Result{}, err
 	}
 

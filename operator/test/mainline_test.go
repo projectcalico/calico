@@ -328,6 +328,9 @@ func setupManager(manageCRDs bool, variant operator.ProductVariant) (client.Clie
 		ManageCRDs:       manageCRDs,
 		ShutdownContext:  ctx,
 		K8sClientset:     clientset,
+
+		// The suite runs the operator in-process, so a migration could never restart it into v3.
+		SkipDatastoreMigration: true,
 	})
 	Expect(err).NotTo(HaveOccurred())
 

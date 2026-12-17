@@ -259,9 +259,12 @@ admission policy installation; once an Installation exists it is the authority o
 		os.Exit(1)
 	}
 
-	// Tell the component handler which API group to inject into workloads.
+	// Tell the component handler which API group is in use, for the env it injects into workloads
+	// and the objects it can write.
 	if v3CRDs {
 		apigroup.Set(apigroup.V3)
+	} else {
+		apigroup.Set(apigroup.V1)
 	}
 
 	// Add the Calico API to the scheme, now that we know which backing CRD version to use.

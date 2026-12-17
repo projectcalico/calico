@@ -41,6 +41,7 @@ var _ = Describe("datastore migration", func() {
 		msgMigrating = "Migrating Calico resources to projectcalico.org/v3 CRDs. The projectcalico.org/v3 API is unavailable until it finishes; see 'kubectl get datastoremigration v1-to-v3'."
 		msgBlocked   = "The datastore migration to projectcalico.org/v3 is blocked: "
 		warningKey   = "datastore-migration"
+		msgNeedsCRD  = "Install the DatastoreMigration CRD (datastoremigrations.migration.projectcalico.org) to migrate to projectcalico.org/v3 CRDs; the operator doesn't manage CRDs on this cluster. The projectcalico.org/v3 API is unavailable until then."
 	)
 
 	var (
@@ -127,6 +128,16 @@ var _ = Describe("datastore migration", func() {
 		mockStatus.AssertNotCalled(GinkgoT(), "SetDegraded", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
+	It("starts nothing when the operator runs in-process and can't restart itself", func() {
+		rolledOut()
+		r.opts.SkipDatastoreMigration = true
+
+		waiting, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(waiting).To(BeFalse())
+		Expect(migrations()).To(BeEmpty())
+	})
+
 	It("waits for the migration watch before reading or creating anything", func() {
 		rolledOut()
 		r.migrationWatchReady = &utils.ReadyFlag{}
@@ -135,6 +146,26 @@ var _ = Describe("datastore migration", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(waiting).To(BeFalse())
 		Expect(migrations()).To(BeEmpty())
+	})
+
+	It("warns that the CRD is needed when the operator doesn't manage CRDs and it never appears", func() {
+		rolledOut()
+		r.migrationWatchReady = &utils.ReadyFlag{}
+		r.opts.ManageCRDs = false
+
+		_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+		Expect(err).NotTo(HaveOccurred())
+		mockStatus.AssertCalled(GinkgoT(), "SetWarning", warningKey, msgNeedsCRD)
+	})
+
+	It("says nothing about the CRD while an operator that manages CRDs is still installing it", func() {
+		rolledOut()
+		r.migrationWatchReady = &utils.ReadyFlag{}
+		r.opts.ManageCRDs = true
+
+		_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+		Expect(err).NotTo(HaveOccurred())
+		mockStatus.AssertNotCalled(GinkgoT(), "SetWarning", mock.Anything, mock.Anything)
 	})
 
 	It("degrades and starts nothing when the cluster can't serve MutatingAdmissionPolicy", func() {

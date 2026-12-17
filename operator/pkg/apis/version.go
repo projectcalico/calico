@@ -43,8 +43,9 @@ const (
 )
 
 var (
-	apiServiceGVR = schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
-	crdGVR        = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	apiServiceGVR    = schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
+	crdGVR           = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	v3ClusterInfoGVR = schema.GroupVersionResource{Group: "projectcalico.org", Version: "v3", Resource: "clusterinformations"}
 )
 
 var log = ctrl.Log.WithName("apis")
@@ -71,15 +72,15 @@ func UseV3CRDS(cfg *rest.Config) (bool, error) {
 // interfaces so tests exercise it end-to-end with fakes rather than poking at internal helpers.
 //
 //   - A converged or completed DatastoreMigration CR means v3, whatever else is installed.
-//   - If only the v1 CRDs are present, the cluster is an existing/upgraded install (or has opted
-//     out by pre-installing v1 CRDs), so use v1.
+//   - If only the v1 CRDs are present, the cluster is an existing install still to migrate, so use
+//     v1. The installation controller then migrates it to v3.
 //   - If only the v3 CRDs are present, the cluster is already on v3; never downgrade it, but v3
 //     mode needs MutatingAdmissionPolicy, so error out if the cluster can't serve it.
 //   - If both groups are served, that alone says nothing: a v1 cluster serves projectcalico.org
 //     through the aggregated API server. Go by the running mode instead. v3 wins only when the
-//     v3.projectcalico.org APIService is Local (no service behind it), the v3 CRDs exist, and no
-//     DatastoreMigration CR is in flight. An aggregated, missing or unreadable APIService, or any
-//     other DatastoreMigration CR, is ambiguous and keeps v1.
+//     v3.projectcalico.org APIService is Local (no service behind it), the v3 CRDs and the v3
+//     ClusterInformation exist, and no DatastoreMigration CR is in flight. Anything else, including
+//     the leftovers of an aborted migration, is ambiguous and keeps v1.
 //   - If neither is present, this is a brand-new install, which always uses v3. A cluster that
 //     can't serve MutatingAdmissionPolicy is refused with an error.
 func useV3CRDs(disco discovery.DiscoveryInterface, dyn dynamic.Interface) (bool, error) {
@@ -114,8 +115,8 @@ func useV3CRDs(disco discovery.DiscoveryInterface, dyn dynamic.Interface) (bool,
 		}
 	}
 
-	// Only v1 CRDs present means an existing/upgraded install (or an admin who opted out by
-	// pre-installing v1 CRDs); stay on v1 without paying for the MutatingAdmissionPolicy lookup.
+	// Only v1 CRDs present means an existing install still to migrate; stay on v1 without paying
+	// for the MutatingAdmissionPolicy lookup.
 	if v1present && !v3present {
 		log.Info("Detected API groups from API server", "v3present", v3present, "v1present", v1present)
 		return false, nil
@@ -209,18 +210,29 @@ type modeEvidence struct {
 	// migrationCleared is true when the DatastoreMigration lookup succeeded and found no CR.
 	migrationCleared bool
 
+	// v3ClusterInfoExists is true when the projectcalico.org/v3 ClusterInformation exists. A running v3
+	// cluster always has one, and aborting a migration removes the one it made.
+	v3ClusterInfoExists bool
+
 	// lookupErr holds any errors hit while reading the evidence.
 	lookupErr error
 }
 
 // isNativeV3 reports whether the evidence is unambiguously a native v3 cluster.
 func (e modeEvidence) isNativeV3() bool {
-	return e.apiServiceLocal && e.v3CRDsInstalled && e.migrationCleared
+	return e.apiServiceLocal && e.v3CRDsInstalled && e.migrationCleared && e.v3ClusterInfoExists
 }
 
 // String formats the evidence for the log line that records why a mode was chosen.
 func (e modeEvidence) String() string {
-	return fmt.Sprintf("apiServiceLocal=%t v3CRDsInstalled=%t migrationCleared=%t lookupErr=%v", e.apiServiceLocal, e.v3CRDsInstalled, e.migrationCleared, e.lookupErr)
+	return fmt.Sprintf(
+		"apiServiceLocal=%t v3CRDsInstalled=%t migrationCleared=%t v3ClusterInfoExists=%t lookupErr=%v",
+		e.apiServiceLocal,
+		e.v3CRDsInstalled,
+		e.migrationCleared,
+		e.v3ClusterInfoExists,
+		e.lookupErr,
+	)
 }
 
 // runningModeEvidence gathers the evidence that decides the mode when both groups are served. A
@@ -258,6 +270,16 @@ func runningModeEvidence(dyn dynamic.Interface, migration migrationStatus, migra
 		result.v3CRDsInstalled = true
 	case !apierrors.IsNotFound(err):
 		// The read failed for a reason other than the CRD being absent, so record the error.
+		result.lookupErr = errors.Join(result.lookupErr, err)
+	}
+
+	// An aborted migration leaves v3 CRDs and a Local APIService behind, but no v3 ClusterInformation.
+	_, err = dyn.Resource(v3ClusterInfoGVR).Get(ctx, "default", metav1.GetOptions{})
+	switch {
+	case err == nil:
+		result.v3ClusterInfoExists = true
+	case !apierrors.IsNotFound(err):
+		// The read failed for a reason other than the object being absent, so record the error.
 		result.lookupErr = errors.Join(result.lookupErr, err)
 	}
 	return result
