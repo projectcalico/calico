@@ -1,0 +1,3 @@
+envoy/
+.envoy.*
+.envoybinary.*
