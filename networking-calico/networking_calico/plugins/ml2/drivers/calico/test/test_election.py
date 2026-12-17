@@ -103,19 +103,16 @@ class TestElection(unittest.TestCase):
 
     def test_become_master_first_time(self):
         self.client.add_read_exception(etcdv3.KeyNotFound())
-        # Writes of the election key and the legacy key.
+        # Write of the election key.
+        self.client.add_write_result()
+        # Refresh of the lease, and write of the election key.
         self.client.add_write_result()
         self.client.add_write_result()
-        # Refresh of the lease, and writes of the election key and the legacy key.
-        self.client.add_write_result()
-        self.client.add_write_result()
-        self.client.add_write_result()
-        elector = self._elector(old_key="/legacy")
+        elector = self._elector()
 
         # Become the master.
         self.assertEqual(0, elector._step())
         self.assertTrue(self.is_master.value)
-        self.client.assert_key_written("/legacy")
 
         # Refresh the master role, then wait for the refresh interval.
         self.assertEqual(5, elector._step())

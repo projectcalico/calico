@@ -667,7 +667,6 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             cfg.CONF.calico.elector_name,
             datamodel_v2.neutron_election_key(calico_config.get_region_string()),
             self._is_master,
-            old_key=datamodel_v1.NEUTRON_ELECTION_KEY,
             interval=MASTER_REFRESH_INTERVAL,
             ttl=MASTER_TIMEOUT,
         )
