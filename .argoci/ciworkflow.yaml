@@ -465,6 +465,25 @@ includes:
       dependsOn: [node]
       in: ['^\.argoci/modules/20-node\.yaml$']
 
+  # Felix's BPF code and the lane's own plumbing; felix-bpf-kernels-plan picks
+  # the full matrix or 6.12 alone from these.
+  - path: .argoci/modules/20-felix-bpf-kernels.yaml
+    changes:
+      in:
+        - ^felix/bpf-gpl/
+        - ^felix/bpf/
+        - ^felix/hack/
+        - ^felix/Makefile$
+        - ^lib\.Makefile$
+        # The go-build image is every kernel VM's rootfs.
+        - ^metadata\.mk$
+        - ^hack/cmd/vm-runner/
+        - ^hack/cmd/felix-bpf-kernels-plan/
+        - ^\.semaphore/vms/
+        - ^felix/\.semaphore/clean-fv-vm$
+        - ^\.argoci/scripts/vm-fleet-setup\.sh$
+        - ^\.argoci/modules/20-felix-bpf-kernels\.yaml$
+
   # The system tests install the whole DaemonSet, so every component in it
   # triggers them.
   - path: .argoci/modules/20-node-kind.yaml

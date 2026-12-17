@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2018 Tigera, Inc. All rights reserved.
+// Copyright (c) 2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,25 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package status_test
+package kubecontrollers
 
 import (
 	"testing"
 
-	"github.com/onsi/ginkgo/v2"
-	"github.com/onsi/gomega"
-	"github.com/sirupsen/logrus"
-
-	"github.com/projectcalico/calico/libcalico-go/lib/testutils"
+	. "github.com/onsi/gomega"
 )
 
-func init() {
-	testutils.HookLogrusForGinkgo()
-	logrus.SetLevel(logrus.InfoLevel)
-}
+// TestStatusFileFlagStillAccepted checks that manifests passing the removed
+// --status-file flag still start, while a flag the command never had is
+// still rejected.
+func TestStatusFileFlagStillAccepted(t *testing.T) {
+	g := NewWithT(t)
 
-func TestConfig(t *testing.T) {
-	gomega.RegisterFailHandler(ginkgo.Fail)
-	suiteConfig, reporterConfig := ginkgo.GinkgoConfiguration()
-	ginkgo.RunSpecs(t, "pkg/status suite", suiteConfig, reporterConfig)
+	err := NewCommand().ParseFlags([]string{"--status-file=/status/status.json"})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = NewCommand().ParseFlags([]string{"--no-such-flag=1"})
+	g.Expect(err).To(HaveOccurred())
 }

@@ -18,7 +18,7 @@
 # Runs a lane on a reused VM pool.  It reads the same env, and leaves the same
 # artifacts and memo entries, as the one-VM-per-batch runner, so the epilogue
 # can't tell which ran.  VM_POOL_SIZE sets the pool; COMPONENT picks felix's
-# FV batches, node's kind test or the BPF kernel matrix's BPF_KERNEL_JOBS.
+# FV batches, node's kind test or the BPF kernel matrix's BPF_KERNEL_JOBS_FILE.
 
 set -eo pipefail
 
@@ -95,46 +95,25 @@ EOF
     fi
     VM_IMAGE="ci-base-$(echo "$go_build_ver" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9-]+/-/g')"
     VM_IMAGE_PROJECT=unique-caldron-775
-    # vm-runner drops a job that can't finish, and be collected, by the lane
-    # deadline; that should be a config error here, not a lane of NOT-RUNs.
-    timeout=${BPF_KERNEL_JOB_TIMEOUT_MINUTES:-45}
+    # felix-bpf-kernels-plan writes the jobs.
+    if [ ! -f "${BPF_KERNEL_JOBS_FILE:-}" ]; then
+      echo "run-vm-runner: BPF_KERNEL_JOBS_FILE names no jobs file" >&2
+      exit 2
+    fi
+    cp "$BPF_KERNEL_JOBS_FILE" "$jobs_file"
+    timeout=$(grep -o '"timeoutMinutes": *[0-9]*' "$jobs_file" | grep -o '[0-9]*$' | sort -n | tail -1)
+    if [ -z "$timeout" ]; then
+      echo "run-vm-runner: $BPF_KERNEL_JOBS_FILE names no jobs" >&2
+      exit 2
+    fi
+    # A job that can't finish and be collected by the deadline is a config error, not a NOT-RUN.
     window=$((${FV_STEP_TIMEOUT_MINUTES:-135} - 15))
     if [ $((timeout + 5 + 10)) -gt "$window" ]; then
-      echo "run-vm-runner: BPF_KERNEL_JOB_TIMEOUT_MINUTES=$timeout leaves no time to create a VM and collect" \
+      echo "run-vm-runner: a job's timeoutMinutes, $timeout, leaves no time to create a VM and collect" \
         "the job before the deadline, $window minutes in; raise FV_STEP_TIMEOUT_MINUTES" >&2
       exit 2
     fi
     all_batches=()
-    kernel_jobs=()
-    # One job per line: an id, then ut-bpf-kernels' make variables.  -o: the
-    # prerequisites come built in the working copy, and make would otherwise
-    # recompile the phony test binaries on every VM.  REPO_ROOT: the working
-    # copy has no .git for make to find it from.  A value may be a test regex,
-    # so it is single-quoted for the VM's shell; a quote or backslash would
-    # break that or the JSON, and make would expand a $.
-    var_re='^[A-Za-z0-9_]+=[^'"'"'"\\$`]*$'
-    while read -r id args; do
-      [ -n "$id" ] || continue
-      read -ra vars <<<"$args"
-      cmd="make -C $calico_dir/felix -o ut-bpf-prereqs ut-bpf-kernels REPO_ROOT=\$HOME/$calico_dir"
-      ok=true
-      [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || ok=false
-      for a in "${vars[@]}"; do
-        [[ "$a" =~ $var_re ]] || ok=false
-        cmd+=" '$a'"
-      done
-      if [ "$ok" != true ]; then
-        echo "run-vm-runner: BPF_KERNEL_JOBS line is not 'id VAR=value...' without quotes, backslashes or \$: $id $args" >&2
-        exit 2
-      fi
-      kernel_jobs+=("{\"id\": \"$id\", \"timeoutMinutes\": $timeout, \"command\": [\"bash\", \"-c\", \"$cmd\"], \"outputs\": [\"$calico_dir/felix/report/kernels\"]}")
-      all_batches+=("$id")
-    done <<<"${BPF_KERNEL_JOBS:-}"
-    if [ ${#kernel_jobs[@]} -eq 0 ]; then
-      echo "run-vm-runner: BPF_KERNEL_JOBS names no jobs" >&2
-      exit 2
-    fi
-    (IFS=,; echo "[${kernel_jobs[*]}]") >"$jobs_file"
     hooks=(--setup "$my_dir/configure-test-vm" --clean "$repo_dir/felix/.semaphore/clean-fv-vm")
     ;;
   *)

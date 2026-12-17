@@ -520,7 +520,6 @@ components:
       - ^kube-controllers/pkg/converter/[^/]*\.go$
       - ^kube-controllers/pkg/discovery/[^/]*\.go$
       - ^kube-controllers/pkg/kubecontrollers/[^/]*\.go$
-      - ^kube-controllers/pkg/status/[^/]*\.go$
       - ^lib/datastructures/hashring/[^/]*\.go$
       - ^lib/httpmachinery/pkg/apiutil/[^/]*\.go$
       - ^lib/httpmachinery/pkg/codec/[^/]*\.go$
@@ -635,6 +634,7 @@ components:
       - ^webhooks/pkg/clusterinfo/[^/]*\.go$
       - ^webhooks/pkg/rbac/[^/]*\.go$
       - ^webhooks/pkg/utils/[^/]*\.go$
+      - ^webhooks/pkg/validation/[^/]*\.go$
       - ^webhooks/pkg/webhook/[^/]*\.go$
       - ^whisker-backend/cmd/whiskerbackend/[^/]*\.go$
       - ^whisker-backend/pkg/apis/v1/[^/]*\.go$
@@ -1318,7 +1318,6 @@ components:
       - ^libcalico-go/lib/winutils/[^/]*\.go$
       - ^metadata\.mk$
       - ^node/pkg/lifecycle/utils/[^/]*\.go$
-      - ^pkg/buildinfo/[^/]*\.go$
       - ^pkg/cmdwrapper/[^/]*\.go$
       - ^typha/pkg/config/[^/]*\.go$
       - ^typha/pkg/logging/[^/]*\.go$
