@@ -67,7 +67,7 @@ hack-lib:
 ## Run a local kubernetes server with API in a container.
 ifeq ($(NATIVE_GO_BUILD),true)
 TEST_MANIFESTS := $(CURDIR)/test
-APPLY_TEST_MANIFESTS = kubectl --kubeconfig=$(TEST_KUBECONFIG) apply
+APPLY_TEST_MANIFESTS = $(K8S_BIN_DIR)/kubectl --kubeconfig=$(TEST_KUBECONFIG) apply
 else
 TEST_MANIFESTS := /manifests/test
 APPLY_TEST_MANIFESTS = docker run --net=host --rm \

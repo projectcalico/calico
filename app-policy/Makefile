@@ -57,6 +57,10 @@ ut: protobuf
 	mkdir -p report
 	$(DOCKER_GO_BUILD) /bin/bash -c "gotestsum --junitfile report/app_policy_ut.xml -- -v -race ./..."
 
+.PHONY: gen-mocks
+gen-mocks:
+	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'mockery'
+
 ###############################################################################
 # CI
 ###############################################################################
