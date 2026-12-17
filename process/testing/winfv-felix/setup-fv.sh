@@ -51,6 +51,12 @@ function start_test_infra(){
   timeout --foreground 180 bash -c "while ! ${KUBECTL} --kubeconfig=${KUBECONFIG} wait felixconfiguration default --for=jsonpath='{.spec}' --timeout=30s; do sleep 5; done"
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" patch felixconfiguration default --type merge --patch='{"spec":{"logSeverityScreen":"Debug"}}'
 
+  # DO NOT MERGE: HNS state before the first workload pod is added.
+  mkdir -p ./pod-logs-pre
+  ${WINDOWS_CONNECT_COMMAND} 'Write-Host "== hnsdiag =="; hnsdiag list all -d; Write-Host "== cni.log =="; Get-Content c:\var\log\calico\cni\cni.log -ErrorAction SilentlyContinue' > ./pod-logs-pre/win-hns-state-pre-porter.log 2>&1 || true
+  echo "================ Windows HNS state before porter ================"
+  tr -d '\r' < ./pod-logs-pre/win-hns-state-pre-porter.log || true
+
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" create ns demo
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" apply -f "${SCRIPT_DIR}/infra/"
 
