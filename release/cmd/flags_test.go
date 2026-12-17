@@ -319,14 +319,14 @@ func TestPublishGithubReleaseFlag(t *testing.T) {
 		{name: "flag publishes over the env", env: "false", args: []string{"--publish-github-release"}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, env := range []string{envGithubReleasePublish, envReleaseGithubPublish} {
+			for _, env := range []string{envPublishGithubRelease, envReleaseGithubPublish} {
 				t.Setenv(env, "")
 				if err := os.Unsetenv(env); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.env != "" {
-				t.Setenv(envGithubReleasePublish, tc.env)
+				t.Setenv(envPublishGithubRelease, tc.env)
 			}
 			var got bool
 			// A flag keeps its state after one run.
