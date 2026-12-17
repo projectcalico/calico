@@ -20,12 +20,8 @@ Common code for Neutron driver UT.
 """
 import contextlib
 import logging
-import time
 from types import SimpleNamespace
 
-import eventlet
-import eventlet.green.threading
-import eventlet.queue
 import fixtures
 import mock
 from neutron.db import models_v2
@@ -177,12 +173,6 @@ def mock_projects_list():
     return [mock_project]
 
 
-REAL_EVENTLET_SLEEP_TIME = 0.01
-
-# Value used to indicate 'timeout' in poll and sleep processing.
-TIMEOUT_VALUE = object()
-
-
 class _AttrDict(dict):
     """dict subclass that also supports attribute access.
 
@@ -282,8 +272,8 @@ class Lib(base.BaseTestCase):
         # Mock calls to sys.exit.
         self.useFixture(fixtures.MockPatch("sys.exit"))
 
-        # Hook eventlet.
-        self.setUp_eventlet()
+        # Record, rather than start, threads.
+        self.setUp_threads()
 
         # Hook logging.
         self.setUp_logging()
@@ -438,94 +428,35 @@ class Lib(base.BaseTestCase):
             {"port_id": "HELLO-1234-5678", "security_group_id": "SGID-default"},
         ]
 
-    def setUp_eventlet(self):
-        """setUp_eventlet
+    def setUp_threads(self):
+        """setUp_threads
 
-        The code under test uses the stdlib's threading, time and queue modules.  In
-        production those are either cooperative, because eventlet has monkey-patched
-        the process (Neutron before 2026.1), or real OS threads.  These tests are
-        written for cooperative scheduling, but the test process isn't
-        monkey-patched.  So we substitute eventlet's green versions of those modules
-        in the modules under test, with sleeps and thread spawns hooked so as to (i)
-        control when sleeps expire, (ii) allow time to appear to pass (to the code
-        under test) without actually having to wait for that time, and (iii) track
-        spawned threads, so that we can kill them all when a test case ends.
+        These tests run single-threaded, so that their results can't depend on how
+        threads are scheduled.  So the code under test doesn't start threads or
+        timers here.  Instead we record them, and a test can call a thread's function
+        itself if it needs to.
         """
-        # Reset the list of spawned eventlet threads.
-        self.threads = []
-        self.real_eventlet_sleep = eventlet.sleep
-        self.real_eventlet_spawn = eventlet.spawn
+        self.started_threads = []
+        self.started_timers = []
 
-        # Replacement for time.sleep.  For the testing that uses this Lib class we
-        # only expect calls with 0, i.e. to yield to other green threads.
-        def simulated_sleep(secs=None):
-            assert not secs
-            # Thread just wants to yield to any other waiting thread.
-            self.real_eventlet_sleep(REAL_EVENTLET_SLEEP_TIME)
+        def start_thread(fn, *args):
+            self.started_threads.append((fn, args))
+            return mock.Mock()
 
-        # Replacement for eventlet.spawn: track spawned threads so that we can
-        # kill them all when a test case ends.
-        def simulated_spawn(*args):
-            thread = self.real_eventlet_spawn(*args)
-            self.threads.append(thread)
-            _log.info("New thread %s", thread)
-            return thread
+        def start_timer(delay, fn, *args):
+            self.started_timers.append((delay, fn, args))
+            return mock.Mock()
 
-        class Thread(object):
-            """Minimal threading.Thread, as a tracked green thread."""
-
-            def __init__(self, target=None, args=(), name=None, daemon=None):
-                self._target = target
-                self._args = args
-                self.name = name
-                self.daemon = daemon
-                self._gt = None
-
-            def start(self):
-                self._gt = simulated_spawn(self._target, *self._args)
-
-            def is_alive(self):
-                return self._gt is not None and not self._gt.dead
-
-            def join(self, timeout=None):
-                with eventlet.Timeout(timeout, False):
-                    self._gt.wait()
-
-        class Timer(Thread):
-            """Minimal threading.Timer, as a tracked green thread."""
-
-            def __init__(self, interval, function, args=()):
-                def sleep_then_run():
-                    simulated_sleep(interval)
-                    function(*args)
-
-                super(Timer, self).__init__(target=sleep_then_run)
-
-        class GreenModule(object):
-            """A module, with some of its attributes overridden."""
-
-            def __init__(self, module, **overrides):
-                self._module = module
-                self.__dict__.update(overrides)
-
-            def __getattr__(self, name):
-                return getattr(self._module, name)
-
-        green_threading = GreenModule(
-            eventlet.green.threading, Thread=Thread, Timer=Timer
+        self.useFixture(
+            fixtures.MockPatchObject(mech_calico, "_start_thread", start_thread)
         )
-        green_time = GreenModule(time, sleep=simulated_sleep)
-        for module, name, green in [
-            (election, "threading", green_threading),
-            (election, "time", green_time),
-            (etcdutils, "threading", green_threading),
-            (etcdutils, "time", green_time),
-            (etcdv3, "time", green_time),
-            (mech_calico, "threading", green_threading),
-            (mech_calico, "time", green_time),
-            (mech_calico, "queue", eventlet.queue),
-        ]:
-            self.useFixture(fixtures.MockPatchObject(module, name, green))
+        self.useFixture(
+            fixtures.MockPatchObject(mech_calico, "_start_timer", start_timer)
+        )
+
+        # EtcdWatcher starts a thread that cancels its watch if the watch stops
+        # working.  Our tests end their watches themselves.
+        self.useFixture(fixtures.MockPatchObject(etcdutils, "threading"))
 
     def setUp_logging(self):
         """Setup to intercept and display logging by the code under test.
@@ -548,17 +479,6 @@ class Lib(base.BaseTestCase):
         ]:
             logger = logging.getLogger("\t%-15s\t" % module.__name__.split(".")[-1])
             self.useFixture(fixtures.MockPatchObject(module, "LOG", logger))
-
-    # Tear down after each test case.
-    def tearDown(self):
-        _log.info("Clean up remaining green threads...")
-
-        for thread in self.threads:
-            _log.info("Kill thread %s", thread)
-            thread.kill()
-        _log.info("All threads killed")
-
-        super().tearDown()
 
     def do_post_fork_actions(self, uuid_str=None):
         """Simulate the post-fork actions that Neutron runs in production.
@@ -584,8 +504,9 @@ class Lib(base.BaseTestCase):
           This allows tests to later call driver entrypoints like
           ``update_port_postcommit()``, similarly as production Neutron would.
 
-        - Spawn the threads for "other work" (as above) as the RPC worker process would
-          do.  This is achieved by calling ``_post_fork_init()``.
+        - The "other work" (as above) runs on threads, which these tests don't start
+          (see ``setUp_threads()``).  Tests call that work's functions directly
+          instead.
 
         - Do the startup resync that the Calico resync process would do.  This is coded
           in ``_do_startup_resync()``.

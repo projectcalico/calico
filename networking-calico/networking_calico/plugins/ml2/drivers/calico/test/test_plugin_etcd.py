@@ -21,11 +21,10 @@ Unit test for the Calico/OpenStack Plugin using etcd transport.
 import copy
 import json
 import logging
+import threading
 import unittest
 
 from etcd3gw.utils import _decode
-
-import eventlet
 
 import mock
 
@@ -305,63 +304,6 @@ class _TestEtcdBase(lib.Lib):
             del_request = txn["success"][0]["request_delete_range"]
             succeeded = self.etcd3gw_client_delete(_decode(del_request["key"]).decode())
         return {"succeeded": succeeded}
-
-    def etcd_read(self, key, wait=False, waitIndex=None, recursive=False, timeout=None):
-        """Read from the accumulated etcd database."""
-        self.maybe_reset_etcd()
-
-        # Slow down reading from etcd status subtree to allow threads to run
-        # more often
-        if wait and key == datamodel_v2.felix_status_dir():
-            eventlet.sleep(30)
-            self.driver.db.create_or_update_agent = mock.Mock()
-
-        self.etcd_data[datamodel_v2.felix_status_dir() + "/vm1/status"] = json.dumps(
-            {"time": "2015-08-14T10:37:54"}
-        )
-
-        # Prepare a read result object.
-        read_result = mock.Mock()
-        read_result.modifiedIndex = 123
-        read_result.key = key
-        read_result.etcd_index = 0
-
-        # Set the object's value - i.e. the value, if any, of exactly the
-        # specified key.
-        if key in self.etcd_data:
-            read_result.value = self.etcd_data[key]
-        else:
-            read_result.value = None
-            if not recursive:
-                raise lib.EtcdKeyNotFound()
-
-        # Print and return the result object.
-        _log.info("etcd read: %s; value: %s", key, read_result.value)
-
-        if recursive:
-            # Also see if this key has any children, and read those.
-            read_result.children = []
-            read_result.leaves = []
-            keylen = len(key) + 1
-            for k in self.etcd_data.keys():
-                if k[:keylen] == key + "/":
-                    child = mock.Mock()
-                    child.key = k
-                    child.value = self.etcd_data[k]
-                    read_result.children.append(child)
-                    read_result.leaves.append(child)
-            if read_result.value is None and read_result.children == []:
-                raise lib.EtcdKeyNotFound(self.etcd_data)
-            # Actual direct children of the dir in etcd response.
-            # Needed for status_dir, where children are dirs and
-            # needs to be iterated.
-            read_result._children = []
-            list_of_statuses = [{"key": K} for K in self.etcd_data.keys()]
-            read_result._children.append({"nodes": list_of_statuses})
-        else:
-            read_result.children = None
-
-        return read_result
 
 
 class TestPluginEtcdBase(_TestEtcdBase):
@@ -3366,29 +3308,49 @@ class TestLiveMigration(TestPluginEtcdBase):
         self.driver._port_status_cache[dest_key] = datamodel_v1.ENDPOINT_STATUS_UP
 
         written = []
+        active_write_started = threading.Event()
+        finish_active_write = threading.Event()
 
         def slow_active_write(context, port_id, status, host=None):
             if status == mech_calico.constants.PORT_STATUS_ACTIVE:
-                eventlet.sleep()
+                active_write_started.set()
+                finish_active_write.wait(5)
             written.append(status)
 
+        # This test needs real threads, as the port status update threads are in
+        # production.
         self.db.update_port_status = slow_active_write
-        with mock.patch.object(mech_calico, "_start_timer", autospec=True):
-            source_update = self.real_eventlet_spawn(
-                self.driver._try_to_update_port_status,
-                mock.Mock(),
-                self._status_key(self.SOURCE_HOST),
-            )
-            self.real_eventlet_sleep(0)
+        source_update = threading.Thread(
+            target=self.driver._try_to_update_port_status,
+            args=(mock.Mock(), self._status_key(self.SOURCE_HOST)),
+        )
+        source_update.start()
+        self.assertTrue(active_write_started.wait(5))
 
-            self.driver._port_status_cache[dest_key] = datamodel_v1.ENDPOINT_STATUS_DOWN
-            dest_update = self.real_eventlet_spawn(
-                self.driver._try_to_update_port_status, mock.Mock(), dest_key
-            )
-            source_update.wait()
-            dest_update.wait()
+        # While the source's write is held up, the destination goes down.
+        self.driver._port_status_cache[dest_key] = datamodel_v1.ENDPOINT_STATUS_DOWN
+        dest_update = threading.Thread(
+            target=self.driver._try_to_update_port_status,
+            args=(mock.Mock(), dest_key),
+        )
+        dest_update.start()
 
-        self.assertEqual(mech_calico.constants.PORT_STATUS_DOWN, written[-1])
+        # The destination's update waits for the source's.  Without that, it would
+        # write DOWN well within this time.
+        dest_update.join(0.2)
+        self.assertTrue(dest_update.is_alive())
+        self.assertEqual([], written)
+
+        finish_active_write.set()
+        source_update.join(5)
+        dest_update.join(5)
+        self.assertEqual(
+            [
+                mech_calico.constants.PORT_STATUS_ACTIVE,
+                mech_calico.constants.PORT_STATUS_DOWN,
+            ],
+            written,
+        )
 
     def test_deletion_at_owning_host_still_reports_error(self):
         """A port still bound here, with no Calico endpoint, is a genuine error."""
