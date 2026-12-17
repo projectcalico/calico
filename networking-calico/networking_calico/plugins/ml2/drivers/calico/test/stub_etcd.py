@@ -19,9 +19,6 @@ import logging
 
 from etcd3gw.utils import _decode
 
-import eventlet
-from eventlet.event import Event
-
 from networking_calico import etcdv3
 
 
@@ -30,6 +27,9 @@ log = logging.getLogger(__name__)
 
 
 class NoMoreResults(Exception):
+    """Raised when the code under test asks for more results than the test
+    provided."""
+
     pass
 
 
@@ -44,11 +44,10 @@ WRITE = "write"
 class Client(object):
     def __init__(self):
         self.results = []
-        self.stop = Event()
-        self.no_more_results = Event()
         self.failure = None
         self.next_lease_id = 100000
         self.keys_written = set()
+        self.keys_deleted = set()
 
     def get(self, key, metadata=False):
         assert metadata, "Always expect get() call with metadata=True"
@@ -72,9 +71,6 @@ class Client(object):
         try:
             result = self.results.pop(0)
         except IndexError:
-            if not self.no_more_results.ready():
-                self.no_more_results.send()
-            eventlet.with_timeout(5, self.stop.wait)
             raise NoMoreResults()
         if result.op != READ:
             self.failure = "Unexpected result type for read(): %s" % result.op
@@ -90,6 +86,11 @@ class Client(object):
         return True
 
     def transaction(self, txn):
+        if "request_delete_range" in txn["success"][0]:
+            # A delete doesn't use up a result.
+            key = _decode(txn["success"][0]["request_delete_range"]["key"])
+            self.keys_deleted.add(key.decode())
+            return {"succeeded": True}
         put_request = txn["success"][0]["request_put"]
         succeeded = self.put(_decode(put_request["key"]), _decode(put_request["value"]))
         return {"succeeded": succeeded}
@@ -104,9 +105,6 @@ class Client(object):
         try:
             result = self.results.pop(0)
         except IndexError:
-            if not self.no_more_results.ready():
-                self.no_more_results.send()
-            eventlet.with_timeout(5, self.stop.wait)
             raise NoMoreResults()
         if result.op != WRITE:
             self.failure = "Unexpected result type for write(): %s" % result.op
