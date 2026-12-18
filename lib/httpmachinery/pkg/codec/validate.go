@@ -32,6 +32,9 @@ var (
 		"required": func(fieldError validator.FieldError) string {
 			return fmt.Sprintf("%s is required", fieldName(fieldError))
 		},
+		"gte": func(fieldError validator.FieldError) string {
+			return fmt.Sprintf("%s must be at least %s, got %v", fieldName(fieldError), fieldError.Param(), fieldError.Value())
+		},
 		"oneof": func(fieldError validator.FieldError) string {
 			return fmt.Sprintf("invalid %s %q, expected one of %s",
 				fieldName(fieldError), fieldError.Value(), strings.Join(strings.Fields(fieldError.Param()), ", "))
