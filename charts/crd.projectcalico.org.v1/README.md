@@ -4,6 +4,7 @@ This chart contains the Calico Custom Resource Definitions (CRDs), required for 
 
 - `crd.projectcalico.org/v1` API group
 - `operator.tigera.io/v1` API group
+- `migration.projectcalico.org/v1` API group, through which a cluster on these CRDs moves to the `projectcalico.org/v3` CRDs
 
 The CRDs live in their own chart because Helm does not upgrade or delete CRDs bundled in a chart's `crds/` directory. See [Helm's CRD best practices](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/).
 
