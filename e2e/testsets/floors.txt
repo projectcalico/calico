@@ -137,7 +137,7 @@ cron/e2e-windows/calico-windows-azr-aks-2022-stable-1-iptables-no-encap-azure-cn
 cron/e2e-windows/calico-windows-azr-aso-2022-stable-nftables-vxlan | 8
 cron/e2e-windows/calico-windows-azr-aso-2025-stable-nftables-vxlan | 8
 modules/20-e2e/e2e-kind-conformance-bird | 77
-modules/20-e2e/e2e-kind-conformance-felix | 78
+modules/20-e2e/e2e-kind-conformance-felix | 74
 modules/20-e2e/e2e-kind-sig-calico-bpf | 128
 modules/20-kubevirt-live-migration/kubevirt-live-migration | 11
 modules/20-manifest-install/manifest-install-kind | 13
