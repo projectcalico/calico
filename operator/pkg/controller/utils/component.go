@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -515,6 +516,13 @@ func (c *componentHandler) CreateOrUpdateOrDelete(ctx context.Context, component
 			}
 		}
 		objsToCreate = newToCreate
+	}
+
+	// In v1 mode nothing serves projectcalico.org, since the aggregated API server is gone, so those
+	// objects would only fail. They're rendered again once the cluster migrates to v3.
+	if apigroup.Get() == apigroup.V1 {
+		objsToCreate = c.withoutProjectCalicoObjects(objsToCreate)
+		objsToDelete = c.withoutProjectCalicoObjects(objsToDelete)
 	}
 
 	osType := component.SupportedOSType()
@@ -1325,6 +1333,20 @@ func mergeEnvVars(existing []v1.EnvVar, toMerge []v1.EnvVar) []v1.EnvVar {
 		}
 	}
 	return existing
+}
+
+// withoutProjectCalicoObjects drops the objects the scheme maps to the projectcalico.org group.
+func (c *componentHandler) withoutProjectCalicoObjects(objs []client.Object) []client.Object {
+	kept := make([]client.Object, 0, len(objs))
+	for _, obj := range objs {
+		gvk, err := apiutil.GVKForObject(obj, c.scheme)
+		if err == nil && gvk.Group == "projectcalico.org" {
+			c.log.V(1).Info("Skipping object with no API server to serve it", "kind", gvk.Kind, "name", obj.GetName())
+			continue
+		}
+		kept = append(kept, obj)
+	}
+	return kept
 }
 
 func isNetworkPolicy(obj client.Object) bool {

@@ -348,20 +348,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	}
 	reqLogger.V(1).Info("Reconciling IP pools for installation", "installation", computed)
 
-	// Get the APIServer. If healthy, we'll use the projectcalico.org/v3 API for managing pools.
-	// Otherwise, we'll use the internal v1 API for bootstrapping the cluster until the API server is available.
-	// This controller will never delete pools using the v1 API, as deletion is a complex process and is only
-	// properly handled when using the v3 API.
-	apiserver, _, err := utils.GetAPIServer(ctx, r.client)
-	if err != nil && !errors.IsNotFound(err) {
-		r.status.SetDegraded(operatorv1.ResourceNotReady, "Error querying APIServer", err, reqLogger)
-		return reconcile.Result{}, err
-	}
-
-	// Determine if the v3 API is available. This is true if either:
-	// - The APIServer resource exists and is ready.
-	// - We're using v3 CRDs directly (i.e., not via the Calico API server).
-	apiAvailable := apiserver != nil && apiserver.Status.State == operatorv1.TigeraStatusReady || r.opts.UseV3CRDs
+	// Pools are managed through the v3 API when the cluster serves it. A v1-mode cluster uses the
+	// internal v1 API instead, and never deletes pools through it: only the v3 API deletes them safely.
+	apiAvailable := utils.IsProjectCalicoV3Available(r.opts)
 
 	// Create a lookup map of pools owned by this controller for easy access.
 	// This controller will only modify IP pools if:

@@ -15,7 +15,10 @@
 package apis
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,7 +27,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	discoveryfake "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/projectcalico/calico/operator/pkg/controller/migration/datastoremigration"
@@ -66,7 +71,7 @@ func TestUseV3CRDs(t *testing.T) {
 		{"v3 present with MAP stays v3", "", []*metav1.APIResourceList{v3, mapResourceList()}, true, false},
 		{"v3 present without MAP errors", "", []*metav1.APIResourceList{v3}, false, true},
 		{"greenfield capable goes v3", "", []*metav1.APIResourceList{mapResourceList()}, true, false},
-		{"greenfield not capable stays v1", "", []*metav1.APIResourceList{}, false, false},
+		{"greenfield not capable errors", "", []*metav1.APIResourceList{}, false, true},
 
 		{"override v3 with MAP goes v3", "projectcalico.org/v3", []*metav1.APIResourceList{mapResourceList()}, true, false},
 		{"override v3 without MAP errors", "projectcalico.org/v3", []*metav1.APIResourceList{}, false, true},
@@ -185,9 +190,9 @@ func TestIsMutatingAdmissionPolicyServed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewClientset()
 			c.Resources = tc.resources
-			got := isMutatingAdmissionPolicyServed(c.Discovery())
+			got := MutatingAdmissionPolicyServed(c.Discovery())
 			if got != tc.want {
-				t.Errorf("isMutatingAdmissionPolicyServed() = %t, want %t", got, tc.want)
+				t.Errorf("MutatingAdmissionPolicyServed() = %t, want %t", got, tc.want)
 			}
 		})
 	}
@@ -222,6 +227,16 @@ func v3CRDObject() *unstructured.Unstructured {
 		"apiVersion": "apiextensions.k8s.io/v1",
 		"kind":       "CustomResourceDefinition",
 		"metadata":   map[string]interface{}{"name": v3CRDName},
+	}}
+}
+
+// v3ClusterInfoObject builds the projectcalico.org/v3 ClusterInformation that kube-controllers keeps
+// in every running v3 cluster, and that aborting a migration removes.
+func v3ClusterInfoObject() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "projectcalico.org/v3",
+		"kind":       "ClusterInformation",
+		"metadata":   map[string]interface{}{"name": "default"},
 	}}
 }
 
@@ -268,17 +283,18 @@ func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
 	local := apiServiceObject(false)
 	aggregated := apiServiceObject(true)
 	crd := v3CRDObject()
+	clusterInfo := v3ClusterInfoObject()
 	cases := []bothGroupsCase{
 		{
 			name:      "native v3 handed the v1 CRDs goes v3",
 			resources: groups,
-			objs:      []runtime.Object{local, crd},
+			objs:      []runtime.Object{local, crd, clusterInfo},
 			want:      true,
 		},
 		{
 			name:      "native v3 handed the v1 CRDs without MAP errors",
 			resources: noMAP,
-			objs:      []runtime.Object{local, crd},
+			objs:      []runtime.Object{local, crd, clusterInfo},
 			wantErr:   true,
 		},
 		{
@@ -300,6 +316,13 @@ func TestUseV3CRDsWithBothGroupsServed(t *testing.T) {
 			name:      "aborted migration left the APIService Local, CR migrating, stays v1",
 			resources: groups,
 			objs:      []runtime.Object{local, crd, migrationObject(datastoremigration.PhaseMigrating, false)},
+		},
+		{
+			// The abort had no aggregated APIService to restore, so the leftover v3 CRDs got a Local one.
+			// Only the missing v3 ClusterInformation tells this apart from native v3.
+			name:      "aborted migration with its CR gone stays v1",
+			resources: groups,
+			objs:      []runtime.Object{local, crd},
 		},
 		{
 			name:      "Local APIService with a pending CR stays v1",
@@ -360,5 +383,46 @@ func TestUseV3CRDsStaysV1WhenAPIServiceLookupFails(t *testing.T) {
 	}
 	if got {
 		t.Error("useV3CRDs() = true, want v1 when the APIService can't be read")
+	}
+}
+
+func TestV3CRDsInstalled(t *testing.T) {
+	const crdPath = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ippools.projectcalico.org"
+	cases := []struct {
+		name    string
+		status  int
+		want    bool
+		wantErr bool
+	}{
+		{name: "installed", status: http.StatusOK, want: true},
+		{name: "missing", status: http.StatusNotFound, want: false},
+		{name: "lookup fails", status: http.StatusInternalServerError, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				// Anything but the v3 CRD's path means the helper looked in the wrong place.
+				if req.URL.Path != crdPath {
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+			cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := V3CRDsInstalled(context.Background(), cs.Discovery().RESTClient())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("V3CRDsInstalled() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
