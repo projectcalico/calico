@@ -54,7 +54,7 @@ steps:
           - name: EXTRA_VALUES_FILES
             value: hack/test/kind/infra/values-felix-routing.yaml
           - name: KIND_CALICO_API_GROUP
-            value: crd.projectcalico.org/v1
+            value: projectcalico.org/v3
           - name: E2E_TEST_CONFIG
             value: >-
               ci-base.yaml
@@ -63,7 +63,7 @@ steps:
               suite/aggregated-api.yaml
               cluster/install/operator.yaml
               cluster/capability/goldmane.yaml
-              cluster/api/aggregated.yaml
+              cluster/api/v3-crds.yaml
               cluster/dataplane/iptables.yaml
               cluster/cni/calico.yaml
               cluster/routing/bgp-felix-routes.yaml
