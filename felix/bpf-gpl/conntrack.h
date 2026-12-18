@@ -102,27 +102,22 @@ static CALI_BPF_INLINE void dump_ct_key(struct cali_tc_ctx *ctx, struct calico_c
 	CALI_VERB("CT-ALL   key B=" IP_FMT ":%d size=%d", debug_ip(k->addr_b), k->port_b, (int)sizeof(struct calico_ct_key));
 }
 
-/* ct_leg_refused: resp answered opener's SYN with an RST. Only an RST that ACKs the SYN is recorded there. */
-static CALI_BPF_INLINE bool ct_leg_refused(struct calico_ct_leg *resp, struct calico_ct_leg *opener)
+/* ct_bit is 1 if single-bit flag f is set in w. Arithmetic, not a branch, to spare the verifier. */
+#define ct_bit(w, f)	(((w) / (f)) & 1)
+
+/* ct_refused: resp answered opener's SYN with an RST. Only an RST that ACKs the SYN is recorded there. */
+static CALI_BPF_INLINE __u32 ct_refused(__u32 resp, __u32 opener)
 {
-	return ct_leg_flag(resp, CALI_CT_LEG_RST_SEEN) && !ct_leg_flag(resp, CALI_CT_LEG_SYN_SEEN) &&
-		ct_leg_flag(opener, CALI_CT_LEG_OPENER) && ct_leg_flag(opener, CALI_CT_LEG_SYN_SEEN);
+	return ct_bit(resp, CALI_CT_LEG_RST_SEEN) & (ct_bit(resp, CALI_CT_LEG_SYN_SEEN) ^ 1) &
+		ct_bit(opener, CALI_CT_LEG_OPENER) & ct_bit(opener, CALI_CT_LEG_SYN_SEEN);
 }
 
-static CALI_BPF_INLINE bool tcp_recycled(bool syn, struct calico_ct_value *v)
+static CALI_BPF_INLINE __u32 tcp_recycled(bool syn, struct calico_ct_value *v)
 {
-	struct calico_ct_leg *a, *b;
-
-	a = &v->a_to_b;
-	b = &v->b_to_a;
-
-	if (!syn) {
-		return false;
-	}
+	__u32 a = v->a_to_b.bits_word, b = v->b_to_a.bits_word;
 
 	/* An RST on an established connection is not seq-checked, so it may be one the endpoint ignored. */
-	return (ct_leg_flag(a, CALI_CT_LEG_FIN_SEEN) && ct_leg_flag(b, CALI_CT_LEG_FIN_SEEN)) ||
-		ct_leg_refused(a, b) || ct_leg_refused(b, a);
+	return syn & (ct_bit(a & b, CALI_CT_LEG_FIN_SEEN) | ct_refused(a, b) | ct_refused(b, a));
 }
 
 /* qos_connlimit_decrement_for_ct decrements the per-pod connlimit counter(s)
