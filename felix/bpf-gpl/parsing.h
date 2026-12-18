@@ -10,6 +10,7 @@
 #include "cali_bpf.h"
 #include "counters.h"
 #include "globals.h"
+#include "icmp_ct.h"
 #include "log.h"
 #include "nat_types.h"
 #include "parsing_types.h"
@@ -191,19 +192,25 @@ static CALI_BPF_INLINE int tc_state_fill_from_nexthdr(struct cali_tc_ctx *ctx, b
 	case IPPROTO_ICMPV6:
 		CALI_DEBUG("ICMPV6; type=%d code=%d",
 				icmp_hdr(ctx)->icmp6_type, icmp_hdr(ctx)->icmp6_code);
-		ctx->state->sport = 0;
+		ctx->state->sport = icmp_hdr_id(icmp_hdr(ctx));
 		/* icmp_type/code are in dport */
 		ctx->state->icmp_type = icmp_hdr(ctx)->icmp6_type;
 		ctx->state->icmp_code = icmp_hdr(ctx)->icmp6_code;
+		/* Later fragments take these to find the conntrack entry. */
+		ctx->state->pre_nat_sport = ctx->state->sport;
+		ctx->state->pre_nat_dport = ctx->state->dport;
 		break;
 #else
 	case IPPROTO_ICMP:
 		CALI_DEBUG("ICMP; type=%d code=%d",
 				icmp_hdr(ctx)->type, icmp_hdr(ctx)->code);
-		ctx->state->sport = 0;
+		ctx->state->sport = icmp_hdr_id(icmp_hdr(ctx));
 		/* icmp_type/code are in dport */
 		ctx->state->icmp_type = icmp_hdr(ctx)->type;
 		ctx->state->icmp_code = icmp_hdr(ctx)->code;
+		/* Later fragments take these to find the conntrack entry. */
+		ctx->state->pre_nat_sport = ctx->state->sport;
+		ctx->state->pre_nat_dport = ctx->state->dport;
 		break;
 #endif
 	case IPPROTO_IPIP:
