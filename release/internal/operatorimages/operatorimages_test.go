@@ -64,3 +64,42 @@ func TestDeployedIncludesTheOperatorItself(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckPrinted(t *testing.T) {
+	registries := []string{"quay.io/calico", "docker.io/calico/"}
+	published := []string{"node", "cni"}
+	cases := []struct {
+		name    string
+		printed string
+		allowed []string
+		wantErr string
+	}{
+		{name: "release images pass", printed: "quay.io/calico/node:v1\ndocker.io/calico/cni:v1\n"},
+		{name: "digest refs pass", printed: "quay.io/calico/node@sha256:abc"},
+		{name: "the operator's own image is skipped", printed: "quay.io/calico/node:v1\nquay.io/tigera/operator:v1"},
+		{name: "a name that only contains operator is checked", printed: "quay.io/calico/node:v1\nquay.io/calico/other-operator:v1", wantErr: "other-operator"},
+		{name: "another registry fails", printed: "quay.io/calico/node:v1\ngcr.io/other/node:v1", wantErr: "outside the release registries"},
+		{name: "a prefix stops at a path boundary", printed: "quay.io/calico/node:v1\nquay.io/calico-foo/node:v1", wantErr: "quay.io/calico-foo/node:v1"},
+		{name: "an allowed path passes", printed: "quay.io/calico/node:v1\nquay.io/other/thing:v2", allowed: []string{"quay.io/other"}},
+		{name: "an unpublished image fails", printed: "quay.io/calico/node:v1\nquay.io/calico/new:v1", wantErr: "did not publish: quay.io/calico/new:v1"},
+		{name: "no release image fails", printed: "quay.io/other/thing:v2", allowed: []string{"quay.io/other/"}, wantErr: "no image from the release registries"},
+		{name: "empty output fails", printed: "\n", wantErr: "no image from the release registries"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := AllowedPaths
+			AllowedPaths = tc.allowed
+			t.Cleanup(func() { AllowedPaths = orig })
+
+			err := CheckPrinted(tc.printed, registries, published)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("CheckPrinted: %v", err)
+			case tc.wantErr != "" && err == nil:
+				t.Fatalf("CheckPrinted: want an error containing %q", tc.wantErr)
+			case tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr):
+				t.Fatalf("CheckPrinted error %q does not contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
