@@ -103,6 +103,7 @@ const (
 	conditionReasonMigrationError   = "MigrationError"
 	conditionReasonConflictsOmitted = "ConflictsOmitted"
 	conditionReasonRollbackComplete = "RollbackComplete"
+	conditionReasonRollbackFailed   = "RollbackFailed"
 
 	// maxConflictConditions caps the number of per-resource Conflict conditions
 	// emitted to status.conditions. This must stay strictly below the schema's
@@ -1124,6 +1125,7 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 		// Don't return the error: the generic retry path would overwrite the
 		// Failed message with it. Poll instead.
 		logCtx.WithError(err).Error("Failed to roll back after migration failure, will retry")
+		m.recordRollbackFailure(logCtx, dm, err)
 		return requeueAfter(m.waitingPollInterval)
 	}
 
@@ -1141,6 +1143,28 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 	}
 	logCtx.Info("Rolled back failed migration")
 	return nil
+}
+
+// recordRollbackFailure shows a stuck rollback as RolledBack=False, so kubectl
+// says v1 is still locked and new pods will fail, not just the original Failed
+// message. It writes only when the message changes, since every poll may hit
+// the same error and each status write wakes the operator.
+func (m *migrationController) recordRollbackFailure(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration, rollbackErr error) {
+	message := fmt.Sprintf("Rollback failed, the v1 datastore stays locked until it succeeds: %v", rollbackErr)
+	existing := meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)
+	if existing != nil && existing.Status == metav1.ConditionFalse && existing.Message == message {
+		return
+	}
+
+	meta.SetStatusCondition(&dm.Status.Conditions, metav1.Condition{
+		Type:    conditionTypeRolledBack,
+		Status:  metav1.ConditionFalse,
+		Reason:  conditionReasonRollbackFailed,
+		Message: message,
+	})
+	if err := m.updateStatus(dm); err != nil {
+		logCtx.WithError(err).Warn("Failed to record the rollback failure")
+	}
 }
 
 // rollBack undoes what a migration did to the cluster, short of removing the

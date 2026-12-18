@@ -376,7 +376,14 @@ func TestHandleFailed(t *testing.T) {
 		g.Expect(m.rtClient.Get(ctx, key, dm)).To(Succeed())
 		g.Expect(dm.Status.Phase).To(Equal(migrationv1.DatastoreMigrationPhaseFailed))
 		g.Expect(dm.Status.Message).To(ContainSubstring("Tier/" + dottedTier))
-		g.Expect(meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)).To(BeNil())
+		expectRollbackFailed(g, dm, "request timed out")
+
+		// The same error on the next poll must not write status again.
+		m.queue.Add(defaultMigrationName)
+		g.Expect(m.processNextWorkItem()).To(BeTrue())
+		again := &migrationv1.DatastoreMigration{}
+		g.Expect(m.rtClient.Get(ctx, key, again)).To(Succeed())
+		g.Expect(again.ResourceVersion).To(Equal(dm.ResourceVersion))
 	})
 
 	t.Run("APIService restore error keeps v1 locked", func(t *testing.T) {
@@ -395,8 +402,18 @@ func TestHandleFailed(t *testing.T) {
 
 		dm := &migrationv1.DatastoreMigration{}
 		g.Expect(m.rtClient.Get(ctx, key, dm)).To(Succeed())
-		g.Expect(meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)).To(BeNil())
+		expectRollbackFailed(g, dm, "apiservices is forbidden")
 	})
+}
+
+// expectRollbackFailed checks that dm shows a stuck rollback as RolledBack=False,
+// with the rollback error in the message.
+func expectRollbackFailed(g Gomega, dm *migrationv1.DatastoreMigration, rollbackErr string) {
+	cond := meta.FindStatusCondition(dm.Status.Conditions, conditionTypeRolledBack)
+	g.Expect(cond).NotTo(BeNil(), "a failed rollback must show in the RolledBack condition")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonRollbackFailed))
+	g.Expect(cond.Message).To(ContainSubstring(rollbackErr))
 }
 
 // copyBehindAggregatedAPI is a Tier migrator holding one v3 copy made by the
