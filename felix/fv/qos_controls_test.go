@@ -526,6 +526,48 @@ var _ = infrastructure.DatastoreDescribe(
 						Eventually(getQdisc, "10s", "1s").Should(MatchRegexp(`qdisc tbf \d+: dev ` + regexp.QuoteMeta(w[1].InterfaceName) + ` root refcnt \d+ rate ` + regexp.QuoteMeta("10Mbit") + `.* peakrate ` + regexp.QuoteMeta("100Mbit")))
 					})
 
+					// A CNI plugin can publish the pod IP (and so the WorkloadEndpoint) before it
+					// creates the host-side interface, so Felix may see the limit first.
+					startWorkloadAfterItsLimit := func(limit *internalapi.QoSControls) *workload.Workload {
+						By("Creating the WorkloadEndpoint with the limit, without its interface")
+						const lateIP = "10.65.1.3"
+						infrastructure.AssignIP("late", lateIP, tc.Felixes[1].Hostname, calicoClient)
+						late := workload.New(tc.Felixes[1], "late", "default", lateIP, "8055", "tcp")
+						late.WorkloadEndpoint.Spec.QoSControls = limit
+						qosAttempted := tc.Felixes[1].WatchStdoutFor(regexp.MustCompile(
+							`Updating QoS bandwidth state if changed.*` + regexp.QuoteMeta(late.Name)))
+						late.ConfigureInInfra(infra)
+						Eventually(qosAttempted, "10s").Should(BeClosed(),
+							"Felix should process the WorkloadEndpoint before its interface exists")
+
+						By("Creating the workload's interface")
+						Expect(late.Start(tc.Felixes[1])).To(Succeed())
+						return late
+					}
+
+					It("should apply an ingress limit that was configured before the workload's interface existed", func() {
+						late := startWorkloadAfterItsLimit(&internalapi.QoSControls{
+							IngressBandwidth: 10000000,
+							IngressBurst:     300000000,
+						})
+
+						By("Waiting for the limit to appear in 'tc qdisc'")
+						Eventually(getQdisc, "10s", "1s").Should(MatchRegexp(`qdisc tbf \d+: dev ` + regexp.QuoteMeta(late.InterfaceName) + ` root refcnt \d+ rate ` + regexp.QuoteMeta("10Mbit")))
+					})
+
+					It("should apply an egress limit that was configured before the workload's interface existed", func() {
+						late := startWorkloadAfterItsLimit(&internalapi.QoSControls{
+							EgressBandwidth: 10000000,
+							EgressBurst:     300000000,
+						})
+
+						By("Waiting for the limit to appear in 'tc qdisc'")
+						Eventually(getQdisc, "10s", "1s").Should(And(
+							MatchRegexp(`qdisc ingress ffff: dev `+regexp.QuoteMeta(late.InterfaceName)+` parent ffff:fff1`),
+							MatchRegexp(`qdisc tbf \d+: dev `+regexp.QuoteMeta(linuxqos.GetIfbDeviceName(late.InterfaceName))+` root refcnt \d+ rate `+regexp.QuoteMeta("10Mbit")),
+						))
+					})
+
 					Describe("with an egress limit on workload 1", func() {
 						var ifbName string
 
