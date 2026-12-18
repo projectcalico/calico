@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/sirupsen/logrus"
 	aapierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -314,6 +315,9 @@ func (rs *resourceStore) Watch(ctx context.Context, key string, opts storage.Lis
 	if err != nil {
 		return nil, err
 	}
+	if err := rs.rejectStreamingList(opts, name); err != nil {
+		return nil, err
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
 }
 
@@ -330,7 +334,26 @@ func (rs *resourceStore) WatchList(ctx context.Context, key string, opts storage
 	if err != nil {
 		return nil, err
 	}
+	if err := rs.rejectStreamingList(opts, name); err != nil {
+		return nil, err
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
+}
+
+// rejectStreamingList refuses a watch that asks to be told when its initial state is complete. The watcher
+// sends no bookmarks, so the client would wait for that signal forever. An Invalid error makes it fall back
+// to a plain list followed by a watch.
+func (rs *resourceStore) rejectStreamingList(opts storage.ListOptions, name string) error {
+	// The server turns initial events on for every watch without a resource version, so that alone does
+	// not mark a streaming list; only one that also allows bookmarks waits for the end-of-list bookmark.
+	sendInitialEvents := opts.SendInitialEvents != nil && *opts.SendInitialEvents
+	if !sendInitialEvents || !opts.Predicate.AllowWatchBookmarks {
+		return nil
+	}
+	qualifiedKind := schema.GroupKind{Group: v3.GroupName, Kind: rs.aapiType.Name()}
+	return aapierrors.NewInvalid(qualifiedKind, name, field.ErrorList{
+		field.Forbidden(field.NewPath("sendInitialEvents"), "streaming lists are not supported for this resource"),
+	})
 }
 
 // Get unmarshals json found at key into objPtr. On a not found error, will either
