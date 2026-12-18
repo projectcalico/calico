@@ -65,6 +65,10 @@ type poolCandidate struct {
 	// selectsNode is whether the pool's node selector picks the request's node, recorded for every enabled pool
 	// whatever its reason, since it decides which of the node's affine blocks IPAM may release.
 	selectsNode bool
+
+	// selectorErr is the parse error of a pool rejected for a selector that does not parse. A failed request reports
+	// it, so the user can see why the pool was skipped.
+	selectorErr error
 }
 
 // poolQualification holds every candidate pool in preference order.
@@ -109,14 +113,26 @@ func qualifyPools(req poolRequest, enabledPools []v3.IPPool) (poolQualification,
 		return poolQualification{}, err
 	}
 
-	// Distinguish "no pool selects this node" from "none allows this use" for the caller's error.
+	// Distinguish "no pool selects this node" from "none allows this use" for the caller's error. Either way, name
+	// any pool skipped for a selector that does not parse, as the user may expect it.
 	if !qualification.any(isSelecting) {
-		return poolQualification{}, fmt.Errorf("no configured Calico pools for node %s", req.host)
+		return poolQualification{}, qualification.withSelectorErrors(fmt.Errorf("no configured Calico pools for node %s", req.host))
 	}
 	if !qualification.any(isQualified) {
-		return poolQualification{}, fmt.Errorf("%w, no pools match the required use (%v)", ErrNoQualifiedPool, req.use)
+		return poolQualification{}, qualification.withSelectorErrors(fmt.Errorf("%w, no pools match the required use (%v)", ErrNoQualifiedPool, req.use))
 	}
 	return qualification, nil
+}
+
+// withSelectorErrors appends to err the parse error of each candidate pool rejected for a selector that does not
+// parse. The result still matches err and errInvalidSelector with errors.Is.
+func (q poolQualification) withSelectorErrors(err error) error {
+	for _, c := range q.candidates {
+		if c.selectorErr != nil {
+			err = fmt.Errorf("%w; %w", err, c.selectorErr)
+		}
+	}
+	return err
 }
 
 // qualifyRequested checks the pools the caller named, in the order named, then records every other enabled pool as
@@ -131,22 +147,18 @@ func qualifyRequested(req poolRequest, enabledPools []v3.IPPool, fitting map[str
 		if !ok {
 			return poolQualification{}, fmt.Errorf("the given pool (%s) does not exist, or is not enabled", cidr.String())
 		}
-		reason, err := claim.qualify(&pool)
-		if err != nil {
+		if err := q.consider(req, claim, pool, true); err != nil {
 			return poolQualification{}, err
 		}
-		q.add(req.candidate(pool, reason, true))
 		named[cidr.String()] = true
 	}
 	for _, pool := range enabledPools {
 		if named[normalizedCIDR(pool)] {
 			continue
 		}
-		reason, err := claim.qualify(&pool)
-		if err != nil {
+		if err := q.consider(req, claim, pool, false); err != nil {
 			return poolQualification{}, err
 		}
-		q.add(req.candidate(pool, reason, false))
 	}
 	return q, nil
 }
@@ -167,13 +179,30 @@ func qualifyBySelection(req poolRequest, enabledPools []v3.IPPool) (poolQualific
 	var q poolQualification
 	claim := newClaim(req)
 	for _, pool := range enabledPools {
-		reason, err := claim.qualify(&pool)
-		if err != nil {
+		if err := q.consider(req, claim, pool, false); err != nil {
 			return poolQualification{}, err
 		}
-		q.add(req.candidate(pool, reason, false))
 	}
 	return q, nil
+}
+
+// consider checks one pool against the request's claim and records it as a candidate. A pool whose selector does not
+// parse is rejected and keeps its parse error, so one bad pool cannot stop pods using the others. Any other error
+// from the check is returned.
+func (q *poolQualification) consider(req poolRequest, claim PoolClaim, pool v3.IPPool, requested bool) error {
+	reason, err := claim.qualify(&pool)
+	var selectorErr error
+	if errors.Is(err, errInvalidSelector) {
+		log.WithError(err).WithField("pool", pool.Name).Error("Ignoring IP pool whose selector does not parse")
+		selectorErr, err = err, nil
+	}
+	if err != nil {
+		return err
+	}
+	c := req.candidate(pool, reason, requested)
+	c.selectorErr = selectorErr
+	q.add(c)
+	return nil
 }
 
 // newClaim builds the claim for a request, naming the pools the request names and matching selectors against the
@@ -366,13 +395,20 @@ type PoolSelectors interface {
 // MayUse reports whether the claim may draw addresses from the pool, claiming blocks in it as needed. The node's
 // blocks in the pools a claim may use are what IPAM counts against maxBlocksPerHost for that claim. Pass pools as
 // GetEnabledPools returns them, since IPAM never offers a disabled pool, or one masked by an overlapping allocatable
-// pool. It returns false whenever it returns an error.
+// pool. A pool whose selector does not parse is one the claim may not use, without an error. It returns false
+// whenever it returns an error.
 func (c PoolClaim) MayUse(pool *v3.IPPool) (bool, error) {
 	reason, err := c.qualify(pool)
+
+	// IPAM skips a pool whose selector does not parse, so the claim may not use it, and that is not a failed check.
+	if errors.Is(err, errInvalidSelector) {
+		return false, nil
+	}
 	return err == nil && reason == "", err
 }
 
-// qualify checks the pool against the claim, returning why the claim may not use it, or empty when it may.
+// qualify checks the pool against the claim, returning why the claim may not use it, or empty when it may. A selector
+// that does not parse returns rejectInvalidSelector together with an error wrapping errInvalidSelector.
 func (c PoolClaim) qualify(pool *v3.IPPool) (rejectReason, error) {
 	_, cidr, err := net.ParseCIDR(pool.Spec.CIDR)
 	if err != nil {
@@ -401,11 +437,11 @@ func (c PoolClaim) checkSelection(pool *v3.IPPool) (rejectReason, error) {
 		return rejectAssignmentMode, nil
 	}
 
-	// A selector that does not parse rejects only its own pool, so one bad pool cannot stop pods using the others.
+	// A selector that does not parse rejects the pool and returns the parse error, which IPAM reports only when no
+	// other pool qualifies.
 	nodeMatches, err := c.selectors.SelectsNode(pool)
 	if errors.Is(err, errInvalidSelector) {
-		log.WithError(err).WithField("pool", pool.Name).Error("Ignoring IP pool whose nodeSelector does not parse")
-		return rejectInvalidSelector, nil
+		return rejectInvalidSelector, err
 	}
 	if err != nil {
 		log.WithError(err).WithField("pool", pool).Error("failed to determine if node matches pool")
@@ -417,8 +453,7 @@ func (c PoolClaim) checkSelection(pool *v3.IPPool) (rejectReason, error) {
 
 	namespaceMatches, err := c.selectors.SelectsNamespace(pool)
 	if errors.Is(err, errInvalidSelector) {
-		log.WithError(err).WithField("pool", pool.Name).Error("Ignoring IP pool whose namespaceSelector does not parse")
-		return rejectInvalidSelector, nil
+		return rejectInvalidSelector, err
 	}
 	if err != nil {
 		log.WithError(err).WithField("pool", pool).Error("failed to determine if namespace matches pool")
