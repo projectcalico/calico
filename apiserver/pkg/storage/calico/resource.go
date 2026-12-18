@@ -340,11 +340,14 @@ func (rs *resourceStore) WatchList(ctx context.Context, key string, opts storage
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
 }
 
-// rejectStreamingList refuses a watch that asks for the initial state as events. The watcher sends no
-// bookmarks, so the client would never learn that the initial state is complete. An Invalid error makes
-// it fall back to a plain list followed by a watch.
+// rejectStreamingList refuses a watch that asks to be told when its initial state is complete. The watcher
+// sends no bookmarks, so the client would wait for that signal forever. An Invalid error makes it fall back
+// to a plain list followed by a watch.
 func (rs *resourceStore) rejectStreamingList(opts storage.ListOptions, name string) error {
-	if opts.SendInitialEvents == nil || !*opts.SendInitialEvents {
+	// The server turns initial events on for every watch without a resource version, so that alone does
+	// not mark a streaming list; only one that also allows bookmarks waits for the end-of-list bookmark.
+	sendInitialEvents := opts.SendInitialEvents != nil && *opts.SendInitialEvents
+	if !sendInitialEvents || !opts.Predicate.AllowWatchBookmarks {
 		return nil
 	}
 	qualifiedKind := schema.GroupKind{Group: v3.GroupName, Kind: rs.aapiType.Name()}

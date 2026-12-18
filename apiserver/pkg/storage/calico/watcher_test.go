@@ -194,7 +194,10 @@ func testCheckStop(t *testing.T, i int, w watch.Interface) {
 
 func TestWatchRejectsStreamingList(t *testing.T) {
 	store := &resourceStore{aapiType: reflect.TypeFor[v3.NetworkPolicy](), isNamespaced: true, resourceName: "NetworkPolicy"}
-	streamingList := storage.ListOptions{SendInitialEvents: ptr.To(true)}
+	streamingList := storage.ListOptions{
+		SendInitialEvents: ptr.To(true),
+		Predicate:         storage.SelectionPredicate{AllowWatchBookmarks: true},
+	}
 	key := "projectcalico.org/networkpolicies/default"
 
 	watchFuncs := map[string]func(context.Context, string, storage.ListOptions) (watch.Interface, error){
