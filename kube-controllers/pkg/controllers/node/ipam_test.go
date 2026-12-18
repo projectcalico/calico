@@ -920,6 +920,52 @@ var _ = Describe("IPAM controller UTs", func() {
 				Consistently(released, assertionTimeout, 100*time.Millisecond).Should(BeFalse(), "address released inside the VM grace period")
 			})
 
+			It("should keep a deleted node's affinity until its block no longer holds the VM's address", func() {
+				// A long leak grace period stops the periodic full sync from rechecking the node on its own.
+				c.config.LeakGracePeriod = &metav1.Duration{Duration: time.Hour}
+				fakeClient, ok := cli.IPAM().(*fakeIPAMClient)
+				Expect(ok).To(BeTrue())
+				affinityReleased := func() bool { return fakeClient.affinityReleased("cnode") }
+				testVM := &kubevirtv1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "test-vm"}}
+				Expect(vmIndexer.Add(testVM)).NotTo(HaveOccurred())
+
+				// The block stays affine to cnode, but no Calico or Kubernetes node exists for it.
+				c.Start(stopChan)
+				deliverStoppedVMBlock(nil, 1)
+				Eventually(filedUnder, time.Second, 100*time.Millisecond).Should(Equal(stoppedVMNode))
+				done := c.pause()
+				c.fullScanNextSync("node deleted")
+				done()
+				c.onStatusUpdate(bapi.InSync)
+				Consistently(affinityReleased, assertionTimeout, 100*time.Millisecond).Should(BeFalse(), "affinity released while the stopped VM's address is in the block")
+
+				// The VM restarts on another node and keeps its address, which that node borrows from cnode's block.
+				deliverStoppedVMBlock(map[string]string{
+					ipam.AttributeNode:      "other-node",
+					ipam.AttributePod:       "virt-launcher-test-vm-xxxxx",
+					ipam.AttributeNamespace: "default",
+					ipam.AttributeVMIName:   "test-vm",
+				}, 2)
+				Eventually(filedUnder, time.Second, 100*time.Millisecond).Should(Equal("other-node"))
+				Consistently(affinityReleased, assertionTimeout, 100*time.Millisecond).Should(BeFalse(), "affinity released while another node borrows from the block")
+
+				// The VM is deleted and its address freed. Only that change can bring cnode up for another check.
+				Expect(vmIndexer.Delete(testVM)).NotTo(HaveOccurred())
+				cidr := net.MustParseCIDR("10.0.0.0/30")
+				empty := model.AllocationBlock{
+					CIDR:           cidr,
+					Affinity:       blockAffinity,
+					Allocations:    []*int{nil, nil, nil, nil},
+					Unallocated:    []int{0, 1, 2, 3},
+					SequenceNumber: 3,
+				}
+				deliver(bapi.Update{
+					KVPair:     model.KVPair{Key: model.BlockKey{CIDR: model.PrefixFromIPNet(cidr)}, Value: &empty},
+					UpdateType: bapi.UpdateTypeKVUpdated,
+				})
+				Eventually(affinityReleased, assertionTimeout, 100*time.Millisecond).Should(BeTrue(), "affinity not released after the VM's address was freed")
+			})
+
 			It("should move an address from its pod's node to the stopped-VM bucket when CNI DEL clears its owner", func() {
 				c.Start(stopChan)
 				deliverStoppedVMBlock(map[string]string{
