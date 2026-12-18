@@ -88,6 +88,7 @@ func TestWatchManagerStopsPolicyWatchesWhenATierIsAdded(t *testing.T) {
 func TestWatchManagerKeepsPolicyWatchesWhenATierIsDeleted(t *testing.T) {
 	m := util.NewWatchManager(nil)
 	w := addPolicyWatch(m, "watch")
+	t.Cleanup(w.Stop)
 
 	m.OnUpdates(tierDeleted("old-tier"))
 
