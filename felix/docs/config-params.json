@@ -4860,8 +4860,8 @@
           "Required": false,
           "OnParseFailure": "ReplaceWithDefault",
           "AllowedConfigSources": "All",
-          "Description": "The VXLAN VNI to use for VXLAN traffic. You may need to change this if the default value is\nin use on your system.",
-          "DescriptionHTML": "<p>The VXLAN VNI to use for VXLAN traffic. You may need to change this if the default value is\nin use on your system.</p>",
+          "Description": "The VXLAN VNI to use for VXLAN traffic. You may need to change this if the default value is\nin use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding.",
+          "DescriptionHTML": "<p>The VXLAN VNI to use for VXLAN traffic. You may need to change this if the default value is\nin use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding.</p>",
           "UserEditable": true,
           "GoType": "*int"
         }

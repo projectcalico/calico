@@ -348,7 +348,7 @@ func TestFelixConfiguration_NumericBounds(t *testing.T) {
 		{field: "healthPort", min: 0, max: 65535},
 		{field: "prometheusMetricsPort", min: 0, max: 65535},
 		{field: "vxlanPort", min: 1, max: 65535},
-		{field: "vxlanVNI", min: 0, max: 16777215},
+		{field: "vxlanVNI", min: 1, max: 16777215},
 		{field: "deviceRouteProtocol", min: 0, max: 255},
 		{field: "maxIpsetSize", min: 1, max: 4294967295},
 		{field: "bpfMapSizeNATFrontend", min: 1, max: 4294967295},
