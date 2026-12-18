@@ -1122,6 +1122,11 @@ var _ = Describe("NetworkUnavailable condition", func() {
 			},
 		}, metav1.CreateOptions{})
 		Expect(err).NotTo(HaveOccurred(), "Failed to create k8s node %s", nodeName)
+
+		// Remove the node afterwards, so the spec can run again against the same API server.
+		DeferCleanup(func() {
+			Expect(cs.CoreV1().Nodes().Delete(context.Background(), nodeName, metav1.DeleteOptions{})).To(Succeed())
+		})
 	})
 
 	It("should set the NetworkUnavailable condition to false", func() {
@@ -1565,8 +1570,12 @@ var _ = Describe("UT for IP and IP6", func() {
 })
 
 var _ = Describe("waitForReady", func() {
-	// The health check errors immediately when no components are enabled, so the
-	// loop spins without touching the network.
+	// With no components enabled waitForReady returns at once, so enable the Felix check. Nothing
+	// serves Felix health here, so the check fails and the loop spins.
+	BeforeEach(func() {
+		DeferCleanup(temporarilySetEnv("FELIX_HEALTHENABLED", "true"))
+	})
+
 	It("returns as soon as the context is cancelled, not at the timeout", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

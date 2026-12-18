@@ -22,6 +22,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	admissionregistrationv1alpha1 "k8s.io/api/admissionregistration/v1alpha1"
 	admissionv1beta1 "k8s.io/api/admissionregistration/v1beta1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	opv1 "github.com/projectcalico/calico/operator/api/v1"
 )
@@ -233,6 +234,58 @@ var _ = Describe("MutatingAdmissionPolicies", func() {
 
 		It("returns empty when apiVersion is empty", func() {
 			Expect(GetMutatingAdmissionPolicies(opv1.Calico, PolicySetCNIAnnotations, "")).To(BeEmpty())
+		})
+	})
+
+	Describe("the network-ready taint set", func() {
+		It("holds the taint policy and its binding, labeled with their own set", func() {
+			var names []string
+			for _, obj := range GetMutatingAdmissionPolicies(opv1.Calico, PolicySetNetworkReadyTaint, VersionV1) {
+				names = append(names, obj.GetName())
+				Expect(obj.GetLabels()).To(HaveKeyWithValue(PolicySetLabel, string(PolicySetNetworkReadyTaint)))
+			}
+			Expect(names).To(ConsistOf("networkreadytaint.projectcalico.org", "networkreadytaint-binding"))
+		})
+
+		It("is not among the v3 policies, so it is never installed unasked", func() {
+			for _, obj := range GetMutatingAdmissionPolicies(opv1.Calico, PolicySetV3CRDs, VersionV1) {
+				Expect(obj.GetName()).NotTo(HavePrefix("networkreadytaint"))
+			}
+		})
+
+		It("ships failing closed", func() {
+			for _, obj := range GetMutatingAdmissionPolicies(opv1.Calico, PolicySetNetworkReadyTaint, VersionV1) {
+				if p, ok := obj.(*admissionregistrationv1.MutatingAdmissionPolicy); ok {
+					Expect(*p.Spec.FailurePolicy).To(Equal(admissionregistrationv1.Fail))
+				}
+			}
+		})
+	})
+
+	Describe("SetFailurePolicy", func() {
+		It("sets the policy at each served version and leaves bindings alone", func() {
+			v1Objs := GetMutatingAdmissionPolicies(opv1.Calico, PolicySetNetworkReadyTaint, VersionV1)
+			v1beta1Objs := GetMutatingAdmissionPolicies(opv1.Calico, PolicySetNetworkReadyTaint, VersionV1Beta1)
+			v1alpha1Objs := GetMutatingAdmissionPolicies(opv1.Calico, PolicySetNetworkReadyTaint, VersionV1Alpha1)
+			for _, objs := range [][]client.Object{v1Objs, v1beta1Objs, v1alpha1Objs} {
+				SetFailurePolicy(objs, admissionregistrationv1.Ignore)
+			}
+
+			var policies int
+			for _, obj := range append(append(v1Objs, v1beta1Objs...), v1alpha1Objs...) {
+				switch p := obj.(type) {
+				case *admissionregistrationv1.MutatingAdmissionPolicy:
+					policies++
+					Expect(*p.Spec.FailurePolicy).To(Equal(admissionregistrationv1.Ignore))
+				case *admissionv1beta1.MutatingAdmissionPolicy:
+					policies++
+					Expect(*p.Spec.FailurePolicy).To(Equal(admissionv1beta1.Ignore))
+				case *admissionregistrationv1alpha1.MutatingAdmissionPolicy:
+					policies++
+					Expect(*p.Spec.FailurePolicy).To(Equal(admissionregistrationv1alpha1.Ignore))
+				}
+			}
+			Expect(policies).To(Equal(3))
 		})
 	})
 

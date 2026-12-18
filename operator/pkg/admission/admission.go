@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -89,10 +90,15 @@ type PolicySet string
 const (
 	// PolicySetV3CRDs validates and defaults projectcalico.org/v3 resources.
 	PolicySetV3CRDs PolicySet = "v3-crds"
+
 	// PolicySetCNIAnnotations protects the Calico CNI plugin's pod annotations.
 	PolicySetCNIAnnotations PolicySet = "cni-annotations"
+
 	// PolicySetAWSVPCAnnotations protects the AWS VPC CNI's pod IP annotation.
 	PolicySetAWSVPCAnnotations PolicySet = "aws-vpc-annotations"
+
+	// PolicySetNetworkReadyTaint taints new nodes until Calico networking is ready on them.
+	PolicySetNetworkReadyTaint PolicySet = "network-ready-taint"
 )
 
 // policySetDirs maps each PolicySet to the directory of the policy files that hold it.
@@ -100,6 +106,7 @@ var policySetDirs = map[PolicySet]string{
 	PolicySetV3CRDs:            ".",
 	PolicySetCNIAnnotations:    "cni-annotations",
 	PolicySetAWSVPCAnnotations: "aws-vpc-annotations",
+	PolicySetNetworkReadyTaint: "network-ready-taint",
 }
 
 // policyParseFunc parses a single YAML document into a typed admission policy object at the given
@@ -265,6 +272,21 @@ func ensure(c client.Client, objs []client.Object, v3 bool, apiVersion string, l
 		}
 	}
 	return nil
+}
+
+// SetFailurePolicy sets the failure policy of every MutatingAdmissionPolicy in objs, at whichever API
+// version it was parsed, and leaves bindings and other kinds alone.
+func SetFailurePolicy(objs []client.Object, policy admissionregistrationv1.FailurePolicyType) {
+	for _, obj := range objs {
+		switch p := obj.(type) {
+		case *admissionregistrationv1.MutatingAdmissionPolicy:
+			p.Spec.FailurePolicy = ptr.To(policy)
+		case *admissionv1beta1.MutatingAdmissionPolicy:
+			p.Spec.FailurePolicy = ptr.To(admissionv1beta1.FailurePolicyType(policy))
+		case *admissionregistrationv1alpha1.MutatingAdmissionPolicy:
+			p.Spec.FailurePolicy = ptr.To(admissionregistrationv1alpha1.FailurePolicyType(policy))
+		}
+	}
 }
 
 // parseMutatingAdmissionPolicyYAML parses a document into a MutatingAdmissionPolicy or its Binding.

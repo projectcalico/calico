@@ -255,6 +255,11 @@ func OverrideInstallationSpec(cfg, override operatorv1.InstallationSpec) operato
 		inst.NetworkPolicy = override.NetworkPolicy
 	}
 
+	switch compareFields(inst.NetworkReadyTaint, override.NetworkReadyTaint) {
+	case BOnlySet, Different:
+		inst.NetworkReadyTaint = override.NetworkReadyTaint
+	}
+
 	return inst
 }
 
