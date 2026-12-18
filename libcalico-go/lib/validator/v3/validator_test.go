@@ -622,8 +622,13 @@ func init() {
 		// (API) ProtoPort.
 		Entry("should accept ProtoPort.Protocol: UDP", api.ProtoPort{Protocol: "UDP", Port: 0}, true),
 		Entry("should accept ProtoPort.Protocol: TCP", api.ProtoPort{Protocol: "TCP", Port: 20}, true),
-		Entry("should accept ProtoPort.Protocol: SCTP", api.ProtoPort{Protocol: "SCTP", Port: 20}, true),
+		Entry("should accept ProtoPort.Protocol: lowercase tcp", api.ProtoPort{Protocol: "tcp", Port: 20}, true),
+		Entry("should accept empty ProtoPort.Protocol", api.ProtoPort{Port: 20}, true),
+		Entry("should reject ProtoPort.Protocol: SCTP", api.ProtoPort{Protocol: "SCTP", Port: 20}, false),
 		Entry("should reject random ProtoPort.Protocol", api.ProtoPort{Protocol: "jolly-UDP", Port: 0}, false),
+		Entry("should accept ProtoPort.Net: CIDR", api.ProtoPort{Protocol: "TCP", Port: 22, Net: "10.0.0.0/8"}, true),
+		Entry("should accept ProtoPort.Net: IP", api.ProtoPort{Protocol: "TCP", Port: 22, Net: "fd00::1"}, true),
+		Entry("should reject invalid ProtoPort.Net", api.ProtoPort{Protocol: "TCP", Port: 22, Net: "garbage"}, false),
 
 		// (API) Selectors.  Selectors themselves are thoroughly UT'd so only need to test simple
 		// accept and reject cases here.
