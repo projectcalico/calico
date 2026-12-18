@@ -53,8 +53,8 @@ const (
 	DatastoreMigrationPhaseComplete DatastoreMigrationPhase = "Complete"
 
 	// DatastoreMigrationPhaseFailed indicates the migration encountered an
-	// unrecoverable error. The CR must be deleted (triggering rollback) and
-	// recreated to retry.
+	// unrecoverable error. The controller rolls back on its own and records a
+	// RolledBack condition. Delete and recreate the CR to retry.
 	DatastoreMigrationPhaseFailed DatastoreMigrationPhase = "Failed"
 )
 
@@ -103,9 +103,9 @@ type DatastoreMigrationList struct {
 	Items           []DatastoreMigration `json:"items"`
 }
 
-// DatastoreMigrationSpec defines the desired migration behavior. Rollback is
-// triggered by deleting the CR while in a non-Complete phase; the finalizer
-// handles cleanup and APIService restoration.
+// DatastoreMigrationSpec defines the desired migration behavior. Deleting the
+// CR before Complete rolls back, as does reaching Failed. The rollback removes
+// the v3 copies, restores the APIService and unlocks v1.
 type DatastoreMigrationSpec struct {
 	// Type specifies the migration to perform (e.g., APIServerToCRDs).
 	// +kubebuilder:validation:Required

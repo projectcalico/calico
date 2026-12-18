@@ -126,6 +126,56 @@ func TestGetPhaseAndExists(t *testing.T) {
 	}
 }
 
+// holdsAPIServiceCase is one CR state and whether the migration still holds the APIService.
+type holdsAPIServiceCase struct {
+	name       string
+	phase      string
+	locked     bool
+	rolledBack metav1.ConditionStatus
+	noCR       bool
+	want       bool
+}
+
+// TestHoldsAPIService verifies that a migration holds the APIService from Pending until a
+// Failed migration rolls back, and that a Failed migration without the v1 lock never does.
+func TestHoldsAPIService(t *testing.T) {
+	tests := []holdsAPIServiceCase{
+		{name: "no CR", noCR: true, want: false},
+		{name: "Pending before the lock", phase: PhasePending, want: true},
+		{name: "Migrating", phase: PhaseMigrating, locked: true, want: true},
+		{name: "Converged", phase: PhaseConverged, locked: true, want: true},
+		{name: "Failed before the lock", phase: PhaseFailed, want: false},
+		{name: "Failed, rollback pending", phase: PhaseFailed, locked: true, want: true},
+		{name: "Failed, rollback stuck", phase: PhaseFailed, locked: true, rolledBack: metav1.ConditionFalse, want: true},
+		{name: "Failed, rolled back", phase: PhaseFailed, locked: true, rolledBack: metav1.ConditionTrue, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			defer withServedVersion(t, GroupVersionV1)()
+
+			var objects []*unstructured.Unstructured
+			if !tt.noCR {
+				cr := migrationCR(GroupVersionV1, "default", tt.phase)
+				if tt.locked {
+					g.Expect(unstructured.SetNestedField(cr.Object, "2026-12-18T10:00:00Z", "status", "datastoreLockedAt")).To(Succeed())
+				}
+				if tt.rolledBack != "" {
+					condition := map[string]any{
+						"type":   ConditionTypeRolledBack,
+						"status": string(tt.rolledBack),
+					}
+					g.Expect(unstructured.SetNestedSlice(cr.Object, []any{condition}, "status", "conditions")).To(Succeed())
+				}
+				objects = append(objects, cr)
+			}
+
+			g.Expect(HoldsAPIService(newFakeClient(t, GroupVersionV1, objects...))).To(Equal(tt.want))
+		})
+	}
+}
+
 // A CR written at the version the cluster doesn't serve must not be read as present.
 func TestGetPhaseUsesTheServedVersion(t *testing.T) {
 	g := NewWithT(t)

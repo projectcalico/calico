@@ -406,8 +406,9 @@ log "Step 8: Verifying continuous connectivity during migration"
 # Give the client a few more seconds to log post-migration probes.
 sleep 5
 
-# Pull the client logs and check for any PROBE_FAIL lines.
-client_logs=$(${kubectl} logs -n migration-test -l app=migration-client 2>/dev/null)
+# Pull all client logs, since a label selector defaults to the last 10 lines. Probes
+# before the first success ran while the server was still starting, so skip them.
+client_logs=$(${kubectl} logs -n migration-test -l app=migration-client --tail=-1 2>/dev/null | awk 'seen || /^PROBE_OK/ { seen = 1; print }')
 
 total_probes=$(echo "$client_logs" | grep -c "^PROBE_" || true)
 ok_probes=$(echo "$client_logs" | grep -c "^PROBE_OK" || true)

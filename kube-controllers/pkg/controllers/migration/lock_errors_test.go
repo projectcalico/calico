@@ -203,8 +203,8 @@ func TestLockDatastore_BackendUpdateError(t *testing.T) {
 }
 
 // TestAbort_BackendUpdateError verifies that a failure to unlock the v1
-// ClusterInformation during abort holds the finalizer and leaves the APIService
-// unrestored, so the workqueue can retry the unlock.
+// ClusterInformation during abort holds the finalizer, so the workqueue can retry
+// the unlock. The APIService is already back by then, since rollback restores it first.
 func TestAbort_BackendUpdateError(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()
@@ -228,7 +228,7 @@ func TestAbort_BackendUpdateError(t *testing.T) {
 	g.Expect(hasFinalizer(dm)).To(BeTrue(), "finalizer must hold until v1 is unlocked")
 
 	_, err := fakeAPIReg.ApiregistrationV1().APIServices().Get(ctx, apiServiceName, metav1.GetOptions{})
-	g.Expect(kerrors.IsNotFound(err)).To(BeTrue(), "APIService must not be restored while v1 is still locked")
+	g.Expect(err).NotTo(HaveOccurred(), "the APIService is restored before the v1 unlock is attempted")
 
 	g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(false)), "a failed unlock must not record the datastore as unlocked")
 }
