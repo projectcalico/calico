@@ -3828,9 +3828,9 @@ spec:
                 vxlanVNI:
                   description: |-
                     VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-                    in use on your system. [Default: 4096]
+                    in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
                   maximum: 16777215
-                  minimum: 0
+                  minimum: 1
                   type: integer
                 windowsManageFirewallRules:
                   description:
