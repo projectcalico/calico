@@ -1,0 +1,18 @@
+# Its own module, so this step never gets the publisher's secrets. It needs no
+# GCP key.
+version: condensed-module
+
+steps:
+  - name: hashrelease-validate
+    depends: [hashrelease]
+    timeout: 1h
+    requests: {cpu: 2000m, memory: 4Gi}
+    services:
+      - docker
+    prologue: |
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/checkout_branch.sh"
+    commands: |
+      cd "${CI_HOME}/${CI_GIT_DIR}/release"
+      mkdir -p tmp
+      artifact pull workflow hashrelease-pin.yml --destination tmp/pinned_versions.yml
+      make hashrelease-validate

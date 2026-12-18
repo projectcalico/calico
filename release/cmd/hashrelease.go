@@ -38,6 +38,8 @@ import (
 	"github.com/projectcalico/calico/release/pkg/tasks"
 )
 
+const hashrelease = "hashrelease"
+
 // parts for generating the pinned version
 var (
 	productRegistry = func(c *cli.Command) string {
@@ -69,14 +71,14 @@ var (
 
 func baseHashreleaseOutputDir(repoRootDir string) string {
 	baseOutputDir := filepath.Join(append([]string{repoRootDir}, releaseOutputPath...)...)
-	return filepath.Join(baseOutputDir, "hashrelease")
+	return filepath.Join(baseOutputDir, hashrelease)
 }
 
 // hashreleaseCommand is used to build and publish hashreleases,
 // as well as to interact with the hashrelease server.
 func hashreleaseCommand(cfg *Config) *cli.Command {
 	return &cli.Command{
-		Name:     "hashrelease",
+		Name:     hashrelease,
 		Aliases:  []string{"hr"},
 		Usage:    "Build and publish hashreleases.",
 		Flags:    hashreleaseServerFlags,
@@ -89,6 +91,7 @@ var hashreleaseSubCommands = func(cfg *Config) []*cli.Command {
 	return []*cli.Command{
 		hashreleaseBuildCommand(cfg),
 		hashreleasePublishCommand(cfg),
+		hashreleaseValidateCommand(cfg),
 	}
 }
 
@@ -317,6 +320,9 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 				logrus.WithError(err).Warn("Failed to send hashrelease announcement to Slack")
 			}
 		}
+		if publishingHashrelease(c) && !c.Bool(localFlag.Name) {
+			logrus.Infof("Hashrelease %s published. Check it with: make -C release hashrelease-validate", hashrel.Name)
+		}
 		return nil
 	}
 }
@@ -462,5 +468,68 @@ func imageScanningAPIConfig(c *cli.Command) *imagescanner.Config {
 		APIURL:  cliext.URL(c, imageScannerAPIFlag.Name),
 		Token:   c.String(imageScannerTokenFlag.Name),
 		Scanner: c.String(imageScannerSelectFlag.Name),
+	}
+}
+
+// hashreleaseValidateCommand checks the last published hashrelease from where it is served.
+// It reads the built pin from the tmp dir, so a later step must restore that file first.
+func hashreleaseValidateCommand(cfg *Config) *cli.Command {
+	return &cli.Command{
+		Name:   "validate",
+		Usage:  "Post-hashrelease validation",
+		Flags:  hashreleaseValidateFlags,
+		Action: hashreleaseValidateAction(cfg),
+	}
+}
+
+var hashreleaseValidateFlags = []cli.Flag{
+	orgFlag,
+	repoFlag,
+	repoRemoteFlag,
+	helmRegistryFlag,
+	helmChartsFlag(envPublishCharts, envReleaseCharts),
+	helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex),
+}
+
+var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli.Command) error {
+	return func(_ context.Context, c *cli.Command) error {
+		configureLogging("posthashrelease-validation.log")
+
+		pin, err := pinForPublish(cfg, c)
+		if err != nil {
+			return err
+		}
+		op := operator.Operator{
+			Version:    pin.Operator.Version,
+			Image:      pin.Operator.Image,
+			Registries: []string{pin.Operator.Registry},
+		}
+		site := hashreleaseserver.HashreleaseURL(pin.ReleaseName)
+		p := postreleaseChecks{
+			Action:           hashrelease,
+			ReleaseVersion:   pin.ProductVersion,
+			OperatorVersion:  pin.Operator.Version,
+			FlannelVersion:   pin.ComponentVersion(pinnedversion.FlannelComponentName),
+			ChartVersion:     pin.ProductVersion,
+			HelmRelease:      pin.ChartVersion,
+			Org:              c.String(orgFlag.Name),
+			Repo:             c.String(repoFlag.Name),
+			Remote:           c.String(repoRemoteFlag.Name),
+			Images:           imagesToCheck(pin.Images(), pin.ProductVersion, op),
+			Registries:       []string{pin.ProductRegistry},
+			OperatorRegistry: pin.Operator.Registry,
+			DownloadURL:      site,
+			SkipCharts:       !c.Bool(helmChartsFlagName),
+		}
+		if c.Bool(helmChartsFlagName) {
+			p.HelmRegistries = c.StringSlice(helmRegistryFlag.Name)
+			if len(p.HelmRegistries) == 0 {
+				p.HelmRegistries = registry.DefaultHelmRegistries
+			}
+		}
+		if c.Bool(helmChartsFlagName) && c.Bool(helmIndexFlagName) {
+			p.ChartIndexURL = site + "/" + charts.DirName
+		}
+		return runPostreleaseChecks(cfg, p)
 	}
 }

@@ -19,31 +19,33 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
-	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/plan"
+	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/version"
 	"github.com/projectcalico/calico/release/pkg/manager/calico"
 )
 
+const release = "release"
+
 func releaseOutputDir(repoRootDir, version string) string {
 	baseOutputDir := filepath.Join(append([]string{repoRootDir}, releaseOutputPath...)...)
-	return filepath.Join(baseOutputDir, "release", version)
+	return filepath.Join(baseOutputDir, release, version)
 }
 
 // The release command suite is used to build and publish official releases.
 func releaseCommand(cfg *Config) *cli.Command {
 	return &cli.Command{
-		Name:     "release",
+		Name:     release,
 		Aliases:  []string{"rel"},
 		Usage:    "Build and publish official releases.",
 		Commands: releaseSubCommands(cfg),
@@ -177,7 +179,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 					calico.WithGitRef(c.Bool(gitRefFlag.Name)),
 					calico.WithGithubRelease(c.Bool(githubReleaseFlag.Name)),
-					calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
+					calico.WithDraftRelease(!c.Bool(publishGithubReleaseFlag.Name)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 					calico.WithOperator(operator.Driver{
@@ -365,75 +367,56 @@ func releasePublishFlags() []cli.Flag {
 
 func releaseValidationSubCommand(cfg *Config) *cli.Command {
 	return &cli.Command{
-		Name:  "validate",
-		Usage: "Post-release validation",
-		Flags: []cli.Flag{
-			orgFlag,
-			repoFlag,
-			repoRemoteFlag,
-			releaseBranchPrefixFlag,
-		},
-		Action: func(_ context.Context, c *cli.Command) error {
-			configureLogging("postrelease-validation.log")
-
-			ver, operatorVer, err := manifests.Versions(cfg.RepoRootDir)
-			if err != nil {
-				return err
-			}
-
-			imgs, err := cfg.ReleaseImages()
-			if err != nil {
-				return err
-			}
-
-			postreleaseDir := filepath.Join(cfg.RepoRootDir, releaseDirName, "pkg", "postrelease")
-			args := []string{
-				"--format=testname",
-				"--", "-v", "./...",
-				fmt.Sprintf("-release-version=%s", ver.String()),
-				fmt.Sprintf("-operator-version=%s", operatorVer.String()),
-				fmt.Sprintf("-flannel-version=%s", pinnedversion.FlannelComponent.Version),
-				fmt.Sprintf("-github-org=%s", c.String(orgFlag.Name)),
-				fmt.Sprintf("-github-repo=%s", c.String(repoFlag.Name)),
-				fmt.Sprintf("-github-repo-remote=%s", c.String(repoRemoteFlag.Name)),
-				fmt.Sprintf("-images=%s", strings.Join(imgs, " ")),
-			}
-
-			logTestCmdSecure(postreleaseDir, "gotestsum", args)
-			_, err = commandRunner.Run(filepath.Join(cfg.RepoRootDir, "bin", "gotestsum"), args, command.WithDir(postreleaseDir), command.WithStream())
-			return err
-		},
+		Name:   "validate",
+		Usage:  "Post-release validation",
+		Flags:  releaseValidationFlags,
+		Action: releaseValidationAction(cfg),
 	}
 }
 
-func logTestCmdSecure(dir, name string, args []string) {
-	var sb strings.Builder
-	replacementStr := "********"
-	i := 0
-	for i < len(args) {
-		arg := args[i]
-		sb.WriteString(" ")
+var releaseValidationFlags = []cli.Flag{
+	orgFlag,
+	repoFlag,
+	repoRemoteFlag,
+	releaseBranchPrefixFlag,
+	registryFlag,
+	operatorRegistryFlag,
+	helmRegistryFlag,
+}
 
-		lowerArg := strings.ToLower(arg)
-		if strings.Contains(lowerArg, "token") || strings.Contains(lowerArg, "password") {
-			if strings.Contains(lowerArg, "=") {
-				parts := strings.Split(arg, "=")
-				sb.WriteString(parts[0])
-				sb.WriteString("=")
-				sb.WriteString(replacementStr)
-			} else if i+1 < len(args) {
-				sb.WriteString(arg)
-				sb.WriteString(" ")
-				sb.WriteString(replacementStr)
-				i++
-			}
-		} else {
-			sb.WriteString(arg)
+var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli.Command) error {
+	return func(_ context.Context, c *cli.Command) error {
+		configureLogging("postrelease-validation.log")
+
+		ver, operatorVer, err := manifests.Versions(cfg.RepoRootDir)
+		if err != nil {
+			return err
 		}
-		i++
+		imgs, err := cfg.ReleaseImages()
+		if err != nil {
+			return err
+		}
+		regs := c.StringSlice(registryFlag.Name)
+		if len(regs) == 0 {
+			regs = registry.DefaultCalicoRegistries
+		}
+		helmRegs := c.StringSlice(helmRegistryFlag.Name)
+		if len(helmRegs) == 0 {
+			helmRegs = registry.DefaultHelmRegistries
+		}
+		return runPostreleaseChecks(cfg, postreleaseChecks{
+			Action:           release,
+			ReleaseVersion:   ver.String(),
+			OperatorVersion:  operatorVer.String(),
+			FlannelVersion:   pinnedversion.FlannelComponent.Version,
+			Org:              c.String(orgFlag.Name),
+			Repo:             c.String(repoFlag.Name),
+			Remote:           c.String(repoRemoteFlag.Name),
+			Images:           imgs,
+			Registries:       regs,
+			OperatorRegistry: operatorRegistries(c)[0],
+			HelmRegistries:   helmRegs,
+			ChartIndexURL:    charts.DefaultRepoURL,
+		})
 	}
-	logrus.WithFields(logrus.Fields{
-		"cmd": name + sb.String(),
-		"dir": dir,
-	}).Info("Running tests")
 }

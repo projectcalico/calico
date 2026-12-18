@@ -3047,6 +3047,36 @@ func TestChartsMetadata(t *testing.T) {
 		}
 	})
 
+	t.Run("points hashrelease downloads at the dir its charts are built in", func(t *testing.T) {
+		orig := charts.OutputDir
+		t.Cleanup(func() { charts.OutputDir = orig })
+		for _, tc := range []struct {
+			name      string
+			outputDir func(string) string
+			path      string
+		}{
+			{"site root", func(dir string) string { return dir }, "/"},
+			{"charts dir", charts.Dir, "/charts/"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				charts.OutputDir = tc.outputDir
+				r := newManager(t)
+				r.isHashRelease = true
+				r.hashrelease = hashreleaseserver.Hashrelease{Name: "hr"}
+				got, err := r.chartsMetadata(unpublished)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range charts.All() {
+					want := r.hashrelease.URL() + tc.path + charts.FileName(name, "v3.30.0")
+					if e := got.Entries[name]; e.URL != want {
+						t.Errorf("%s url = %q, want %q", name, e.URL, want)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("records nothing when charts are off", func(t *testing.T) {
 		r := newManager(t)
 		r.helmCharts = false

@@ -252,7 +252,11 @@ func (s settings) buildIndex() error {
 		}
 	}()
 	// The charts are linked in rather than copied.
+	indexed := Indexed()
 	for _, chart := range s.Names {
+		if !slices.Contains(indexed, chart) {
+			continue
+		}
 		if err := os.Link(s.path(chart), filepath.Join(staging, s.fileName(chart))); err != nil {
 			return s.Errorf("linking %s chart for building helm index: %w", chart, err)
 		}
@@ -279,7 +283,7 @@ func (s settings) buildIndex() error {
 }
 
 func (s settings) downloadIndex() (string, error) {
-	indexURL, err := url.JoinPath(s.Repo(), indexFileName)
+	indexURL, err := url.JoinPath(s.Repo(), IndexFileName)
 	if err != nil {
 		return "", s.Errorf("constructing helm index url: %w", err)
 	}

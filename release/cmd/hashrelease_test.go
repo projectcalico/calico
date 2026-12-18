@@ -25,6 +25,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
+	"github.com/projectcalico/calico/release/internal/registry"
 )
 
 const builtPinFile = `- title: v3.31.0
@@ -291,4 +292,58 @@ func TestOnlyLatestOfLongLivedStreams(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHashreleaseValidate(t *testing.T) {
+	const productVer = "v3.31.0-1-gabc"
+	newPin := func() *pinnedversion.Pin {
+		return &pinnedversion.Pin{
+			ProductVersion:  productVer,
+			ProductRegistry: "quay.io/calico",
+			ReleaseName:     "gentle-otter",
+			Operator:        registry.Component{Image: registry.OperatorImage, Version: "v1.40.0-1-gdef", Registry: "quay.io/calico"},
+			Components: map[string]registry.Component{
+				"node":                             {Version: productVer},
+				pinnedversion.FlannelComponentName: pinnedversion.FlannelComponent,
+			},
+		}
+	}
+	run := func(t *testing.T, pin *pinnedversion.Pin) *fakeRunner {
+		t.Helper()
+		prevPin, prevRunner := pinForPublish, commandRunner
+		pinForPublish = func(*Config, *cli.Command) (*pinnedversion.Pin, error) { return pin, nil }
+		r := newFakeRunner()
+		commandRunner = r
+		t.Cleanup(func() { pinForPublish, commandRunner = prevPin, prevRunner })
+		root := t.TempDir()
+		cfg := &Config{RepoRootDir: root, TmpDir: filepath.Join(root, "tmp"), LogsDir: filepath.Join(root, "_logs")}
+		if err := hashreleaseValidateCommand(cfg).Run(context.Background(), []string{"validate"}); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		return r
+	}
+
+	// Helm tags a chart and names its pulled file from Chart.yaml, so only the
+	// download file names carry the chart suffix.
+	t.Run("passes the chart suffix apart", func(t *testing.T) {
+		pin := newPin()
+		pin.ChartVersion = "1"
+		if r := run(t, pin); !r.ran("-chart-version="+productVer, "-helm-release=1") {
+			t.Errorf("want the bare chart version and the suffix apart, ran: %v", r.args())
+		}
+	})
+
+	t.Run("takes flannel from the pin", func(t *testing.T) {
+		if r := run(t, newPin()); !r.ran("-flannel-version=" + pinnedversion.FlannelComponent.Version) {
+			t.Errorf("want the pinned flannel version, ran: %v", r.args())
+		}
+	})
+
+	t.Run("checks no flannel when the pin has none", func(t *testing.T) {
+		pin := newPin()
+		delete(pin.Components, pinnedversion.FlannelComponentName)
+		if r := run(t, pin); !r.ran("-flannel-version=") || r.ran("-flannel-version=v") {
+			t.Errorf("want an empty flannel version, ran: %v", r.args())
+		}
+	})
 }

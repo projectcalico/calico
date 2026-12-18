@@ -1,5 +1,4 @@
-# Builds and publishes an official release from the promoted run's commit, then
-# packages OpenStack for the version that release produced.
+# Publishes and checks an official release from the promoted commit.
 #
 # Manual only: the tag comes from the tree, so a person has to decide this
 # commit is the release.
@@ -70,3 +69,15 @@ steps:
         mv release/packaging/output release/packaging/openstack
         artifact push workflow release/packaging/openstack || true
       fi
+
+  - name: post-release-checks
+    depends: [openstack-packages]
+    timeout: 30m
+    requests: {cpu: 1500m, memory: 4Gi}
+    secretBundles:
+      - name: oss-hashrelease-tester
+        keys:
+          - name: MARVIN_GITHUB_READ_TOKEN
+            as: GITHUB_TOKEN
+    commands: |
+      make postrelease-checks

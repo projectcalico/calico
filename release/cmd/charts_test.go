@@ -29,6 +29,7 @@ import (
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/charts"
+	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -388,8 +389,12 @@ func TestChartsBuildForAHashrelease(t *testing.T) {
 	if !strings.Contains(string(values), pinned) {
 		t.Errorf("expected the chart values rewritten to %s, got %q", pinned, values)
 	}
-	if !r.ran("--url", "gentle-otter") {
-		t.Error("expected the index to point at the hashrelease")
+	want, err := charts.SiteURL(hashreleaseserver.HashreleaseURL("gentle-otter"), filepath.Join(baseHashreleaseOutputDir(cfg.RepoRootDir), "abc123"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.ran("--url", want) {
+		t.Errorf("expected the index to point at %s", want)
 	}
 	if r.ran("--url", "releases/download") {
 		t.Error("expected no GitHub release url for a hashrelease")
