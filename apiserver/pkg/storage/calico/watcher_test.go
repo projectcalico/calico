@@ -3,11 +3,13 @@
 package calico
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	aapierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
+	"k8s.io/utils/ptr"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
@@ -186,5 +189,28 @@ func testCheckStop(t *testing.T, i int, w watch.Interface) {
 		}
 	case <-time.After(wait.ForeverTestTimeout):
 		t.Errorf("#%d: time out after waiting 1s on ResultChan", i)
+	}
+}
+
+func TestWatchRejectsStreamingList(t *testing.T) {
+	store := &resourceStore{aapiType: reflect.TypeFor[v3.NetworkPolicy](), isNamespaced: true, resourceName: "NetworkPolicy"}
+	streamingList := storage.ListOptions{SendInitialEvents: ptr.To(true)}
+	key := "projectcalico.org/networkpolicies/default"
+
+	watchFuncs := map[string]func(context.Context, string, storage.ListOptions) (watch.Interface, error){
+		"Watch":     store.Watch,
+		"WatchList": store.WatchList,
+	}
+	for name, watchFunc := range watchFuncs {
+		t.Run(name, func(t *testing.T) {
+			watcher, err := watchFunc(context.Background(), key, streamingList)
+			if watcher != nil {
+				t.Fatalf("expected no watcher, got %v", watcher)
+			}
+			// Client informers only fall back to a plain list on an error response.
+			if !aapierrors.IsInvalid(err) {
+				t.Fatalf("expected an Invalid error, got %v", err)
+			}
+		})
 	}
 }

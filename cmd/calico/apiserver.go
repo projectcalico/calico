@@ -20,8 +20,6 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
-	"k8s.io/apiserver/pkg/features"
-	"k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/component-base/cli"
 	"k8s.io/component-base/logs"
 
@@ -39,15 +37,6 @@ func newAPIServerCommand() *cobra.Command {
 		Run: func(cmd *cobra.Command, args []string) {
 			logs.InitLogs()
 			defer logs.FlushLogs()
-
-			err := feature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
-				string(features.WatchList): false,
-			})
-			if err != nil {
-				logrus.WithError(err).Error("Error setting feature gates")
-				logs.FlushLogs()
-				os.Exit(1)
-			}
 
 			if len(os.Getenv("GOMAXPROCS")) == 0 {
 				runtime.GOMAXPROCS(runtime.NumCPU())
