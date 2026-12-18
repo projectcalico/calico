@@ -1082,7 +1082,9 @@ func (c *nodeComponent) nodeDaemonset(cniCfgMap *corev1.ConfigMap) *appsv1.Daemo
 		annotations[bgpLayoutHashAnnotation] = rmeta.AnnotationHash(c.cfg.BGPLayouts.Data)
 	}
 
-	initContainers = append(initContainers, c.flexVolumeContainer())
+	if c.cfg.Installation.FlexVolumeDriverCleanupEnabled() {
+		initContainers = append(initContainers, c.flexVolumeContainer())
+	}
 
 	// Mount the bpf fs for the node container.
 	// This is required for the BPF dataplane, but also for the other dataplanes
@@ -1226,8 +1228,10 @@ func (c *nodeComponent) nodeVolumes() []corev1.Volume {
 		volumes = append(volumes, corev1.Volume{Name: "cni-plugins-stage", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	}
 
-	flexVolumes, _, _ := c.flexVolumeDriverLocations()
-	volumes = append(volumes, flexVolumes...)
+	if c.cfg.Installation.FlexVolumeDriverCleanupEnabled() {
+		flexVolumes, _, _ := c.flexVolumeDriverLocations()
+		volumes = append(volumes, flexVolumes...)
+	}
 	if c.cfg.BirdTemplates != nil {
 		volumes = append(volumes,
 			corev1.Volume{
@@ -1381,7 +1385,7 @@ func flexVolumeRoot(provider operatorv1.Provider) (string, string) {
 // behind by an earlier release: the host directories to mount, and the driver directories inside those mounts.
 //
 // A driver directory's parent is mounted, not the directory itself, so that the directory can be deleted and so
-// that mounting it never creates it.
+// that mounting it never creates it for kubelet to find.
 func (c *nodeComponent) flexVolumeDriverLocations() (volumes []corev1.Volume, mounts []corev1.VolumeMount, driverDirs []string) {
 	addLocation := func(name, hostDir string, hostDirType corev1.HostPathType, pluginDirInVolume string) {
 		mountPath := "/host/" + name
@@ -1410,16 +1414,22 @@ func (c *nodeComponent) flexVolumeDriverLocations() (volumes []corev1.Volume, mo
 	}
 	if path != "." && path != "None" && path != filepath.Join(root, pluginDir) {
 		// Nothing guarantees that a user-supplied plugin dir exists on every node, and a missing hostPath of type
-		// Directory would stop calico-node from starting.
+		// Directory would stop calico-node from starting. So this one is created where it is missing.
 		addLocation("flexvol-driver-custom-host", path, corev1.HostPathDirectoryOrCreate, "")
 	}
 	return volumes, mounts, driverDirs
 }
 
 // flexVolumeContainer creates the init container that removes the deprecated FlexVolume driver from the host.
+//
+// Keep this until at least December 2028. It installs nothing, so it can look like dead code, but users may
+// upgrade straight from any release that installed the driver and this is the only thing that removes it.
 func (c *nodeComponent) flexVolumeContainer() corev1.Container {
 	_, mounts, driverDirs := c.flexVolumeDriverLocations()
 	command := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall"}
+	for _, mount := range mounts {
+		command = append(command, "--host-root", mount.MountPath)
+	}
 	for _, driverDir := range driverDirs {
 		command = append(command, "--target", driverDir)
 	}

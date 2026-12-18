@@ -2017,7 +2017,11 @@ var _ = Describe("Node rendering tests", func() {
 
 					// A driver directory itself must never be the hostPath: mounting it would create it.
 					dirMustExist := corev1.HostPathDirectory
-					expectedCommand := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall", "--target", defaultDriverDir, "--target", defaultDriverDir + "nodeagent~uds"}
+					expectedCommand := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall", "--host-root", "/host/flexvol-driver-host"}
+					if customPluginDir != "" {
+						expectedCommand = append(expectedCommand, "--host-root", "/host/flexvol-driver-custom-host")
+					}
+					expectedCommand = append(expectedCommand, "--target", defaultDriverDir, "--target", defaultDriverDir+"nodeagent~uds")
 					expectedMounts := []corev1.VolumeMount{{MountPath: "/host/flexvol-driver-host", Name: "flexvol-driver-host"}}
 					expectedVolumes := []corev1.Volume{{
 						Name:         "flexvol-driver-host",
@@ -2057,6 +2061,23 @@ var _ = Describe("Node rendering tests", func() {
 				Entry("custom path", operatorv1.ProviderNone, "/opt/custom/plugins/", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/opt/custom/plugins"),
 				Entry("migrated custom driver dir", operatorv1.ProviderNone, "/opt/custom/plugins/nodeagent~uds", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/opt/custom/plugins"),
 			)
+
+			It("should leave the FlexVolume plugin dirs alone when the driver cleanup is disabled", func() {
+				cleanupDisabled := operatorv1.FlexVolumeDriverCleanupDisabled
+				defaultInstance.FlexVolumeDriverCleanup = &cleanupDisabled
+				defaultInstance.FlexVolumePath = "/opt/custom/plugins/"
+				component := render.Node(&cfg)
+				Expect(component.ResolveImages(nil)).To(BeNil())
+				resources, _ := component.Objects()
+
+				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
+				Expect(dsResource).ToNot(BeNil())
+				ds := dsResource.(*appsv1.DaemonSet)
+
+				Expect(rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")).To(BeNil())
+				Expect(ds.Spec.Template.Spec.Volumes).NotTo(ContainElement(HaveField("Name", HavePrefix("flexvol-driver"))))
+				verifyInitContainers(ds, defaultInstance)
+			})
 
 			It("should omit the cni-plugins init container when CNI.InstallMode is CalicoOnly", func() {
 				mode := operatorv1.CNIInstallModeCalicoOnly
@@ -3358,8 +3379,9 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 	if instance.CertificateManagement != nil {
 		numInitContainers++
 	}
-	// The FlexVolume driver cleanup is always present.
-	numInitContainers++
+	if instance.FlexVolumeDriverCleanupEnabled() {
+		numInitContainers++
+	}
 	Expect(ds.Spec.Template.Spec.InitContainers).To(HaveLen(numInitContainers))
 
 	// Verify the key/cert init container is correct when certificate management is enabled.
@@ -3482,11 +3504,14 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		}))
 
-	// Verify the Flex volume container image.
 	flexvolContainer := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
+	if !instance.FlexVolumeDriverCleanupEnabled() {
+		Expect(flexvolContainer).To(BeNil())
+		return
+	}
 	Expect(flexvolContainer).NotTo(BeNil())
 	Expect(flexvolContainer.Image).To(Equal(fmt.Sprintf("quay.io/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)))
-	Expect(flexvolContainer.Command[:4]).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "uninstall"}))
+	verifyFlexVolumeCommand(ds, flexvolContainer)
 
 	Expect(*flexvolContainer.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
 	Expect(*flexvolContainer.SecurityContext.Privileged).To(BeTrue())
@@ -3502,6 +3527,46 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 		&corev1.SeccompProfile{
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		}))
+}
+
+// verifyFlexVolumeCommand checks that the cleanup only names driver directories on host directories that it mounts,
+// and that it covers both driver directories under every mount.
+func verifyFlexVolumeCommand(ds *appsv1.DaemonSet, flexvolContainer *corev1.Container) {
+	Expect(len(flexvolContainer.Command)).To(BeNumerically(">", 4))
+	Expect(flexvolContainer.Command[:4]).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "uninstall"}))
+	flagArgs := flexvolContainer.Command[4:]
+	Expect(len(flagArgs) % 2).To(BeZero())
+
+	var hostRoots, targets []string
+	for i := 0; i < len(flagArgs); i += 2 {
+		switch flagArgs[i] {
+		case "--host-root":
+			hostRoots = append(hostRoots, flagArgs[i+1])
+		case "--target":
+			targets = append(targets, flagArgs[i+1])
+		default:
+			Fail(fmt.Sprintf("unexpected flag %q in %v", flagArgs[i], flexvolContainer.Command))
+		}
+	}
+
+	Expect(flexvolContainer.VolumeMounts).NotTo(BeEmpty())
+	var mountPaths []string
+	targetsUnderMounts := 0
+	for _, mount := range flexvolContainer.VolumeMounts {
+		mountPaths = append(mountPaths, mount.MountPath)
+		Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(HaveField("Name", mount.Name)))
+
+		var driverDirNames []string
+		for _, target := range targets {
+			if strings.HasPrefix(target, mount.MountPath+"/") {
+				driverDirNames = append(driverDirNames, target[strings.LastIndex(target, "/")+1:])
+			}
+		}
+		Expect(driverDirNames).To(ConsistOf("nodeagent~uds", "nodeagent~udsnodeagent~uds"), "targets under %s", mount.MountPath)
+		targetsUnderMounts += len(driverDirNames)
+	}
+	Expect(hostRoots).To(ConsistOf(mountPaths))
+	Expect(targets).To(HaveLen(targetsUnderMounts))
 }
 
 var _ = Describe("Node CNI address family selection", func() {

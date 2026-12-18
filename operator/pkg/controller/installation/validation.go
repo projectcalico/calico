@@ -307,7 +307,7 @@ func validateCustomResource(instance *operatorv1.Installation) error {
 		}
 	}
 
-	// Verify that the flexvolume path is valid - either "None" (to disable) or a valid absolute path.
+	// "None" is accepted because installs that never wanted the FlexVolume driver still carry it.
 	if instance.Spec.FlexVolumePath != "None" && !path.IsAbs(instance.Spec.FlexVolumePath) {
 		return fmt.Errorf("installation spec.FlexVolumePath '%s' is not an absolute path",
 			instance.Spec.FlexVolumePath)

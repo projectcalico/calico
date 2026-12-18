@@ -39,6 +39,8 @@ const (
 	// tmpBinaryPrefix matches the temp files the installer wrote next to the
 	// driver before renaming them into place.
 	tmpBinaryPrefix = ".uds."
+	// maxSymlinkHops matches the kernel's limit on links followed in one path lookup.
+	maxSymlinkHops = 40
 )
 
 // NewCommand returns the root cobra command for FlexVolume driver cleanup.
@@ -50,7 +52,7 @@ func NewCommand() *cobra.Command {
 		SilenceUsage:  true,
 	}
 
-	var targets []string
+	var hostRoots, targets []string
 	uninstallCmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove the FlexVolume driver from the host filesystem.",
@@ -58,57 +60,172 @@ func NewCommand() *cobra.Command {
 			if len(targets) == 0 {
 				return fmt.Errorf("target is required")
 			}
+			// Every target is attempted, so that one bad location cannot leave a driver behind in another.
+			var uninstallErrs []error
 			for _, target := range targets {
-				if err := uninstallDriver(target); err != nil {
-					return err
+				hostRoot, err := hostRootOf(target, hostRoots)
+				if err == nil {
+					err = uninstallDriver(hostRoot, target)
+				}
+				if err != nil {
+					logrus.WithError(err).WithField("dir", target).Error("Failed to remove the FlexVolume driver.")
+					uninstallErrs = append(uninstallErrs, fmt.Errorf("%s: %w", target, err))
 				}
 			}
-			return nil
+			return errors.Join(uninstallErrs...)
 		},
 	}
+	uninstallCmd.Flags().StringArrayVar(&hostRoots, "host-root", nil, "Path where a host directory is mounted (e.g. /host/driver). Every target must be inside one. May be repeated.")
 	uninstallCmd.Flags().StringArrayVar(&targets, "target", nil, "Path to a driver directory on the host (e.g. /host/driver/nodeagent~uds). May be repeated.")
 
 	rootCmd.AddCommand(uninstallCmd)
 	return rootCmd
 }
 
-func uninstallDriver(target string) error {
-	if base := filepath.Base(target); base != driverDirName && base != misplacedDriverDirName {
-		return fmt.Errorf("target basename must be %q or %q, got %q", driverDirName, misplacedDriverDirName, base)
+func hostRootOf(target string, hostRoots []string) (string, error) {
+	for _, hostRoot := range hostRoots {
+		if relative, err := filepath.Rel(hostRoot, target); err == nil && filepath.IsLocal(relative) {
+			return hostRoot, nil
+		}
 	}
+	return "", fmt.Errorf("target is not inside any host root %q", hostRoots)
+}
 
-	info, err := os.Lstat(target)
+// uninstallDriver removes the driver from the target directory, which is on the host directory mounted at hostRoot.
+//
+// Only a driver that kubelet could still execute is an error. Anything else that is left behind is harmless, and
+// failing over it would stop the node's pod from starting for no benefit.
+func uninstallDriver(hostRoot, target string) error {
+	driverDirBase := filepath.Base(target)
+	if driverDirBase != driverDirName && driverDirBase != misplacedDriverDirName {
+		return fmt.Errorf("target basename must be %q or %q, got %q", driverDirName, misplacedDriverDirName, driverDirBase)
+	}
+	relativePluginDir, err := filepath.Rel(hostRoot, filepath.Dir(target))
+	if err != nil {
+		return err
+	}
+	pluginDir, err := resolveOnHost(hostRoot, relativePluginDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", target)
-	}
+	driverDir := filepath.Join(pluginDir, driverDirBase)
+	logCtx := logrus.WithField("dir", target)
 
-	entries, err := os.ReadDir(target)
-	if err != nil {
+	info, err := os.Lstat(driverDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		// Kubelet runs a driver through a link that appears while it is watching the plugin dir. No release
+		// created one, and removing the link leaves whatever it points at alone.
+		if err := os.Remove(driverDir); err != nil {
+			return fmt.Errorf("removing symlinked driver directory: %w", err)
+		}
+		logCtx.Info("Removed a symlink in place of the FlexVolume driver directory.")
+		return nil
+	}
+	if !info.IsDir() {
+		logCtx.Warn("Left the FlexVolume driver directory alone: it is not a directory, so kubelet cannot load a driver from it.")
+		return nil
+	}
+
+	driverRemoved := true
+	if err := os.Remove(filepath.Join(driverDir, driverBinary)); errors.Is(err, fs.ErrNotExist) {
+		driverRemoved = false
+	} else if err != nil {
+		return fmt.Errorf("removing driver: %w", err)
+	}
+	if driverRemoved {
+		logCtx.Info("Removed the FlexVolume driver.")
+	}
+
+	removeLeftovers(driverDir, logCtx)
+	return nil
+}
+
+// removeLeftovers tidies up what kubelet never executes, so nothing here is worth failing over.
+func removeLeftovers(driverDir string, logCtx *logrus.Entry) {
+	entries, err := os.ReadDir(driverDir)
+	if err != nil {
+		logCtx.WithError(err).Warn("Could not list the FlexVolume driver directory, leaving it in place.")
+		return
+	}
+	foreignFiles := false
 	for _, entry := range entries {
-		if entry.Name() != driverBinary && !strings.HasPrefix(entry.Name(), tmpBinaryPrefix) {
+		if !strings.HasPrefix(entry.Name(), tmpBinaryPrefix) {
+			foreignFiles = true
 			continue
 		}
-		if err := os.Remove(filepath.Join(target, entry.Name())); err != nil {
-			return err
+		if err := os.Remove(filepath.Join(driverDir, entry.Name())); err != nil {
+			logCtx.WithError(err).WithField("file", entry.Name()).Warn("Could not remove a temporary copy of the FlexVolume driver.")
 		}
 	}
+	if foreignFiles {
+		// Anything else in the directory was not put there by Calico.
+		logCtx.Warn("Left the FlexVolume driver directory in place, because it holds other files.")
+		return
+	}
+	if err := os.Remove(driverDir); err != nil {
+		logCtx.WithError(err).Warn("Could not remove the empty FlexVolume driver directory.")
+	}
+}
 
-	// Anything else in the directory was not put there by Calico, so the
-	// directory is only removed if it is now empty.
-	if err := os.Remove(target); err != nil {
-		if remaining, readErr := os.ReadDir(target); readErr == nil && len(remaining) > 0 {
-			logrus.WithField("dir", target).Warn("Removed the FlexVolume driver but left its directory, which holds other files.")
-			return nil
+// resolveOnHost returns the path, inside the host directory mounted at hostRoot, that relativePath names on the
+// host. It returns fs.ErrNotExist if the host has no such path.
+//
+// The kernel would resolve a symlink against this container's filesystem, where an absolute link target is
+// missing or is something else entirely. That would make an installed driver look absent, so links are followed
+// by hand and one that cannot be followed inside the mount is an error.
+func resolveOnHost(hostRoot, relativePath string) (string, error) {
+	resolved := hostRoot
+	pending := splitPath(relativePath)
+	for hops := 0; len(pending) > 0; {
+		component := pending[0]
+		pending = pending[1:]
+		if component == ".." {
+			if resolved == hostRoot {
+				return "", fmt.Errorf("%s leaves the mounted host directory %s, so the driver cannot be checked there", relativePath, hostRoot)
+			}
+			resolved = filepath.Dir(resolved)
+			continue
 		}
-		return err
+
+		candidate := filepath.Join(resolved, component)
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			resolved = candidate
+			continue
+		}
+
+		linkTarget, err := os.Readlink(candidate)
+		if err != nil {
+			return "", err
+		}
+		if hops++; hops > maxSymlinkHops {
+			return "", fmt.Errorf("too many symlinks resolving %s", relativePath)
+		}
+		if filepath.IsAbs(linkTarget) {
+			return "", fmt.Errorf("%s is a symlink to %s on the host, which is not mounted, so the driver cannot be checked there; "+
+				"replace the link with the directory, or remove the driver by hand and disable the clean-up", candidate, linkTarget)
+		}
+		pending = append(splitPath(linkTarget), pending...)
 	}
-	logrus.WithField("dir", target).Info("Removed the FlexVolume driver.")
-	return nil
+	return resolved, nil
+}
+
+func splitPath(path string) []string {
+	var components []string
+	for _, component := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
+		if component != "" && component != "." {
+			components = append(components, component)
+		}
+	}
+	return components
 }
