@@ -94,7 +94,15 @@ func (c *bgpNodeUpdateProcessor) Process(kvp *model.KVPair) ([]*model.KVPair, er
 					err = perr
 				}
 			}
-			if bgp.ASNumber != nil {
+
+			// AS 0 is reserved and BIRD refuses it, which would fail the BIRD config check
+			// on every node that peers with this one.  It isn't rejected on write, because
+			// calico-node rewrites its own Node at startup and would then fail to start if
+			// one were already stored, so treat it as unset and use the global AS instead.
+			if bgp.ASNumber != nil && *bgp.ASNumber == 0 {
+				log.WithField("node", node.Name).Warn(
+					"Ignoring BGP AS number 0 on node, which is reserved; using the global AS number instead")
+			} else if bgp.ASNumber != nil {
 				asNum = bgp.ASNumber.String()
 			}
 			rrClusterID = bgp.RouteReflectorClusterID
