@@ -26,7 +26,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/smithy-go v1.28.13
 	github.com/bits-and-blooms/bitset v1.30.0
-	github.com/buger/jsonparser v1.6.1
 	github.com/cloudflare/cfssl v1.7.2
 	github.com/container-storage-interface/spec v1.14.0
 	github.com/containernetworking/cni v1.3.1
@@ -218,6 +217,7 @@ require (
 	github.com/bitfield/gotestdox v0.2.2 // indirect
 	github.com/blang/semver/v4 v4.0.0 // indirect
 	github.com/boombuler/barcode v1.1.1 // indirect
+	github.com/buger/jsonparser v1.6.1 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/chai2010/gettext-go v1.0.3 // indirect

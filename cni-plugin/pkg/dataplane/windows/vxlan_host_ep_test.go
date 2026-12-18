@@ -42,6 +42,7 @@ func TestVXLANHostEPIsCurrent(t *testing.T) {
 		{"empty management IP in PA", networkID, paPolicy(""), false},
 		{"no PA policy", networkID, []json.RawMessage{json.RawMessage(`{"Type":"OutBoundNAT"}`)}, false},
 		{"no policies", networkID, nil, false},
+		{"malformed policy skipped", networkID, append([]json.RawMessage{json.RawMessage(`{`)}, paPolicy(mgmtIP)...), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := vxlanHostEPIsCurrent(tc.epNetwork, tc.epPolicies, networkID, mgmtIP); got != tc.want {

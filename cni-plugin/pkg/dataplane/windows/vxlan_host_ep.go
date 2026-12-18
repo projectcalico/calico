@@ -17,8 +17,6 @@ package windows
 import (
 	"encoding/json"
 	"strings"
-
-	"github.com/buger/jsonparser"
 )
 
 // vxlanHostEPIsCurrent reports whether an existing VXLAN host endpoint belongs
@@ -34,13 +32,15 @@ func vxlanHostEPIsCurrent(epNetworkID string, epPolicies []json.RawMessage, netw
 	if !strings.EqualFold(epNetworkID, networkID) {
 		return false
 	}
-	for _, policy := range epPolicies {
-		policyType, _ := jsonparser.GetUnsafeString(policy, "Type")
-		if policyType != "PA" {
+	for _, raw := range epPolicies {
+		var policy struct {
+			Type string
+			PA   string
+		}
+		if err := json.Unmarshal(raw, &policy); err != nil {
 			continue
 		}
-		pa, _ := jsonparser.GetUnsafeString(policy, "PA")
-		if pa == managementIP {
+		if policy.Type == "PA" && policy.PA == managementIP {
 			return true
 		}
 	}
