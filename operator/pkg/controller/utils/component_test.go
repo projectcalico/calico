@@ -38,6 +38,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
+	"github.com/projectcalico/calico/operator/pkg/apigroup"
 	"github.com/projectcalico/calico/operator/pkg/apis"
 	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/controller/status"
@@ -145,6 +146,21 @@ var _ = Describe("Component handler tests", func() {
 		Expect(err).To(BeNil())
 
 		err = c.Get(ctx, client.ObjectKey{Name: "test-policy", Namespace: "default"}, &v3.NetworkPolicy{})
+		Expect(errors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("skips projectcalico.org objects in v1 mode, where nothing serves that API", func() {
+		apigroup.Set(apigroup.V1)
+		DeferCleanup(apigroup.Set, apigroup.Unknown)
+
+		np := &v3.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "test-policy", Namespace: "default"}}
+		dep := &apps.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "test-dep", Namespace: "default"}}
+		fc := &fakeComponent{supportedOSType: rmeta.OSTypeLinux, objs: []client.Object{np, dep}}
+
+		Expect(handler.CreateOrUpdateOrDelete(ctx, fc, sm)).To(Succeed())
+
+		Expect(c.Get(ctx, client.ObjectKey{Name: "test-dep", Namespace: "default"}, &apps.Deployment{})).To(Succeed())
+		err := c.Get(ctx, client.ObjectKey{Name: "test-policy", Namespace: "default"}, &v3.NetworkPolicy{})
 		Expect(errors.IsNotFound(err)).To(BeTrue())
 	})
 

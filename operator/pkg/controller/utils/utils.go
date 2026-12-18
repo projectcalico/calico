@@ -311,27 +311,10 @@ func AddClusterWatch(c ctrlruntime.Controller, obj client.Object, h handler.Even
 	return AddNamespacedWatch(c, obj, h)
 }
 
-// IsProjectCalicoV3Available checks if projectcalico.org/v3 APIs are available. If the v3 parameter is true, it will skip the check and return true.
-func IsProjectCalicoV3Available(client client.Client, opts options.ControllerOptions, l logr.Logger) bool {
-	if opts.UseV3CRDs {
-		return true
-	}
-
-	instance, msg, err := GetAPIServer(context.Background(), client)
-	if err != nil {
-		if errors.IsNotFound(err) {
-			l.V(3).Info("APIServer resource does not exist")
-			return false
-		}
-		l.Error(err, "Unable to retrieve APIServer resource", "msg", msg)
-		return false
-	}
-
-	if instance.Status.State != operatorv1.TigeraStatusReady {
-		l.V(3).Info("APIServer resource not ready")
-		return false
-	}
-	return true
+// IsProjectCalicoV3Available reports whether the cluster serves the projectcalico.org/v3 API.
+// Only v3 CRD mode does: the operator runs no aggregated API server to serve it in v1 mode.
+func IsProjectCalicoV3Available(opts options.ControllerOptions) bool {
+	return opts.UseV3CRDs
 }
 
 // FetchClusterInformation fetches and returns the clusterinformation.

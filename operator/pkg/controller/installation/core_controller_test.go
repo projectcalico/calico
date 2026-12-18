@@ -37,6 +37,7 @@ import (
 	schedv1 "k8s.io/api/scheduling/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -54,6 +55,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/controller"
 	"github.com/projectcalico/calico/operator/pkg/controller/certificatemanager"
 	"github.com/projectcalico/calico/operator/pkg/controller/managedfields"
+	"github.com/projectcalico/calico/operator/pkg/controller/migration/datastoremigration"
 	"github.com/projectcalico/calico/operator/pkg/controller/options"
 	"github.com/projectcalico/calico/operator/pkg/controller/status"
 	"github.com/projectcalico/calico/operator/pkg/controller/typhaautoscaler"
@@ -1229,6 +1231,33 @@ var _ = Describe("Testing core-controller installation", func() {
 			// Should set the BPFEnabled field.
 			Expect(fc.Spec.BPFEnabled).NotTo(BeNil())
 			Expect(*fc.Spec.BPFEnabled).To(BeFalse())
+		})
+
+		It("should write the Installation status before reporting a blocked migration", func() {
+			r.migrationWatchReady = ready
+			r.mapServed = func() bool { return true }
+			createMigration := &unstructured.Unstructured{}
+			createMigration.SetGroupVersionKind(datastoremigration.ServedVersion().WithKind(datastoremigration.Kind))
+			createMigration.SetName("v1-to-v3")
+			Expect(unstructured.SetNestedField(createMigration.Object, datastoremigration.PhaseFailed, "status", "phase")).To(Succeed())
+			Expect(unstructured.SetNestedField(createMigration.Object, "2 resources conflict", "status", "message")).To(Succeed())
+			Expect(c.Create(ctx, createMigration)).To(Succeed())
+
+			// Degrading marks the status unavailable, which ends the reconcile early. So record whether
+			// the Installation status was already written when the blocked migration was reported.
+			var variantWhenReported operator.ProductVariant
+			mockStatus.On("SetDegraded", operator.ResourceNotReady, "The datastore migration to projectcalico.org/v3 is blocked: 2 resources conflict", nil, mock.Anything).Return().Run(func(mock.Arguments) {
+				written := &operator.Installation{}
+				Expect(c.Get(ctx, utils.DefaultInstanceKey, written)).To(Succeed())
+				variantWhenReported = written.Status.Variant
+			})
+
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			_, err := r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+
+			mockStatus.AssertCalled(GinkgoT(), "SetDegraded", operator.ResourceNotReady, "The datastore migration to projectcalico.org/v3 is blocked: 2 resources conflict", nil, mock.Anything)
+			Expect(variantWhenReported).To(Equal(operator.Calico))
 		})
 
 		It("should reconcile namespace, role binding and pull secrets", func() {
