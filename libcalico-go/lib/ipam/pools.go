@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2019 Tigera, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,6 +15,8 @@ package ipam
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +33,10 @@ type PoolAccessorInterface interface {
 	GetAllPools(ctx context.Context) ([]v3.IPPool, error)
 }
 
+// errInvalidSelector marks an error from a pool selector that does not parse, as opposed to one that merely fails to
+// match.
+var errInvalidSelector = errors.New("invalid selector")
+
 // SelectsNode determines whether or not the IPPool's nodeSelector
 // matches the labels on the given node.
 func SelectsNode(pool v3.IPPool, n internalapi.Node) (bool, error) {
@@ -41,7 +47,7 @@ func SelectsNode(pool v3.IPPool, n internalapi.Node) (bool, error) {
 	// Check for valid selector syntax.
 	sel, err := selector.Parse(pool.Spec.NodeSelector)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: pool %s nodeSelector %q: %w", errInvalidSelector, pool.Name, pool.Spec.NodeSelector, err)
 	}
 	// Return whether or not the selector matches.
 	return sel.Evaluate(n.Labels), nil
@@ -58,7 +64,7 @@ func SelectsNamespace(pool v3.IPPool, namespace *corev1.Namespace) (bool, error)
 	// Check for valid selector syntax.
 	sel, err := selector.Parse(pool.Spec.NamespaceSelector)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: pool %s namespaceSelector %q: %w", errInvalidSelector, pool.Name, pool.Spec.NamespaceSelector, err)
 	}
 
 	// Return whether or not the selector matches.
