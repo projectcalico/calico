@@ -14,15 +14,16 @@
 
 // felix-bpf-kernels-plan writes felix-bpf-kernels' vm-runner jobs file: the
 // full kernel matrix, or the full suite on 6.12 alone when no kernel-sensitive
-// path changed.  Scheduled runs always run the matrix.
+// path changed.  Scheduled runs, and any cron run, always run the matrix, with
+// the nightly kernels.
 //
 // Usage:
 //
-//	felix-bpf-kernels-plan -out <jobs.json> [-ref-type <type>] [-commit-range <range>]
-//	    [-kernels <kernels.list>] [-calico-dir <dir>]
+//	felix-bpf-kernels-plan -out <jobs.json> [-ref-type <type>] [-cron <name>]
+//	    [-commit-range <range>] [-kernels <kernels.list>] [-calico-dir <dir>]
 //
-// CI passes its CI_GIT_REF_TYPE and CI_GIT_COMMIT_RANGE; the range is diffed in
-// the current directory's git repo.
+// CI passes its CI_GIT_REF_TYPE, CI_CRON_NAME and CI_GIT_COMMIT_RANGE; the range
+// is diffed in the current directory's git repo.
 package main
 
 import (
@@ -89,24 +90,25 @@ func main() {
 	kernelsList := flag.String("kernels", "felix/hack/bpf-kernels/kernels.list", "the kernel matrix")
 	calicoDir := flag.String("calico-dir", "calico", "the working copy's directory under the VM's home")
 	refType := flag.String("ref-type", "", "the run's ref type; NIGHTLY runs the matrix")
+	cron := flag.String("cron", "", "the CronWorkflow that started the run; any runs the matrix")
 	commitRange := flag.String("commit-range", "", "the git range whose changes pick the jobs; empty runs the matrix")
 	flag.Parse()
 	if *out == "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*out, *refType, *commitRange, *kernelsList, *calicoDir); err != nil {
+	if err := run(*out, *refType, *cron, *commitRange, *kernelsList, *calicoDir); err != nil {
 		fmt.Fprintln(os.Stderr, "felix-bpf-kernels-plan:", err)
 		os.Exit(1)
 	}
 }
 
-func run(out, refType, commitRange, kernelsList, calicoDir string) error {
+func run(out, refType, cron, commitRange, kernelsList, calicoDir string) error {
 	kernels, err := readKernels(kernelsList)
 	if err != nil {
 		return err
 	}
-	reason, specs := plan(refType, commitRange, gitDiff, kernels)
+	reason, specs := plan(refType, cron, commitRange, gitDiff, kernels)
 	fmt.Fprintln(os.Stderr, "felix-bpf-kernels-plan:", reason)
 	for _, s := range specs {
 		fmt.Fprintln(os.Stderr, " ", s.id, strings.Join(s.vars, " "))
@@ -115,10 +117,13 @@ func run(out, refType, commitRange, kernelsList, calicoDir string) error {
 }
 
 // plan picks the jobs and says why.
-func plan(refType, commitRange string, diff func(string) ([]string, error), kernels []kernel) (string, []spec) {
-	// ArgoCI marks a CronWorkflow's runs NIGHTLY, whatever their schedule.
+func plan(refType, cron, commitRange string, diff func(string) ([]string, error), kernels []kernel) (string, []spec) {
+	// ArgoCI marks a scheduled CronWorkflow run NIGHTLY; a cron started from a PR keeps PR.
 	if refType == "NIGHTLY" {
-		return "full matrix: scheduled run", matrix(kernels)
+		return "full matrix with the nightly kernels: scheduled run", scheduledMatrix(kernels)
+	}
+	if cron != "" {
+		return "full matrix with the nightly kernels: cron " + cron, scheduledMatrix(kernels)
 	}
 	if commitRange == "" {
 		return "full matrix: no commit range", matrix(kernels)
@@ -153,13 +158,28 @@ func kernelSensitive(path string) bool {
 // hangs.  The load job goes fourth, behind the longest ranges.
 func matrix(kernels []kernel) []spec {
 	// Every full-suite kernel's 3G VM runs at once on the 8-CPU, 32G host.
-	full := "PARALLEL=" + strconv.Itoa(countSuite(kernels, "full"))
+	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(countSuite(kernels, "full")))
+}
+
+// scheduledMatrix adds the nightly kernels to every full job.
+func scheduledMatrix(kernels []kernel) []spec {
+	var names []string
+	for _, k := range kernels {
+		if slices.Contains(k.suites, "full") || slices.Contains(k.suites, "nightly") {
+			names = append(names, k.name)
+		}
+	}
+	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(len(names)), "KERNELS="+strings.Join(names, ","))
+}
+
+func matrixOf(kernels []kernel, fullVars ...string) []spec {
 	var specs []spec
 	for i, r := range ranges {
 		if i == 3 {
 			specs = append(specs, spec{"load", []string{"SUITE=load", "PARALLEL=" + strconv.Itoa(countSuite(kernels, "load")), "DEADLINE=8m"}})
 		}
-		specs = append(specs, spec{"full-" + r.name, []string{"SUITE=full", full, "DEADLINE=10m", "FOCUS=" + r.focus}})
+		vars := append([]string{"SUITE=full"}, fullVars...)
+		specs = append(specs, spec{"full-" + r.name, append(vars, "DEADLINE=10m", "FOCUS="+r.focus)})
 	}
 	return specs
 }
