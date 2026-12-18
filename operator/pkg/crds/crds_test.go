@@ -149,6 +149,18 @@ var _ = Describe("test crds pkg", func() {
 		})
 	}
 
+	// A v1-mode cluster whose CRDs come from this chart, rather than the operator, can only
+	// move to v3 CRDs if the chart installs the CRD the migration runs through.
+	It("ships the DatastoreMigration CRD in the crd.projectcalico.org.v1 chart", func() {
+		const file = "migration.projectcalico.org_datastoremigrations.yaml"
+		want, err := os.ReadFile(filepath.Join("../../../kube-controllers/pkg/apis/migration/v1/crd", file))
+		Expect(err).NotTo(HaveOccurred())
+
+		chart, err := os.ReadFile(filepath.Join("../../../charts/crd.projectcalico.org.v1/templates", file))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(chart).To(Equal(want))
+	})
+
 	// The operator updates each CRD it installs on every reconcile, and its ClusterRole
 	// grants update by name, so a CRD missing from that list degrades the install.
 	for _, v3 := range []bool{true, false} {
