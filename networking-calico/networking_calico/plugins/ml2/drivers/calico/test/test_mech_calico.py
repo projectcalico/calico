@@ -81,32 +81,19 @@ class TestMechanismDriver(lib.Lib):
 
         m_elector.assert_called_once()
 
-    @mock.patch("time.time")
-    def test_is_master(self, m_time):
-        m_time.return_value = 5
-
-        self.driver._is_master = mock.MagicMock()
-        self.driver._is_master.value = 1
+    @mock.patch.object(mech_calico, "MasterChecker")
+    def test_is_master(self, m_checker_cls):
+        # is_master() creates one MasterChecker, for our server and region, and asks it
+        # each time.
+        m_checker_cls.return_value.is_master.side_effect = [True, False]
 
         self.assertTrue(self.driver.is_master())
-
-    @mock.patch("time.time")
-    def test_is_not_master(self, m_time):
-        m_time.return_value = 5
-
-        self.driver._is_master = mock.MagicMock()
-        self.driver._is_master.value = 0
-
         self.assertFalse(self.driver.is_master())
 
-    @mock.patch("time.time")
-    def test_is_not_master_timeout(self, m_time):
-        m_time.return_value = mech_calico.MASTER_TIMEOUT + 100
-
-        self.driver._is_master = mock.MagicMock()
-        self.driver._is_master.value = 1
-
-        self.assertFalse(self.driver.is_master())
+        m_checker_cls.assert_called_once_with(
+            cfg.CONF.calico.elector_name,
+            "/calico/openstack/v2/region-no-region/neutron_election",
+        )
 
     @mock.patch.object(mech_calico, "_start_thread")
     def test_driver_init_calico_agent_status_watcher(self, m_spawn):

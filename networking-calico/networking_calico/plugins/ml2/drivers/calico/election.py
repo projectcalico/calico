@@ -21,7 +21,6 @@ import os
 import random
 import re
 import threading
-import time
 
 from etcd3gw.exceptions import Etcd3Exception
 
@@ -38,6 +37,19 @@ ETCD_DELETE_ACTIONS = set(["delete", "expire", "compareAndDelete"])
 STOP_TIMEOUT_SECS = 10
 
 
+def parse_master_id(master_id):
+    """Parse the election key's value, as written by Elector._become_master.
+
+    Returns (server_id, pid), or None if the value doesn't look like what
+    _become_master writes.
+    """
+    match = re.match(r"^(?P<host>[^:]+):(?P<pid>\d+)$", master_id)
+    if not match:
+        return None
+
+    return match.group("host"), int(match.group("pid"))
+
+
 class RestartElection(Exception):
     """Exception indicating that we should start our leader election over."""
 
@@ -45,17 +57,17 @@ class RestartElection(Exception):
 
 
 class Elector(object):
-    def __init__(self, server_id, election_key, is_master, interval=30, ttl=60):
+    def __init__(self, server_id, election_key, interval=30, ttl=60):
         """Class that manages elections.
+
+        While we're the master, the election key holds "<server_id>:<pid>", where pid
+        is this process's.  Other processes use MasterChecker to read that.
 
         :param server_id: Server ID. Must be unique to this server, and should
                           take a value that is meaningful in logs (e.g.
                           hostname)
         :param election_key: The etcd key used for the election - e.g.
                              "/calico/v2/no-region/election"
-        :param is_master: Process-shared value, used by other processes to
-                          determine whether the current neutron-server
-                          instance is the master.
         :param interval: Interval (seconds) between checks on etcd. Must be > 0
         :param ttl: Time to live (seconds) for etcd values. Must be > interval.
         """
@@ -64,16 +76,12 @@ class Elector(object):
         self._interval = int(interval)
         self._ttl = int(ttl)
         self._stopped = False
-        self._is_master = is_master
 
         if self._interval <= 0:
             raise ValueError("Interval %r is <= 0" % interval)
 
         if self._ttl <= self._interval:
             raise ValueError("TTL %r is <= interval %r" % (ttl, interval))
-
-        # Is this the master? To start with, no
-        self._is_master.value = 0
 
         # Set by stop().  The election thread waits on this, rather than sleeping, so
         # that stop() can wake it.
@@ -149,7 +157,6 @@ class Elector(object):
                 LOG.info("No longer the master")
             self._lease = None
             self._master_revision = None
-            self._is_master.value = 0
             # In case we're repeatedly failing, wait a little before we retry.
             retry_time = 1 + random.random()
             LOG.info("Retrying leader election in %.1f seconds", retry_time)
@@ -239,19 +246,21 @@ class Elector(object):
         # Defensive: only parse the key if it looks like what _become_master
         # writes.  An unparseable value means someone else's election scheme is
         # writing here, or the format has changed -- leave it alone.
-        match = re.match(r"^(?P<host>[^:]+):(?P<pid>\d+)$", master_id)
-        if not match:
+        parsed = parse_master_id(master_id)
+        if parsed is None:
             LOG.warning("Unable to parse master ID: %r.", master_id)
             return
-        host = match.group("host")
-        pid = int(match.group("pid"))
+
+        host, pid = parsed
         LOG.debug("Parsed key as host = %s, PID = %s", host, pid)
         if host != self._server_id:
             return
+
         LOG.debug("Previous master was on this server %s", host)
         if os.path.exists("/proc/%s" % pid):
             LOG.debug("Master still running")
             return
+
         LOG.warning(
             "Master was on this server but cannot find its PID in /proc.  "
             "Removing stale election key."
@@ -295,7 +304,6 @@ class Elector(object):
 
         self._lease = ttl_lease
         self._master_revision = None
-        self._is_master.value = time.time()
         LOG.info(
             "Successfully become master - key %s, value %s", self._key, self.id_string
         )
@@ -320,8 +328,6 @@ class Elector(object):
                 LOG.warning("Key changed or deleted; restart election")
                 raise RestartElection()
 
-            # Successfully refreshed the role - let's update the timestamp.
-            self._is_master.value = time.time()
             LOG.debug("Refreshed master role, TTL now is %d", ttl)
         except RestartElection:
             raise
@@ -355,7 +361,6 @@ class Elector(object):
         return "%s:%d" % (self._server_id, os.getpid())
 
     def _attempt_step_down(self):
-        self._is_master.value = 0
         try:
             etcdv3.delete(self._key, existing_value=self.id_string)
         except Exception:
@@ -384,3 +389,59 @@ class Elector(object):
                 timeout,
             )
             self._attempt_step_down()
+
+
+class MasterChecker(object):
+    """Tells any process on this server whether this server is the elected master.
+
+    The Elector runs in one process, but the work that only the master should do runs
+    in others.  Rather than share memory with the Elector's process, which would
+    depend on how those processes are started, this reads the answer from etcd.  The
+    election key holds "<server_id>:<pid>" for as long as the master holds its lease,
+    so we're the master if the key exists and holds our server ID.  That relies on
+    each server having a unique server ID, as the Elector already does.
+
+    If the key is still there after the master's process has died, for example
+    because it was killed, this still says that we're the master until the key goes
+    away: when its lease expires, or when a new Elector on this server sees that the
+    old master's process has gone.  No other server can become the master during that
+    time either.
+    """
+
+    def __init__(self, server_id, election_key):
+        self._server_id = server_id
+        self._key = election_key
+        self._last_is_master = False
+
+    def is_master(self):
+        """Read the election key, and return whether this server is the master.
+
+        If etcd can't be read, return the previous answer.  The Elector decides the
+        mastership, so a problem in this process reading etcd shouldn't stop or start
+        the master's work.  If the problem lasts, the Elector will find it too.
+        """
+        try:
+            value, _ = etcdv3.get(self._key)
+        except etcdv3.KeyNotFound:
+            is_master = False
+        except Etcd3Exception as e:
+            LOG.warning(
+                "Failed to read election key %s, so assuming that we're %sthe "
+                "master, as before: %r",
+                self._key,
+                "" if self._last_is_master else "not ",
+                e,
+            )
+            return self._last_is_master
+        else:
+            parsed = parse_master_id(value)
+            is_master = parsed is not None and parsed[0] == self._server_id
+
+        if is_master != self._last_is_master:
+            LOG.info(
+                "This server (%s) is %s the master",
+                self._server_id,
+                "now" if is_master else "no longer",
+            )
+        self._last_is_master = is_master
+        return is_master

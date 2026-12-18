@@ -24,7 +24,6 @@
 #
 # It is implemented as a Neutron/ML2 mechanism driver.
 import inspect
-import multiprocessing
 import os
 import queue
 import socket
@@ -67,6 +66,7 @@ from networking_calico.logutils import logging_exceptions
 from networking_calico.monotonic import monotonic_time
 from networking_calico.plugins.ml2.drivers.calico import qos_driver
 from networking_calico.plugins.ml2.drivers.calico.election import Elector
+from networking_calico.plugins.ml2.drivers.calico.election import MasterChecker
 from networking_calico.plugins.ml2.drivers.calico.endpoints import (
     WorkloadEndpointSyncer,
     _port_is_endpoint_port,
@@ -454,12 +454,9 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         self.elector = None
         self._agent_update_context = None
         self._my_pid = None
-        # Variable shared across all processes that are forked for the
-        # current Neutron server. Tracks whether or not this Neutron server
-        # is the master for its OpenStack region.
-        # "d" = double. Used for storing time.time(). See
-        # https://docs.python.org/3/library/array.html#module-array
-        self._is_master = multiprocessing.Value("d", 0)
+        # Tells us whether this server is the master for its OpenStack region.
+        # Created when first needed; see is_master().
+        self._master_checker = None
 
         # RPC client for fanning out agent state reports.
         self.state_report_rpc = None
@@ -622,27 +619,17 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         LOG.info("Calico worker %s started", type(worker).__name__)
 
     def is_master(self):
-        """Check whether the current instance of neutron-server is the master.
+        """Check whether this server is the master for its OpenStack region.
 
-        In order for a neutron-server to be considered as a master, it needs
-        to aquire the election key and actively maintain it.
+        The elector runs in the CalicoManagerWorker's process, but this can be called
+        from any process, because it reads the election key in etcd.  (See
+        MasterChecker.)
         """
-        if self._is_master.value <= 0:
-            # We were not elected. We are not the master.
-            return False
-
-        # Else, let's check if we refresh the time within timeout.
-        time_since_last_refreshed = time.time() - self._is_master.value
-        refreshed_in_time = time_since_last_refreshed < MASTER_TIMEOUT
-
-        # If not, there is something wrong with elector!!
-        if not refreshed_in_time:
-            LOG.warning(
-                "The elector hasn't refreshed the lease in "
-                f"{time_since_last_refreshed}s."
+        if self._master_checker is None:
+            self._master_checker = MasterChecker(
+                cfg.CONF.calico.elector_name, _election_key()
             )
-
-        return refreshed_in_time
+        return self._master_checker.is_master()
 
     def _post_fork_init(self):
         """Common post fork initialization.
@@ -665,8 +652,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
     def _init_start_calico_manager(self):
         self.elector = Elector(
             cfg.CONF.calico.elector_name,
-            datamodel_v2.neutron_election_key(calico_config.get_region_string()),
-            self._is_master,
+            _election_key(),
             interval=MASTER_REFRESH_INTERVAL,
             ttl=MASTER_TIMEOUT,
         )
@@ -1591,6 +1577,11 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             raise
         else:
             LOG.warning("Periodic compaction thread exiting.")
+
+
+def _election_key():
+    """The etcd key for electing the master among the Neutron servers in our region."""
+    return datamodel_v2.neutron_election_key(calico_config.get_region_string())
 
 
 def port_status_change(port, original):

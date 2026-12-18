@@ -17,7 +17,6 @@ Test election code.
 """
 import logging
 import threading
-from types import SimpleNamespace
 import unittest
 
 from etcd3gw import exceptions as e3e
@@ -55,7 +54,6 @@ class TestElection(unittest.TestCase):
 
     def setUp(self):
         super(TestElection, self).setUp()
-        self.is_master = SimpleNamespace(value=None)
         self.client = self._new_client()
 
     def tearDown(self):
@@ -67,9 +65,7 @@ class TestElection(unittest.TestCase):
         return client
 
     def _elector(self, **kwargs):
-        return election.Elector(
-            "test_basic", "/bloop", self.is_master, interval=5, ttl=15, **kwargs
-        )
+        return election.Elector("test_basic", "/bloop", interval=5, ttl=15, **kwargs)
 
     def _step_until_no_more_results(self, elector, max_steps=20):
         """Step the elector until it has used up the stub client's results.
@@ -87,18 +83,16 @@ class TestElection(unittest.TestCase):
 
     def test_invalid(self):
         with self.assertRaises(ValueError):
-            election.Elector(
-                "test_basic", "/bloop", self.is_master, interval=-1, ttl=15
-            )
+            election.Elector("test_basic", "/bloop", interval=-1, ttl=15)
         with self.assertRaises(ValueError):
-            election.Elector("test_basic", "/bloop", self.is_master, interval=10, ttl=5)
+            election.Elector("test_basic", "/bloop", interval=10, ttl=5)
 
     def test_basic_election(self):
         # Another server is the master, so we watch for that to change.
         self.client.add_read_result(key="/bloop", value="value")
         elector = self._elector()
         self.assertEqual([0], self._step_until_no_more_results(elector))
-        self.assertEqual(0, self.is_master.value)
+        self.assertIsNone(elector._lease)
         self.assertEqual(10, elector._master_revision)
 
     def test_become_master_first_time(self):
@@ -112,15 +106,14 @@ class TestElection(unittest.TestCase):
 
         # Become the master.
         self.assertEqual(0, elector._step())
-        self.assertTrue(self.is_master.value)
+        self.assertIsNotNone(elector._lease)
 
         # Refresh the master role, then wait for the refresh interval.
         self.assertEqual(5, elector._step())
-        self.assertTrue(self.is_master.value)
+        self.assertIsNotNone(elector._lease)
 
         # The next refresh fails, so we're no longer the master.
         self.assertEqual([RETRY], self._step_until_no_more_results(elector))
-        self.assertEqual(0, self.is_master.value)
         self.assertIsNone(elector._lease)
 
     def test_fail_to_maintain(self):
@@ -130,11 +123,10 @@ class TestElection(unittest.TestCase):
         elector = self._elector()
 
         self.assertEqual(0, elector._step())
-        self.assertTrue(self.is_master.value)
+        self.assertIsNotNone(elector._lease)
 
         # The lease refresh fails.
         self.assertEqual(RETRY, elector._step())
-        self.assertEqual(0, self.is_master.value)
         self.assertIsNone(elector._lease)
 
     def test_become_master_multiple_attempts(self):
@@ -151,11 +143,11 @@ class TestElection(unittest.TestCase):
             # Read the current master, see a change, then see the key go away and
             # become the master.
             self.assertEqual([0, 0, 0], [elector._step() for _ in range(3)])
-            self.assertTrue(self.is_master.value)
+            self.assertIsNotNone(elector._lease)
 
             # The lease refresh uses up the results, and so fails.
             self.assertEqual([RETRY], self._step_until_no_more_results(elector))
-            self.assertEqual(0, self.is_master.value)
+            self.assertIsNone(elector._lease)
 
     def test_become_master_implausible(self):
         # The key vanishes without a delete event.
@@ -167,7 +159,7 @@ class TestElection(unittest.TestCase):
         elector = self._elector()
 
         self.assertEqual([0, 0, 0], [elector._step() for _ in range(3)])
-        self.assertTrue(self.is_master.value)
+        self.assertIsNotNone(elector._lease)
 
     def test_initial_read_exceptions(self):
         self.client.add_read_exception(
@@ -178,7 +170,7 @@ class TestElection(unittest.TestCase):
         self.client.add_read_exception(e3e.PreconditionFailedError())
         elector = self._elector()
         self.assertEqual([RETRY] * 4, self._step_until_no_more_results(elector))
-        self.assertEqual(0, self.is_master.value)
+        self.assertIsNone(elector._lease)
 
     def test_exception_detail_logging(self):
         exc = e3e.Etcd3Exception(detail_text="Unauthorised user")
@@ -224,17 +216,16 @@ class TestElection(unittest.TestCase):
         elector = self._elector()
 
         self.assertEqual([RETRY, 0, RETRY, 0, 0], [elector._step() for _ in range(5)])
-        self.assertTrue(self.is_master.value)
+        self.assertIsNotNone(elector._lease)
 
     def test_step_down(self):
         self.client.add_read_exception(etcdv3.KeyNotFound())
         self.client.add_write_result()
         elector = self._elector()
         elector._step()
-        self.assertTrue(self.is_master.value)
+        self.assertIsNotNone(elector._lease)
 
         elector._attempt_step_down()
-        self.assertEqual(0, self.is_master.value)
         self.assertEqual({"/bloop"}, self.client.keys_deleted)
 
 
@@ -243,9 +234,7 @@ class TestElectionThread(unittest.TestCase):
 
     def setUp(self):
         super(TestElectionThread, self).setUp()
-        self.elector = election.Elector(
-            "test_basic", "/bloop", SimpleNamespace(value=None), interval=5, ttl=15
-        )
+        self.elector = election.Elector("test_basic", "/bloop", interval=5, ttl=15)
         self.m_step = self._patch(self.elector, "_step")
         self.m_step_down = self._patch(self.elector, "_attempt_step_down")
         self.m_exit = self._patch(election.os, "_exit")
@@ -324,7 +313,6 @@ class TestCheckMasterProcess(unittest.TestCase):
         self.elector = election.Elector(
             self.HOST,
             self.KEY,
-            mock.MagicMock(),
             interval=5,
             ttl=15,
         )
@@ -389,3 +377,62 @@ class TestCheckMasterProcess(unittest.TestCase):
         m_delete.assert_not_called()
         m_warn.assert_called_once()
         self.assertIn("Unable to parse master ID", m_warn.call_args.args[0])
+
+
+class TestParseMasterId(unittest.TestCase):
+    def test_valid(self):
+        self.assertEqual(("host-1", 1234), election.parse_master_id("host-1:1234"))
+
+    def test_invalid(self):
+        for value in ["", "host-1", "host-1:", "host-1:pid", "a:b:1234", ":1234"]:
+            self.assertIsNone(election.parse_master_id(value), value)
+
+
+class TestMasterChecker(unittest.TestCase):
+    """Tests of MasterChecker, against a stub etcd client."""
+
+    def setUp(self):
+        super(TestMasterChecker, self).setUp()
+        etcdv3._client = self.client = stub_etcd.Client()
+        self.checker = election.MasterChecker("this-host", "/bloop")
+
+    def tearDown(self):
+        etcdv3._client = None
+        super(TestMasterChecker, self).tearDown()
+
+    def test_our_server_is_master(self):
+        # Our server ID, with any process ID.
+        self.client.add_read_result(key="/bloop", value="this-host:1234")
+        self.assertTrue(self.checker.is_master())
+
+    def test_other_server_is_master(self):
+        self.client.add_read_result(key="/bloop", value="other-host:1234")
+        self.assertFalse(self.checker.is_master())
+
+    def test_no_master(self):
+        self.client.add_read_exception(etcdv3.KeyNotFound())
+        self.assertFalse(self.checker.is_master())
+
+    def test_unparseable_value(self):
+        self.client.add_read_result(key="/bloop", value="this-host")
+        self.assertFalse(self.checker.is_master())
+
+    def test_mastership_changes(self):
+        self.client.add_read_result(key="/bloop", value="this-host:1234")
+        self.client.add_read_exception(etcdv3.KeyNotFound())
+        self.client.add_read_result(key="/bloop", value="other-host:1234")
+        self.client.add_read_result(key="/bloop", value="this-host:5678")
+        self.assertEqual(
+            [True, False, False, True], [self.checker.is_master() for _ in range(4)]
+        )
+
+    def test_read_failure_keeps_previous_answer(self):
+        self.client.add_read_exception(e3e.ConnectionFailedError())
+        self.client.add_read_result(key="/bloop", value="this-host:1234")
+        self.client.add_read_exception(e3e.ConnectionFailedError())
+        self.client.add_read_exception(etcdv3.KeyNotFound())
+        self.client.add_read_exception(e3e.InternalServerError())
+        self.assertEqual(
+            [False, True, True, False, False],
+            [self.checker.is_master() for _ in range(5)],
+        )
