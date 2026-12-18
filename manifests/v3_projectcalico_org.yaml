@@ -10608,7 +10608,10 @@ spec:
                     MetricsPort configures the port that Goldmane uses to serve Prometheus metrics.
                     When set to a non-zero value, Goldmane will expose a /metrics endpoint on the given port.
                     Set to zero to disable metrics. If omitted, metrics are disabled.
+                    The port must not be one Goldmane already listens on (7443 or 8080).
                   format: int32
+                  maximum: 65535
+                  minimum: 0
                   type: integer
               type: object
             status:
