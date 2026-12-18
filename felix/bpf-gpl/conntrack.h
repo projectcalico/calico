@@ -102,6 +102,13 @@ static CALI_BPF_INLINE void dump_ct_key(struct cali_tc_ctx *ctx, struct calico_c
 	CALI_VERB("CT-ALL   key B=" IP_FMT ":%d size=%d", debug_ip(k->addr_b), k->port_b, (int)sizeof(struct calico_ct_key));
 }
 
+/* ct_leg_refused: resp answered opener's SYN with an RST. Only an RST that ACKs the SYN is recorded there. */
+static CALI_BPF_INLINE bool ct_leg_refused(struct calico_ct_leg *resp, struct calico_ct_leg *opener)
+{
+	return ct_leg_flag(resp, CALI_CT_LEG_RST_SEEN) && !ct_leg_flag(resp, CALI_CT_LEG_SYN_SEEN) &&
+		ct_leg_flag(opener, CALI_CT_LEG_OPENER) && ct_leg_flag(opener, CALI_CT_LEG_SYN_SEEN);
+}
+
 static CALI_BPF_INLINE bool tcp_recycled(bool syn, struct calico_ct_value *v)
 {
 	struct calico_ct_leg *a, *b;
@@ -109,8 +116,13 @@ static CALI_BPF_INLINE bool tcp_recycled(bool syn, struct calico_ct_value *v)
 	a = &v->a_to_b;
 	b = &v->b_to_a;
 
-	/* Recycle only after FINs both ways. An RST is not seq-checked, so it may be one the endpoint ignored. */
-	return syn && ct_leg_flag(a, CALI_CT_LEG_FIN_SEEN) && ct_leg_flag(b, CALI_CT_LEG_FIN_SEEN);
+	if (!syn) {
+		return false;
+	}
+
+	/* An RST on an established connection is not seq-checked, so it may be one the endpoint ignored. */
+	return (ct_leg_flag(a, CALI_CT_LEG_FIN_SEEN) && ct_leg_flag(b, CALI_CT_LEG_FIN_SEEN)) ||
+		ct_leg_refused(a, b) || ct_leg_refused(b, a);
 }
 
 /* qos_connlimit_decrement_for_ct decrements the per-pod connlimit counter(s)
@@ -1353,7 +1365,12 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			dst_to_src = src_to_dst;
 			src_to_dst = tmp;
 		}
-		if (tcp_header->rst) {
+		if (tcp_header->rst && !ct_leg_flag(src_to_dst, CALI_CT_LEG_SYN_SEEN) &&
+				ct_leg_flag(dst_to_src, CALI_CT_LEG_SYN_SEEN) &&
+				!(tcp_header->ack && seqno_add(dst_to_src->seqno, 1) == tcp_header->ack_seq)) {
+			/* The endpoint drops an RST to its SYN that does not ACK the SYN (RFC 793), so we ignore it too. */
+			CALI_CT_DEBUG("RST does not ACK the SYN, not marking CT entry.");
+		} else if (tcp_header->rst) {
 			CALI_CT_DEBUG("RST seen, marking CT entry.");
 			ct_leg_set_flags(src_to_dst, CALI_CT_LEG_RST_SEEN);
 			tracking_v->rst_seen = now;
