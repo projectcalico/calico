@@ -389,8 +389,8 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 	)
 
 	// A migration deletes the APIService in Pending and restores it on rollback, so it owns the
-	// APIService for as long as it exists. Writing ours in the meantime races kube-aggregator, and
-	// each flip briefly sends v3 requests to the aggregated API server, which serves the v1 data.
+	// APIService while it exists. Writing ours meanwhile races kube-aggregator and briefly
+	// routes v3 requests to v1 data.
 	migrationOwnsAPIService := !r.opts.UseV3CRDs && r.migrationWatchReady.IsReady() && datastoremigration.Exists(r.client)
 
 	var holdCutover bool

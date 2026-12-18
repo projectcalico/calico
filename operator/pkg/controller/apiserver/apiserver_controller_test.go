@@ -921,11 +921,11 @@ var _ = Describe("apiserver controller tests", func() {
 	})
 
 	Context("datastore migration holding the APIService", func() {
-		var r ReconcileAPIServer
+		var reconciler ReconcileAPIServer
 
 		BeforeEach(func() {
 			Expect(cli.Create(ctx, installation)).To(BeNil())
-			r = ReconcileAPIServer{
+			reconciler = ReconcileAPIServer{
 				ext:                 noopExtensions.APIServer(),
 				client:              cli,
 				scheme:              scheme,
@@ -967,7 +967,7 @@ var _ = Describe("apiserver controller tests", func() {
 			createFailedMigration()
 			createAutomanagedAPIService()
 
-			_, err := r.Reconcile(ctx, reconcile.Request{})
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(apiService().Spec.Service).To(BeNil())
 
@@ -979,7 +979,7 @@ var _ = Describe("apiserver controller tests", func() {
 		It("does not recreate an APIService the migration deleted", func() {
 			createFailedMigration()
 
-			_, err := r.Reconcile(ctx, reconcile.Request{})
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
 			Expect(err).NotTo(HaveOccurred())
 			err = cli.Get(ctx, types.NamespacedName{Name: render.APIServiceName}, &apiregv1.APIService{})
 			Expect(kerror.IsNotFound(err)).To(BeTrue(), "expected no APIService, got %v", err)
@@ -988,7 +988,7 @@ var _ = Describe("apiserver controller tests", func() {
 		It("renders over kube-aggregator's APIService when no migration exists", func() {
 			createAutomanagedAPIService()
 
-			_, err := r.Reconcile(ctx, reconcile.Request{})
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(apiService().Spec.Service).NotTo(BeNil())
 		})
