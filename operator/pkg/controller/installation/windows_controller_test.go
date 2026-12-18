@@ -128,6 +128,7 @@ var _ = Describe("windows-controller installation tests", func() {
 				opts: options.ControllerOptions{
 					DetectedProvider: operator.ProviderNone,
 					Variant:          operator.Calico,
+					UseV3CRDs:        true,
 				},
 				config:               nil, // there is no fake for config
 				client:               c,
@@ -326,6 +327,23 @@ var _ = Describe("windows-controller installation tests", func() {
 				Expect(dsWin.Spec.Template.Spec.Containers).To(HaveLen(3))
 				Expect(degradedMsg).To(ConsistOf([]string{}))
 				Expect(degradedErr).To(ConsistOf([]string{}))
+			})
+
+			It("should render the Windows daemonset in v1 mode without reading IPAMConfiguration", func() {
+				// v1 mode doesn't serve projectcalico.org/v3, so the IPAMConfiguration watch never comes up.
+				r.opts.UseV3CRDs = false
+				r.ipamConfigWatchReady = &utils.ReadyFlag{}
+				Expect(c.Delete(ctx, &v3.IPAMConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "default"}})).NotTo(HaveOccurred())
+
+				hns := operator.WindowsDataplaneHNS
+				cr.Spec.CalicoNetwork.WindowsDataplane = &hns
+				Expect(createWithComputed(ctx, c, cr)).NotTo(HaveOccurred())
+
+				_, err := r.Reconcile(ctx, reconcile.Request{})
+				Expect(err).ShouldNot(HaveOccurred())
+
+				Expect(test.GetResource(c, &dsWin)).To(BeNil())
+				Expect(degradedMsg).To(BeEmpty())
 			})
 
 			It("should not render the Windows daemonset when the kubernetes-service-endpoint configmap does not exist", func() {

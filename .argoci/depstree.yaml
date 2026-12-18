@@ -1628,6 +1628,8 @@ components:
       - ^api/pkg/apis/projectcalico/v3/[^/]*\.go$
       - ^api/pkg/lib/numorstring/[^/]*\.go$
       - ^hack/test/certs/
+      - ^kube-controllers/pkg/apis/migration/v1/crd/[^/]*\.go$
+      - ^kube-controllers/pkg/apis/migration/v1/crd/[^/]*\.yaml$
       - ^lib\.Makefile$
       - ^libcalico-go/config/crd/[^/]*\.go$
       - ^libcalico-go/config/crd/[^/]*\.yaml$
@@ -1643,6 +1645,7 @@ components:
       - ^(?:[^/]+/)*[^/]*\.md$
       - ^(?:[^/]+/)*\.gitignore$
       - ^api/(?:[^/]+/)*[^/]*_test\.go$
+      - ^kube-controllers/(?:[^/]+/)*[^/]*_test\.go$
       - ^libcalico-go/(?:[^/]+/)*[^/]*_test\.go$
   pod2daemon:
     in:

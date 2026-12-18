@@ -53,6 +53,11 @@ type ControllerOptions struct {
 	// availability without issuing further discovery requests at reconcile time.
 	APIDiscovery *discovery.APIDiscovery
 
+	// SkipDatastoreMigration stops the operator from starting the v1-to-v3 datastore migration. The
+	// migration ends by restarting the operator through its Deployment, so an operator run in-process,
+	// as the functional tests do, sets it.
+	SkipDatastoreMigration bool
+
 	// Extensions are the variant extensions the operator runs with, for the Variant
 	// above. The core operator leaves them unset and runs the base behavior.
 	Extensions Extensions

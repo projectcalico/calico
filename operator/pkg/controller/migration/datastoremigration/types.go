@@ -23,6 +23,10 @@ const (
 	Kind      = "DatastoreMigration"
 	ListKind  = "DatastoreMigrationList"
 	Resource  = "datastoremigrations"
+
+	// TypeAPIServerToCRDs is the spec.type of a migration from the aggregated API server's
+	// crd.projectcalico.org/v1 storage to projectcalico.org/v3 CRDs.
+	TypeAPIServerToCRDs = "APIServerToCRDs"
 )
 
 var (
