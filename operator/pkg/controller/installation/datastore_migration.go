@@ -37,6 +37,7 @@ const (
 	msgMigrating         = "Migrating Calico resources to projectcalico.org/v3 CRDs. The projectcalico.org/v3 API is unavailable until it finishes; see 'kubectl get datastoremigration v1-to-v3'."
 	msgMigrationBlocked  = "The datastore migration to projectcalico.org/v3 is blocked: "
 	msgMigrationNeedsCRD = "Install the DatastoreMigration CRD (datastoremigrations.migration.projectcalico.org) to migrate to projectcalico.org/v3 CRDs; the operator doesn't manage CRDs on this cluster. The projectcalico.org/v3 API is unavailable until then."
+	msgMigrationNeedsV3  = "Install the projectcalico.org/v3 CRDs so the datastore migration can start; the operator doesn't manage CRDs on this cluster. The projectcalico.org/v3 API is unavailable until then."
 )
 
 // reconcileDatastoreMigration moves a v1-mode cluster onto projectcalico.org/v3 CRDs. It starts a
@@ -95,7 +96,7 @@ func (r *ReconcileInstallation) reconcileDatastoreMigration(ctx context.Context,
 		return false, fmt.Errorf("failed to create DatastoreMigration %s: %w", datastoreMigrationName, err)
 	}
 	log.Info("Started the datastore migration to projectcalico.org/v3 CRDs", "name", datastoreMigrationName)
-	r.status.SetWarning(datastoreMigrationWarningKey, msgMigrating)
+	r.status.SetWarning(datastoreMigrationWarningKey, r.notStartedMessage())
 	return false, nil
 }
 
@@ -111,8 +112,22 @@ func (r *ReconcileInstallation) reportDatastoreMigration(migration *unstructured
 		r.status.SetDegraded(operatorv1.ResourceNotReady, msgMigrationBlocked+message, nil, log)
 	case datastoremigration.PhaseComplete:
 		r.status.ClearWarning(datastoreMigrationWarningKey)
+	case "", datastoremigration.PhasePending:
+		// Not started yet, which may mean it's waiting on CRDs the operator can't install.
+		r.status.SetWarning(datastoreMigrationWarningKey, r.notStartedMessage())
 	default:
-		// No phase yet, Pending, Migrating or Converged. The operator restarts into v3 mode on Converged.
+		// Migrating or Converged. The operator restarts into v3 mode on Converged.
 		r.status.SetWarning(datastoreMigrationWarningKey, msgMigrating)
 	}
+}
+
+// notStartedMessage is the warning for a migration that hasn't started. kube-controllers won't
+// start one until the projectcalico.org/v3 CRDs exist, and an operator that doesn't manage CRDs
+// never installs them, so in that case it names what's missing.
+func (r *ReconcileInstallation) notStartedMessage() string {
+	// A nil check means no way to look, so claim nothing is missing rather than raise a false alarm.
+	if !r.opts.ManageCRDs && r.v3CRDsInstalled != nil && !r.v3CRDsInstalled() {
+		return msgMigrationNeedsV3
+	}
+	return msgMigrating
 }

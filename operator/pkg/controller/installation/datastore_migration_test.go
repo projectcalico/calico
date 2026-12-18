@@ -42,6 +42,7 @@ var _ = Describe("datastore migration", func() {
 		msgBlocked   = "The datastore migration to projectcalico.org/v3 is blocked: "
 		warningKey   = "datastore-migration"
 		msgNeedsCRD  = "Install the DatastoreMigration CRD (datastoremigrations.migration.projectcalico.org) to migrate to projectcalico.org/v3 CRDs; the operator doesn't manage CRDs on this cluster. The projectcalico.org/v3 API is unavailable until then."
+		msgNeedsV3   = "Install the projectcalico.org/v3 CRDs so the datastore migration can start; the operator doesn't manage CRDs on this cluster. The projectcalico.org/v3 API is unavailable until then."
 	)
 
 	var (
@@ -70,6 +71,7 @@ var _ = Describe("datastore migration", func() {
 			migrationWatchReady: migrationWatchReady,
 			opts:                options.ControllerOptions{Variant: operatorv1.Calico},
 			mapServed:           func() bool { return true },
+			v3CRDsInstalled:     func() bool { return true },
 		}
 	})
 
@@ -166,6 +168,54 @@ var _ = Describe("datastore migration", func() {
 		_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
 		Expect(err).NotTo(HaveOccurred())
 		mockStatus.AssertNotCalled(GinkgoT(), "SetWarning", mock.Anything, mock.Anything)
+	})
+
+	It("starts the migration but asks for the v3 CRDs when the operator doesn't manage CRDs and they're missing", func() {
+		rolledOut()
+		r.opts.ManageCRDs = false
+		r.v3CRDsInstalled = func() bool { return false }
+
+		_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(migrations()).To(HaveLen(1))
+		mockStatus.AssertCalled(GinkgoT(), "SetWarning", warningKey, msgNeedsV3)
+		mockStatus.AssertNotCalled(GinkgoT(), "SetWarning", warningKey, msgMigrating)
+	})
+
+	DescribeTable("asks for the v3 CRDs while a migration that hasn't started waits on them",
+		func(phase string) {
+			rolledOut()
+			r.opts.ManageCRDs = false
+			r.v3CRDsInstalled = func() bool { return false }
+			createMigration("v1-to-v3", phase, "")
+
+			_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+			Expect(err).NotTo(HaveOccurred())
+			mockStatus.AssertCalled(GinkgoT(), "SetWarning", warningKey, msgNeedsV3)
+		},
+		Entry("no phase yet", ""),
+		Entry("Pending", datastoremigration.PhasePending),
+	)
+
+	It("reports the migration as running once the v3 CRDs are installed", func() {
+		rolledOut()
+		r.opts.ManageCRDs = false
+		createMigration("v1-to-v3", datastoremigration.PhasePending, "")
+
+		_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+		Expect(err).NotTo(HaveOccurred())
+		mockStatus.AssertCalled(GinkgoT(), "SetWarning", warningKey, msgMigrating)
+	})
+
+	It("doesn't look for the v3 CRDs when the operator manages CRDs", func() {
+		rolledOut()
+		r.opts.ManageCRDs = true
+		r.v3CRDsInstalled = func() bool { return false }
+
+		_, err := r.reconcileDatastoreMigration(ctx, logf.Log)
+		Expect(err).NotTo(HaveOccurred())
+		mockStatus.AssertCalled(GinkgoT(), "SetWarning", warningKey, msgMigrating)
 	})
 
 	It("degrades and starts nothing when the cluster can't serve MutatingAdmissionPolicy", func() {

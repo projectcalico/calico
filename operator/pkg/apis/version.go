@@ -285,6 +285,21 @@ func runningModeEvidence(dyn dynamic.Interface, migration migrationStatus, migra
 	return result
 }
 
+// V3CRDsInstalled reports whether the projectcalico.org/v3 CRDs are installed, which the datastore
+// migration needs before it starts. It asks the API server directly rather than a cache, so each
+// call is one request.
+func V3CRDsInstalled(ctx context.Context, rc rest.Interface) (bool, error) {
+	err := rc.Get().AbsPath("/apis/apiextensions.k8s.io/v1/customresourcedefinitions", v3CRDName).Do(ctx).Error()
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsNotFound(err):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
 // MutatingAdmissionPolicyServed reports whether the cluster serves the MutatingAdmissionPolicy
 // API (any version). v3 CRD mode relies on a MutatingAdmissionPolicy to default policy types, so
 // the operator refuses to run in v3 mode, or migrate to it, without one.

@@ -341,6 +341,16 @@ func NewReconciler(o ReconcilerOptions) *ReconcileInstallation {
 	}
 	if cs := o.Options.K8sClientset; cs != nil {
 		r.mapServed = func() bool { return apis.MutatingAdmissionPolicyServed(cs.Discovery()) }
+		r.v3CRDsInstalled = func() bool {
+			installed, err := apis.V3CRDsInstalled(context.Background(), cs.Discovery().RESTClient())
+
+			// A failed lookup proves nothing is missing, so don't tell the user to install anything.
+			if err != nil {
+				log.Error(err, "Failed to check for the projectcalico.org/v3 CRDs")
+				return true
+			}
+			return installed
+		}
 	}
 	return r
 }
@@ -394,6 +404,10 @@ type ReconcileInstallation struct {
 	// mapServed reports whether the cluster serves MutatingAdmissionPolicy, which the
 	// migration to v3 CRDs needs. A field so tests can answer without discovery.
 	mapServed func() bool
+
+	// v3CRDsInstalled reports whether the projectcalico.org/v3 CRDs exist, which the migration
+	// needs before it can start. A field so tests can answer without a real cluster.
+	v3CRDsInstalled func() bool
 
 	// newComponentHandler returns a new component handler. Useful stub for unit testing.
 	newComponentHandler func(log logr.Logger, client client.Client, scheme *runtime.Scheme, cr metav1.Object, opts ...utils.ComponentHandlerOption) utils.ComponentHandler

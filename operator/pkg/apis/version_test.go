@@ -15,7 +15,10 @@
 package apis
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,7 +27,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	discoveryfake "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/projectcalico/calico/operator/pkg/controller/migration/datastoremigration"
@@ -378,5 +383,46 @@ func TestUseV3CRDsStaysV1WhenAPIServiceLookupFails(t *testing.T) {
 	}
 	if got {
 		t.Error("useV3CRDs() = true, want v1 when the APIService can't be read")
+	}
+}
+
+func TestV3CRDsInstalled(t *testing.T) {
+	const crdPath = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ippools.projectcalico.org"
+	cases := []struct {
+		name    string
+		status  int
+		want    bool
+		wantErr bool
+	}{
+		{name: "installed", status: http.StatusOK, want: true},
+		{name: "missing", status: http.StatusNotFound, want: false},
+		{name: "lookup fails", status: http.StatusInternalServerError, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				// Anything but the v3 CRD's path means the helper looked in the wrong place.
+				if req.URL.Path != crdPath {
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+			cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := V3CRDsInstalled(context.Background(), cs.Discovery().RESTClient())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("V3CRDsInstalled() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
