@@ -16,16 +16,18 @@
 //   EE_PR_URL        The created cherry-pick PR URL.
 //   OUTCOME          'clean' | 'conflict' (drives the review note).
 //   CONFLICT_SEVERITY 'light' | 'heavy' (conflict picks; shown in the DM).
-//   MODE             'picked' (default) | 'escalated'.
+//   MODE             'picked' (default) | 'escalated' | 'noop' | 'held'.
+//   WAITS_ON         JSON list of earlier OSS PRs (held mode).
+//   WAITS_ON_FILE    File holding that JSON; wins over WAITS_ON when set.
+//   EE_REPO          Enterprise repo, for links to the waited-on picks.
 //   ESCALATION_REASON short reason string (escalated mode).
 //   RUN_URL          workflow run URL (escalated mode; link for the human).
 //   REPORT_FILE      resolution report (escalated mode). Posted as a threaded
 //                    reply under the notification (in both the DM and the
 //                    channel), so the main message stays short.
-//   ALERT_CHANNEL    Slack channel id; an escalation or failure is also posted
-//                    here (short reason + run link, with the report in a thread
-//                    reply), so an error is never invisible even when the author
-//                    is unmapped or unknown. A noop or picked success only DMs.
+//   ALERT_CHANNEL    Slack channel id; escalated and held messages are also
+//                    posted here (report in a thread reply), even when the
+//                    author is unmapped. A noop or picked success only DMs.
 //   TARGET_LABEL     Human label for the target (e.g. "Enterprise").
 //   TARGET_BRANCH    Target branch (e.g. "master").
 
@@ -57,43 +59,51 @@ function readReport(path) {
   return s.length > 2800 ? `${s.slice(0, 2800)}\n[truncated]` : s;
 }
 
-async function main() {
-  const token = env.SLACK_BOT_TOKEN;
-  if (!token) {
-    console.log('::notice::Slack token unset -- skipping');
-    return;
-  }
-  const map = env.PICK_NOTIFY_MAP || '';
+// The list names Enterprise PRs, so the workflow passes it in a file, not public step env.
+function withWaitsOn(env) {
+  if (!env.WAITS_ON_FILE) return env;
+  let waits = '';
+  try {
+    waits = fs.readFileSync(env.WAITS_ON_FILE, 'utf8');
+  } catch { /* an unreadable file degrades to the generic phrase */ }
+  return { ...env, WAITS_ON: waits };
+}
 
-  // The author DM is best-effort (needs a mapped login). In escalated mode the
-  // same message is also duplicated to ALERT_CHANNEL, so an error is never
-  // invisible even when the author is unmapped or unknown.
-  const author = env.AUTHOR_LOGIN || '';
-  const slackId = author ? slackIdFor(author, map) : '';
-  // Mirror errors (escalation, failure) to the alert channel; a noop or a plain
-  // "picked" success only DMs the author.
-  const alertChannel = (env.MODE === 'escalated' && env.ALERT_CHANNEL) ? env.ALERT_CHANNEL : '';
-  if (!slackId && !alertChannel) {
-    console.log(`::notice::author ${author || '(none)'} not in PICK_NOTIFY_MAP and no alert channel -- skipping`);
-    return;
+// Renders the WAITS_ON JSON; malformed or empty input degrades to a generic phrase.
+function waitingOn(env) {
+  let entries;
+  try {
+    entries = JSON.parse(env.WAITS_ON || '');
+  } catch {
+    return 'earlier OSS PRs';
   }
+  if (!Array.isArray(entries) || entries.length === 0) return 'earlier OSS PRs';
+  const server = env.GITHUB_SERVER_URL || 'https://github.com';
+  const eeRepo = env.EE_REPO || 'tigera/calico-private';
+  const eeName = eeRepo.split('/').pop();
+  const pos = (n) => Number.isInteger(n) && n > 0;
+  entries = entries.filter((e) => e && typeof e === 'object');
+  if (entries.length === 0) return 'earlier OSS PRs';
+  return entries.map((e) => {
+    const oss = pos(e.oss_pr) ? `#${e.oss_pr}` : String(e.sha || '').replace(/[<>|*]/g, '').slice(0, 7);
+    const ee = pos(e.ee_pr)
+      ? `<${server}/${eeRepo}/pull/${e.ee_pr}|${eeName}#${e.ee_pr}>`
+      : 'no pick yet';
+    return `${oss} (${ee})${e.held ? ', held' : ''}`;
+  }).join(', ');
+}
 
+// Pure: builds the message (and optional report) for env.MODE; no network.
+function buildText(env) {
   const label = env.TARGET_LABEL || 'Enterprise';
   const branch = env.TARGET_BRANCH || 'master';
   const targetPlain = `${label} \`${branch}\``;
 
-  // Derive the source PR URL and title here (once) instead of in every caller.
+  // Derive the source PR URL here (once) instead of in every caller.
   const server = env.GITHUB_SERVER_URL || 'https://github.com';
   const srcUrl = env.SRC_URL
     || (env.SOURCE_REPO && env.SRC_PR ? `${server}/${env.SOURCE_REPO}/pull/${env.SRC_PR}` : '');
-  let srcTitle = env.SRC_TITLE || '';
-  if (!srcTitle && env.SOURCE_REPO && env.SRC_PR) {
-    try {
-      srcTitle = execFileSync('gh',
-        ['api', `repos/${env.SOURCE_REPO}/pulls/${env.SRC_PR}`, '--jq', '.title'],
-        { encoding: 'utf8' }).trim();
-    } catch { /* best-effort; the DM is still useful without the title */ }
-  }
+  const srcTitle = env.SRC_TITLE || '';
   const title = srcTitle.replace(/[<>|*]/g, '').trim();
   const titlePart = title ? ` *${title}*` : '';
   // Line 1: "#<num> 【OS】 【PR】 <title>" where 【OS】 links to the source PR and
@@ -108,7 +118,15 @@ async function main() {
   // report is posted as a threaded reply under it -- in the DM and the channel
   // alike -- keeping both main views short while the detail is one click away.
   let report = '';
-  if (env.MODE === 'escalated') {
+  if (env.MODE === 'held') {
+    const lines = [
+      `#${env.SRC_PR} ${osTag}${titlePart}`,
+      `:double_vertical_bar:  ${env.NOTIFY_AS === 'merger' ? 'The OSS PR you merged' : 'Your OSS PR'} is held: it depends on earlier OSS PRs whose picks to ${targetPlain} have not merged yet.`,
+      `*Waiting on:* ${waitingOn(env)}`,
+      'It will be picked automatically once they merge.' + (env.RUN_URL ? ` <${env.RUN_URL}|See the run>.` : ''),
+    ];
+    text = lines.join('\n');
+  } else if (env.MODE === 'escalated') {
     const reason = (env.ESCALATION_REASON || 'needs manual resolution').replace(/[<>|*]/g, '').trim();
     const lines = [
       `#${env.SRC_PR} ${osTag}${titlePart}`,
@@ -140,6 +158,38 @@ async function main() {
     }
     text = lines.join('\n');
   }
+  return { text, report };
+}
+
+async function main() {
+  const token = env.SLACK_BOT_TOKEN;
+  if (!token) {
+    console.log('::notice::Slack token unset -- skipping');
+    return;
+  }
+  const map = env.PICK_NOTIFY_MAP || '';
+
+  // The author DM is best-effort (needs a mapped login). In escalated mode the
+  // same message is also duplicated to ALERT_CHANNEL, so an error is never
+  // invisible even when the author is unmapped or unknown.
+  const author = env.AUTHOR_LOGIN || '';
+  const slackId = author ? slackIdFor(author, map) : '';
+  // Escalated and held messages also go to the alert channel; noop and picked only DM.
+  const alertChannel = ((env.MODE === 'escalated' || env.MODE === 'held') && env.ALERT_CHANNEL) ? env.ALERT_CHANNEL : '';
+  if (!slackId && !alertChannel) {
+    console.log(`::notice::author ${author || '(none)'} not in PICK_NOTIFY_MAP and no alert channel -- skipping`);
+    return;
+  }
+
+  let srcTitle = env.SRC_TITLE || '';
+  if (!srcTitle && env.SOURCE_REPO && env.SRC_PR) {
+    try {
+      srcTitle = execFileSync('gh',
+        ['api', `repos/${env.SOURCE_REPO}/pulls/${env.SRC_PR}`, '--jq', '.title'],
+        { encoding: 'utf8' }).trim();
+    } catch { /* best-effort; the DM is still useful without the title */ }
+  }
+  const { text, report } = buildText({ ...withWaitsOn(env), SRC_TITLE: srcTitle });
 
   async function post(channel, body, kind, threadTs) {
     try {
@@ -178,7 +228,11 @@ async function main() {
   if (alertChannel) await notify(alertChannel, 'channel alert');
 }
 
-main().catch((err) => {
-  // Never fail the job on a notifier bug.
-  console.log(`::warning::notify-slack error: ${err.message}`);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    // Never fail the job on a notifier bug.
+    console.log(`::warning::notify-slack error: ${err.message}`);
+  });
+}
+
+module.exports = { buildText, withWaitsOn };
