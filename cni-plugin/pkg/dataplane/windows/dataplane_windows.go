@@ -25,7 +25,6 @@ import (
 
 	"github.com/Microsoft/hcsshim"
 	"github.com/Microsoft/hcsshim/hcn"
-	"github.com/buger/jsonparser"
 	"github.com/containernetworking/cni/pkg/skel"
 	cniv1 "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/plugins/pkg/hns"
@@ -524,19 +523,9 @@ func createAndAttachVxlanHostEP(epName string, hnsNetwork *hcsshim.HNSNetwork, s
 
 	// 1. Check if the HNSEndpoint exists and has the expected settings
 	existingEndpoint, err := hcsshim.GetHNSEndpointByName(epName)
-	if err == nil && existingEndpoint.VirtualNetwork == hnsNetwork.Id {
-		// Check policies if there is PA type
-		targetType := "PA"
-		for _, policy := range existingEndpoint.Policies {
-			policyType, _ := jsonparser.GetUnsafeString(policy, "Type")
-			if policyType == targetType {
-				actualPaIP, _ := jsonparser.GetUnsafeString(policy, targetType)
-				if actualPaIP == hnsNetwork.ManagementIP {
-					logger.Infof("Found existing remote HNSEndpoint %s", epName)
-					return existingEndpoint, nil
-				}
-			}
-		}
+	if err == nil && vxlanHostEPIsCurrent(existingEndpoint.VirtualNetwork, existingEndpoint.Policies, hnsNetwork.Id, hnsNetwork.ManagementIP) {
+		logger.Infof("Found existing remote HNSEndpoint %s", epName)
+		return existingEndpoint, nil
 	}
 
 	// 2. Create a new HNSNetwork
