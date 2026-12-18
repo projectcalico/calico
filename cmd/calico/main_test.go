@@ -15,8 +15,12 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestDispatch(t *testing.T) {
@@ -129,5 +133,24 @@ func TestDispatch(t *testing.T) {
 				t.Errorf("args = %v, want %v", gotArgs, tt.wantArgs)
 			}
 		})
+	}
+}
+
+// main prints the error Execute returns, so the root command must print nothing itself or the error shows twice.
+func TestRootCommandLeavesErrorPrintingToMain(t *testing.T) {
+	root := newRootCommand()
+	root.AddCommand(&cobra.Command{
+		Use:  "fail",
+		RunE: func(*cobra.Command, []string) error { return errors.New("boom") },
+	})
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	root.SetArgs([]string{"fail"})
+
+	if err := root.Execute(); err == nil || err.Error() != "boom" {
+		t.Fatalf("Execute() error = %v, want boom", err)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("root command printed %q; main already prints the error", stderr.String())
 	}
 }
