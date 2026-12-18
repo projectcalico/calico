@@ -34,43 +34,57 @@ const (
 	MaxRuleIDs           = 32
 )
 
+// The policy program records in transit_policy_hits how many of the leading
+// rule IDs are hits of pre-DNAT and apply-on-forward policy: the transit policy
+// of the host endpoint that the program applies (host-* in a workload's
+// program).  Rule IDs cannot tell those hits from the endpoint's own: tier
+// names and policies can be shared, so their IDs can be too.
+//
+// The value is the count plus one, so that zero means a program that predates
+// the field.
+const (
+	TransitPolicyHitsUnknown = 0
+	// TransitPolicyHitsAll means that transit policy ended the program.
+	TransitPolicyHitsAll = 0xff
+)
+
 // State mirrors the part of struct cali_tc_state that IPv4 and IPv6 share, which also
 // carries the policy verdict event. TestStateLayoutMatchesC checks the c tags against C.
 type State struct {
-	eventHeader     uint64 `c:"eventhdr"`
-	SrcAddr         uint32 `c:"ip_src"`
-	SrcAddr1        uint32
-	SrcAddr2        uint32
-	SrcAddr3        uint32
-	DstAddr         uint32 `c:"ip_dst"`
-	DstAddr1        uint32
-	DstAddr2        uint32
-	DstAddr3        uint32
-	PreNATDstAddr   uint32 `c:"pre_nat_ip_dst"`
-	PreNATDstAddr1  uint32
-	PreNATDstAddr2  uint32
-	PreNATDstAddr3  uint32
-	PostNATDstAddr  uint32 `c:"post_nat_ip_dst"`
-	PostNATDstAddr1 uint32
-	PostNATDstAddr2 uint32
-	PostNATDstAddr3 uint32
-	TunIP           uint32 `c:"tun_ip"`
-	TunIP1          uint32
-	TunIP2          uint32
-	TunIP3          uint32
-	ihl             uint16       `c:"ihl"`
-	PreNATSrcPort   uint16       `c:"pre_nat_sport"`
-	PolicyRC        PolicyResult `c:"pol_rc"`
-	SrcPort         uint16       `c:"sport"`
-	DstPort         uint16       `c:"dport"`
-	PreNATDstPort   uint16       `c:"pre_nat_dport"`
-	PostNATDstPort  uint16       `c:"post_nat_dport"`
-	IPProto         uint8        `c:"ip_proto"`
-	_               uint8
-	IPSize          uint16             `c:"ip_size"`
-	RulesHit        uint32             `c:"rules_hit"`
-	RuleIDs         [MaxRuleIDs]uint64 `c:"rule_ids"`
-	Flags           uint64             `c:"flags"`
+	eventHeader       uint64 `c:"eventhdr"`
+	SrcAddr           uint32 `c:"ip_src"`
+	SrcAddr1          uint32
+	SrcAddr2          uint32
+	SrcAddr3          uint32
+	DstAddr           uint32 `c:"ip_dst"`
+	DstAddr1          uint32
+	DstAddr2          uint32
+	DstAddr3          uint32
+	PreNATDstAddr     uint32 `c:"pre_nat_ip_dst"`
+	PreNATDstAddr1    uint32
+	PreNATDstAddr2    uint32
+	PreNATDstAddr3    uint32
+	PostNATDstAddr    uint32 `c:"post_nat_ip_dst"`
+	PostNATDstAddr1   uint32
+	PostNATDstAddr2   uint32
+	PostNATDstAddr3   uint32
+	TunIP             uint32 `c:"tun_ip"`
+	TunIP1            uint32
+	TunIP2            uint32
+	TunIP3            uint32
+	ihl               uint16             `c:"ihl"`
+	PreNATSrcPort     uint16             `c:"pre_nat_sport"`
+	PolicyRC          PolicyResult       `c:"pol_rc"`
+	SrcPort           uint16             `c:"sport"`
+	DstPort           uint16             `c:"dport"`
+	PreNATDstPort     uint16             `c:"pre_nat_dport"`
+	PostNATDstPort    uint16             `c:"post_nat_dport"`
+	IPProto           uint8              `c:"ip_proto"`
+	TransitPolicyHits uint8              `c:"transit_policy_hits"`
+	IPSize            uint16             `c:"ip_size"`
+	RulesHit          uint32             `c:"rules_hit"`
+	RuleIDs           [MaxRuleIDs]uint64 `c:"rule_ids"`
+	Flags             uint64             `c:"flags"`
 	// Members after flags (ct_result on) have different offsets for IPv4 and IPv6, so
 	// State leaves them opaque. Pads to the IPv6 size.
 	_ [136]byte
