@@ -35,11 +35,18 @@ type requestScopedWatch struct {
 	watch.Interface
 	endRequest context.CancelFunc
 	stopped    atomic.Bool
+
+	// onStop, if set, runs inside Stop, standing in for a client that reconnects
+	// the moment its watch ends.
+	onStop func()
 }
 
 func (w *requestScopedWatch) Stop() {
 	w.stopped.Store(true)
 	w.Interface.Stop()
+	if w.onStop != nil {
+		w.onStop()
+	}
 	w.endRequest()
 }
 
@@ -114,5 +121,35 @@ func TestWatchManagerSurvivesWatchesEndingDuringATierAdd(t *testing.T) {
 	m.OnUpdates(tierAdded("last-tier"))
 	if !w.stopped.Load() {
 		t.Error("watch added after the churn was not stopped by a tier add")
+	}
+}
+
+// A client can reconnect while a tier add is still stopping the other watches.
+// The manager either stops that new watch in the same pass or keeps tracking
+// it, so the next tier add stops it. Dropping it untracked would leave it open
+// and blind to that next tier.
+func TestWatchManagerTracksWatchesThatStartDuringATierAdd(t *testing.T) {
+	m := util.NewWatchManager(nil)
+
+	// Each original watch starts a replacement from inside its Stop, so the
+	// replacements are registered while OnUpdates is still walking the records.
+	var replacements []*requestScopedWatch
+	for i := range 50 {
+		w := addPolicyWatch(m, fmt.Sprintf("watch-%d", i))
+		w.onStop = func() {
+			replacements = append(replacements, addPolicyWatch(m, fmt.Sprintf("replacement-%d", i)))
+		}
+	}
+	m.OnUpdates(tierAdded("first-tier"))
+	if len(replacements) != 50 {
+		t.Fatalf("expected 50 replacement watches, got %d", len(replacements))
+	}
+
+	// The first pass may have missed some replacements, so the second must stop them.
+	m.OnUpdates(tierAdded("second-tier"))
+	for i, w := range replacements {
+		if !w.stopped.Load() {
+			t.Errorf("replacement watch %d is still open after a second tier add", i)
+		}
 	}
 }
