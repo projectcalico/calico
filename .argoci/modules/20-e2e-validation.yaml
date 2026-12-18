@@ -3,6 +3,7 @@ version: condensed-module
 
 defaults:
   timeout: 5m
+  useGoBuild: true
 
 steps:
   - name: e2e-validation

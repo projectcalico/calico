@@ -3,6 +3,7 @@ version: condensed-module
 
 defaults:
   timeout: 1h
+  useGoBuild: true
 
 steps:
   - name: check-images
