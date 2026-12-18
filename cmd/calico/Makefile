@@ -50,12 +50,18 @@ ut:
 	$(DOCKER_GO_BUILD) sh -c "CGO_ENABLED=0 go test -cover -count=1 ."
 
 .PHONY: build build-cgo build-race
-build: $(BINDIR)/calico-$(ARCH)
+build: $(BINDIR)/calico-$(ARCH) $(BINDIR)/calico-health-$(ARCH)
 build-cgo: $(BINDIR)/calico-cgo-$(ARCH)
 build-race: $(BINDIR)/calico-race-$(ARCH)
 
 $(BINDIR)/calico-$(ARCH): $(SRC_FILES)
 	$(call build_binary, ./, $@)
+
+# Small exec-probe binary shipped next to the combined one. It links only the
+# standard library, so it skips the combined binary's package inits on every
+# probe. See cmd/calico-health.
+$(BINDIR)/calico-health-$(ARCH): $(SRC_FILES)
+	$(call build_binary, ../calico-health, $@)
 
 $(BINDIR)/calico-cgo-$(ARCH): $(LIBBPF_A) $(SRC_FILES)
 	$(call build_cgo_binary, ./, $@)
@@ -89,7 +95,7 @@ $(REGISTRAR_BIN):
 .PHONY: image image-all
 image: $(CONTAINER_MARKER)
 
-$(CONTAINER_MARKER): $(REPO_ROOT)/docker/calico/Dockerfile $(BINDIR)/calico-$(ARCH) $(BINDIR)/LICENSE $(REGISTRAR_BIN) | register
+$(CONTAINER_MARKER): $(REPO_ROOT)/docker/calico/Dockerfile $(BINDIR)/calico-$(ARCH) $(BINDIR)/calico-health-$(ARCH) $(BINDIR)/LICENSE $(REGISTRAR_BIN) | register
 	$(DOCKER_BUILD) --build-arg BIN_DIR=cmd/calico/$(BINDIR) --build-arg TARGETARCH=$(ARCH) -t $(CALICO_IMAGE):$(IMAGE_TAG)-$(ARCH) -f $(REPO_ROOT)/docker/calico/Dockerfile $(REPO_ROOT)
 	$(MAKE) retag-build-images-with-registries VALIDARCHES=$(ARCH) IMAGETAG=$(IMAGE_TAG) LATEST_IMAGE_TAG=$(IMAGE_TAG)
 	touch $@

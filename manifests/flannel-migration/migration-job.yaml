@@ -186,8 +186,7 @@ spec:
           readinessProbe:
             exec:
               command:
-                - /usr/bin/calico
-                - health
+                - /usr/bin/calico-health
                 - --port=9099
                 - --type=readiness
       volumes:

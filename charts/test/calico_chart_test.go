@@ -89,8 +89,8 @@ func TestCalicoKubeControllersProbesMatchItsHealthPort(t *testing.T) {
 	}
 	g.Expect(port).ToNot(BeEmpty(), "the container has to start a health server for the probes to reach")
 
-	g.Expect(container.LivenessProbe.Exec.Command).To(Equal([]string{"/usr/bin/calico", "health", "--port=" + port, "--type=liveness"}))
-	g.Expect(container.ReadinessProbe.Exec.Command).To(Equal([]string{"/usr/bin/calico", "health", "--port=" + port, "--type=readiness"}))
+	g.Expect(container.LivenessProbe.Exec.Command).To(Equal([]string{"/usr/bin/calico-health", "--port=" + port, "--type=liveness"}))
+	g.Expect(container.ReadinessProbe.Exec.Command).To(Equal([]string{"/usr/bin/calico-health", "--port=" + port, "--type=readiness"}))
 }
 
 func TestCalicoWebhooksKeepsTheServerUnprivileged(t *testing.T) {

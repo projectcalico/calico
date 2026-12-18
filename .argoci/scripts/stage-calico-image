@@ -23,6 +23,7 @@ ARG TARGETARCH
 ARG BIN_DIR
 RUN mkdir -p /shim/usr/bin
 COPY ${BIN_DIR}/calico-${TARGETARCH} /shim/usr/bin/calico
+COPY ${BIN_DIR}/calico-health-${TARGETARCH} /shim/usr/bin/calico-health
 RUN ln -s calico /shim/usr/bin/calicoctl && \
     ln -s calico /shim/usr/bin/calico-ipam
 FROM scratch AS source
@@ -46,6 +47,7 @@ grep -q '^COPY --from=source / /$' "$dockerfile" ||
 rootfs=$out/rootfs
 mkdir -p "$rootfs/usr/bin" "$rootfs/licenses" "$rootfs/etc/calico"
 cp "cmd/calico/bin/calico-$arch" "$rootfs/usr/bin/calico"
+cp "cmd/calico/bin/calico-health-$arch" "$rootfs/usr/bin/calico-health"
 ln -s calico "$rootfs/usr/bin/calicoctl"
 ln -s calico "$rootfs/usr/bin/calico-ipam"
 cp "pod2daemon/bin/node-driver-registrar-$arch" "$rootfs/usr/bin/csi-node-driver-registrar"

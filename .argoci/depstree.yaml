@@ -611,6 +611,7 @@ components:
       - ^node/pkg/status/populators/[^/]*\.go$
       - ^pkg/buildinfo/[^/]*\.go$
       - ^pkg/cmdwrapper/[^/]*\.go$
+      - ^pkg/healthcheck/[^/]*\.go$
       - ^pod2daemon/binder/[^/]*\.go$
       - ^pod2daemon/csidriver/driver/[^/]*\.go$
       - ^pod2daemon/flexvol/creds/[^/]*\.go$
