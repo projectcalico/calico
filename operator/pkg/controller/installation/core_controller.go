@@ -53,6 +53,7 @@ import (
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/active"
 	"github.com/projectcalico/calico/operator/pkg/admission"
+	"github.com/projectcalico/calico/operator/pkg/apis"
 	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/controller"
 	"github.com/projectcalico/calico/operator/pkg/controller/certificatemanager"
@@ -323,7 +324,7 @@ func NewReconciler(o ReconcilerOptions) *ReconcileInstallation {
 		migrationWatchReady = &utils.ReadyFlag{}
 	}
 
-	return &ReconcileInstallation{
+	r := &ReconcileInstallation{
 		config:              o.Config,
 		client:              o.Client,
 		scheme:              o.Scheme,
@@ -338,6 +339,10 @@ func NewReconciler(o ReconcilerOptions) *ReconcileInstallation {
 		ext:                 o.Options.Extensions.Installation(),
 		fieldManager:        managedfields.New(o.Client),
 	}
+	if cs := o.Options.K8sClientset; cs != nil {
+		r.mapServed = func() bool { return apis.MutatingAdmissionPolicyServed(cs.Discovery()) }
+	}
+	return r
 }
 
 // secondaryResources returns a list of the secondary resources that this controller
@@ -385,6 +390,10 @@ type ReconcileInstallation struct {
 	opts                options.ControllerOptions
 	ext                 extensions.InstallationExtension
 	fieldManager        *managedfields.FieldManager
+
+	// mapServed reports whether the cluster serves MutatingAdmissionPolicy, which the
+	// migration to v3 CRDs needs. A field so tests can answer without discovery.
+	mapServed func() bool
 
 	// newComponentHandler returns a new component handler. Useful stub for unit testing.
 	newComponentHandler func(log logr.Logger, client client.Client, scheme *runtime.Scheme, cr metav1.Object, opts ...utils.ComponentHandlerOption) utils.ComponentHandler
@@ -1701,8 +1710,16 @@ func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, reque
 		return reconcile.Result{}, err
 	}
 
+	// Move a v1-mode cluster to v3 CRDs. This goes last: a blocked migration degrades the status,
+	// which would otherwise stop the status write above, and with it the version it records.
+	migrationWaiting, err := r.reconcileDatastoreMigration(ctx, reqLogger)
+	if err != nil {
+		r.status.SetDegraded(operatorv1.ResourceReadError, "Error reconciling the datastore migration", err, reqLogger)
+		return reconcile.Result{}, err
+	}
+
 	reqLogger.V(1).Info("Finished reconciling Installation")
-	if kubeSystemWebhooksPending {
+	if kubeSystemWebhooksPending || migrationWaiting {
 		// The operator's webhook server becoming available is a status change, which
 		// the Deployment watch filters out.
 		return reconcile.Result{RequeueAfter: utils.StandardRetry}, nil

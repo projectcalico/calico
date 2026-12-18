@@ -115,12 +115,18 @@ for FILE in $(ls ../charts/crd.projectcalico.org.v1/templates/calico/*.yaml | xa
 		../charts/crd.projectcalico.org.v1 >> v1_crd_projectcalico_org.yaml
 done
 
+# A crd.projectcalico.org/v1 cluster moves to v3 CRDs through a DatastoreMigration,
+# so the v1 bundle carries its CRD too.
+${HELM} template \
+	--show-only templates/migration.projectcalico.org_datastoremigrations.yaml \
+	--set version=$CALICO_VERSION \
+	../charts/crd.projectcalico.org.v1 >> v1_crd_projectcalico_org.yaml
+
 # Maintain legacy operator-crds.yaml for a while.
 cp v1_crd_projectcalico_org.yaml operator-crds.yaml
 
-# The DatastoreMigration CRD is installed as its own step in the CRD migration
-# procedure, separately from the v3 CRD bundle, so publish it as a standalone
-# manifest rather than folding it into a chart.
+# Clusters whose v1 CRDs predate the bundle above install the DatastoreMigration
+# CRD as its own step, so it is also published as a standalone manifest.
 cp ../kube-controllers/pkg/apis/migration/v1/crd/migration.projectcalico.org_datastoremigrations.yaml \
 	migration.projectcalico.org_datastoremigrations.yaml
 
