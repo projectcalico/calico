@@ -17,6 +17,7 @@ package fv_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -936,6 +937,15 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 				}
 
 				cc.CheckConnectivity()
+			})
+
+			It("should not program a route to the borrower's own tunnel IP", func() {
+				borrower := felixes[2]
+				// The kernel rejects the route, so only Felix's retry log shows the bug; it retries about every 100 ms.
+				selfRouteErrC := borrower.WatchStdoutFor(regexp.MustCompile(
+					regexp.QuoteMeta(borrower.ExpectedVXLANTunnelAddr+"/32") + `.*invalid argument`))
+				Consistently(selfRouteErrC, "10s", "1s").ShouldNot(BeClosed(),
+					"Felix kept retrying a route to its own borrowed tunnel IP")
 			})
 		})
 
