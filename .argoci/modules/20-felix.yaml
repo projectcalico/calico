@@ -383,8 +383,6 @@ steps:
         env: [{name: WINFV_COPY, value: c1}]
       - name: c2
         env: [{name: WINFV_COPY, value: c2}]
-      - name: c3
-        env: [{name: WINFV_COPY, value: c3}]
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
       - {name: node-image, mode: read, path: /cache/node-image}

@@ -57,6 +57,18 @@ function start_test_infra(){
   echo "================ Windows HNS state before porter ================"
   tr -d '\r' < ./pod-logs-pre/win-hns-state-pre-porter.log || true
 
+  # DO NOT MERGE: copy c1 forces the race: remove Calico_ep, then make
+  # kube-proxy sync while it is missing.
+  if [[ "${WINFV_COPY:-}" == c1 ]]; then
+    echo "================ Forcing Calico_ep gap ================"
+    ${ASO_DIR}/scp-to-windows.sh 0 ./delete-host-ep.ps1 'c:\k\delete-host-ep.ps1' || true
+    ${WINDOWS_CONNECT_COMMAND} "c:\\k\\delete-host-ep.ps1" 2>&1 | tr -d '\r' || true
+    ${KUBECTL} --kubeconfig="${KUBECONFIG}" create service clusterip forcesync --tcp=80:80 -n default || true
+    sleep 30
+    echo "================ HNS endpoints after forced gap ================"
+    ${WINDOWS_CONNECT_COMMAND} 'hnsdiag list endpoints -d' 2>&1 | tr -d '\r' || true
+  fi
+
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" create ns demo
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" apply -f "${SCRIPT_DIR}/infra/"
 
