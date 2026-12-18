@@ -1147,9 +1147,9 @@ func (m *migrationController) handleFailed(logCtx *logrus.Entry, dm *migrationv1
 // finalizer. It reverses the forward order: the v3 changes and the APIService
 // come back before v1 is unlocked. Every step is safe to repeat.
 func (m *migrationController) rollBack(logCtx *logrus.Entry, dm *migrationv1.DatastoreMigration) error {
-	// Step 1: Delete v3 resources created during migration. Only the Migrating
-	// phase creates them, so there is nothing to delete before it starts. Most
-	// failures are skipped, since the copies go inert once the APIService is restored.
+	// Step 1: Delete the v3 copies, which only the Migrating phase creates. A Conflict
+	// fails the rollback so it retries. Other failures are skipped, since the copies go
+	// inert once the APIService is restored.
 	if dm.Status.StartedAt != nil {
 		if err := m.cleanupPartialV3Resources(logCtx, dm); err != nil {
 			return err
