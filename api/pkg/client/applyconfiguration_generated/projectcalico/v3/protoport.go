@@ -7,8 +7,9 @@ package v3
 // ProtoPortApplyConfiguration represents a declarative configuration of the ProtoPort type for use
 // with apply.
 //
-// ProtoPort is combination of protocol, port, and CIDR. Protocol and port must be specified.
+// ProtoPort is combination of protocol, port, and CIDR. Port must be specified.
 type ProtoPortApplyConfiguration struct {
+	// Protocol is TCP or UDP, matched case-insensitively. Defaults to TCP if not specified.
 	Protocol *string `json:"protocol,omitempty"`
 	Port     *uint16 `json:"port,omitempty"`
 	Net      *string `json:"net,omitempty"`
