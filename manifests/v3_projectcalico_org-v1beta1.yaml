@@ -28612,14 +28612,14 @@ spec:
                     BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
                     an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeConntrackCleanupQueue:
                   description: |-
                     BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
                     for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeConntrackScaling:
                   description: |-
@@ -28635,21 +28635,21 @@ spec:
                     for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
                     such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeIfState:
                   description: |-
                     BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
                     for each device (host + workloads) on a host.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 128
                   type: integer
                 bpfMapSizeNATAffinity:
                   description: |-
                     BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
                     enable that feature.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeNATBackend:
                   description: |-
@@ -28657,7 +28657,7 @@ spec:
                     This is the total number of endpoints. This is mostly
                     more than the size of the number of services.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeNATFrontend:
                   description: |-
@@ -28665,7 +28665,7 @@ spec:
                     FrontendMap should be large enough to hold an entry for each nodeport,
                     external IP and each port in each service.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizePerCpuConntrack:
                   description: |-
@@ -28676,13 +28676,17 @@ spec:
                   maximum: 4294967295
                   minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (disabled) or at least 1024
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1024
                 bpfMapSizeRoute:
                   description: |-
                     BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
                     to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
                     tunnel IPs).
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfOverlayHostSourceIP:
                   description: |-
@@ -29464,7 +29468,7 @@ spec:
                     MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
                     if using the nftables backend.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 metadataAddr:
                   description: |-
