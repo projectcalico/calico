@@ -676,11 +676,15 @@ func bpfNodePortTests(bt *bpfTestContext) {
 					})
 
 					By("monitoring a persistent connection", func() {
+						// Pin a source port below the ephemeral range: the kernel may
+						// otherwise reuse a sync probe's port and the SYN would hit that
+						// probe's (possibly RST-seen) conntrack entry.
 						pc := &PersistentConnection{
 							Runtime:             bt.externalClient,
 							RuntimeName:         bt.externalClient.Name,
 							IP:                  bt.felixIP(1),
 							Port:                int(bt.npPort),
+							SourcePort:          12345,
 							Protocol:            bt.testOpts.protocol,
 							MonitorConnectivity: true,
 						}
