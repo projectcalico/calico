@@ -939,13 +939,15 @@ var _ = Describe("apiserver controller tests", func() {
 			}
 		})
 
-		// createFailedMigration adds a DatastoreMigration that failed after taking the APIService.
-		createFailedMigration := func() {
+		// failedMigration returns a DatastoreMigration that failed after taking the v1 lock, so
+		// it deleted the APIService and hasn't rolled back yet.
+		failedMigration := func() *unstructured.Unstructured {
 			dm := &unstructured.Unstructured{}
 			dm.SetGroupVersionKind(datastoremigration.GroupVersionV1.WithKind(datastoremigration.Kind))
 			dm.SetName("v1-to-v3")
 			Expect(unstructured.SetNestedField(dm.Object, datastoremigration.PhaseFailed, "status", "phase")).To(Succeed())
-			Expect(cli.Create(ctx, dm)).To(Succeed())
+			Expect(unstructured.SetNestedField(dm.Object, "2026-12-18T10:00:00Z", "status", "datastoreLockedAt")).To(Succeed())
+			return dm
 		}
 
 		// createAutomanagedAPIService adds the CRD-backed APIService kube-aggregator registers
@@ -964,7 +966,7 @@ var _ = Describe("apiserver controller tests", func() {
 		}
 
 		It("leaves kube-aggregator's APIService alone while a migration holds it", func() {
-			createFailedMigration()
+			Expect(cli.Create(ctx, failedMigration())).To(Succeed())
 			createAutomanagedAPIService()
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
@@ -977,12 +979,38 @@ var _ = Describe("apiserver controller tests", func() {
 		})
 
 		It("does not recreate an APIService the migration deleted", func() {
-			createFailedMigration()
+			Expect(cli.Create(ctx, failedMigration())).To(Succeed())
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
 			Expect(err).NotTo(HaveOccurred())
 			err = cli.Get(ctx, types.NamespacedName{Name: render.APIServiceName}, &apiregv1.APIService{})
 			Expect(kerror.IsNotFound(err)).To(BeTrue(), "expected no APIService, got %v", err)
+		})
+
+		It("renders the APIService again once a Failed migration has rolled back", func() {
+			dm := failedMigration()
+			rolledBack := map[string]any{
+				"type":   datastoremigration.ConditionTypeRolledBack,
+				"status": string(metav1.ConditionTrue),
+			}
+			Expect(unstructured.SetNestedSlice(dm.Object, []any{rolledBack}, "status", "conditions")).To(Succeed())
+			Expect(cli.Create(ctx, dm)).To(Succeed())
+			createAutomanagedAPIService()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apiService().Spec.Service).NotTo(BeNil())
+		})
+
+		It("renders the APIService for a Failed migration that never took the v1 lock", func() {
+			dm := failedMigration()
+			unstructured.RemoveNestedField(dm.Object, "status", "datastoreLockedAt")
+			Expect(cli.Create(ctx, dm)).To(Succeed())
+			createAutomanagedAPIService()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apiService().Spec.Service).NotTo(BeNil())
 		})
 
 		It("renders over kube-aggregator's APIService when no migration exists", func() {
