@@ -36,9 +36,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/authorizer"
 	"github.com/projectcalico/calico/libcalico-go/lib/names"
 	validator "github.com/projectcalico/calico/libcalico-go/lib/validator/v3"
+	"github.com/projectcalico/calico/webhooks/pkg/rbac/authorizer"
 	"github.com/projectcalico/calico/webhooks/pkg/utils"
 )
 

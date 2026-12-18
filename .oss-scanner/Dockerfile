@@ -60,7 +60,6 @@ RUN go test -count=1 \
       ./felix/bpf/polprog/... \
       ./felix/iptables/... \
       ./felix/nftables/... \
-      ./apiserver/pkg/registry/projectcalico/authorizer/... \
       ./webhooks/pkg/rbac/... \
       ./app-policy/checker/... \
       ./operator/pkg/controller/csr/... \

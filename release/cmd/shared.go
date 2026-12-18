@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +33,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/manifests"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -251,4 +254,126 @@ func recordsDir(cfg *Config, c *cli.Command, pin pinned, version string) (string
 		return "", err
 	}
 	return outputs.RecordsDir(cfg.OutputDir, p.Hash), nil
+}
+
+// imagesToCheck skips components with their own registry, like flannel: each
+// has its own check.
+func imagesToCheck(imgs map[string]registry.Component, productVersion string, op operator.Operator) []string {
+	var out []string
+	add := func(c registry.Component) {
+		if c.Version == productVersion {
+			out = append(out, c.Image)
+			return
+		}
+		out = append(out, c.Image+":"+c.Version)
+	}
+	for _, c := range imgs {
+		if c.Registry == "" {
+			add(c)
+		}
+	}
+	for _, v := range operator.Variants() {
+		if c := operator.Component(op, v); c.Image != op.Image {
+			add(c)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+type postreleaseChecks struct {
+	Action, RepoRoot                                              string
+	ReleaseVersion, OperatorVersion, FlannelVersion, ChartVersion string
+	HelmRelease                                                   string
+	Org, Repo, Remote                                             string
+	Images, Registries, HelmRegistries                            []string
+	OperatorRegistry                                              string
+	DownloadURL, ChartIndexURL                                    string
+	SkipImages, SkipOperator, SkipCharts                          bool
+}
+
+// args runs only the checks' own package: a package under it would reject these flags.
+func (p postreleaseChecks) args() ([]string, error) {
+	if len(p.Images) == 0 {
+		return nil, fmt.Errorf("no images to check")
+	}
+	if slices.Contains(p.Images, registry.OperatorImage) {
+		return nil, fmt.Errorf("image list includes %s, which the checks take from -operator-registry", registry.OperatorImage)
+	}
+	args := []string{
+		"--format=testname",
+		"--", "-v", ".",
+		"-action=" + p.Action,
+		"-repo-root=" + p.RepoRoot,
+		"-release-version=" + p.ReleaseVersion,
+		"-operator-version=" + p.OperatorVersion,
+		"-flannel-version=" + p.FlannelVersion,
+		"-chart-version=" + p.ChartVersion,
+		"-helm-release=" + p.HelmRelease,
+		"-github-org=" + p.Org,
+		"-github-repo=" + p.Repo,
+		"-github-repo-remote=" + p.Remote,
+		"-images=" + strings.Join(p.Images, ","),
+		"-operator-registry=" + p.OperatorRegistry,
+		"-download-url=" + p.DownloadURL,
+		"-chart-index-url=" + p.ChartIndexURL,
+		fmt.Sprintf("-skip-images=%t", p.SkipImages),
+		fmt.Sprintf("-skip-operator=%t", p.SkipOperator),
+		fmt.Sprintf("-skip-charts=%t", p.SkipCharts),
+	}
+	for _, r := range p.Registries {
+		args = append(args, "-registry="+r)
+	}
+	for _, r := range p.HelmRegistries {
+		args = append(args, "-helm-registry="+r)
+	}
+	return args, nil
+}
+
+func runPostreleaseChecks(cfg *Config, p postreleaseChecks) error {
+	p.RepoRoot = cfg.RepoRootDir
+	args, err := p.args()
+	if err != nil {
+		return fmt.Errorf("post-release checks: %w", err)
+	}
+	return runPostreleaseTests(cfg, args)
+}
+
+func runPostreleaseTests(cfg *Config, args []string) error {
+	dir := filepath.Join(cfg.RepoRootDir, releaseDirName, "pkg", "postrelease")
+	logTestCmdSecure(dir, "gotestsum", args)
+	_, err := commandRunner.Run(filepath.Join(cfg.RepoRootDir, "bin", "gotestsum"), args, command.WithDir(dir), command.WithStream())
+	return err
+}
+
+func logTestCmdSecure(dir, name string, args []string) {
+	var sb strings.Builder
+	replacementStr := "********"
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		sb.WriteString(" ")
+
+		lowerArg := strings.ToLower(arg)
+		if strings.Contains(lowerArg, "token") || strings.Contains(lowerArg, "password") {
+			if strings.Contains(lowerArg, "=") {
+				parts := strings.Split(arg, "=")
+				sb.WriteString(parts[0])
+				sb.WriteString("=")
+				sb.WriteString(replacementStr)
+			} else if i+1 < len(args) {
+				sb.WriteString(arg)
+				sb.WriteString(" ")
+				sb.WriteString(replacementStr)
+				i++
+			}
+		} else {
+			sb.WriteString(arg)
+		}
+		i++
+	}
+	logrus.WithFields(logrus.Fields{
+		"cmd": name + sb.String(),
+		"dir": dir,
+	}).Info("Running tests")
 }

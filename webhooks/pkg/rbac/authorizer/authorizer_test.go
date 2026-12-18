@@ -11,7 +11,7 @@ import (
 	k8sauth "k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
-	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/authorizer"
+	"github.com/projectcalico/calico/webhooks/pkg/rbac/authorizer"
 )
 
 func getAttributesMapkey(a k8sauth.Attributes) string {

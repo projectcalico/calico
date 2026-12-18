@@ -25959,12 +25959,14 @@ spec:
               description: BGPConfigurationSpec contains the values of the BGP configuration.
               properties:
                 asNumber:
+                  allOf:
+                    - minimum: 0
+                    - minimum: 1
                   description:
                     "ASNumber is the default AS number used by a node. [Default:
                     64512]"
                   format: int64
                   maximum: 4294967295
-                  minimum: 0
                   type: integer
                 bindMode:
                   description: |-

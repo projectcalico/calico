@@ -15,122 +15,119 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/registry"
 )
 
-func TestHelmChart(t *testing.T) {
+func TestHelmCharts(t *testing.T) {
 	t.Parallel()
+	runWhen(t, skipCharts, actionRelease, actionHashrelease)
 
 	checkVersion(t, releaseVersion)
+	tag := chartTag()
 
-	t.Run("github", func(t *testing.T) {
+	t.Run("download", func(t *testing.T) {
 		t.Parallel()
-
 		for _, name := range charts.All() {
-			url := githubRepo.DownloadURL(releaseVersion, charts.FileName(name, releaseVersion))
-			resp, err := http.Get(url)
-			if err != nil {
-				t.Fatalf("failed to fetch helm chart: %v", err)
-			}
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("failed to fetch helm chart: server returned %s", resp.Status)
-			}
-			defer func() { _ = resp.Body.Close() }()
-
-			chart, err := loader.LoadArchive(resp.Body)
-			if err != nil {
-				t.Fatalf("load helm chart: %v", err)
-			}
-			validateChart(t, chart)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				url := product.ChartURL(name)
+				resp, err := http.Get(url)
+				if err != nil {
+					t.Fatalf("fetching %s: %v", url, err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("fetching %s: %s", url, resp.Status)
+				}
+				c, err := loader.LoadArchive(resp.Body)
+				if err != nil {
+					t.Fatalf("loading %s: %v", url, err)
+				}
+				validateChart(t, c)
+			})
 		}
 	})
 
-	t.Run("OCI registry", func(t *testing.T) {
+	t.Run("oci", func(t *testing.T) {
 		t.Parallel()
-
-		for _, reg := range registry.DefaultHelmRegistries {
+		if len(helmRegistries) == 0 {
+			t.Skip("no -helm-registry given")
+		}
+		checkRepoRoot(t, repoRootDir)
+		helm := filepath.Join(repoRootDir, "bin", "helm")
+		for _, reg := range helmRegistries {
 			t.Run(reg, func(t *testing.T) {
 				t.Parallel()
-
-				for _, chart := range charts.All() {
-					t.Run(chart, func(t *testing.T) {
+				for _, name := range charts.All() {
+					t.Run(name, func(t *testing.T) {
 						t.Parallel()
 						dir := t.TempDir()
-						args := []string{
-							"pull", fmt.Sprintf("oci://%s/%s", reg, chart),
-							"--version", releaseVersion,
-						}
-						out, err := command.Runner(commandRunner).Run("helm", args, command.WithDir(dir))
+						args := []string{"pull", fmt.Sprintf("oci://%s/%s", reg, name), "--version", tag}
+						out, err := command.Runner(commandRunner).Run(helm, args, command.WithDir(dir))
 						if err != nil {
-							t.Fatalf("pull %s %s helm chart from %s: %v\nOutput: %s", chart, releaseVersion, reg, err, out)
+							t.Fatalf("pulling %s %s from %s: %v\n%s", name, tag, reg, err, out)
 						}
-						chart, err := loader.Load(filepath.Join(dir, fmt.Sprintf("%s-%s.tgz", chart, releaseVersion)))
+						c, err := loader.Load(filepath.Join(dir, charts.FileName(name, tag)))
 						if err != nil {
-							t.Fatalf("load helm chart from %s: %v", reg, err)
+							t.Fatalf("loading %s from %s: %v", name, reg, err)
 						}
-						validateChart(t, chart)
+						validateChart(t, c)
 					})
+				}
+			})
+		}
+	})
+
+	t.Run("index", func(t *testing.T) {
+		t.Parallel()
+		if chartIndexURL == "" {
+			t.Skip("no -chart-index-url given")
+		}
+		indexURL, err := url.JoinPath(chartIndexURL, charts.IndexFileName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(indexURL)
+		if err != nil {
+			t.Fatalf("fetching %s: %v", indexURL, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("fetching %s: %s", indexURL, resp.Status)
+		}
+		var index struct {
+			Entries map[string][]map[string]any `yaml:"entries"`
+		}
+		if err := yaml.NewDecoder(resp.Body).Decode(&index); err != nil {
+			t.Fatalf("decoding %s: %v", indexURL, err)
+		}
+
+		// Each chart has its own entry, carrying only its own download url.
+		for _, name := range charts.Indexed() {
+			t.Run(name, func(t *testing.T) {
+				var matching []map[string]any
+				for _, entry := range index.Entries[name] {
+					if entry["version"] == tag {
+						matching = append(matching, entry)
+					}
+				}
+				if len(matching) != 1 {
+					t.Fatalf("%d %s entries for %s, want 1", len(matching), name, tag)
+				}
+				want := product.ChartURL(name)
+				if urls := cast.ToStringSlice(matching[0]["urls"]); !slices.Contains(urls, want) {
+					t.Errorf("%s entry has urls %v, want %q", tag, urls, want)
 				}
 			})
 		}
 	})
 }
 
-func validateChart(t testing.TB, chart *chart.Chart) {
+func validateChart(t testing.TB, c *chart.Chart) {
 	t.Helper()
-	if err := chart.Validate(); err != nil {
+	if err := c.Validate(); err != nil {
 		t.Fatalf("invalid helm chart: %v", err)
 	}
-	if chart.AppVersion() != releaseVersion {
-		t.Fatalf("expected helm chart app version %s, got %s", releaseVersion, chart.AppVersion())
-	}
-}
-
-func TestHelmIndex(t *testing.T) {
-	t.Parallel()
-
-	checkVersion(t, releaseVersion)
-
-	indexURL, err := url.JoinPath(charts.DefaultRepoURL, "index.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.Get(indexURL)
-	if err != nil {
-		t.Fatalf("failed to fetch helm index: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("fetching helm index: %s", resp.Status)
-	}
-	var index struct {
-		Entries map[string][]map[string]any `yaml:"entries"`
-	}
-	if err := yaml.NewDecoder(resp.Body).Decode(&index); err != nil {
-		t.Fatalf("failed to decode helm index: %v", err)
-	}
-
-	// Each chart has its own entry, carrying only its own download url.
-	for _, name := range charts.All() {
-		entries, ok := index.Entries[name]
-		if !ok || len(entries) == 0 {
-			t.Errorf("helm index has no %s entries", name)
-			continue
-		}
-		matching := slices.Collect(func(yield func(map[string]any) bool) {
-			for _, entry := range entries {
-				if entry["version"] == releaseVersion {
-					yield(entry)
-				}
-			}
-		})
-		if len(matching) != 1 {
-			t.Errorf("helm index has %d %s entries for %s, want 1", len(matching), name, releaseVersion)
-			continue
-		}
-		want := githubRepo.DownloadURL(releaseVersion, charts.FileName(name, releaseVersion))
-		if urls := cast.ToStringSlice(matching[0]["urls"]); !slices.Contains(urls, want) {
-			t.Errorf("%s entry for %s has urls %v, want %q", name, releaseVersion, urls, want)
-		}
+	if c.AppVersion() != releaseVersion {
+		t.Fatalf("expected helm chart app version %s, got %s", releaseVersion, c.AppVersion())
 	}
 }

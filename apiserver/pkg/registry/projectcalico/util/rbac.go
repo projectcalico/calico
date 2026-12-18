@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 
 package util
 
@@ -14,7 +14,7 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/filters"
 
 	"github.com/projectcalico/calico/apiserver/pkg/rbac"
-	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/authorizer"
+	"github.com/projectcalico/calico/webhooks/pkg/rbac/authorizer"
 )
 
 // EnsureTierSelector parses the given options and ensures the correct tier selector is set.
