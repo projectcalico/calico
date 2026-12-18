@@ -291,7 +291,11 @@ func TestSetupRoutesIntegration(t *testing.T) {
 				if err != nil {
 					return fmt.Errorf("netlink handle: %w", err)
 				}
-				defer nlHandle.Close()
+				defer func() {
+					if err := nlHandle.Close(); err != nil {
+						t.Logf("nlHandle.Close: %v", err)
+					}
+				}()
 				if err := SetupRoutes(nlHandle, link, result, priorities); err != nil {
 					return fmt.Errorf("SetupRoutes: %w", err)
 				}
