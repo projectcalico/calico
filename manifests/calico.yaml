@@ -15288,6 +15288,27 @@ spec:
           securityContext:
             privileged: true
             runAsUser: 0
+        # This container removes the deprecated FlexVolume driver that earlier releases
+        # installed in kubelet's default plugin directory, where kubelet can still run it.
+        # Keep it until at least December 2028: users may upgrade straight from any release
+        # that installed the driver. If kubelet runs with a different --volume-plugin-dir,
+        # point the flexvol-driver-host volume and the targets at that directory instead.
+        - name: flexvol-driver
+          image: quay.io/calico/calico:master
+          imagePullPolicy: IfNotPresent
+          args:
+            - component
+            - flexvol
+            - uninstall
+            - --host-root=/host/flexvol-driver-host
+            - --target=/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds
+            - --target=/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~udsnodeagent~uds
+          volumeMounts:
+            - mountPath: /host/flexvol-driver-host
+              name: flexvol-driver-host
+          securityContext:
+            privileged: true
+            runAsUser: 0
         # This container stages the upstream CNI plugins that the CNI config
         # references (portmap, host-local, loopback, tuning, flannel) for
         # install-cni to copy onto the host.
@@ -15571,6 +15592,12 @@ spec:
           hostPath:
             type: DirectoryOrCreate
             path: /var/run/nodeagent
+        # Used to remove the FlexVolume driver. The plugin directory's parent is mounted so
+        # that a node which never had the driver does not get the directory created.
+        - name: flexvol-driver-host
+          hostPath:
+            type: Directory
+            path: /usr
 ---
 # Source: calico/templates/calico-kube-controllers.yaml
 # See https://github.com/projectcalico/kube-controllers

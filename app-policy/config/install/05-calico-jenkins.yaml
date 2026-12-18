@@ -89,13 +89,6 @@ spec:
       # Minimize downtime during a rolling upgrade or deletion; tell Kubernetes to do a "force
       # deletion": https://kubernetes.io/docs/concepts/workloads/pods/pod/#termination-of-pods.
       terminationGracePeriodSeconds: 0
-      initContainers:
-        - name: flexvol-driver
-          image: quay.io/saurabh/flexvol:latest
-          imagePullPolicy: Always
-          volumeMounts:
-            - name: flexvol-driver-host
-              mountPath: /host/driver
       containers:
         # Runs calico/node container on each Kubernetes node.  This
         # container programs network policy and routes on each
@@ -245,10 +238,6 @@ spec:
           hostPath:
             type: DirectoryOrCreate
             path: /var/run/nodeagent
-        - name: flexvol-driver-host
-          hostPath:
-            type: DirectoryOrCreate
-            path: /usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds
 
 # Create all the CustomResourceDefinitions needed for
 # Calico policy and networking mode.
