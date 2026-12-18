@@ -22,6 +22,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -111,10 +112,34 @@ func checkWEP(name, ip string) internalapi.WorkloadEndpoint {
 	return w
 }
 
-var leakedLine = regexp.MustCompile(`(?m)^  (\S+) leaked; `)
+var (
+	leakedLine   = regexp.MustCompile(`(?m)^  (\S+) leaked; `)
+	problemsLine = regexp.MustCompile(`(?m)^Check complete; found (\d+) problems\.$`)
+)
 
 // runCheck runs CheckIPAM over the fixture and returns the checker and the IPs it reported leaked.
 func runCheck(f checkFixture) (*IPAMChecker, []string) {
+	checker, output := runCheckOutput(f)
+	var leaked []string
+	for _, m := range leakedLine.FindAllStringSubmatch(output, -1) {
+		if !slices.Contains(leaked, m[1]) {
+			leaked = append(leaked, m[1])
+		}
+	}
+	return checker, leaked
+}
+
+// problemCount is the total CheckIPAM printed on its last line.
+func problemCount(output string) int {
+	m := problemsLine.FindStringSubmatch(output)
+	Expect(m).NotTo(BeNil(), "no problem count in output:\n%s", output)
+	n, err := strconv.Atoi(m[1])
+	Expect(err).NotTo(HaveOccurred())
+	return n
+}
+
+// runCheckOutput runs CheckIPAM over the fixture, printing problem IPs, and returns the checker and what it printed.
+func runCheckOutput(f checkFixture) (*IPAMChecker, string) {
 	var pools []apiv3.IPPool
 	for _, cidr := range f.pools {
 		pools = append(pools, apiv3.IPPool{
@@ -162,14 +187,7 @@ func runCheck(f checkFixture) (*IPAMChecker, []string) {
 	_, err = io.Copy(&buf, r)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(checkErr).NotTo(HaveOccurred())
-
-	var leaked []string
-	for _, m := range leakedLine.FindAllStringSubmatch(buf.String(), -1) {
-		if !slices.Contains(leaked, m[1]) {
-			leaked = append(leaked, m[1])
-		}
-	}
-	return checker, leaked
+	return checker, buf.String()
 }
 
 var _ = Describe("CheckIPAM leak and borrow classification", func() {
@@ -471,3 +489,94 @@ var _ = Describe("CheckIPAM on the accounting package", func() {
 		Expect(leaked).To(ConsistOf("fd00::3"))
 	})
 })
+
+// These cover addresses that two things use at once, which check counts as problems.
+var _ = Describe("CheckIPAM addresses in use twice", func() {
+	It("marks an address in cooldown in use, and reports it, while a workload endpoint still holds it", func() {
+		releasedAt := ptr.To(v1.NewTime(time.Now().Add(-time.Minute)))
+		checker, output := runCheckOutput(checkFixture{
+			pools: []string{"192.168.0.0/24"},
+			blocks: []*model.AllocationBlock{
+				checkBlock("192.168.0.0/29", "host:node-a", map[int]model.AllocationAttribute{
+					1: {ReleasedAt: releasedAt},
+					2: {ReleasedAt: releasedAt},
+				}),
+			},
+			nodes: []internalapi.Node{checkNode("node-a", "")},
+			weps:  []internalapi.WorkloadEndpoint{checkWEP("still-running", "192.168.0.1")},
+		})
+		Expect(checker.allocations["192.168.0.1"][0].CoolingDown).To(BeTrue())
+		Expect(checker.allocations["192.168.0.1"][0].InUse).To(BeTrue())
+		Expect(output).To(ContainSubstring("  192.168.0.1 is in cooldown but still in use by Workload(default/still-running).\n"))
+
+		// Nothing references the other cooling address, so it is neither in use nor a problem.
+		Expect(checker.allocations["192.168.0.2"][0].InUse).To(BeFalse())
+		Expect(output).NotTo(ContainSubstring("192.168.0.2 is in cooldown"))
+		Expect(problemCount(output)).To(Equal(1))
+
+		// A report built from this run releases neither address.
+		notInUseIPs, _ := mergeReports([]CheckReport{{Allocations: checker.allocations}})
+		Expect(notInUseIPs).To(BeEmpty())
+	})
+
+	It("reports an address two workload endpoints share", func() {
+		_, output := runCheckOutput(checkFixture{
+			pools: []string{"192.168.0.0/24"},
+			blocks: []*model.AllocationBlock{
+				checkBlock("192.168.0.0/29", "host:node-a", map[int]model.AllocationAttribute{
+					1: podAttr("new-pod", "node-a"),
+				}),
+			},
+			nodes: []internalapi.Node{checkNode("node-a", "")},
+			weps:  []internalapi.WorkloadEndpoint{checkWEP("old-pod", "192.168.0.1"), checkWEP("new-pod", "192.168.0.1")},
+		})
+		Expect(output).To(ContainSubstring("  192.168.0.1 has multiple owners: Workload(default/new-pod), Workload(default/old-pod).\n"))
+		Expect(problemCount(output)).To(Equal(1))
+	})
+
+	It("reports a node's tunnel address that a workload endpoint also uses", func() {
+		_, output := runCheckOutput(checkFixture{
+			pools: []string{"192.168.0.0/24"},
+			blocks: []*model.AllocationBlock{
+				checkBlock("192.168.0.0/29", "host:node-a", map[int]model.AllocationAttribute{
+					1: typedAttr("vxlan-a", "node-a", model.IPAMBlockAttributeTypeVXLAN),
+				}),
+			},
+			nodes: []internalapi.Node{checkNode("node-a", "192.168.0.1")},
+			weps:  []internalapi.WorkloadEndpoint{checkWEP("pod", "192.168.0.1")},
+		})
+		Expect(output).To(ContainSubstring("  192.168.0.1 has multiple owners: Node(node-a), Workload(default/pod).\n"))
+		Expect(problemCount(output)).To(Equal(1))
+	})
+
+	It("counts a VM and both of its virt-launcher pods during a live migration as one owner", func() {
+		_, output := runCheckOutput(vmFixture(checkWEP("virt-launcher-vm1-source", "192.168.0.1"), checkWEP("virt-launcher-vm1-target", "192.168.0.1")))
+		Expect(output).NotTo(ContainSubstring("multiple owners"))
+		Expect(problemCount(output)).To(BeZero())
+	})
+
+	It("reports a workload endpoint outside a VM's namespace that uses the VM's address", func() {
+		intruder := checkWEP("intruder", "192.168.0.1")
+		intruder.Namespace = "other"
+		_, output := runCheckOutput(vmFixture(checkWEP("virt-launcher-vm1", "192.168.0.1"), intruder))
+		Expect(output).To(ContainSubstring("  192.168.0.1 has multiple owners: VirtualMachine(default/vm1), Workload(other/intruder).\n"))
+		Expect(problemCount(output)).To(Equal(1))
+	})
+})
+
+// vmFixture is a running KubeVirt VM, default/vm1, whose persisted address 192.168.0.1 the given endpoints use.
+func vmFixture(weps ...internalapi.WorkloadEndpoint) checkFixture {
+	return checkFixture{
+		pools: []string{"192.168.0.0/24"},
+		blocks: []*model.AllocationBlock{
+			checkBlock("192.168.0.0/29", "host:node-a", map[int]model.AllocationAttribute{
+				1: {HandleID: ptr.To(vmipam.CreateVMHandleID("", "default", "vm1"))},
+			}),
+		},
+		nodes: []internalapi.Node{checkNode("node-a", "")},
+		weps:  weps,
+		kubevirt: []ctrlclient.Object{
+			&kubevirtv1.VirtualMachine{ObjectMeta: v1.ObjectMeta{Namespace: "default", Name: "vm1"}},
+		},
+	}
+}
