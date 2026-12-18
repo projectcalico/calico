@@ -834,6 +834,10 @@ func bpfClusterIPServiceTests(bt *bpfTestContext) {
 			By("Starting a persistent connection to the service")
 			pc := bt.w[1][1].StartPersistentConnection(ip, int(port),
 				workload.PersistentConnectionOpts{
+					// Pin a port below the ephemeral range: the kernel may
+					// otherwise reuse the readiness probe's port, so the DNATed
+					// flow would collide with the probe's conntrack entry.
+					SourcePort:          12345,
 					MonitorConnectivity: true,
 					Timeout:             60 * time.Second,
 				},
