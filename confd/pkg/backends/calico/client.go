@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/projectcalico/calico/confd/pkg/backends"
+	"github.com/projectcalico/calico/confd/pkg/bgpmetrics"
 	"github.com/projectcalico/calico/confd/pkg/config"
 	"github.com/projectcalico/calico/confd/pkg/resource/template"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
@@ -57,6 +58,7 @@ const (
 	globalLogging               = "/calico/bgp/v1/global/loglevel"
 	endpointStatusPathPrefix    = "/var/run/calico"
 	envEndpointStatusPathPrefix = "CALICO_ENDPOINT_STATUS_PATH_PREFIX"
+	defaultBGPListenPort        = 179
 )
 
 // Handle a few keys that we need to default if not specified.
@@ -153,6 +155,8 @@ func NewCalicoClient(cc clientv3.Interface, k8sClient kubernetes.Interface, data
 		// non-blocking write into this channel, so as not to block if a trigger is already
 		// pending.
 		recheckC: make(chan struct{}, 1),
+
+		bgpMetrics: bgpmetrics.NewServer(),
 	}
 	maps.Copy(c.cache, globalDefaults)
 	c.k8sClient = k8sClient
@@ -368,6 +372,9 @@ type client struct {
 	// Subcomponent for accessing and watching local BGP peers.
 	localBGPPeerWatcher *LocalBGPPeerWatcher
 
+	// Prometheus metrics server for BIRD's BGP sessions, configured by the default BGPConfiguration.
+	bgpMetrics *bgpmetrics.Server
+
 	// Channels used to decouple update and status processing.
 	syncerC  chan any
 	recheckC chan struct{}
@@ -473,6 +480,9 @@ func (c *client) OnSyncChange(source string, ready bool) {
 		// Now that we're in-sync, check if we should update our log level
 		// based on the datastore config.
 		c.updateLogLevel()
+
+		// Only now do we know every BGPConfiguration, and so the port BGP listens on.
+		c.updateBGPMetricsLockHeld()
 	} else {
 		log.Info("Full sync lost")
 		c.waitForSync.Add(1)
@@ -481,6 +491,22 @@ func (c *client) OnSyncChange(source string, ready bool) {
 
 func (c *client) inSync() bool {
 	return c.sourceReady[SourceSyncer] && c.sourceReady[SourceRouteGenerator] && c.sourceReady[SourceLocalBGPPeerWatcher]
+}
+
+func (c *client) updateBGPMetricsLockHeld() {
+	c.bgpMetrics.OnConfigUpdate(c.globalBGPConfig, c.bgpListenPortLockHeld())
+}
+
+// bgpListenPortLockHeld returns the port that BIRD listens for BGP connections on, with the
+// same precedence as the BIRD templates.
+func (c *client) bgpListenPortLockHeld() int {
+	if port, ok := c.nodeListenPorts[template.NodeName]; ok {
+		return int(port)
+	}
+	if c.globalListenPort != 0 {
+		return int(c.globalListenPort)
+	}
+	return defaultBGPListenPort
 }
 
 type bgpPrefix struct {
@@ -1125,13 +1151,18 @@ func (c *client) onUpdates(updates []api.Update, triggered bool) {
 
 	// Update our cache from each of the individual updates, and keep track of
 	// any of the prefixes that are impacted.
+	bgpConfigUpdated := false
 	for _, u := range updates {
 		if v3key, ok := u.Key.(model.ResourceKey); ok && v3key.Kind == apiv3.KindBGPConfiguration {
 			// Convert v3 BGPConfiguration to equivalent v1 cache values
 			v3res, _ := u.Value.(*apiv3.BGPConfiguration)
 			c.updateBGPConfigCache(v3key.Name, v3res, &needServiceAdvertisementUpdates, &needUpdatePeersV1, &needUpdatePeersReasons)
+			bgpConfigUpdated = true
 		}
 		c.updateCache(u.UpdateType, &u.KVPair)
+	}
+	if bgpConfigUpdated && c.syncedOnce {
+		c.updateBGPMetricsLockHeld()
 	}
 
 	// If configuration relevant to BGP peerings has changed, recalculate the set of v1
@@ -1864,6 +1895,7 @@ func (c *client) Stop() {
 	if c.localBGPPeerWatcher != nil {
 		c.localBGPPeerWatcher.Stop()
 	}
+	c.bgpMetrics.Stop()
 }
 
 // matchesPrefix returns true if the key matches any of the supplied prefixes.

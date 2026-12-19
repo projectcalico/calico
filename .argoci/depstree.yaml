@@ -365,6 +365,7 @@ components:
       - ^confd/pkg/backends/[^/]*\.go$
       - ^confd/pkg/backends/calico/[^/]*\.go$
       - ^confd/pkg/backends/types/[^/]*\.go$
+      - ^confd/pkg/bgpmetrics/[^/]*\.go$
       - ^confd/pkg/config/[^/]*\.go$
       - ^confd/pkg/resource/template/[^/]*\.go$
       - ^confd/pkg/run/[^/]*\.go$
@@ -790,6 +791,7 @@ components:
       - ^libcalico-go/lib/watch/[^/]*\.go$
       - ^libcalico-go/lib/winutils/[^/]*\.go$
       - ^metadata\.mk$
+      - ^node/pkg/status/populators/[^/]*\.go$
       - ^pkg/buildinfo/[^/]*\.go$
       - ^typha/pkg/discovery/[^/]*\.go$
       - ^typha/pkg/syncclient/[^/]*\.go$
@@ -810,6 +812,7 @@ components:
       - ^felix/(?:[^/]+/)*[^/]*_test\.go$
       - ^lib/(?:[^/]+/)*[^/]*_test\.go$
       - ^libcalico-go/(?:[^/]+/)*[^/]*_test\.go$
+      - ^node/(?:[^/]+/)*[^/]*_test\.go$
       - ^pkg/(?:[^/]+/)*[^/]*_test\.go$
       - ^typha/(?:[^/]+/)*[^/]*_test\.go$
   crypto:
@@ -1401,6 +1404,7 @@ components:
       - ^confd/pkg/backends/[^/]*\.go$
       - ^confd/pkg/backends/calico/[^/]*\.go$
       - ^confd/pkg/backends/types/[^/]*\.go$
+      - ^confd/pkg/bgpmetrics/[^/]*\.go$
       - ^confd/pkg/config/[^/]*\.go$
       - ^confd/pkg/resource/template/[^/]*\.go$
       - ^confd/pkg/run/[^/]*\.go$

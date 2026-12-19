@@ -343,6 +343,21 @@ spec:
                     - EnabledIPIPOnly
                     - EnabledNoEncapOnly
                   type: string
+                prometheusMetricsEnabled:
+                  description: |-
+                    PrometheusMetricsEnabled enables a Prometheus metrics server on each node that reports
+                    the state of every BGP session that the node's BGP daemon has with its peers.
+                    This field can only be set on the default BGPConfiguration instance. [Default: false]
+                  type: boolean
+                prometheusMetricsPort:
+                  description: |-
+                    PrometheusMetricsPort is the TCP port that the BGP Prometheus metrics server binds to.
+                    It must differ from the port BGP listens on; on a node whose BGP listen port it equals,
+                    the server does not start.
+                    This field can only be set on the default BGPConfiguration instance. [Default: 9900]
+                  maximum: 65535
+                  minimum: 1
+                  type: integer
                 serviceClusterIPs:
                   description: |-
                     ServiceClusterIPs are the CIDR blocks from which service cluster IPs are allocated.
@@ -423,10 +438,24 @@ spec:
                   rule:
                     "!has(self.communities) || size(self.communities) == 0 || (has(self.prefixAdvertisements)
                     && size(self.prefixAdvertisements) > 0)"
+                - message: prometheusMetricsPort must differ from the BGP listenPort
+                  reason: FieldValueInvalid
+                  rule:
+                    "!has(self.prometheusMetricsEnabled) || !self.prometheusMetricsEnabled
+                    || (has(self.prometheusMetricsPort) ? self.prometheusMetricsPort :
+                    9900) != (has(self.listenPort) ? self.listenPort : 179)"
           required:
             - metadata
             - spec
           type: object
+          x-kubernetes-validations:
+            - message:
+                prometheusMetricsEnabled and prometheusMetricsPort can only be
+                set on the default BGPConfiguration
+              reason: FieldValueForbidden
+              rule:
+                self.metadata.name == 'default' || (!has(self.spec.prometheusMetricsEnabled)
+                && !has(self.spec.prometheusMetricsPort))
       served: true
       storage: true
 ---

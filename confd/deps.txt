@@ -10,6 +10,7 @@ github.com/antlr4-go/antlr/v4 v4.13.1
 github.com/beorn7/perks v1.0.1
 github.com/blang/semver/v4 v4.0.0
 github.com/cespare/xxhash/v2 v2.3.0
+github.com/clipperhouse/uax29/v2 v2.7.0
 github.com/coreos/go-semver v0.3.1
 github.com/coreos/go-systemd/v22 v22.7.0
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
@@ -36,11 +37,14 @@ github.com/google/go-cmp v0.7.0
 github.com/google/uuid v1.6.0
 github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0
+github.com/jedib0t/go-pretty/v6 v6.9.4
 github.com/jinzhu/copier v0.4.0
 github.com/kelseyhightower/envconfig v1.4.0
 github.com/kelseyhightower/memkv v0.1.1
 github.com/klauspost/compress v1.20.5
+github.com/kylelemons/godebug v1.1.0
 github.com/leodido/go-urn v1.5.0
+github.com/mattn/go-runewidth v0.0.31
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822
 github.com/onsi/ginkgo v1.16.5
 github.com/onsi/ginkgo/v2 v2.35.0
@@ -53,6 +57,7 @@ github.com/prometheus/client_golang v1.25.0
 github.com/prometheus/client_model v0.6.3
 github.com/prometheus/common v0.74.0
 github.com/prometheus/procfs v0.23.0
+github.com/rivo/uniseg v0.4.7
 github.com/sirupsen/logrus v1.10.2
 github.com/spf13/cobra v1.10.2
 github.com/spf13/pflag v1.1.0
@@ -119,6 +124,7 @@ local:confd
 local:confd/pkg/backends
 local:confd/pkg/backends/calico
 local:confd/pkg/backends/types
+local:confd/pkg/bgpmetrics
 local:confd/pkg/config
 local:confd/pkg/resource/template
 local:confd/pkg/run
@@ -161,6 +167,7 @@ local:libcalico-go/lib/set
 local:libcalico-go/lib/validator/v3
 local:libcalico-go/lib/watch
 local:libcalico-go/lib/winutils
+local:node/pkg/status/populators
 local:pkg/buildinfo
 local:typha/pkg/discovery
 local:typha/pkg/syncclient

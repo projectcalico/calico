@@ -15,6 +15,9 @@
 package populator
 
 import (
+	"net"
+	"path/filepath"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
@@ -133,7 +136,7 @@ BGP state:          OpenSent
 				info:     "Socket: error",
 			},
 		}
-		bgpPeers, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table))
+		bgpPeers, err := scanBIRDPeers(IPFamilyV4, getMockBirdConn(IPFamilyV4, table).conn)
 		Expect(bgpPeers).To(HaveLen(3))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -218,7 +221,7 @@ BGP state:          Established
 				info:     "",
 			},
 		}
-		bgpPeers, err := readBIRDPeers(getMockBirdConn(IPFamilyV6, table))
+		bgpPeers, err := scanBIRDPeers(IPFamilyV6, getMockBirdConn(IPFamilyV6, table).conn)
 		Expect(bgpPeers).To(HaveLen(1))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -290,5 +293,100 @@ var _ = Describe("BIRD BGP peers populator with no BIRD socket", func() {
 		Expect(status.Status.BGP.NumberEstablishedV4).To(BeZero())
 		Expect(status.Status.BGP.PeersV6).To(HaveLen(1))
 		Expect(status.Status.BGP.NumberEstablishedV6).To(Equal(1))
+	})
+})
+
+// birdPeerDetail is BIRD's reply to "show protocols all <session>", cut down to the fields read.
+// Only the first line of a reply block carries its code.
+func birdPeerDetail(bgpState, neighbor string) string {
+	return "1006-  Preference:     100\n" +
+		"   BGP state:          " + bgpState + "\n" +
+		"       Neighbor address: " + neighbor + "\n" +
+		"0000 \n"
+}
+
+var _ = Describe("BIRD BGP sessions", func() {
+	It("reports disabled sessions and sessions with local workloads", func() {
+		table := "0001 BIRD v0.3.3+birdv1.6.8 ready.\n" +
+			"2002-name     proto    table    state  since       info\n" +
+			"1002-kernel1  Kernel   master   up     10:04:45    \n" +
+			// "birdcl disable" leaves the info column empty.
+			" Mesh_192_168_97_4 BGP      master   down   10:35:07    \n" +
+			" Local_Workload_192_168_162_134 BGP      master   up     10:04:47    Established   \n" +
+			"0000 \n"
+		peers, err := scanBIRDPeers(IPFamilyV4, getMockBirdConn(IPFamilyV4, table).conn)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(peers).To(HaveLen(2))
+		Expect(peers[0].complete(getMockBirdConn(IPFamilyV4, birdPeerDetail("Down", "192.168.97.4")))).To(Succeed())
+		Expect(peers[1].complete(getMockBirdConn(IPFamilyV4, birdPeerDetail("Established", "192.168.162.134")))).To(Succeed())
+
+		Expect(toSessions(peers)).To(Equal([]BGPSession{
+			{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: false},
+			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true},
+		}))
+
+		By("leaving local workload peers out of CalicoNodeStatus, whose peer type cannot express them")
+		statusPeers, numEstablished, numNotEstablished := toNodeStatusPeers(peers)
+		Expect(statusPeers).To(Equal([]v3.CalicoNodePeer{
+			{PeerIP: "192.168.97.4", Type: v3.BGPPeerTypeNodeMesh, Since: "10:35:07"},
+		}))
+		Expect(numEstablished).To(BeZero())
+		Expect(numNotEstablished).To(Equal(1))
+	})
+
+	It("reports IPv6 sessions with local workloads", func() {
+		table := "2002-name     proto    table    state  since       info\n" +
+			"1002-Local_Workload_fd00_10_244_0_586d_4461_e980_a284 BGP      master   start  10:04:47    Passive\n" +
+			"0000 \n"
+		peers, err := scanBIRDPeers(IPFamilyV6, getMockBirdConn(IPFamilyV6, table).conn)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(peers).To(HaveLen(1))
+		Expect(peers[0].complete(getMockBirdConn(IPFamilyV6, birdPeerDetail("Active", "fd00:10:244:0:586d:4461:e980:a284")))).To(Succeed())
+
+		Expect(toSessions(peers)).To(Equal([]BGPSession{{
+			Name:     "Local_Workload_fd00_10_244_0_586d_4461_e980_a284",
+			PeerIP:   "fd00:10:244:0:586d:4461:e980:a284",
+			PeerType: "LocalWorkload",
+		}}))
+	})
+
+	It("rejects a peer summary that ends before BIRD's end-of-reply marker", func() {
+		table := "2002-name     proto    table    state  since       info\n" +
+			"1002-Mesh_192_168_97_4 BGP      master   up     10:04:47    Established\n"
+		_, err := scanBIRDPeers(IPFamilyV4, getMockBirdConn(IPFamilyV4, table).conn)
+		Expect(err).To(MatchError(errIncompleteBIRDReply))
+	})
+
+	It("rejects peer details that end before BIRD's end-of-reply marker", func() {
+		peer := bgpPeer{session: "Mesh_192_168_97_4"}
+		Expect(peer.complete(getMockBirdConn(IPFamilyV4, "1006-  Preference:     100\n   BGP state:          Established\n"))).
+			To(MatchError(errIncompleteBIRDReply))
+	})
+})
+
+var _ = Describe("BIRD socket connection errors", func() {
+	var socketPath, fallbackSocketPath string
+
+	BeforeEach(func() {
+		dir := GinkgoT().TempDir()
+		socketPath, fallbackSocketPath = filepath.Join(dir, "bird.ctl"), filepath.Join(dir, "fallback.ctl")
+	})
+
+	It("reports the sockets as missing when neither exists", func() {
+		_, err := dialBird(IPFamilyV4, socketPath, fallbackSocketPath)
+		Expect(err).To(BeAssignableToTypeOf(ErrorSocketConnection{}))
+		Expect(err.(ErrorSocketConnection).SocketMissing()).To(BeTrue())
+	})
+
+	It("does not report as missing the socket that a crashed BIRD left behind", func() {
+		lis, err := net.Listen("unix", socketPath)
+		Expect(err).NotTo(HaveOccurred())
+		lis.(*net.UnixListener).SetUnlinkOnClose(false)
+		Expect(lis.Close()).To(Succeed())
+
+		_, err = dialBird(IPFamilyV4, socketPath, fallbackSocketPath)
+		Expect(err).To(BeAssignableToTypeOf(ErrorSocketConnection{}))
+		Expect(err.(ErrorSocketConnection).SocketMissing()).To(BeFalse())
+		Expect(err.Error()).To(ContainSubstring("connection refused"))
 	})
 })

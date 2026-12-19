@@ -217,6 +217,16 @@ func (in *BGPConfigurationSpec) DeepCopyInto(out *BGPConfigurationSpec) {
 		*out = new(int)
 		**out = **in
 	}
+	if in.PrometheusMetricsEnabled != nil {
+		in, out := &in.PrometheusMetricsEnabled, &out.PrometheusMetricsEnabled
+		*out = new(bool)
+		**out = **in
+	}
+	if in.PrometheusMetricsPort != nil {
+		in, out := &in.PrometheusMetricsPort, &out.PrometheusMetricsPort
+		*out = new(int)
+		**out = **in
+	}
 	return
 }
 

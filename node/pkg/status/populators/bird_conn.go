@@ -1,4 +1,4 @@
-// Copyright (c) 2021 Tigera, Inc. All rights reserved.
+// Copyright (c) 2021-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,7 +15,9 @@
 package populator
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"time"
 
@@ -40,16 +42,18 @@ func (bc *birdConn) Close() {
 // getBirdConn return a connection to bird socket.
 func getBirdConn(ipv IPFamily) (*birdConn, error) {
 	birdSuffix := ipv.BirdSuffix()
+	// The /var/run/bird socket is the default location for non-containerized installs.
+	return dialBird(ipv, fmt.Sprintf("/var/run/calico/bird%s.ctl", birdSuffix), fmt.Sprintf("/var/run/bird/bird%s.ctl", birdSuffix))
+}
 
-	// Try connecting to the bird socket in `/var/run/calico/` first to get the data
-	c, err := net.Dial("unix", fmt.Sprintf("/var/run/calico/bird%s.ctl", birdSuffix))
+func dialBird(ipv IPFamily, socketPath, fallbackSocketPath string) (*birdConn, error) {
+	c, err := net.Dial("unix", socketPath)
 	if err != nil {
-		// If that fails, try connecting to bird socket in `/var/run/bird` (which is the
-		// default socket location for bird install) for non-containerized installs
-		log.Debugln("Failed to connect to BIRD socket in /var/run/calico, trying /var/run/bird")
-		c, err = net.Dial("unix", fmt.Sprintf("/var/run/bird/bird%s.ctl", birdSuffix))
-		if err != nil {
-			return nil, ErrorSocketConnection{Err: err, ipv: ipv}
+		log.Debugf("Failed to connect to BIRD socket %s, trying %s", socketPath, fallbackSocketPath)
+		var fallbackErr error
+		c, fallbackErr = net.Dial("unix", fallbackSocketPath)
+		if fallbackErr != nil {
+			return nil, ErrorSocketConnection{Err: fmt.Errorf("%w; %w", err, fallbackErr), ipv: ipv}
 		}
 	}
 
@@ -64,4 +68,21 @@ type ErrorSocketConnection struct {
 
 func (e ErrorSocketConnection) Error() string {
 	return fmt.Sprintf("Error querying BIRD: unable to connect to BIRDv%s socket: %v", e.ipv, e.Err)
+}
+
+// SocketMissing reports whether every socket path failed because nothing exists there.  BIRD
+// removes its socket when it exits cleanly, so that means BIRD isn't running, as for an IP
+// family the node doesn't use; whereas a socket that refuses connections was left by a BIRD
+// that crashed.
+func (e ErrorSocketConnection) SocketMissing() bool {
+	errs := []error{e.Err}
+	if joined, ok := e.Err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	for _, err := range errs {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return true
 }

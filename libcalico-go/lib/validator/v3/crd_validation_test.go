@@ -1100,6 +1100,89 @@ func TestCRDValidation_BGPConfiguration(t *testing.T) {
 			},
 		},
 		{
+			name: "prometheusMetricsPort 0 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsPort: ptr.To(0),
+				},
+			},
+			errSubstr: "prometheusMetricsPort",
+		},
+		{
+			name: "prometheusMetricsPort 65536 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsPort: ptr.To(65536),
+				},
+			},
+			errSubstr: "prometheusMetricsPort",
+		},
+		{
+			name: "prometheusMetricsPort 9900 passes",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsEnabled: ptr.To(true),
+					PrometheusMetricsPort:    ptr.To(9900),
+				},
+			},
+		},
+		{
+			name: "prometheusMetricsEnabled on a per-node BGPConfiguration fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "node.node-1"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsEnabled: ptr.To(false),
+				},
+			},
+			errSubstr: "can only be set on the default BGPConfiguration",
+		},
+		{
+			name: "prometheusMetricsPort on a per-node BGPConfiguration fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "node.node-1"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsPort: ptr.To(9901),
+				},
+			},
+			errSubstr: "can only be set on the default BGPConfiguration",
+		},
+		{
+			name: "enabled metrics on the default BGP listenPort fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsEnabled: ptr.To(true),
+					PrometheusMetricsPort:    ptr.To(179),
+				},
+			},
+			errSubstr: "prometheusMetricsPort must differ from the BGP listenPort",
+		},
+		{
+			name: "enabled metrics on their default port with BGP listenPort 9900 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					ListenPort:               9900,
+					PrometheusMetricsEnabled: ptr.To(true),
+				},
+			},
+			errSubstr: "prometheusMetricsPort must differ from the BGP listenPort",
+		},
+		{
+			name: "disabled metrics on the BGP listenPort passes",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					ListenPort:               9900,
+					PrometheusMetricsEnabled: ptr.To(false),
+					PrometheusMetricsPort:    ptr.To(9900),
+				},
+			},
+		},
+		{
 			name: "nodeMeshPassword with nodeToNodeMeshEnabled false fails",
 			obj: &apiv3.BGPConfiguration{
 				ObjectMeta: metav1.ObjectMeta{Name: "default"},

@@ -31,9 +31,17 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// localWorkloadPeerType is the session name prefix of peerings with workloads on this node.
+// CalicoNodeStatus has no peer type for them, so they are only reported by GetBGPSessions.
+const localWorkloadPeerType = "Local_Workload"
+
 // Check for Word_<IP> where every octate is separated by "_", regardless of IP protocols
 // Example match: "Mesh_192_168_56_101" or "Mesh_fd80_24e2_f998_72d7__2"
-var bgpPeerRegex = regexp.MustCompile(`^(Global|Node|Mesh)_(.+)$`)
+var bgpPeerRegex = regexp.MustCompile(`^(Global|Node|Mesh|` + localWorkloadPeerType + `)_(.+)$`)
+
+// errIncompleteBIRDReply means BIRD closed the connection before the end of its reply, which
+// would otherwise look like a reply with fewer sessions or fields in it.
+var errIncompleteBIRDReply = errors.New("BIRD closed the connection before the end of its reply")
 
 // Mapping the BIRD/GoBGP type extracted from the peer name to the display type.
 var bgpTypeMap = map[string]apiv3.BGPPeerType{
@@ -87,7 +95,7 @@ func sessionNameToTypeAndPeerIP(ipSep, name string) (string, string, error) {
 		return "", "", fmt.Errorf("not a valid line: session name '%s' is not a correct format", name)
 	}
 
-	if _, ok := bgpTypeMap[sm[1]]; !ok {
+	if _, ok := bgpTypeMap[sm[1]]; !ok && sm[1] != localWorkloadPeerType {
 		return "", "", fmt.Errorf("peer type '%s' is not recognized", sm[1])
 	}
 
@@ -98,17 +106,18 @@ func sessionNameToTypeAndPeerIP(ipSep, name string) (string, string, error) {
 // Unmarshal a peer from a line in the BIRD protocol output.  Returns true if
 // successful, false otherwise.
 func (b *bgpPeer) unmarshalBIRD(line, ipSep string) bool {
-	// Split into fields.  We expect at least 6 columns:
+	// Split into fields.  We expect at least 5 columns:
 	// 	name, proto, table, state, since and info.
 	// The info column contains the BGP state plus possibly some additional
-	// info (which will be columns > 6).
+	// info (which will be columns > 6).  It is empty for a session that has
+	// been disabled through the BIRD CLI.
 	//
 	// Peer names will be of the format described by bgpPeerRegex.
 	log.Debugf("Parsing line: %s", line)
 
 	columns := strings.Fields(line)
-	if len(columns) < 6 {
-		log.Debug("Not a valid line: fewer than 6 columns.")
+	if len(columns) < 5 {
+		log.Debug("Not a valid line: fewer than 5 columns.")
 		return false
 	}
 	if columns[1] != "BGP" {
@@ -194,7 +203,7 @@ func (b *bgpPeer) complete(bc *birdConn) error {
 
 		if strings.HasPrefix(str, "0000") {
 			// "0000" means end of data
-			break
+			return nil
 		} else if state, ok := getValue(str, "BGP state:"); ok {
 			b.bgpState = state
 		} else if ip, ok := getValue(str, "Neighbor address:"); ok {
@@ -209,7 +218,10 @@ func (b *bgpPeer) complete(bc *birdConn) error {
 		}
 	}
 
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return errIncompleteBIRDReply
 }
 
 // readBIRDPeers queries BIRD and return BGP peer info.
@@ -287,7 +299,7 @@ func scanBIRDPeers(ipv IPFamily, conn net.Conn) ([]*bgpPeer, error) {
 
 		if strings.HasPrefix(str, "0000") {
 			// "0000" means end of data
-			break
+			return peers, nil
 		} else if strings.HasPrefix(str, "0001") {
 			// "0001" code means BIRD is ready.
 		} else if strings.HasPrefix(str, "2002") {
@@ -321,7 +333,10 @@ func scanBIRDPeers(ipv IPFamily, conn net.Conn) ([]*bgpPeer, error) {
 		}
 	}
 
-	return peers, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errIncompleteBIRDReply
 }
 
 func getBGPPeers(ipv IPFamily) ([]*bgpPeer, error) {
@@ -338,6 +353,44 @@ func getBGPPeers(ipv IPFamily) ([]*bgpPeer, error) {
 	}
 
 	return peers, nil
+}
+
+// BGPSession is one BGP session of the local BIRD daemon.
+type BGPSession struct {
+	// Name is the BIRD protocol name.  Unlike the peer IP, it is unique per session: two
+	// sessions to the same peer IP on different ports differ only by name.
+	Name   string
+	PeerIP string
+	// PeerType is NodeMesh, NodePeer, GlobalPeer or LocalWorkload.
+	PeerType    string
+	Established bool
+}
+
+// GetBGPSessions queries BIRD for its BGP sessions in the given IP family.  It returns an
+// ErrorSocketConnection if it cannot connect to BIRD.
+func GetBGPSessions(ipv IPFamily) ([]BGPSession, error) {
+	peers, err := getBGPPeers(ipv)
+	if err != nil {
+		return nil, err
+	}
+	return toSessions(peers), nil
+}
+
+func toSessions(peers []*bgpPeer) []BGPSession {
+	sessions := make([]BGPSession, 0, len(peers))
+	for _, p := range peers {
+		peerType := string(bgpTypeMap[p.peerType])
+		if p.peerType == localWorkloadPeerType {
+			peerType = "LocalWorkload"
+		}
+		sessions = append(sessions, BGPSession{
+			Name:        p.session,
+			PeerIP:      p.peerIP,
+			PeerType:    peerType,
+			Established: birdStateToBGPState[p.bgpState] == apiv3.BGPSessionStateEstablished,
+		})
+	}
+	return sessions
 }
 
 // BirdBGPPeers implement populator interface.
@@ -368,30 +421,35 @@ func (b BirdBGPPeers) Populate(status *apiv3.CalicoNodeStatus) error {
 		return err
 	}
 
-	convert := func(peers []*bgpPeer) ([]apiv3.CalicoNodePeer, int, int) {
-		numEstablished := 0
-		numNonEstablished := 0
-
-		result := []apiv3.CalicoNodePeer{}
-		for _, p := range peers {
-			if p.state == "up" {
-				numEstablished++
-			} else {
-				numNonEstablished++
-			}
-			result = append(result, p.toNodeStatusAPI())
-		}
-		return result, numEstablished, numNonEstablished
-	}
-
 	bgp := &status.Status.BGP
 	if b.ipv == IPFamilyV4 {
-		bgp.PeersV4, bgp.NumberEstablishedV4, bgp.NumberNotEstablishedV4 = convert(peers)
+		bgp.PeersV4, bgp.NumberEstablishedV4, bgp.NumberNotEstablishedV4 = toNodeStatusPeers(peers)
 	} else {
-		bgp.PeersV6, bgp.NumberEstablishedV6, bgp.NumberNotEstablishedV6 = convert(peers)
+		bgp.PeersV6, bgp.NumberEstablishedV6, bgp.NumberNotEstablishedV6 = toNodeStatusPeers(peers)
 	}
 
 	return nil
+}
+
+// toNodeStatusPeers converts peers to CalicoNodeStatus peers, and counts how many are and are
+// not established.  It leaves out local workload peers, which the status peer type cannot express.
+func toNodeStatusPeers(peers []*bgpPeer) ([]apiv3.CalicoNodePeer, int, int) {
+	numEstablished := 0
+	numNonEstablished := 0
+
+	result := []apiv3.CalicoNodePeer{}
+	for _, p := range peers {
+		if p.peerType == localWorkloadPeerType {
+			continue
+		}
+		if p.state == "up" {
+			numEstablished++
+		} else {
+			numNonEstablished++
+		}
+		result = append(result, p.toNodeStatusAPI())
+	}
+	return result, numEstablished, numNonEstablished
 }
 
 // Show displays bgp peers.

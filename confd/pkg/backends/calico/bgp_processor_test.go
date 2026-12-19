@@ -2775,3 +2775,14 @@ func TestBuildExportFilter_iBGP_CustomPriority(t *testing.T) {
 	assert.Contains(t, result, "bgp_local_pref = 2147483647 - krt_metric;")
 	assert.Contains(t, result, "calico_export_to_bgp_peers(true)")
 }
+
+func TestBGPListenPortForMetrics(t *testing.T) {
+	c := &client{nodeListenPorts: map[string]uint16{"other-node": 1791}}
+	assert.Equal(t, 179, c.bgpListenPortLockHeld(), "BIRD's default")
+
+	c.globalListenPort = 1790
+	assert.Equal(t, 1790, c.bgpListenPortLockHeld())
+
+	c.nodeListenPorts[template.NodeName] = 9900
+	assert.Equal(t, 9900, c.bgpListenPortLockHeld(), "this node's BGPConfiguration overrides the default one")
+}
