@@ -243,7 +243,7 @@ func (c *hostNetworkSetController) desiredNets() []string {
 
 func hostNetworkSetLabels() map[string]string {
 	return map[string]string{
-		// Calico adds this label to every peer it converts from a Kubernetes NetworkPolicy.
+		// Calico requires this label in every selector peer it converts from a Kubernetes NetworkPolicy.
 		api.LabelOrchestrator: api.OrchestratorKubernetes,
 		hepCreatedLabelKey:    hepCreatedLabelValue,
 	}
