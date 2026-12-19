@@ -36,13 +36,18 @@ const DefaultPort = 9900
 
 var listenRetryInterval = 5 * time.Second
 
+// readTimeout covers the request body as well as the headers: before responding, net/http
+// drains any body the handler left unread, so a client that declares a body and never sends
+// it would otherwise stall its scrape, and the scrape slot it holds, forever.
+var readTimeout = 10 * time.Second
+
 // writeTimeout bounds how long a client that stops reading can hold one of the scrape slots.
 // It is generous next to Prometheus scrape timeouts because a scrape's BIRD queries only have
 // a deadline per line read, not overall.
 var writeTimeout = time.Minute
 
 // maxScrapesInFlight bounds the load that clients of this unauthenticated endpoint can put on
-// BIRD, which handles its CLI on the same thread as BGP and is queried once per session per scrape.
+// BIRD, which handles its CLI on the same thread as BGP and dumps every protocol on each scrape.
 const maxScrapesInFlight = 2
 
 var peerUpDesc = prometheus.NewDesc(
@@ -132,7 +137,7 @@ func (s *Server) serve(ctx context.Context, addr string, stopped chan struct{}) 
 		lis, err := net.Listen("tcp", addr)
 		if err == nil {
 			logCtx.Info("Starting BGP Prometheus metrics server")
-			srv := &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: writeTimeout}
+			srv := &http.Server{Handler: s.handler, ReadTimeout: readTimeout, WriteTimeout: writeTimeout}
 			stopServer := context.AfterFunc(ctx, func() { _ = srv.Close() })
 			err = srv.Serve(lis)
 			stopServer()

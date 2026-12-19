@@ -331,13 +331,7 @@ func TestServerTimesOutClientsThatStopReading(t *testing.T) {
 	port := freePort(t)
 	s.OnConfigUpdate(metricsConfig(true, port), bgpPort)
 
-	var conn net.Conn
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		var err error
-		conn, err = net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		assert.NoError(c, err)
-	}, 5*time.Second, 50*time.Millisecond)
-	defer func() { _ = conn.Close() }()
+	conn := eventuallyDial(t, port)
 	_, err := fmt.Fprintf(conn, "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
 	require.NoError(t, err)
 
@@ -347,4 +341,53 @@ func TestServerTimesOutClientsThatStopReading(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the response to a client that stopped reading never timed out")
 	}
+}
+
+func TestServerTimesOutClientsThatNeverSendTheirRequestBody(t *testing.T) {
+	defer func(orig time.Duration) { readTimeout = orig }(readTimeout)
+	readTimeout = 200 * time.Millisecond
+
+	// Enough sessions for the response to outgrow net/http's 2KiB response buffer, so the
+	// server drains the request body while the scrape still holds its slot.
+	var sessions []populator.BGPSession
+	for i := range 50 {
+		sessions = append(sessions, session(fmt.Sprintf("Mesh_10_0_0_%d", i), fmt.Sprintf("10.0.0.%d", i), "NodeMesh", true))
+	}
+	scraping := make(chan struct{}, maxScrapesInFlight)
+	s := newServer(func(ipv populator.IPFamily) ([]populator.BGPSession, error) {
+		if ipv != populator.IPFamilyV4 {
+			return nil, nil
+		}
+		select {
+		case scraping <- struct{}{}:
+		default:
+		}
+		return sessions, nil
+	})
+	t.Cleanup(s.Stop)
+	port := freePort(t)
+	s.OnConfigUpdate(metricsConfig(true, port), bgpPort)
+
+	for range maxScrapesInFlight {
+		conn := eventuallyDial(t, port)
+		_, err := fmt.Fprintf(conn, "GET /metrics HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n")
+		require.NoError(t, err)
+	}
+	for range maxScrapesInFlight {
+		<-scraping
+	}
+
+	eventuallyScrape(t, port)
+}
+
+func eventuallyDial(t *testing.T, port int) net.Conn {
+	t.Helper()
+	var conn net.Conn
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var err error
+		conn, err = net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		assert.NoError(c, err)
+	}, 5*time.Second, 50*time.Millisecond)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }
