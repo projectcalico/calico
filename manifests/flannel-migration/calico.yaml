@@ -443,7 +443,7 @@ spec:
                 set on the default BGPConfiguration
               reason: FieldValueForbidden
               rule:
-                self.metadata.name == 'default' || (!has(self.spec.prometheusMetricsEnabled)
+                self.metadata.name == 'default' || !has(self.spec) || (!has(self.spec.prometheusMetricsEnabled)
                 && !has(self.spec.prometheusMetricsPort))
       served: true
       storage: true

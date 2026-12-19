@@ -25,7 +25,7 @@ import (
 // BGPConfiguration contains the configuration for any BGP routing.
 // +k8s:openapi-gen=true
 // +kubebuilder:resource:scope=Cluster
-// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default' || (!has(self.spec.prometheusMetricsEnabled) && !has(self.spec.prometheusMetricsPort))",message="prometheusMetricsEnabled and prometheusMetricsPort can only be set on the default BGPConfiguration",reason=FieldValueForbidden
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default' || !has(self.spec) || (!has(self.spec.prometheusMetricsEnabled) && !has(self.spec.prometheusMetricsPort))",message="prometheusMetricsEnabled and prometheusMetricsPort can only be set on the default BGPConfiguration",reason=FieldValueForbidden
 type BGPConfiguration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

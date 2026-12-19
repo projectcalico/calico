@@ -15,6 +15,7 @@
 package v3
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -1219,6 +1220,20 @@ func TestCRDValidation_BGPConfiguration(t *testing.T) {
 			},
 		},
 	})
+}
+
+// The legacy crd.projectcalico.org CRD, which shares the default-only rule, does not require a spec.
+func TestCRDValidation_BGPConfiguration_DefaultOnlyRuleWithoutSpec(t *testing.T) {
+	obj := map[string]any{
+		"apiVersion": "projectcalico.org/v3",
+		"kind":       apiv3.KindBGPConfiguration,
+		"metadata":   map[string]any{"name": "node.node-1"},
+	}
+	for _, err := range (&crdSchemaRegistry{}).DefaultAndValidate(context.Background(), apiv3.KindBGPConfiguration, obj, nil) {
+		if strings.Contains(err.Error(), "default BGPConfiguration") {
+			t.Errorf("default-only rule failed on a BGPConfiguration without spec: %v", err)
+		}
+	}
 }
 
 // TestCRDValidation_IPPool_CrossField tests CEL cross-field rules on IPPoolSpec.

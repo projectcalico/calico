@@ -18,7 +18,6 @@ package bgpmetrics
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -36,6 +35,15 @@ import (
 const DefaultPort = 9900
 
 var listenRetryInterval = 5 * time.Second
+
+// writeTimeout bounds how long a client that stops reading can hold one of the scrape slots.
+// It is generous next to Prometheus scrape timeouts because a scrape's BIRD queries only have
+// a deadline per line read, not overall.
+var writeTimeout = time.Minute
+
+// maxScrapesInFlight bounds the load that clients of this unauthenticated endpoint can put on
+// BIRD, which handles its CLI on the same thread as BGP and is queried once per session per scrape.
+const maxScrapesInFlight = 2
 
 var peerUpDesc = prometheus.NewDesc(
 	"calico_bgp_peer_up",
@@ -67,7 +75,7 @@ func newServer(readSessions SessionReader) *Server {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(&collector{readSessions: readSessions})
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: maxScrapesInFlight}))
 	return &Server{handler: mux}
 }
 
@@ -124,7 +132,7 @@ func (s *Server) serve(ctx context.Context, addr string, stopped chan struct{}) 
 		lis, err := net.Listen("tcp", addr)
 		if err == nil {
 			logCtx.Info("Starting BGP Prometheus metrics server")
-			srv := &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+			srv := &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: writeTimeout}
 			stopServer := context.AfterFunc(ctx, func() { _ = srv.Close() })
 			err = srv.Serve(lis)
 			stopServer()
@@ -164,13 +172,10 @@ func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	for _, ipv := range []populator.IPFamily{populator.IPFamilyV4, populator.IPFamilyV6} {
 		sessions, err := c.readSessions(ipv)
-		var connErr populator.ErrorSocketConnection
-		if errors.As(err, &connErr) && connErr.SocketMissing() {
-			// BIRD only runs for the IP families that the node uses.
-			log.WithError(err).Debug("BIRD not running, no BGP metrics for this IP family")
-			continue
-		} else if err != nil {
+		if err != nil {
 			// Fail the scrape rather than silently drop the series of sessions that may be down.
+			// Even a missing socket is an error: wherever confd runs, BIRD runs for both IP
+			// families, whether or not the node uses them.
 			ch <- prometheus.NewInvalidMetric(peerUpDesc, err)
 			continue
 		}

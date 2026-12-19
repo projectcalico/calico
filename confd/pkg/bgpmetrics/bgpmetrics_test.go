@@ -21,6 +21,8 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -70,10 +72,8 @@ func TestCollectorReportsEachSession(t *testing.T) {
 				session("Local_Workload_10_0_0_66", "10.0.0.66", "LocalWorkload", true),
 			},
 		},
-		map[populator.IPFamily]error{
-			// No BIRD for IPv6 on this node.
-			populator.IPFamilyV6: socketErr(fs.ErrNotExist, fs.ErrNotExist),
-		},
+		// IPv6 BIRD runs on an IPv4-only node too, with no sessions.
+		nil,
 	)}
 
 	expected := `
@@ -105,6 +105,34 @@ func TestCollectorFailsScrapeOnBIRDError(t *testing.T) {
 			_, err := reg.Gather()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.err.Error())
+		})
+	}
+}
+
+func TestCollectorFailsScrapeWhenEitherBIRDSocketIsMissing(t *testing.T) {
+	missing := socketErr(fs.ErrNotExist, fs.ErrNotExist)
+	for _, tc := range []struct {
+		name     string
+		sessions map[populator.IPFamily][]populator.BGPSession
+		errs     map[populator.IPFamily]error
+	}{
+		// The other family answering, even with no sessions, must not hide the missing one.
+		{"IPv4 missing", nil, map[populator.IPFamily]error{populator.IPFamilyV4: missing}},
+		{
+			"IPv6 missing",
+			map[populator.IPFamily][]populator.BGPSession{
+				populator.IPFamilyV4: {session("Mesh_10_0_0_2", "10.0.0.2", "NodeMesh", true)},
+			},
+			map[populator.IPFamily]error{populator.IPFamilyV6: missing},
+		},
+		{"both missing", nil, map[populator.IPFamily]error{populator.IPFamilyV4: missing, populator.IPFamilyV6: missing}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := prometheus.NewPedanticRegistry()
+			reg.MustRegister(&collector{readSessions: fakeSessions(tc.sessions, tc.errs)})
+			_, err := reg.Gather()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), missing.Error())
 		})
 	}
 }
@@ -241,4 +269,82 @@ func assertNotListening(t *testing.T, port int) {
 		_ = conn.Close()
 	}
 	assert.Error(t, err, "expected nothing listening on port %d", port)
+}
+
+func TestServerLimitsConcurrentScrapes(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s := newServer(func(populator.IPFamily) ([]populator.BGPSession, error) {
+		started <- struct{}{}
+		<-release
+		return nil, nil
+	})
+
+	scrape := func() int {
+		rec := httptest.NewRecorder()
+		s.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Code
+	}
+	codes := make(chan int, maxScrapesInFlight)
+	for range maxScrapesInFlight {
+		go func() { codes <- scrape() }()
+		<-started
+	}
+
+	overLimit := make(chan int, 1)
+	go func() { overLimit <- scrape() }()
+	select {
+	case code := <-overLimit:
+		assert.Equal(t, http.StatusServiceUnavailable, code)
+	case <-started:
+		t.Fatal("a scrape beyond the limit queried BIRD")
+	case <-time.After(5 * time.Second):
+		t.Fatal("a scrape beyond the limit was not rejected")
+	}
+
+	close(release)
+	for range maxScrapesInFlight {
+		<-started // The IPv6 query of each in-flight scrape.
+	}
+	for range maxScrapesInFlight {
+		assert.Equal(t, http.StatusOK, <-codes)
+	}
+}
+
+func TestServerTimesOutClientsThatStopReading(t *testing.T) {
+	defer func(orig time.Duration) { writeTimeout = orig }(writeTimeout)
+	writeTimeout = 200 * time.Millisecond
+
+	s := newServer(fakeSessions(nil, nil))
+	// Writes until the client's buffers fill, as a large scrape would to a client not reading it.
+	writeErr := make(chan error, 1)
+	s.handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		chunk := make([]byte, 64*1024)
+		for {
+			if _, err := w.Write(chunk); err != nil {
+				writeErr <- err
+				return
+			}
+		}
+	})
+	t.Cleanup(s.Stop)
+	port := freePort(t)
+	s.OnConfigUpdate(metricsConfig(true, port), bgpPort)
+
+	var conn net.Conn
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var err error
+		conn, err = net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		assert.NoError(c, err)
+	}, 5*time.Second, 50*time.Millisecond)
+	defer func() { _ = conn.Close() }()
+	_, err := fmt.Fprintf(conn, "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	require.NoError(t, err)
+
+	select {
+	case err := <-writeErr:
+		assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the response to a client that stopped reading never timed out")
+	}
 }

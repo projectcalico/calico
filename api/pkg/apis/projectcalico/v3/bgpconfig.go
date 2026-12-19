@@ -47,7 +47,7 @@ type BGPConfigurationList struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:resource:scope=Cluster,shortName={bgpconfig,bgpconfigs}
-// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default' || (!has(self.spec.prometheusMetricsEnabled) && !has(self.spec.prometheusMetricsPort))",message="prometheusMetricsEnabled and prometheusMetricsPort can only be set on the default BGPConfiguration",reason=FieldValueForbidden
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default' || !has(self.spec) || (!has(self.spec.prometheusMetricsEnabled) && !has(self.spec.prometheusMetricsPort))",message="prometheusMetricsEnabled and prometheusMetricsPort can only be set on the default BGPConfiguration",reason=FieldValueForbidden
 type BGPConfiguration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata" protobuf:"bytes,1,opt,name=metadata"`

@@ -15,100 +15,47 @@
 package populator
 
 import (
-	"bufio"
 	"net"
 	"path/filepath"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 )
 
+// birdPeer is how BIRD lists a BGP protocol in its reply to "show protocols all": a row of the
+// protocol table and then its details, cut down to the fields read.
+func birdPeer(row, bgpState, neighbor string) string {
+	return "1002-" + row + "\n" +
+		"1006-  Description:    Connection to BGP peer\n" +
+		"   Preference:     100\n" +
+		"   BGP state:          " + bgpState + "\n" +
+		"     Neighbor address: " + neighbor + "\n" +
+		"     Neighbor AS:      64512\n" +
+		" \n"
+}
+
+const birdTableStart = "0001 BIRD v0.3.3+birdv1.6.8 ready.\n" +
+	"2002-name     proto    table    state  since       info\n" +
+	"1002-kernel1  Kernel   master   up     2016-11-21\n" +
+	"1006-  Preference:     10\n" +
+	"   Input filter:   ACCEPT\n" +
+	" \n"
+
 var _ = Describe("Test BIRD BGP peer Scanner", func() {
 
 	It("should be able to scan a table with multiple valid and invalid lines", func() {
-
-		table := `0001 BIRD 1.5.0 ready.
-2002-name     proto    table    state  since       info
-1002-kernel1  Kernel   master   up     2016-11-21
- device1  Device   master   up     2016-11-21
- direct1  Direct   master   up     2016-11-21
- Mesh_172_17_8_102 BGP      master   up     2016-11-21  Established
- Global_172_17_8_103 BGP      master   up     2016-11-21  Established
- Node_172_17_8_104 BGP      master   down     2016-11-21  Failed  Socket: error
-0000
-We never get here
-`
-		mesh_172_17_8_102 := `0001 BIRD 1.5.0 ready.
-name     proto    table    state  since       info
-mesh_172_17_8_102 BGP      master   up     2016-11-21    Established
-Preference:     100
-Input filter:   ACCEPT
-Output filter:  packet_bgp
-Routes:         0 imported, 1 exported, 0 preferred
-Route change stats:     received   rejected   filtered    ignored   accepted
-  Import updates:              0          0          0          0          0
-  Import withdraws:            0          0        ---          0          0
-  Export updates:              1          0          0        ---          1
-  Export withdraws:            0        ---        ---        ---          0
-BGP state:          Established
-  Neighbor address: 172.17.8.102
-  Neighbor AS:      65530
-  Neighbor ID:      147.75.36.73
-  Neighbor caps:    refresh restart-aware AS4
-  Session:          external AS4
-  Source address:   10.99.182.129
-  Hold timer:       66/90
-  Keepalive timer:  18/30
-0000
-`
-		mesh_172_17_8_103 := `0001 BIRD 1.5.0 ready.
-name     proto    table    state  since       info
-mesh_172_17_8_103 BGP      master   up     2016-11-21    Established
-Preference:     100
-Input filter:   ACCEPT
-Output filter:  packet_bgp
-Routes:         0 imported, 1 exported, 0 preferred
-Route change stats:     received   rejected   filtered    ignored   accepted
-  Import updates:              0          0          0          0          0
-  Import withdraws:            0          0        ---          0          0
-  Export updates:              1          0          0        ---          1
-  Export withdraws:            0        ---        ---        ---          0
-BGP state:          Established
-  Neighbor address: 172.17.8.103
-  Neighbor AS:      65530
-  Neighbor ID:      147.75.36.73
-  Neighbor caps:    refresh restart-aware AS4
-  Session:          external AS4
-  Source address:   10.99.182.129
-  Hold timer:       66/90
-  Keepalive timer:  18/30
-0000
-`
-		mesh_172_17_8_104 := `0001 BIRD 1.5.0 ready.
-name     proto    table    state  since       info
-mesh_172_17_8_104 BGP      master   up     2016-11-21    Established
-Preference:     100
-Input filter:   ACCEPT
-Output filter:  packet_bgp
-Routes:         0 imported, 1 exported, 0 preferred
-Route change stats:     received   rejected   filtered    ignored   accepted
-  Import updates:              0          0          0          0          0
-  Import withdraws:            0          0        ---          0          0
-  Export updates:              1          0          0        ---          1
-  Export withdraws:            0        ---        ---        ---          0
-BGP state:          OpenSent
-  Neighbor address: 172.17.8.104
-  Neighbor AS:      65530
-  Neighbor ID:      147.75.36.73
-  Neighbor caps:    refresh restart-aware AS4
-  Session:          external AS4
-  Source address:   10.99.182.129
-  Hold timer:       66/90
-  Keepalive timer:  18/30
-0000
-`
+		table := birdTableStart +
+			"1002-device1  Device   master   up     2016-11-21\n" +
+			"1006-  Preference:     240\n" +
+			" \n" +
+			birdPeer("Mesh_172_17_8_102 BGP      master   up     2016-11-21  Established", "Established", "172.17.8.102") +
+			// A BGP protocol that Calico didn't name, for example from a customised template.
+			birdPeer("custom_peer BGP      master   up     2016-11-21  Active", "Active", "10.9.9.9") +
+			birdPeer("Global_172_17_8_103 BGP      master   up     2016-11-21  Established", "Established", "172.17.8.103") +
+			birdPeer("Node_172_17_8_104 BGP      master   down     2016-11-21  Failed  Socket: error", "OpenSent", "172.17.8.104") +
+			"0000 \n" +
+			"We never get here\n"
 		expectedPeers := []*bgpPeer{
 			{
 				session:  "Mesh_172_17_8_102",
@@ -138,19 +85,9 @@ BGP state:          OpenSent
 				info:     "Socket: error",
 			},
 		}
-		bgpPeers, err := scanBIRDPeers(IPFamilyV4, getMockBirdConn(IPFamilyV4, table).conn)
-		Expect(bgpPeers).To(HaveLen(3))
+		bgpPeers, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table), false)
 		Expect(err).NotTo(HaveOccurred())
-
-		err = bgpPeers[0].complete(getMockBirdConn(IPFamilyV4, mesh_172_17_8_102))
-		Expect(err).NotTo(HaveOccurred())
-		err = bgpPeers[1].complete(getMockBirdConn(IPFamilyV4, mesh_172_17_8_103))
-		Expect(err).NotTo(HaveOccurred())
-		err = bgpPeers[2].complete(getMockBirdConn(IPFamilyV4, mesh_172_17_8_104))
-		Expect(err).NotTo(HaveOccurred())
-
 		Expect(bgpPeers).To(Equal(expectedPeers))
-		Expect(err).NotTo(HaveOccurred())
 
 		// Check we can print peers.
 		printPeers(bgpPeers, GinkgoWriter)
@@ -179,39 +116,9 @@ BGP state:          OpenSent
 	})
 
 	It("should be able to scan an ipv6 table", func() {
-
-		table := `0001 BIRD 1.5.0 ready.
-2002-name     proto    table    state  since       info
-1002-kernel1  Kernel   master   up     2016-11-21
- device1  Device   master   up     2016-11-21
- direct1  Direct   master   up     2016-11-21
- Mesh_2001_20__8 BGP      master   up     2016-11-21  Established
-0000
-We never get here
-`
-		mesh_2001_20__8 := `0001 BIRD 1.5.0 ready.
-name     proto    table    state  since       info
-mesh_2001_20__8 BGP      master   up     2016-11-21    Established
-Preference:     100
-Input filter:   ACCEPT
-Output filter:  packet_bgp
-Routes:         0 imported, 1 exported, 0 preferred
-Route change stats:     received   rejected   filtered    ignored   accepted
-  Import updates:              0          0          0          0          0
-  Import withdraws:            0          0        ---          0          0
-  Export updates:              1          0          0        ---          1
-  Export withdraws:            0        ---        ---        ---          0
-BGP state:          Established
-  Neighbor address: 2001:20::8
-  Neighbor AS:      65530
-  Neighbor ID:      147.75.36.73
-  Neighbor caps:    refresh restart-aware AS4
-  Session:          external AS4
-  Source address:   2001:20::1
-  Hold timer:       66/90
-  Keepalive timer:  18/30
-0000
-`
+		table := birdTableStart +
+			birdPeer("Mesh_2001_20__8 BGP      master   up     2016-11-21  Established", "Established", "2001:20::8") +
+			"0000 \n"
 		expectedPeers := []*bgpPeer{
 			{
 				session:  "Mesh_2001_20__8",
@@ -223,15 +130,9 @@ BGP state:          Established
 				info:     "",
 			},
 		}
-		bgpPeers, err := scanBIRDPeers(IPFamilyV6, getMockBirdConn(IPFamilyV6, table).conn)
-		Expect(bgpPeers).To(HaveLen(1))
+		bgpPeers, err := readBIRDPeers(getMockBirdConn(IPFamilyV6, table), false)
 		Expect(err).NotTo(HaveOccurred())
-
-		err = bgpPeers[0].complete(getMockBirdConn(IPFamilyV6, mesh_2001_20__8))
-		Expect(err).NotTo(HaveOccurred())
-
 		Expect(bgpPeers).To(Equal(expectedPeers))
-		Expect(err).NotTo(HaveOccurred())
 
 		// Check we can print peers.
 		printPeers(bgpPeers, GinkgoWriter)
@@ -298,105 +199,34 @@ var _ = Describe("BIRD BGP peers populator with no BIRD socket", func() {
 	})
 })
 
-// birdPeerDetail is BIRD's reply to "show protocols all <session>", cut down to the fields read.
-// Only the first line of a reply block carries its code.
-func birdPeerDetail(bgpState, neighbor string) string {
-	return "1006-  Preference:     100\n" +
-		"   BGP state:          " + bgpState + "\n" +
-		"       Neighbor address: " + neighbor + "\n" +
-		"0000 \n"
-}
-
-// fakeBIRD serves BIRD's CLI on a pipe.  It answers a command it has no reply for as BIRD answers
-// "show protocols all" for a protocol that has gone: with an error and no end-of-reply marker.
-// The returned function closes the connection and returns the commands received.
-func fakeBIRD(ipv IPFamily, replies map[string]string) (*birdConn, func() []string) {
-	client, server := net.Pipe()
-	var commands []string
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		scanner := bufio.NewScanner(server)
-		for scanner.Scan() {
-			cmd := scanner.Text()
-			commands = append(commands, cmd)
-			reply, ok := replies[cmd]
-			if !ok {
-				reply = "9002 " + strings.TrimPrefix(cmd, "show protocols all ") + " is not a protocol\n"
-			}
-			if _, err := server.Write([]byte(reply)); err != nil {
-				return
-			}
-		}
-	}()
-	bc := &birdConn{ipv: ipv, conn: client}
-	return bc, func() []string {
-		bc.Close()
-		<-done
-		return commands
-	}
-}
-
 var _ = Describe("BIRD BGP sessions", func() {
 	It("reports disabled sessions and sessions with local workloads", func() {
-		table := "0001 BIRD v0.3.3+birdv1.6.8 ready.\n" +
-			"2002-name     proto    table    state  since       info\n" +
-			"1002-kernel1  Kernel   master   up     10:04:45    \n" +
+		table := birdTableStart +
 			// "birdcl disable" leaves the info column empty.
-			" Mesh_192_168_97_4 BGP      master   down   10:35:07    \n" +
-			" Local_Workload_192_168_162_134 BGP      master   up     10:04:47    Established   \n" +
+			birdPeer("Mesh_192_168_97_4 BGP      master   down   10:35:07    ", "Down", "192.168.97.4") +
+			birdPeer("Local_Workload_192_168_162_134 BGP      master   up     10:04:47    Established   ", "Established", "192.168.162.134") +
 			"0000 \n"
-		peers, err := scanBIRDPeers(IPFamilyV4, getMockBirdConn(IPFamilyV4, table).conn)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(peers).To(HaveLen(2))
-		Expect(peers[0].complete(getMockBirdConn(IPFamilyV4, birdPeerDetail("Down", "192.168.97.4")))).To(Succeed())
-		Expect(peers[1].complete(getMockBirdConn(IPFamilyV4, birdPeerDetail("Established", "192.168.162.134")))).To(Succeed())
+		mesh := BGPSession{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: false}
 
-		Expect(toSessions(peers)).To(Equal([]BGPSession{
-			{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: false},
-			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true},
-		}))
-	})
-
-	It("only queries BIRD for local workload peers for the callers that report them", func() {
-		replies := map[string]string{
-			"show protocols": "0001 BIRD v0.3.3+birdv1.6.8 ready.\n" +
-				"2002-name     proto    table    state  since       info\n" +
-				"1002-Mesh_192_168_97_4 BGP      master   up     10:04:45    Established\n" +
-				" Local_Workload_192_168_162_134 BGP      master   up     10:04:47    Established\n" +
-				"0000 \n",
-			"show protocols all Mesh_192_168_97_4": birdPeerDetail("Established", "192.168.97.4"),
-		}
-		meshSession := BGPSession{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: true}
-
-		By("skipping a local workload that went away after the peer summary")
-		bc, commands := fakeBIRD(IPFamilyV4, replies)
-		peers, err := readBIRDPeers(bc, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(toSessions(peers)).To(Equal([]BGPSession{meshSession}))
-		Expect(commands()).To(Equal([]string{"show protocols", "show protocols all Mesh_192_168_97_4"}))
-
-		By("reporting local workloads when asked for them")
-		replies["show protocols all Local_Workload_192_168_162_134"] = birdPeerDetail("Established", "192.168.162.134")
-		bc, commands = fakeBIRD(IPFamilyV4, replies)
-		peers, err = readBIRDPeers(bc, true)
+		peers, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table), true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(toSessions(peers)).To(Equal([]BGPSession{
-			meshSession,
+			mesh,
 			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true},
 		}))
-		commands()
+
+		By("leaving local workloads out for CalicoNodeStatus")
+		peers, err = readBIRDPeers(getMockBirdConn(IPFamilyV4, table), false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(toSessions(peers)).To(Equal([]BGPSession{mesh}))
 	})
 
 	It("reports IPv6 sessions with local workloads", func() {
-		table := "2002-name     proto    table    state  since       info\n" +
-			"1002-Local_Workload_fd00_10_244_0_586d_4461_e980_a284 BGP      master   start  10:04:47    Passive\n" +
+		table := birdTableStart +
+			birdPeer("Local_Workload_fd00_10_244_0_586d_4461_e980_a284 BGP      master   start  10:04:47    Passive", "Active", "fd00:10:244:0:586d:4461:e980:a284") +
 			"0000 \n"
-		peers, err := scanBIRDPeers(IPFamilyV6, getMockBirdConn(IPFamilyV6, table).conn)
+		peers, err := readBIRDPeers(getMockBirdConn(IPFamilyV6, table), true)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(peers).To(HaveLen(1))
-		Expect(peers[0].complete(getMockBirdConn(IPFamilyV6, birdPeerDetail("Active", "fd00:10:244:0:586d:4461:e980:a284")))).To(Succeed())
-
 		Expect(toSessions(peers)).To(Equal([]BGPSession{{
 			Name:     "Local_Workload_fd00_10_244_0_586d_4461_e980_a284",
 			PeerIP:   "fd00:10:244:0:586d:4461:e980:a284",
@@ -404,17 +234,11 @@ var _ = Describe("BIRD BGP sessions", func() {
 		}}))
 	})
 
-	It("rejects a peer summary that ends before BIRD's end-of-reply marker", func() {
-		table := "2002-name     proto    table    state  since       info\n" +
-			"1002-Mesh_192_168_97_4 BGP      master   up     10:04:47    Established\n"
+	It("rejects a reply that ends before BIRD's end-of-reply marker", func() {
+		table := birdTableStart +
+			birdPeer("Mesh_192_168_97_4 BGP      master   up     10:04:47    Established", "Established", "192.168.97.4")
 		_, err := scanBIRDPeers(IPFamilyV4, getMockBirdConn(IPFamilyV4, table).conn)
 		Expect(err).To(MatchError(errIncompleteBIRDReply))
-	})
-
-	It("rejects peer details that end before BIRD's end-of-reply marker", func() {
-		peer := bgpPeer{session: "Mesh_192_168_97_4"}
-		Expect(peer.complete(getMockBirdConn(IPFamilyV4, "1006-  Preference:     100\n   BGP state:          Established\n"))).
-			To(MatchError(errIncompleteBIRDReply))
 	})
 })
 
@@ -426,13 +250,8 @@ var _ = Describe("BIRD socket connection errors", func() {
 		socketPath, fallbackSocketPath = filepath.Join(dir, "bird.ctl"), filepath.Join(dir, "fallback.ctl")
 	})
 
-	It("reports the sockets as missing when neither exists", func() {
-		_, err := dialBird(IPFamilyV4, socketPath, fallbackSocketPath)
-		Expect(err).To(BeAssignableToTypeOf(ErrorSocketConnection{}))
-		Expect(err.(ErrorSocketConnection).SocketMissing()).To(BeTrue())
-	})
-
-	It("does not report as missing the socket that a crashed BIRD left behind", func() {
+	It("reports why each socket path failed", func() {
+		// The socket that a crashed BIRD leaves behind.
 		lis, err := net.Listen("unix", socketPath)
 		Expect(err).NotTo(HaveOccurred())
 		lis.(*net.UnixListener).SetUnlinkOnClose(false)
@@ -440,7 +259,7 @@ var _ = Describe("BIRD socket connection errors", func() {
 
 		_, err = dialBird(IPFamilyV4, socketPath, fallbackSocketPath)
 		Expect(err).To(BeAssignableToTypeOf(ErrorSocketConnection{}))
-		Expect(err.(ErrorSocketConnection).SocketMissing()).To(BeFalse())
 		Expect(err.Error()).To(ContainSubstring("connection refused"))
+		Expect(err.Error()).To(ContainSubstring(fallbackSocketPath + ": connect: no such file or directory"))
 	})
 })

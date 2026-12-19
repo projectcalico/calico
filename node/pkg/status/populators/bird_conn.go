@@ -15,9 +15,7 @@
 package populator
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"time"
 
@@ -68,21 +66,4 @@ type ErrorSocketConnection struct {
 
 func (e ErrorSocketConnection) Error() string {
 	return fmt.Sprintf("Error querying BIRD: unable to connect to BIRDv%s socket: %v", e.ipv, e.Err)
-}
-
-// SocketMissing reports whether every socket path failed because nothing exists there.  BIRD
-// removes its socket when it exits cleanly, so that means BIRD isn't running, as for an IP
-// family the node doesn't use; whereas a socket that refuses connections was left by a BIRD
-// that crashed.
-func (e ErrorSocketConnection) SocketMissing() bool {
-	errs := []error{e.Err}
-	if joined, ok := e.Err.(interface{ Unwrap() []error }); ok {
-		errs = joined.Unwrap()
-	}
-	for _, err := range errs {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
-	}
-	return true
 }
