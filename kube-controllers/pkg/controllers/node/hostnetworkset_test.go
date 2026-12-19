@@ -159,6 +159,15 @@ var _ = Describe("Host-network NetworkSet controller", func() {
 		Expect(sets.get(hostNetworkNS, hostNetworkSetName).Spec.Nets).To(Equal([]string{"10.0.0.1/32"}))
 	})
 
+	It("reads only the labelled namespaces' sets on the periodic full sync", func() {
+		process(namespaceUpdate{name: hostNetworkNS, labelled: true}, nodeKV("n1", "10.0.0.1"), bapi.InSync)
+		calls := sets.calls()
+
+		c.fullSyncPending = true
+		c.sync()
+		Expect(sets.calls()).To(Equal(calls + 1))
+	})
+
 	It("writes the set again after a failed write", func() {
 		sets.failNextWrite()
 		process(namespaceUpdate{name: hostNetworkNS, labelled: true}, nodeKV("n1", "10.0.0.1"), bapi.InSync)

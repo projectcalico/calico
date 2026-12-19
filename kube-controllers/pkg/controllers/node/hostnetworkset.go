@@ -60,8 +60,11 @@ type hostNetworkSetController struct {
 	// written lets node updates that change no address skip the API.
 	written map[string][]string
 	// fullSyncPending makes the next sync re-read every set, which repairs edits made
-	// outside kube-controllers and removes sets from namespaces that lost the label.
+	// outside kube-controllers.
 	fullSyncPending bool
+	// cleanupPending makes the next sync list every NetworkSet, to find sets in namespaces
+	// that lost the label.
+	cleanupPending bool
 
 	updates  chan any
 	syncChan chan any
@@ -153,6 +156,7 @@ func (c *hostNetworkSetController) handleUpdate(update any) {
 		c.syncStatus = update
 		if update == bapi.InSync {
 			c.fullSyncPending = true
+			c.cleanupPending = true
 			kick(c.syncChan)
 		}
 	case model.KVPair:
@@ -174,7 +178,7 @@ func (c *hostNetworkSetController) handleUpdate(update any) {
 		} else {
 			c.namespaces.Discard(update.name)
 			delete(c.written, update.name)
-			c.fullSyncPending = true
+			c.cleanupPending = true
 		}
 		kick(c.syncChan)
 	}
@@ -201,11 +205,12 @@ func (c *hostNetworkSetController) sync() {
 		}
 		c.written[ns] = nets
 	}
-	if full {
+	if c.cleanupPending {
 		if err := c.deleteUnlabelledSets(); err != nil {
 			logrus.WithError(err).Warn("Failed to remove host-network NetworkSets from namespaces without the label")
-			c.fullSyncPending = true
 			failed = true
+		} else {
+			c.cleanupPending = false
 		}
 	}
 	if failed {
