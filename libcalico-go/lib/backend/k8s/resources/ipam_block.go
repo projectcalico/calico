@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/cache"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/api"
@@ -175,9 +174,8 @@ func (c *ipamBlockClient) List(ctx context.Context, list model.ListInterface, re
 
 func (c *ipamBlockClient) Watch(ctx context.Context, list model.ListInterface, options api.WatchOptions) (api.WatchInterface, error) {
 	resl := model.ResourceListOptions{Kind: internalapi.KindIPAMBlock}
-	k8sWatchClient := cache.NewListWatchFromClient(c.rc.restClient, c.rc.resource, "", fields.Everything())
 	k8sOpts := watchOptionsToK8sListOptions(options)
-	k8sWatch, err := k8sWatchClient.WatchFunc(k8sOpts)
+	k8sWatch, err := c.rc.watchSkippingBadItems("", fields.Everything(), k8sOpts)
 	if err != nil {
 		return nil, K8sErrorToCalico(err, list)
 	}

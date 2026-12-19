@@ -16,11 +16,19 @@ package resources
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -343,5 +351,284 @@ var _ = Describe("Custom resource conversion methods (tested using namespaced Ne
 		Expect(err).To(HaveOccurred())
 		Expect(fakeREST.Req.Method).To(Equal("PUT"))
 		Expect(fakeREST.Req.URL.Query()).NotTo(HaveKey("dryRun"))
+	})
+})
+
+func skippedResourceCount(resource string) float64 {
+	m := &dto.Metric{}
+	Expect(gaugeVecSkippedResources.WithLabelValues(resource).Write(m)).To(Succeed())
+	return m.GetGauge().GetValue()
+}
+
+// resetSkippedResources gives a spec a clean count, as the tracker is shared by the whole process.
+func resetSkippedResources() {
+	skipped = &skippedResources{byResource: map[string]*skippedSet{}}
+	gaugeVecSkippedResources.Reset()
+}
+
+var _ = Describe("Custom resource List with items that can't be decoded (tested using BGPPeer)", func() {
+	var hook *logrustest.Hook
+
+	BeforeEach(func() {
+		hook = &logrustest.Hook{}
+		logrus.AddHook(hook)
+		DeferCleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
+		apiv3.AddToGlobalScheme()
+		resetSkippedResources()
+	})
+
+	peer := func(name, spec string) string {
+		return fmt.Sprintf(`{"apiVersion":"projectcalico.org/v3","kind":"BGPPeer","metadata":{"name":%q},"spec":%s}`, name, spec)
+	}
+	list := func(items ...string) string {
+		return `{"apiVersion":"projectcalico.org/v3","kind":"BGPPeerList","metadata":{"resourceVersion":"10"},"items":[` +
+			strings.Join(items, ",") + `]}`
+	}
+	listPeers := func(statusCode int, body string) (*model.KVPairList, error) {
+		fakeREST := &fake.RESTClient{
+			NegotiatedSerializer: serializer.WithoutConversionCodecFactory{CodecFactory: scheme.Codecs},
+			GroupVersion:         schema.GroupVersion{Group: "projectcalico.org", Version: "v3"},
+			VersionedAPIPath:     "/apis",
+			Resp: &http.Response{
+				StatusCode: statusCode,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			},
+		}
+		client := NewBGPPeerClient(fakeREST, BackingAPIGroupV3)
+		return client.List(context.TODO(), model.ResourceListOptions{Kind: apiv3.KindBGPPeer}, "")
+	}
+	names := func(l *model.KVPairList) []string {
+		var out []string
+		for _, kvp := range l.KVPairs {
+			out = append(out, kvp.Key.(model.ResourceKey).Name)
+		}
+		return out
+	}
+	skipWarnings := func() []*logrus.Entry {
+		var out []*logrus.Entry
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel && strings.Contains(e.Message, "can't be decoded") {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+
+	const good = `{"peerIP":"10.0.0.1","asNumber":64512,"ttlSecurity":1}`
+
+	It("should return every item when all of them can be decoded", func() {
+		l, err := listPeers(200, list(peer("a", good), peer("b", good)))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(names(l)).To(Equal([]string{"a", "b"}))
+		Expect(l.Revision).To(Equal("10"))
+		Expect(skipWarnings()).To(BeEmpty())
+		Expect(skippedResourceCount("BGPPeers")).To(BeZero())
+	})
+
+	It("should skip an item with a value outside its Go type and return the rest", func() {
+		l, err := listPeers(200, list(
+			peer("good", good),
+			peer("bad", `{"peerIP":"10.0.0.2","asNumber":64512,"ttlSecurity":256}`),
+			peer("good2", good),
+		))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(names(l)).To(Equal([]string{"good", "good2"}))
+		Expect(l.Revision).To(Equal("10"))
+
+		warnings := skipWarnings()
+		Expect(warnings).To(HaveLen(1))
+		Expect(warnings[0].Data).To(HaveKeyWithValue("name", "bad"))
+		Expect(fmt.Sprint(warnings[0].Data["error"])).To(ContainSubstring("ttlSecurity"))
+		Expect(skippedResourceCount("BGPPeers")).To(Equal(1.0))
+	})
+
+	It("should skip every item that can't be decoded", func() {
+		l, err := listPeers(200, list(
+			peer("negative", `{"peerIP":"10.0.0.2","asNumber":64512,"ttlSecurity":-1}`),
+			peer("good", good),
+			peer("too-big", `{"peerIP":"10.0.0.3","asNumber":64512,"ttlSecurity":256}`),
+		))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(names(l)).To(Equal([]string{"good"}))
+		Expect(skipWarnings()).To(HaveLen(2))
+		Expect(skippedResourceCount("BGPPeers")).To(Equal(2.0))
+	})
+
+	It("should stop counting an item once a later list finds it fixed or gone", func() {
+		bad := `{"peerIP":"10.0.0.2","asNumber":64512,"ttlSecurity":256}`
+		_, err := listPeers(200, list(peer("a", bad), peer("b", bad), peer("c", good)))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(skippedResourceCount("BGPPeers")).To(Equal(2.0))
+
+		// "a" was fixed and "b" was deleted.
+		_, err = listPeers(200, list(peer("a", good), peer("c", good)))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(skippedResourceCount("BGPPeers")).To(BeZero())
+	})
+
+	It("should return an empty list when no item can be decoded", func() {
+		l, err := listPeers(200, list(peer("bad", `{"peerIP":"10.0.0.2","asNumber":64512,"ttlSecurity":256}`)))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(l.KVPairs).To(BeEmpty())
+		Expect(l.Revision).To(Equal("10"))
+	})
+
+	It("should still fail when the response itself can't be parsed", func() {
+		body := list(peer("good", good))
+		l, err := listPeers(200, body[:len(body)-10])
+		Expect(err).To(HaveOccurred())
+		Expect(l).To(BeNil())
+	})
+
+	It("should still fail when the API server returns an error", func() {
+		l, err := listPeers(500, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"boom","code":500}`)
+		Expect(err).To(HaveOccurred())
+		Expect(l).To(BeNil())
+		Expect(skipWarnings()).To(BeEmpty())
+	})
+})
+
+var _ = Describe("Custom resource Watch with events that can't be decoded (tested using BGPPeer)", func() {
+	var hook *logrustest.Hook
+
+	BeforeEach(func() {
+		hook = &logrustest.Hook{}
+		logrus.AddHook(hook)
+		DeferCleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
+		apiv3.AddToGlobalScheme()
+		resetSkippedResources()
+	})
+
+	event := func(typ, name, spec string) string {
+		return fmt.Sprintf(`{"type":%q,"object":{"apiVersion":"projectcalico.org/v3","kind":"BGPPeer","metadata":{"name":%q,"resourceVersion":"11"},"spec":%s}}`,
+			typ, name, spec) + "\n"
+	}
+	watchPeers := func(statusCode int, body string) (api.WatchInterface, error) {
+		fakeREST := &fake.RESTClient{
+			NegotiatedSerializer: serializer.WithoutConversionCodecFactory{CodecFactory: scheme.Codecs},
+			GroupVersion:         schema.GroupVersion{Group: "projectcalico.org", Version: "v3"},
+			VersionedAPIPath:     "/apis",
+			Resp: &http.Response{
+				StatusCode: statusCode,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			},
+		}
+		w, err := NewBGPPeerClient(fakeREST, BackingAPIGroupV3).Watch(
+			context.TODO(), model.ResourceListOptions{Kind: apiv3.KindBGPPeer}, api.WatchOptions{})
+		if w != nil {
+			DeferCleanup(w.Stop)
+		}
+		return w, err
+	}
+	// drain reads events until the stream ends.
+	drain := func(w api.WatchInterface) []api.WatchEvent {
+		var out []api.WatchEvent
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case e, ok := <-w.ResultChan():
+				if !ok {
+					return out
+				}
+				out = append(out, e)
+			case <-timeout:
+				Fail("the watch did not end")
+			}
+		}
+	}
+	summary := func(events []api.WatchEvent) []string {
+		var out []string
+		for _, e := range events {
+			name := ""
+			switch {
+			case e.New != nil && e.New.Key != nil:
+				name = e.New.Key.(model.ResourceKey).Name
+			case e.Old != nil && e.Old.Key != nil:
+				name = e.Old.Key.(model.ResourceKey).Name
+			}
+			out = append(out, fmt.Sprintf("%v/%s", e.Type, name))
+		}
+		return out
+	}
+	skipWarnings := func() []*logrus.Entry {
+		var out []*logrus.Entry
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel && strings.Contains(e.Message, "can't be decoded") {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+
+	const good = `{"peerIP":"10.0.0.1","asNumber":64512,"ttlSecurity":1}`
+	const bad = `{"peerIP":"10.0.0.2","asNumber":64512,"ttlSecurity":256}`
+
+	It("should deliver every event when all of them can be decoded", func() {
+		w, err := watchPeers(200, event("ADDED", "a", good)+event("MODIFIED", "b", good)+event("DELETED", "c", good))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(summary(drain(w))).To(Equal([]string{
+			fmt.Sprintf("%v/a", api.WatchAdded),
+			fmt.Sprintf("%v/b", api.WatchModified),
+			fmt.Sprintf("%v/c", api.WatchDeleted),
+		}))
+		Expect(skipWarnings()).To(BeEmpty())
+		Expect(skippedResourceCount("BGPPeers")).To(BeZero())
+	})
+
+	It("should skip an event whose object can't be decoded and keep delivering the rest", func() {
+		w, err := watchPeers(200, event("ADDED", "good", good)+event("MODIFIED", "bad", bad)+event("ADDED", "good2", good))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(summary(drain(w))).To(Equal([]string{
+			fmt.Sprintf("%v/good", api.WatchAdded),
+			fmt.Sprintf("%v/good2", api.WatchAdded),
+		}))
+
+		warnings := skipWarnings()
+		Expect(warnings).To(HaveLen(1))
+		Expect(warnings[0].Data).To(HaveKeyWithValue("name", "bad"))
+		Expect(fmt.Sprint(warnings[0].Data["error"])).To(ContainSubstring("ttlSecurity"))
+		Expect(skippedResourceCount("BGPPeers")).To(Equal(1.0))
+	})
+
+	It("should stop counting an object once an event shows it fixed", func() {
+		w, err := watchPeers(200, event("ADDED", "a", bad)+event("ADDED", "b", bad)+event("MODIFIED", "a", good))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(summary(drain(w))).To(Equal([]string{fmt.Sprintf("%v/a", api.WatchModified)}))
+		Expect(skippedResourceCount("BGPPeers")).To(Equal(1.0))
+	})
+
+	It("should stop counting an object once it is deleted", func() {
+		w, err := watchPeers(200, event("ADDED", "a", bad)+event("ADDED", "b", bad)+event("DELETED", "a", bad))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(drain(w)).To(BeEmpty())
+		Expect(skippedResourceCount("BGPPeers")).To(Equal(1.0))
+	})
+
+	It("should pass bookmarks through", func() {
+		bookmark := `{"type":"BOOKMARK","object":{"apiVersion":"projectcalico.org/v3","kind":"BGPPeer","metadata":{"resourceVersion":"99"}}}` + "\n"
+		w, err := watchPeers(200, bookmark)
+		Expect(err).NotTo(HaveOccurred())
+		events := drain(w)
+		Expect(events).To(HaveLen(1))
+		Expect(events[0].Type).To(Equal(api.WatchBookmark))
+		Expect(events[0].New.Revision).To(Equal("99"))
+	})
+
+	It("should report an error event from the API server so the caller can resync", func() {
+		expired := `{"type":"ERROR","object":{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Expired","code":410,"message":"too old resource version"}}` + "\n"
+		w, err := watchPeers(200, event("ADDED", "good", good)+expired)
+		Expect(err).NotTo(HaveOccurred())
+		events := drain(w)
+		Expect(events).To(HaveLen(2))
+		Expect(events[1].Type).To(Equal(api.WatchError))
+		Expect(kerrors.IsResourceExpired(events[1].Error)).To(BeTrue())
+	})
+
+	It("should still fail to start when the API server returns an error", func() {
+		w, err := watchPeers(500, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"boom","code":500}`)
+		Expect(err).To(HaveOccurred())
+		Expect(w).To(BeNil())
 	})
 })
