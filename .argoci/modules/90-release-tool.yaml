@@ -42,7 +42,6 @@ steps:
     depends: [check-go, release-build]
     timeout: 2h
     requests: {cpu: 3500m, memory: 8Gi}
-    image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
     services:
       - docker
     secretBundles:

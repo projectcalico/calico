@@ -14,6 +14,8 @@ steps:
       . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/release_prologue.sh"
     commands: |
       cd "${CI_HOME}/${CI_GIT_DIR}"
+      # The release regenerates manifests, which reads the chart with yq.
+      . hack/ensure-go.sh
       make release
       make release-publish
       # The release is already out, so a lost copy of its metadata is only a

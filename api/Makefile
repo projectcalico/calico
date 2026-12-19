@@ -125,7 +125,7 @@ GINKGO_FOCUS?=.*
 .PHONY:ut
 ut:
 	mkdir -p report
-	$(DOCKER_GO_BUILD) sh -c 'cd $(BUILD_REPO_ROOT)/api && ginkgo -r --junit-report=api_ut.xml --output-dir=report/ -focus="$(GINKGO_FOCUS)" $(WHAT)'
+	$(DOCKER_GO_BUILD) sh -c 'cd $(BUILD_REPO_ROOT)/api && $(GINKGO) -r --junit-report=api_ut.xml --output-dir=report/ -focus="$(GINKGO_FOCUS)" $(WHAT)'
 
 ## Run CRD validation tests using envtest (no kind cluster required)
 .PHONY: ut-validation

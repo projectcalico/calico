@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stages a build context per third-party image under <out>/<image>, for
 # buildkit to build without docker. Run from the repo root after each image's
-# `make build`, with crane at bin/crane.
+# `make build`, with Go on the PATH for `go tool crane`.
 #
 # Rootless buildkit writes an empty tar for a multi-stage build, so each
 # context is its Dockerfile's final stage, with what the earlier stages
@@ -14,7 +14,7 @@ set -euo pipefail
 out=${1:?usage: stage-third-party-images <out>}
 arch=amd64
 tp=third_party
-crane=$PWD/bin/crane
+crane=(go -C "$PWD" tool crane)
 
 make -s --no-print-directory --eval='print-build-args: ; @echo CALICO_BASE=$(CALICO_BASE); echo GIT_VERSION=$(GIT_VERSION)' \
   print-build-args >"$out/build-args"
@@ -62,7 +62,7 @@ declare -A source_image=(
 )
 for name in "${!source_image[@]}"; do
   mkdir -p "$images/$name"
-  "$crane" export --platform "linux/$arch" "${source_image[$name]}" - | tar -x -C "$images/$name" --no-same-owner
+  "${crane[@]}" export --platform "linux/$arch" "${source_image[$name]}" - | tar -x -C "$images/$name" --no-same-owner
 done
 
 # Resolves path in the tree at root as the image would see it.
