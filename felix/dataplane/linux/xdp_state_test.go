@@ -424,6 +424,31 @@ var _ = Describe("XDP state", func() {
 		testAllProtoRuleFieldsAreKnown()
 	})
 
+	Describe("WipeXDP", func() {
+		var (
+			lib   *bpf.MockBPFLib
+			state *xdpState
+		)
+
+		BeforeEach(func() {
+			lib = bpf.NewMockBPFLib("../../bpf-apache/bin")
+			state = NewXDPStateWithBPFLibrary(lib, true)
+		})
+
+		It("removes Calico's XDP program", func() {
+			lib.XDPProgs["eth0"] = bpf.XDPInfo{Id: 100, Mode: bpf.XDPGeneric}
+			Expect(state.WipeXDP()).To(Succeed())
+			Expect(lib.XDPProgs).NotTo(HaveKey("eth0"))
+		})
+
+		// An interface holds one XDP program, so one attached by another tool is in use.
+		It("leaves an XDP program that isn't Calico's", func() {
+			lib.XDPProgs["eth0"] = bpf.XDPInfo{Id: 100, Mode: bpf.XDPGeneric, Foreign: true}
+			Expect(state.WipeXDP()).To(Succeed())
+			Expect(lib.XDPProgs).To(HaveKey("eth0"))
+		})
+	})
+
 	Context("XDP state logic", func() {
 		Context("processPendingDiffState", func() {
 			type bpfActions struct {

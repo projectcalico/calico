@@ -457,6 +457,17 @@ func (s *xdpIPState) newXDPResyncState(bpfLib bpf.BPFDataplane, ipsSource ipsets
 	s.logCxt.WithField("ifaces", xdpIfaces).Debug("Interfaces with XDP program installed.")
 	ifacesWithProgs := make(map[string]progInfo, len(xdpIfaces))
 	for _, iface := range xdpIfaces {
+		// An interface holds a single XDP program, so the one attached may be another
+		// tool's, and in use.
+		if ours, err := bpfLib.IsCalicoXDP(iface); err != nil {
+			s.logCxt.WithError(err).WithField("iface", iface).Warn(
+				"Failed to check whose XDP program is on the interface, leaving it alone.")
+			continue
+		} else if !ours {
+			s.logCxt.WithField("iface", iface).Debug("XDP program on interface isn't Calico's, leaving it alone.")
+			continue
+		}
+
 		tag, tagErr := bpfLib.GetXDPTag(iface)
 		mode, modeErr := bpfLib.GetXDPMode(iface)
 
