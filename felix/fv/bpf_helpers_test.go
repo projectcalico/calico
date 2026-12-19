@@ -860,3 +860,53 @@ func bpfDumpRoutesV6(felix *infrastructure.Felix) string {
 	Expect(err).NotTo(HaveOccurred())
 	return out
 }
+
+// ipFamily is 4 or 6, the IP family of the variant.
+func (bt *bpfTestContext) ipFamily() int {
+	if bt.testOpts.ipv6 {
+		return 6
+	}
+	return 4
+}
+
+// anyNet is the all-addresses CIDR of the variant's IP family.
+func (bt *bpfTestContext) anyNet() string {
+	if bt.testOpts.ipv6 {
+		return "::/0"
+	}
+	return "0.0.0.0/0"
+}
+
+// tcpdumpICMPFilter is tcpdump's filter keyword for ICMP in the variant's IP family.
+func (bt *bpfTestContext) tcpdumpICMPFilter() string {
+	if bt.testOpts.ipv6 {
+		return "icmp6"
+	}
+	return "icmp"
+}
+
+// natFrontendKey is the NAT frontend key for ip:port with the variant's protocol.
+func (bt *bpfTestContext) natFrontendKey(ip string, port uint16) nat.FrontendKeyInterface {
+	if bt.testOpts.ipv6 {
+		return nat.NewNATKeyV6Intf(net.ParseIP(ip), port, bt.numericProto)
+	}
+	return nat.NewNATKeyIntf(net.ParseIP(ip), port, bt.numericProto)
+}
+
+// createService creates svc and waits until it has wantEndpoints endpoints.
+func (bt *bpfTestContext) createService(svc *v1.Service, wantEndpoints int) {
+	k8sClient := bt.infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+	_, err := k8sClient.CoreV1().Services(svc.Namespace).Create(context.Background(), svc, metav1.CreateOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	Eventually(checkSvcEndpoints(k8sClient, svc), "10s").Should(Equal(wantEndpoints),
+		"Service endpoints didn't get created? Is controller-manager happy?")
+}
+
+// tcpdumpUDPPortUnreachableRe is a regexp for tcpdump's line of an ICMP UDP port-unreachable from src to dst.
+func (bt *bpfTestContext) tcpdumpUDPPortUnreachableRe(src, dst, origDst string, port int) string {
+	if bt.testOpts.ipv6 {
+		return fmt.Sprintf("IP6 %s > %s: ICMP6, destination unreachable, unreachable port, %s udp port %d",
+			src, dst, origDst, port)
+	}
+	return fmt.Sprintf("IP %s > %s: ICMP %s udp port %d unreachable", src, dst, origDst, port)
+}
