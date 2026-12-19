@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -831,15 +832,41 @@ func (pr *gatewayAPIImplementationComponent) envoyProxyConfig(className, ns stri
 	if pr.cfg.TrustedBundle != nil {
 		bundleVolume := pr.cfg.TrustedBundle.Volume()
 		bundleMounts := pr.cfg.TrustedBundle.VolumeMounts(pr.SupportedOSType())
+		// Envoy Gateway reads BackendTLSPolicy wellKnownCACertificates: System from a fixed path.
+		for _, m := range bundleMounts {
+			if m.SubPath == certificatemanagement.RHELRootCertificateBundleName {
+				m.MountPath = "/etc/ssl/certs/ca-certificates.crt"
+				bundleMounts = append(bundleMounts, m)
+				break
+			}
+		}
+		// Envoy Gateway merges container volumeMounts by name, so mounts that share a volume
+		// name collapse to the last one. Give each mount its own volume over the same ConfigMap.
+		bundleVolumes := []corev1.Volume{bundleVolume}
+		for i := 1; i < len(bundleMounts); i++ {
+			v := *bundleVolume.DeepCopy()
+			v.Name = fmt.Sprintf("%s-%d", bundleVolume.Name, i)
+			bundleMounts[i].Name = v.Name
+			bundleVolumes = append(bundleVolumes, v)
+		}
+		// Restart the proxy pods when the bundle changes; subPath mounts never refresh in place.
+		var pod *envoyapi.KubernetesPodSpec
 		if envoyProxy.Spec.Provider.Kubernetes.EnvoyDaemonSet != nil {
 			ds := envoyProxy.Spec.Provider.Kubernetes.EnvoyDaemonSet
-			ds.Pod.Volumes = append(ds.Pod.Volumes, bundleVolume)
 			ds.Container.VolumeMounts = append(ds.Container.VolumeMounts, bundleMounts...)
+			pod = ds.Pod
 		} else {
 			dep := envoyProxy.Spec.Provider.Kubernetes.EnvoyDeployment
-			dep.Pod.Volumes = append(dep.Pod.Volumes, bundleVolume)
 			dep.Container.VolumeMounts = append(dep.Container.VolumeMounts, bundleMounts...)
+			pod = dep.Pod
 		}
+		pod.Volumes = append(pod.Volumes, bundleVolumes...)
+		annotations := maps.Clone(pod.Annotations)
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		maps.Copy(annotations, pr.cfg.TrustedBundle.HashAnnotations())
+		pod.Annotations = annotations
 	}
 
 	return envoyProxy
