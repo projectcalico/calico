@@ -1,6 +1,7 @@
 # Kernel matrix for `make ut-bpf-kernels`. One kernel per line, whitespace separated:
 #   name  image:tag@sha256  suites  netkit  jitharden  exclude
-# suites:    comma list of load, full
+# image:     pinned by digest; only bpf-next is a bare tag, resolved to a digest each run
+# suites:    comma list of load, full, nightly (the full suite on scheduled runs only)
 # netkit:    yes = netkit tests must run (EXPECT_NETKIT=1)
 # jitharden: yes = run with bpf_jit_harden=2; kernel needs CONFIG_BPF_JIT_ALWAYS_ON=y
 # exclude:   Go -test.skip regex (no spaces), or - for none
@@ -12,5 +13,7 @@
 # RHEL 9.7 (5.14 with backports): TCX backported, no netkit. Has CONFIG_BPF_JIT_ALWAYS_ON=y.
 rhel9.7      quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load,full  no   no   -
 rhel9.7-jit  quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load       no   yes  -
+# The kernel under development: catches verifier changes before they ship.
+bpf-next     quay.io/lvh-images/kernel-images:bpf-next-main  nightly  yes  no  -
 # Below the 5.17 floor: survey only, never in a default run.
 5.15  quay.io/lvh-images/kernel-images:5.15-20261021.083220@sha256:be84356a19b430e7d702b7720e141fd293f811753a2dd03984a89716d8561e58  survey     no   no  -
