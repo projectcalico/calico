@@ -15,8 +15,10 @@
 package populator
 
 import (
+	"bufio"
 	"net"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -161,7 +163,7 @@ BGP state:          OpenSent
  device1  Device   master   up     2016-11-21
 0000
 `
-		_, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table))
+		_, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table), false)
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -172,7 +174,7 @@ BGP state:          OpenSent
  device1  Device   master   up     2016-11-21
 9000
 `
-		_, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table))
+		_, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table), false)
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -305,6 +307,36 @@ func birdPeerDetail(bgpState, neighbor string) string {
 		"0000 \n"
 }
 
+// fakeBIRD serves BIRD's CLI on a pipe.  It answers a command it has no reply for as BIRD answers
+// "show protocols all" for a protocol that has gone: with an error and no end-of-reply marker.
+// The returned function closes the connection and returns the commands received.
+func fakeBIRD(ipv IPFamily, replies map[string]string) (*birdConn, func() []string) {
+	client, server := net.Pipe()
+	var commands []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanner := bufio.NewScanner(server)
+		for scanner.Scan() {
+			cmd := scanner.Text()
+			commands = append(commands, cmd)
+			reply, ok := replies[cmd]
+			if !ok {
+				reply = "9002 " + strings.TrimPrefix(cmd, "show protocols all ") + " is not a protocol\n"
+			}
+			if _, err := server.Write([]byte(reply)); err != nil {
+				return
+			}
+		}
+	}()
+	bc := &birdConn{ipv: ipv, conn: client}
+	return bc, func() []string {
+		bc.Close()
+		<-done
+		return commands
+	}
+}
+
 var _ = Describe("BIRD BGP sessions", func() {
 	It("reports disabled sessions and sessions with local workloads", func() {
 		table := "0001 BIRD v0.3.3+birdv1.6.8 ready.\n" +
@@ -324,14 +356,36 @@ var _ = Describe("BIRD BGP sessions", func() {
 			{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: false},
 			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true},
 		}))
+	})
 
-		By("leaving local workload peers out of CalicoNodeStatus, whose peer type cannot express them")
-		statusPeers, numEstablished, numNotEstablished := toNodeStatusPeers(peers)
-		Expect(statusPeers).To(Equal([]v3.CalicoNodePeer{
-			{PeerIP: "192.168.97.4", Type: v3.BGPPeerTypeNodeMesh, Since: "10:35:07"},
+	It("only queries BIRD for local workload peers for the callers that report them", func() {
+		replies := map[string]string{
+			"show protocols": "0001 BIRD v0.3.3+birdv1.6.8 ready.\n" +
+				"2002-name     proto    table    state  since       info\n" +
+				"1002-Mesh_192_168_97_4 BGP      master   up     10:04:45    Established\n" +
+				" Local_Workload_192_168_162_134 BGP      master   up     10:04:47    Established\n" +
+				"0000 \n",
+			"show protocols all Mesh_192_168_97_4": birdPeerDetail("Established", "192.168.97.4"),
+		}
+		meshSession := BGPSession{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: true}
+
+		By("skipping a local workload that went away after the peer summary")
+		bc, commands := fakeBIRD(IPFamilyV4, replies)
+		peers, err := readBIRDPeers(bc, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(toSessions(peers)).To(Equal([]BGPSession{meshSession}))
+		Expect(commands()).To(Equal([]string{"show protocols", "show protocols all Mesh_192_168_97_4"}))
+
+		By("reporting local workloads when asked for them")
+		replies["show protocols all Local_Workload_192_168_162_134"] = birdPeerDetail("Established", "192.168.162.134")
+		bc, commands = fakeBIRD(IPFamilyV4, replies)
+		peers, err = readBIRDPeers(bc, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(toSessions(peers)).To(Equal([]BGPSession{
+			meshSession,
+			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true},
 		}))
-		Expect(numEstablished).To(BeZero())
-		Expect(numNotEstablished).To(Equal(1))
+		commands()
 	})
 
 	It("reports IPv6 sessions with local workloads", func() {

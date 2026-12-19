@@ -23,6 +23,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,8 +225,10 @@ func (b *bgpPeer) complete(bc *birdConn) error {
 	return errIncompleteBIRDReply
 }
 
-// readBIRDPeers queries BIRD and return BGP peer info.
-func readBIRDPeers(bc *birdConn) ([]*bgpPeer, error) {
+// readBIRDPeers queries BIRD and return BGP peer info.  It leaves out local workload peers unless
+// asked for them, so that callers that don't use them don't query BIRD for their details, which
+// fails if a workload goes away after the peer summary.
+func readBIRDPeers(bc *birdConn, includeLocalWorkloads bool) ([]*bgpPeer, error) {
 	c := bc.conn
 	ipv := bc.ipv
 	log.Debugf("Getting BGP peers for IPv%s", ipv)
@@ -245,6 +248,9 @@ func readBIRDPeers(bc *birdConn) ([]*bgpPeer, error) {
 	peers, err := scanBIRDPeers(ipv, c)
 	if err != nil {
 		return nil, fmt.Errorf("Error executing command: %v", err)
+	}
+	if !includeLocalWorkloads {
+		peers = slices.DeleteFunc(peers, func(p *bgpPeer) bool { return p.peerType == localWorkloadPeerType })
 	}
 
 	// If no peers were returned then just print a message.
@@ -339,14 +345,14 @@ func scanBIRDPeers(ipv IPFamily, conn net.Conn) ([]*bgpPeer, error) {
 	return nil, errIncompleteBIRDReply
 }
 
-func getBGPPeers(ipv IPFamily) ([]*bgpPeer, error) {
+func getBGPPeers(ipv IPFamily, includeLocalWorkloads bool) ([]*bgpPeer, error) {
 	bc, err := getBirdConn(ipv)
 	if err != nil {
 		return nil, err
 	}
 	defer bc.Close()
 
-	peers, err := readBIRDPeers(bc)
+	peers, err := readBIRDPeers(bc, includeLocalWorkloads)
 	if err != nil {
 		log.WithError(err).Errorf("failed to get bird BGP peers")
 		return nil, err
@@ -369,7 +375,7 @@ type BGPSession struct {
 // GetBGPSessions queries BIRD for its BGP sessions in the given IP family.  It returns an
 // ErrorSocketConnection if it cannot connect to BIRD.
 func GetBGPSessions(ipv IPFamily) ([]BGPSession, error) {
-	peers, err := getBGPPeers(ipv)
+	peers, err := getBGPPeers(ipv, true)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +409,8 @@ func NewBirdBGPPeers(ipv IPFamily) BirdBGPPeers {
 }
 
 func (b BirdBGPPeers) Populate(status *apiv3.CalicoNodeStatus) error {
-	peers, err := getBGPPeers(b.ipv)
+	// CalicoNodeStatus has no peer type for local workload peers.
+	peers, err := getBGPPeers(b.ipv, false)
 	if err != nil {
 		// If it is a connection error, e.g. BGP is not enabled,
 		// set empty status.
@@ -432,16 +439,13 @@ func (b BirdBGPPeers) Populate(status *apiv3.CalicoNodeStatus) error {
 }
 
 // toNodeStatusPeers converts peers to CalicoNodeStatus peers, and counts how many are and are
-// not established.  It leaves out local workload peers, which the status peer type cannot express.
+// not established.
 func toNodeStatusPeers(peers []*bgpPeer) ([]apiv3.CalicoNodePeer, int, int) {
 	numEstablished := 0
 	numNonEstablished := 0
 
 	result := []apiv3.CalicoNodePeer{}
 	for _, p := range peers {
-		if p.peerType == localWorkloadPeerType {
-			continue
-		}
 		if p.state == "up" {
 			numEstablished++
 		} else {
@@ -454,7 +458,7 @@ func toNodeStatusPeers(peers []*bgpPeer) ([]apiv3.CalicoNodePeer, int, int) {
 
 // Show displays bgp peers.
 func (b BirdBGPPeers) Show() {
-	peers, err := getBGPPeers(b.ipv)
+	peers, err := getBGPPeers(b.ipv, false)
 	if err != nil {
 		fmt.Printf("Error getting bird BGP peers: %v\n", err)
 		return

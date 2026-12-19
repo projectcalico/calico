@@ -156,7 +156,7 @@ func NewCalicoClient(cc clientv3.Interface, k8sClient kubernetes.Interface, data
 		// pending.
 		recheckC: make(chan struct{}, 1),
 
-		bgpMetrics: bgpmetrics.NewServer(),
+		bgpMetrics: newBGPMetricsServer(runtime.GOOS),
 	}
 	maps.Copy(c.cache, globalDefaults)
 	c.k8sClient = k8sClient
@@ -373,7 +373,7 @@ type client struct {
 	localBGPPeerWatcher *LocalBGPPeerWatcher
 
 	// Prometheus metrics server for BIRD's BGP sessions, configured by the default BGPConfiguration.
-	bgpMetrics *bgpmetrics.Server
+	bgpMetrics bgpMetricsServer
 
 	// Channels used to decouple update and status processing.
 	syncerC  chan any
@@ -387,9 +387,34 @@ type client struct {
 	// Cached value of the default BGP configuration for node to node mesh BGP password lookup.
 	globalBGPConfig *apiv3.BGPConfiguration
 
+	// The default BGP configuration as the syncer last reported it.  Unlike globalBGPConfig, it
+	// is never the value read at startup, which the syncer never deletes if the resource is gone
+	// by the time of its snapshot.
+	syncedGlobalBGPConfig *apiv3.BGPConfiguration
+
 	// Service load balancer aggregation setting
 	serviceLoadBalancerAggregation apiv3.ServiceLoadBalancerAggregation
 }
+
+type bgpMetricsServer interface {
+	OnConfigUpdate(cfg *apiv3.BGPConfiguration, bgpListenPort int)
+	Stop()
+}
+
+func newBGPMetricsServer(goos string) bgpMetricsServer {
+	if goos == "windows" {
+		// Windows nodes peer through the host's BGP service; there is no BIRD to report on.
+		log.WithField("os", goos).Info("BGP Prometheus metrics are currently unsupported on Windows.")
+		return noBGPMetrics{}
+	}
+	return bgpmetrics.NewServer()
+}
+
+type noBGPMetrics struct{}
+
+func (noBGPMetrics) OnConfigUpdate(*apiv3.BGPConfiguration, int) {}
+
+func (noBGPMetrics) Stop() {}
 
 // SetPrefixes is called from confd to notify this client of the full set of prefixes that will
 // be watched.
@@ -494,7 +519,7 @@ func (c *client) inSync() bool {
 }
 
 func (c *client) updateBGPMetricsLockHeld() {
-	c.bgpMetrics.OnConfigUpdate(c.globalBGPConfig, c.bgpListenPortLockHeld())
+	c.bgpMetrics.OnConfigUpdate(c.syncedGlobalBGPConfig, c.bgpListenPortLockHeld())
 }
 
 // bgpListenPortLockHeld returns the port that BIRD listens for BGP connections on, with the
@@ -1253,6 +1278,7 @@ func (c *client) updateBGPConfigCache(resName string, v3res *apiv3.BGPConfigurat
 
 		// Cache the updated BGP configuration
 		c.globalBGPConfig = v3res
+		c.syncedGlobalBGPConfig = v3res
 	} else if strings.HasPrefix(resName, perNodeConfigNamePrefix) {
 		// The name of a configuration resource has a strict format.  It is either "default"
 		// for the global default values, or "node.<nodename>" for the node specific vales.
@@ -1353,9 +1379,9 @@ func (c *client) getListenPortKVPair(v3res *apiv3.BGPConfiguration, key any, upd
 	listenPortKey := getBGPConfigKey("listen_port", key)
 
 	if v3res != nil && v3res.Spec.ListenPort != 0 {
-		switch key.(type) {
+		switch k := key.(type) {
 		case model.NodeBGPConfigKey:
-			c.nodeListenPorts[getNodeName(v3res.Name)] = v3res.Spec.ListenPort
+			c.nodeListenPorts[k.Nodename] = v3res.Spec.ListenPort
 		case model.GlobalBGPConfigKey:
 			c.globalListenPort = v3res.Spec.ListenPort
 		}
@@ -1364,7 +1390,7 @@ func (c *client) getListenPortKVPair(v3res *apiv3.BGPConfiguration, key any, upd
 	} else {
 		switch k := key.(type) {
 		case model.NodeBGPConfigKey:
-			delete(c.nodeListenPorts, getNodeName(k.Nodename))
+			delete(c.nodeListenPorts, k.Nodename)
 		case model.GlobalBGPConfigKey:
 			c.globalListenPort = 0
 		}
@@ -1483,10 +1509,6 @@ func (c *client) getNodeMeshPassword(v3res *apiv3.BGPConfiguration) (password st
 		}
 	}
 	return
-}
-
-func getNodeName(nodeName string) string {
-	return strings.TrimPrefix(nodeName, perNodeConfigNamePrefix)
 }
 
 func getCommunitiesArray(communitiesSet set.Set[string]) []string {

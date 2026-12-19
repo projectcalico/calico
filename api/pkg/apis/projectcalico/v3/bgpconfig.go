@@ -201,8 +201,9 @@ type BGPConfigurationSpec struct {
 	// +optional
 	IPv6NormalRoutePriority *int `json:"ipv6NormalRoutePriority,omitempty" validate:"omitempty,gte=1,lte=2147483646"`
 
-	// PrometheusMetricsEnabled enables a Prometheus metrics server on each node that reports
-	// the state of every BGP session that the node's BGP daemon has with its peers.
+	// PrometheusMetricsEnabled enables a Prometheus metrics server on each Linux node that uses
+	// BIRD for BGP, reporting the state of every BGP session that BIRD has with its peers.
+	// Windows nodes do not serve these metrics.
 	// This field can only be set on the default BGPConfiguration instance. [Default: false]
 	// +optional
 	PrometheusMetricsEnabled *bool `json:"prometheusMetricsEnabled,omitempty"`

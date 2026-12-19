@@ -887,7 +887,7 @@ func schema_pkg_apis_projectcalico_v3_BGPConfigurationSpec(ref common.ReferenceC
 					},
 					"prometheusMetricsEnabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PrometheusMetricsEnabled enables a Prometheus metrics server on each node that reports the state of every BGP session that the node's BGP daemon has with its peers. This field can only be set on the default BGPConfiguration instance. [Default: false]",
+							Description: "PrometheusMetricsEnabled enables a Prometheus metrics server on each Linux node that uses BIRD for BGP, reporting the state of every BGP session that BIRD has with its peers. Windows nodes do not serve these metrics. This field can only be set on the default BGPConfiguration instance. [Default: false]",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
