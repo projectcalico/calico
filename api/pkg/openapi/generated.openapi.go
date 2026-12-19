@@ -885,6 +885,20 @@ func schema_pkg_apis_projectcalico_v3_BGPConfigurationSpec(ref common.ReferenceC
 							Format:      "int32",
 						},
 					},
+					"prometheusMetricsEnabled": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PrometheusMetricsEnabled enables a Prometheus metrics server on each Linux node that uses BIRD for BGP, reporting the state of every BGP session that BIRD has with its peers. Windows nodes do not serve these metrics. This field can only be set on the default BGPConfiguration instance. [Default: false]",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"prometheusMetricsPort": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PrometheusMetricsPort is the TCP port that the BGP Prometheus metrics server binds to. It must differ from the port BGP listens on; on a node whose BGP listen port it equals, the server does not start. This field can only be set on the default BGPConfiguration instance. [Default: 9900]",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 			},
 		},

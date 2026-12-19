@@ -133,6 +133,12 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: programClusterRoutes
       type:
         scalar: string
+    - name: prometheusMetricsEnabled
+      type:
+        scalar: boolean
+    - name: prometheusMetricsPort
+      type:
+        scalar: numeric
     - name: serviceClusterIPs
       type:
         list:
