@@ -143,18 +143,15 @@ func (fr *EndpointStatusFileReporter) SyncForever(ctx context.Context) {
 	// Each flag triggers one behaviour within the loop.
 	// Once the behaviour succeeds, the flag is switched off.
 	// If the behaviour fails, the flag is left on, and a retry is queued.
-	var retryTimerResetNeeded, resyncWithKernelNeeded bool
+	var retryNeeded, resyncWithKernelNeeded bool
 
-	// Timer channels are stored separately from the timer, and nilled-out when not needed.
-	var retry, scheduledReapply *time.Timer
+	// A nil channel means that timer is not scheduled.
 	var retryC, scheduledReapplyC <-chan time.Time
 	logrus.Info("Endpoint status file reporter running.")
 	for {
 		select {
 		case <-ctx.Done():
-			logrus.Debug("Context cancelled, cleaning up and stopping endpoint status file reporter...")
-			fr.drainTimer(retry)
-			fr.drainTimer(scheduledReapply)
+			logrus.Debug("Context cancelled, stopping endpoint status file reporter.")
 			return
 
 		case e, ok := <-fr.endpointUpdatesC:
@@ -182,7 +179,7 @@ func (fr *EndpointStatusFileReporter) SyncForever(ctx context.Context) {
 			err := fr.resyncDataplaneWithKernel()
 			if err != nil {
 				logrus.WithError(err).Warn("Encountered an error while resyncing state with kernel. Queueing retry...")
-				retryTimerResetNeeded = true
+				retryNeeded = true
 			} else {
 				resyncWithKernelNeeded = false
 			}
@@ -194,54 +191,27 @@ func (fr *EndpointStatusFileReporter) SyncForever(ctx context.Context) {
 			err := fr.reconcileStatusFiles()
 			if err != nil {
 				logrus.WithError(err).Warn("Encountered one or more errors while reconciling endpoint status dir. Queueing retry...")
-				retryTimerResetNeeded = true
+				retryNeeded = true
 				resyncWithKernelNeeded = true
 			}
 		}
 
-		// Timer leak-protection; stop timers check if we need to drain timer channels.
-		fr.drainTimer(retry)
-		fr.drainTimer(scheduledReapply)
-
-		// Retry should be stopped in all cases by now, and retryC drained.
-		// It's safe now to reset / nil-out resources.
-		if retryTimerResetNeeded {
-			retry = fr.resetStoppedTimerOrInit(retry, fr.bom.Step())
-			retryC = retry.C
-			retryTimerResetNeeded = false
+		// Abandoning a time.After channel is safe: since Go 1.23 the unreferenced
+		// timer is garbage collected and never delivers a stale tick.
+		if retryNeeded {
+			retryC = time.After(fr.bom.Step())
+			scheduledReapplyC = nil
+			retryNeeded = false
 		} else {
-			// No need to nil-out our local timer channel var, as it's guaranteed to be drained anyway.
+			retryC = nil
 			fr.bom.reset()
-		}
-
-		// If we're in-sync and healthy (no retry queued), queue a periodic resync.
-		// Useful in-case a 3rd-party is interfering with the dataplane underneath us.
-		if fr.inSyncWithUpstream && retryC == nil {
-			scheduledReapply = fr.resetStoppedTimerOrInit(scheduledReapply, fr.reapplyInterval)
-			scheduledReapplyC = scheduledReapply.C
+			// Periodic resync, in case a 3rd-party is interfering with the
+			// dataplane underneath us.
+			if fr.inSyncWithUpstream {
+				scheduledReapplyC = time.After(fr.reapplyInterval)
+			}
 		}
 	}
-}
-
-func (fr *EndpointStatusFileReporter) drainTimer(t *time.Timer) {
-	if t == nil || t.Stop() {
-		return
-	}
-	select {
-	// Case where timer was not already drained.
-	case <-t.C:
-		// Case where timer was already drained.
-	default:
-	}
-}
-
-// Passed timer must be guaranteed stopped and drained if not-nil.
-func (fr *EndpointStatusFileReporter) resetStoppedTimerOrInit(t *time.Timer, d time.Duration) *time.Timer {
-	if t == nil {
-		return time.NewTimer(d)
-	}
-	_ = t.Reset(d)
-	return t
 }
 
 // A sub-call of SyncForever, not intended to be called outside the main loop.
