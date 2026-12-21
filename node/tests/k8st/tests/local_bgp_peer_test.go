@@ -66,7 +66,7 @@ const (
 
 	// localBGPBirdImage is the BIRD image used for the child-cluster workload
 	// pods. Pinned to match the Python test.
-	localBGPBirdImage = "calico/bird:v0.3.3-211-g9111ec3c"
+	localBGPBirdImage = "calico/bird:v0.3.3-223-gdfb7352a"
 
 	// localPeeringIPV4 / localPeeringIPV6 are the link-local-ish addresses the
 	// node presents to its local workload peers (BGPConfiguration
