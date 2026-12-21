@@ -33,6 +33,7 @@ type fakeHostIptables struct {
 	chains     map[string]map[string][]string
 	calls      []string
 	listErr    error
+	delErr     error
 	unreadable bool
 	binaries   map[string]bool
 }
@@ -86,6 +87,9 @@ func (f *fakeHostIptables) run(name string, args ...string) ([]byte, error) {
 	case "-A":
 		f.setRules(name, chain, append(f.rules(name, chain), listed(chain, rest)))
 	case "-D":
+		if f.delErr != nil {
+			return []byte("Bad rule"), f.delErr
+		}
 		want := listed(chain, rest)
 		rs := f.rules(name, chain)
 		i := slices.Index(rs, want)
@@ -109,19 +113,34 @@ func (f *fakeHostIptables) writes() []string {
 	return w
 }
 
+// listed renders a rule as iptables -S does, which quotes a comment holding anything but
+// [A-Za-z0-9_-] (xtables_save_string).
 func listed(chain string, args []string) string {
-	return "-A " + chain + " " + strings.Join(args, " ")
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = a
+		if i > 0 && args[i-1] == "--comment" && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+			out[i] = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `'`, `\'`).Replace(a) + `"`
+		}
+	}
+	return "-A " + chain + " " + strings.Join(out, " ")
 }
 
 var _ = Describe("BPF host filter accepts", func() {
 	var (
-		fake    *fakeHostIptables
-		now     time.Time
-		chains  map[string]map[string]bool
-		rc      rules.Config
-		newSUT  func(active bool, insertMode string) *bpfHostFilterAccepts
-		ourRule = func(chain, id string) string {
-			return "-A " + chain + " -i cali+ -m comment --comment " + hostAcceptCommentPrefix + id + " -j ACCEPT"
+		fake   *fakeHostIptables
+		now    time.Time
+		chains map[string]map[string]bool
+		rc     rules.Config
+		newSUT func(active bool, insertMode string) *bpfHostFilterAccepts
+		// ourRule is the rule we'd program for name, or a rule of ours with an ID we no longer use.
+		ourRule = func(chain, name string) string {
+			for _, r := range bpfHostAcceptRules(4, false, rc)[chain] {
+				if r.name == name {
+					return listed(chain, r.render())
+				}
+			}
+			return listed(chain, []string{"-i", "cali+", "-m", "comment", "--comment", hostAcceptCommentPrefix + name, "-j", "ACCEPT"})
 		}
 	)
 
@@ -149,10 +168,10 @@ var _ = Describe("BPF host filter accepts", func() {
 
 		fwd := fake.rules("iptables-nft", "FORWARD")
 		Expect(fwd).To(HaveLen(5))
-		Expect(fwd).To(ContainElement(
-			"-A FORWARD -m mark --mark 0x5000000/0x5000000 -m conntrack --ctstate RELATED,ESTABLISHED " +
-				"-m comment --comment calico-host-accept:fwd-pre-bpf-flow -j ACCEPT"))
-		Expect(fwd).To(ContainElement("-A FORWARD -o cali+ -m comment --comment calico-host-accept:fwd-to-wl-cali -j ACCEPT"))
+		Expect(fwd).To(ContainElement(MatchRegexp(
+			`^-A FORWARD -m mark --mark 0x5000000/0x5000000 -m conntrack --ctstate RELATED,ESTABLISHED ` +
+				`-m comment --comment "calico-host-accept:fwd-pre-bpf-flow-[0-9a-f]{8}" -j ACCEPT$`)))
+		Expect(fwd).To(ContainElement(ourRule("FORWARD", "fwd-to-wl-cali")))
 		Expect(fake.rules("iptables-nft", "INPUT")).To(HaveLen(1))
 		Expect(fake.chains).NotTo(HaveKey("iptables-legacy"), "legacy has no filter table here")
 		for _, c := range fake.writes() {
@@ -177,7 +196,7 @@ var _ = Describe("BPF host filter accepts", func() {
 
 	It("matches by ID, so the way iptables lists a rule doesn't cause churn", func() {
 		fake.setRules("iptables-nft", "FORWARD", []string{
-			`-A FORWARD -i cali+ -m comment --comment "calico-host-accept:fwd-from-wl-cali" -j ACCEPT`,
+			ourRule("FORWARD", "fwd-from-wl-cali"),
 		})
 		newSUT(true, "insert").CleanUp()
 		Expect(fake.writes()).NotTo(ContainElement(ContainSubstring("-D FORWARD")))
@@ -198,6 +217,26 @@ var _ = Describe("BPF host filter accepts", func() {
 		Expect(fwd).To(ContainElement(foreign))
 		Expect(fwd).To(HaveLen(6))
 		Expect(fwd).NotTo(ContainElement(ContainSubstring("fwd-old-rule")))
+	})
+
+	It("replaces a rule whose match changed", func() {
+		rc.WireguardEnabled, rc.WireguardListeningPort = true, 51820
+		old := ourRule("INPUT", "in-wireguard")
+		fake.setRules("iptables-nft", "INPUT", []string{old})
+		rc.WireguardListeningPort = 51821
+		newSUT(true, "insert").CleanUp()
+
+		in := fake.rules("iptables-nft", "INPUT")
+		Expect(in).NotTo(ContainElement(old))
+		Expect(in).To(ContainElement(ourRule("INPUT", "in-wireguard")))
+		Expect(in).To(ContainElement(ContainSubstring("--dport 51821")))
+	})
+
+	It("still updates INPUT when FORWARD fails", func() {
+		fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-old-rule")})
+		fake.delErr = errors.New("exit status 1")
+		Expect(newSUT(true, "insert").CleanUp()).To(Equal(hostAcceptRetryInterval))
+		Expect(fake.rules("iptables-nft", "INPUT")).To(ConsistOf(ourRule("INPUT", "in-pre-bpf-flow")))
 	})
 
 	It("adds before it deletes", func() {
@@ -297,7 +336,7 @@ var _ = Describe("BPF host accept rules", func() {
 	ids := func(rs []hostAcceptRule) []string {
 		var out []string
 		for _, r := range rs {
-			out = append(out, r.id)
+			out = append(out, r.name)
 		}
 		return out
 	}
@@ -322,7 +361,25 @@ var _ = Describe("BPF host accept rules", func() {
 		in := bpfHostAcceptRules(4, false, rc)["INPUT"]
 		Expect(ids(in)).To(Equal([]string{"in-pre-bpf-flow", "in-wireguard"}))
 		Expect(in[1].render()).To(Equal([]string{"-p", "udp", "-m", "udp", "--dport", "51820", "-m", "addrtype",
-			"--dst-type", "LOCAL", "-m", "comment", "--comment", "calico-host-accept:in-wireguard", "-j", "ACCEPT"}))
+			"--dst-type", "LOCAL", "-m", "comment", "--comment", "calico-host-accept:" + in[1].id, "-j", "ACCEPT"}))
+	})
+
+	It("gives a rule a new ID when its match changes", func() {
+		rc := rules.Config{WorkloadIfacePrefixes: []string{"tap_", "tap."}, EndpointToHostAction: "DROP",
+			WireguardEnabled: true, WireguardListeningPort: 51820}
+		wg := func(port int) string {
+			rc.WireguardListeningPort = port
+			return bpfHostAcceptRules(4, false, rc)["INPUT"][1].id
+		}
+		Expect(wg(51820)).NotTo(Equal(wg(51821)))
+		Expect(wg(51820)).To(Equal(wg(51820)))
+
+		fwd := bpfHostAcceptRules(4, false, rc)["FORWARD"]
+		seen := map[string]bool{}
+		for _, r := range fwd {
+			Expect(seen).NotTo(HaveKey(r.id), "prefixes that map to the same name still get distinct IDs")
+			seen[r.id] = true
+		}
 	})
 
 	It("keeps comments that neither iptables sweep claims", func() {

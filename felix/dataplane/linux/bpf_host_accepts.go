@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"os/exec"
 	"regexp"
@@ -49,8 +50,15 @@ var (
 )
 
 type hostAcceptRule struct {
+	name string
 	id   string
 	args []string
+}
+
+func newHostAcceptRule(name string, args ...string) hostAcceptRule {
+	h := fnv.New32a()
+	h.Write([]byte(strings.Join(args, " ")))
+	return hostAcceptRule{name: name, id: fmt.Sprintf("%s-%08x", name, h.Sum32()), args: args}
 }
 
 // bpfHostFilterAccepts keeps the BPF-mode accepts in the host's iptables filter table while Felix
@@ -182,6 +190,7 @@ func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
 		log.WithField("backend", backend).Debug("No iptables binary for this backend")
 		return nil
 	}
+	var firstErr error
 	for _, chain := range []string{"FORWARD", "INPUT"} {
 		if !chains[chain] {
 			continue
@@ -190,11 +199,11 @@ func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
 		if h.active {
 			want = h.desired[chain]
 		}
-		if err := h.reconcileChain(binary, chain, want); err != nil {
-			return fmt.Errorf("chain %s: %w", chain, err)
+		if err := h.reconcileChain(binary, chain, want); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("chain %s: %w", chain, err)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func (h *bpfHostFilterAccepts) reconcileChain(binary, chain string, want []hostAcceptRule) error {
@@ -213,7 +222,7 @@ func (h *bpfHostFilterAccepts) reconcileChain(binary, chain string, want []hostA
 	}
 
 	// Matched by ID only: iptables normalises what it lists, and a mismatch would delete and re-add
-	// an accept on every pass. A rule that changes gets a new ID.
+	// an accept on every pass. A rule that changes gets a new ID, as the ID hashes its match.
 	present := map[string]bool{}
 	var stale []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -246,14 +255,25 @@ func (h *bpfHostFilterAccepts) reconcileChain(binary, chain string, want []hostA
 	}
 
 	for _, line := range stale {
-		// Our comments hold no spaces, so the listed rule splits back into its arguments.
-		del := append([]string{"-w", "5", "-D", chain}, strings.Fields(strings.TrimPrefix(line, "-A "+chain+" "))...)
+		del := append([]string{"-w", "5", "-D", chain}, listedRuleArgs(line, chain)...)
 		if out, err := h.run(binary, del...); err != nil {
 			return fmt.Errorf("delete %q: %w: %s", line, err, strings.TrimSpace(string(out)))
 		}
 		log.WithFields(log.Fields{"binary": binary, "rule": line}).Info("Removed a BPF accept rule from the host's filter table")
 	}
 	return nil
+}
+
+// listedRuleArgs splits a rule from iptables -S back into its arguments. iptables quotes our
+// comment because it holds ':'; it holds no spaces or quotes, so stripping the quotes is enough.
+func listedRuleArgs(line, chain string) []string {
+	args := strings.Fields(strings.TrimPrefix(line, "-A "+chain+" "))
+	for i, a := range args {
+		if len(a) >= 2 && a[0] == '"' && a[len(a)-1] == '"' {
+			args[i] = a[1 : len(a)-1]
+		}
+	}
+	return args
 }
 
 func (r hostAcceptRule) render() []string {
@@ -331,24 +351,22 @@ func bpfHostAcceptRules(ipVersion uint8, bpfIPv6 bool, rc rules.Config) map[stri
 		"-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED")
 
 	fwd := []hostAcceptRule{
-		{id: "fwd-bypass", args: mark(tcdefs.MarkSeenBypass, tcdefs.MarkSeenBypassMask)},
-		{id: "fwd-bpfout", args: []string{"-i", dataplanedefs.BPFOutDev}},
-		{id: "fwd-pre-bpf-flow", args: fallThroughEstablished},
+		newHostAcceptRule("fwd-bypass", mark(tcdefs.MarkSeenBypass, tcdefs.MarkSeenBypassMask)...),
+		newHostAcceptRule("fwd-bpfout", "-i", dataplanedefs.BPFOutDev),
+		newHostAcceptRule("fwd-pre-bpf-flow", fallThroughEstablished...),
 	}
 	in := []hostAcceptRule{
-		{id: "in-pre-bpf-flow", args: fallThroughEstablished},
+		newHostAcceptRule("in-pre-bpf-flow", fallThroughEstablished...),
 	}
 	for _, prefix := range rc.WorkloadIfacePrefixes {
 		p := hostAcceptID(prefix)
 		fwd = append(fwd,
-			hostAcceptRule{id: "fwd-to-wl-" + p, args: []string{"-o", prefix + "+"}},
-			hostAcceptRule{id: "fwd-from-wl-" + p, args: []string{"-i", prefix + "+"}},
+			newHostAcceptRule("fwd-to-wl-"+p, "-o", prefix+"+"),
+			newHostAcceptRule("fwd-from-wl-"+p, "-i", prefix+"+"),
 		)
 		if rc.EndpointToHostAction == "ACCEPT" {
-			in = append(in, hostAcceptRule{
-				id:   "in-from-wl-" + p,
-				args: append([]string{"-i", prefix + "+"}, mark(tcdefs.MarkSeen, tcdefs.MarkSeenMask)...),
-			})
+			in = append(in, newHostAcceptRule("in-from-wl-"+p,
+				append([]string{"-i", prefix + "+"}, mark(tcdefs.MarkSeen, tcdefs.MarkSeenMask)...)...))
 		}
 	}
 	if rc.EndpointToHostAction != "ACCEPT" {
@@ -360,10 +378,8 @@ func bpfHostAcceptRules(ipVersion uint8, bpfIPv6 bool, rc rules.Config) map[stri
 			port = rc.WireguardListeningPortV6
 		}
 		if port != 0 {
-			in = append(in, hostAcceptRule{
-				id:   "in-wireguard",
-				args: []string{"-p", "udp", "-m", "udp", "--dport", strconv.Itoa(port), "-m", "addrtype", "--dst-type", "LOCAL"},
-			})
+			in = append(in, newHostAcceptRule("in-wireguard",
+				"-p", "udp", "-m", "udp", "--dport", strconv.Itoa(port), "-m", "addrtype", "--dst-type", "LOCAL"))
 		}
 	}
 	return map[string][]hostAcceptRule{"FORWARD": fwd, "INPUT": in}
