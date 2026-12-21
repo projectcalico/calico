@@ -36,7 +36,7 @@ func TestConfigValid(t *testing.T) {
 	}{
 		{
 			name:          "valid config",
-			config:        Config{APIURL: "http://example.com", Token: "token", Scanner: "scanner"},
+			config:        Config{APIURL: mustURL(t, "http://example.com"), Token: "token", Scanner: "scanner"},
 			expectSuccess: true,
 		},
 		{
@@ -46,20 +46,20 @@ func TestConfigValid(t *testing.T) {
 		},
 		{
 			name:          "missing token",
-			config:        Config{APIURL: "http://example.com", Scanner: "scanner"},
+			config:        Config{APIURL: mustURL(t, "http://example.com"), Scanner: "scanner"},
 			expectSuccess: false,
 		},
 		{
 			name:          "missing scanner",
-			config:        Config{APIURL: "http://example.com", Token: "token"},
+			config:        Config{APIURL: mustURL(t, "http://example.com"), Token: "token"},
 			expectSuccess: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.config.Valid(); got != tt.expectSuccess {
-				t.Errorf("Config.Valid() = %v, want %v", got, tt.expectSuccess)
+			if err := tt.config.Valid(); (err == nil) != tt.expectSuccess {
+				t.Errorf("Config.Valid() = %v, want success %v", err, tt.expectSuccess)
 			}
 		})
 	}
@@ -72,8 +72,8 @@ func TestScannerScan(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for invalid config, got nil")
 		}
-		if err.Error() != "invalid image scanner configuration" {
-			t.Errorf("expected error 'invalid image scanner configuration', got '%v'", err)
+		if want := "invalid config: APIURL is empty, Token is empty, Scanner is empty"; err.Error() != want {
+			t.Errorf("expected error %q, got %q", want, err)
 		}
 	})
 
@@ -98,7 +98,7 @@ func TestScannerScan(t *testing.T) {
 		}))
 		defer mockServer.Close()
 		scanner := New(Config{
-			APIURL:  mockServer.URL,
+			APIURL:  mustURL(t, mockServer.URL),
 			Token:   "test-token",
 			Scanner: "test-scanner",
 		})
@@ -150,7 +150,7 @@ func TestScannerScan(t *testing.T) {
 		}))
 		defer mockServer.Close()
 		scanner := New(Config{
-			APIURL:  mockServer.URL,
+			APIURL:  mustURL(t, mockServer.URL),
 			Token:   "test-token",
 			Scanner: "test-scanner",
 		})
@@ -186,7 +186,7 @@ func TestScannerScan(t *testing.T) {
 		}))
 		defer mockServer.Close()
 		scanner := New(Config{
-			APIURL:  mockServer.URL,
+			APIURL:  mustURL(t, mockServer.URL),
 			Token:   "test-token",
 			Scanner: "test-scanner",
 		})
@@ -203,7 +203,7 @@ func TestScannerScan(t *testing.T) {
 		}))
 		defer mockServer.Close()
 		scanner := New(Config{
-			APIURL:  mockServer.URL,
+			APIURL:  mustURL(t, mockServer.URL),
 			Token:   "test-token",
 			Scanner: "test-scanner",
 		})
@@ -223,7 +223,7 @@ func TestScannerScan(t *testing.T) {
 		}))
 		defer mockServer.Close()
 		scanner := New(Config{
-			APIURL:  mockServer.URL,
+			APIURL:  mustURL(t, mockServer.URL),
 			Token:   "test-token",
 			Scanner: "test-scanner",
 		})
@@ -243,7 +243,7 @@ func TestScannerScan(t *testing.T) {
 		}))
 		defer mockServer.Close()
 		scanner := New(Config{
-			APIURL:  mockServer.URL,
+			APIURL:  mustURL(t, mockServer.URL),
 			Token:   "test-token",
 			Scanner: "test-scanner",
 		})
@@ -329,4 +329,13 @@ func TestRetrieveResultURL(t *testing.T) {
 			t.Errorf("expected URL 'http://example.com/results', got '%s'", url)
 		}
 	})
+}
+
+func mustURL(t testing.TB, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

@@ -68,6 +68,10 @@ type aptSourcesData struct {
 	Architectures []string
 }
 
+func SourcesFileName(suite string) string {
+	return suite + ".sources"
+}
+
 //go:embed templates/repo.sources.gotmpl
 var aptSourcesTemplate string
 
@@ -76,7 +80,7 @@ var aptSourcesTemplate string
 // For more info on the format: https://repolib.readthedocs.io/en/latest/deb822-format.html
 func (asd *aptSourcesData) writeAptSourcesFile(rootPath string) error {
 	logrus.WithField("suite", asd.Suite).Info("Generating apt .sources file")
-	sourcesFilePath := filepath.Join(rootPath, fmt.Sprintf("%s.sources", asd.Suite))
+	sourcesFilePath := filepath.Join(rootPath, SourcesFileName(asd.Suite))
 	sourcesFile, err := os.OpenFile(sourcesFilePath, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", sourcesFilePath, err)
