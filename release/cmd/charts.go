@@ -123,7 +123,7 @@ var pinnedChart = func(cfg *Config, c *cli.Command, pin pinned) (*charts.Chart, 
 			BaseDir:        charts.OutputDir(h.Source),
 		}, nil
 	}
-	ver, _, err := manifests.Versions(cfg.RepoRootDir)
+	ver, _, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
 		return nil, err
 	}
