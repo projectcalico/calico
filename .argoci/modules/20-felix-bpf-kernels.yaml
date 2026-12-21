@@ -45,7 +45,7 @@ steps:
   - name: felix-bpf-kernels
     depends: [felix-bpf-kernels-build, build-vm-runner]
     # Above FV_STEP_TIMEOUT_MINUTES, which counts from vm-runner's start.
-    timeout: 1h
+    timeout: 1h40m
     requests: {cpu: 500m, memory: 1Gi}
     secretBundles:
       - name: google-service-account-for-gce
@@ -69,6 +69,7 @@ steps:
         value: 60GB
       # A job starts only while its timeout, plus 5 minutes to collect it, fits
       # before this less 15 minutes; 55 leaves a preempted job room to rerun.
+      # Scheduled runs' longer jobs get 85, set in the commands.
       - name: FV_STEP_TIMEOUT_MINUTES
         value: "55"
     commands: |
@@ -76,6 +77,10 @@ steps:
       export REGION="${ARGOCI_GCP_REGION}" CI_GROUP_LABEL=felix-bpf-kernels CI_JOB_LABEL=bpf-kernels
       (cd /tmp && artifact pull workflow bpf-kernels-working-copy.tgz && artifact pull workflow bpf-kernels-jobs.json)
       export WORKING_COPY_TGZ=/tmp/bpf-kernels-working-copy.tgz BPF_KERNEL_JOBS_FILE=/tmp/bpf-kernels-jobs.json
+      # Scheduled runs plan their full jobs with a 45m DEADLINE.
+      if [ "${CI_GIT_REF_TYPE:-}" = NIGHTLY ] || [ -n "${CI_CRON_NAME:-}" ]; then
+        export FV_STEP_TIMEOUT_MINUTES=85
+      fi
       # The VMs unpack the build step's checkout, whose name can differ from this step's.
       CALICO_DIR_NAME=$(tar -tzf "$WORKING_COPY_TGZ" | awk -F/ 'NR == 1 { d = $1 } END { print d }')
       export CALICO_DIR_NAME
