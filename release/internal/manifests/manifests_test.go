@@ -595,4 +595,13 @@ func TestVersions(t *testing.T) {
 			t.Error("want an error")
 		}
 	})
+
+	t.Run("a release branch tag with no version tags says to fetch them", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		_, _, err := Versions(describe("b394af5027c7", nil), root)
+		if err == nil || !strings.Contains(err.Error(), "no version tag found") {
+			t.Errorf("Versions() error = %v, want one saying no version tag was found", err)
+		}
+	})
 }

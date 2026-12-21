@@ -241,7 +241,7 @@ func Versions(r command.CommandRunner, repoRoot string) (version.Version, versio
 		}
 		gitVer, err := version.New(desc)
 		if err != nil {
-			return version.Version{}, version.Version{}, err
+			return version.Version{}, version.Version{}, fmt.Errorf("no version tag found from %q, tags may need fetching: %w", desc, err)
 		}
 		first, err := version.DetermineReleaseVersion(gitVer, defaults.DevTagSuffix())
 		if err != nil {
