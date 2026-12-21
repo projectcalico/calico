@@ -36,6 +36,8 @@ const (
 	MetadataFileName = "metadata.yaml"
 
 	MetadataStep = "metadata"
+
+	FilesDirName = "files"
 )
 
 // MetadataUpload writes dir's metadata with build. requires names the steps

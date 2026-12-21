@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -68,7 +67,7 @@ var (
 	}
 	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep}
 	releasePublishSteps     = []string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}
-	hashreleasePublishSteps = []string{distribution.HashreleasePublishStep}
+	hashreleasePublishSteps = []string{hashreleaseserver.PublishStep}
 
 	// BuildSteps are the steps a release build can skip, in the order they run.
 	BuildSteps = func() []string { return slices.Concat(releaseBuildSteps, sharedBuildSteps) }
@@ -664,11 +663,7 @@ func (r *CalicoManager) chartsMetadata(d outputs.Digests) (*outputs.Charts, erro
 	switch {
 	case !r.helmIndex:
 	case r.isHashRelease:
-		index, err := url.JoinPath(r.hashrelease.URL(), charts.DirName)
-		if err != nil {
-			return nil, fmt.Errorf("hashrelease charts index: %w", err)
-		}
-		at.Index = index
+		at.Index = r.hashrelease.URL(charts.DirName)
 	default:
 		at.Index = chart.Repo()
 	}
@@ -802,26 +797,15 @@ func (r *CalicoManager) modifyHelmChartsValues(calicoVersion, operatorVersion st
 	}, charts.WithRunner(r.runner))
 }
 
-func (r *CalicoManager) hashreleaseUpload() distribution.Upload {
-	return distribution.Upload{
-		Name:     distribution.HashreleasePublishStep,
-		Source:   r.uploadDir(),
-		Skip:     !r.publishHashrelease,
-		Requires: []string{outputs.ChecksumStep, outputs.MetadataStep},
-		Handler: distribution.HashreleaseServer{
-			Release:     &r.hashrelease,
-			Config:      &r.hashreleaseConfig,
-			ProductCode: r.productCode,
-			DryRun:      r.planOptions.Local,
-		},
-		Verify: func() error {
-			ok, err := hashreleaseserver.HasHashrelease(r.hashrelease.Hash, &r.hashreleaseConfig)
-			if err == nil && !ok {
-				err = fmt.Errorf("hashrelease %s is not on the server", r.hashrelease.Hash)
-			}
-			return err
-		},
-	}
+func (r *CalicoManager) hashreleaseUpload(requires ...string) distribution.Upload {
+	return hashreleaseserver.Upload(hashreleaseserver.UploadOptions{
+		Source:      r.uploadDir(),
+		Release:     &r.hashrelease,
+		Config:      &r.hashreleaseConfig,
+		ProductCode: r.productCode,
+		Skip:        !r.publishHashrelease,
+		DryRun:      r.planOptions.Local,
+	}, requires...)
 }
 
 func (r *CalicoManager) releaseUploads() []distribution.Upload {
@@ -895,8 +879,7 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 		r.operatorNode(),
 	}
 	checks := map[string]func() error{
-		branch.PushTagStep:                  r.checkTagAtHEAD,
-		distribution.HashreleasePublishStep: r.checkHashreleaseServer,
+		branch.PushTagStep: r.checkTagAtHEAD,
 	}
 	for _, u := range r.uploads() {
 		n := distribution.Node(u, distribution.WithRunner(r.runner))
@@ -907,13 +890,6 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 		nodes = append(nodes, n)
 	}
 	return nodes
-}
-
-func (r *CalicoManager) checkHashreleaseServer() error {
-	if r.validate && !r.hashreleaseConfig.Valid() {
-		return fmt.Errorf("missing hashrelease server configuration")
-	}
-	return nil
 }
 
 func (r *CalicoManager) uploads() []distribution.Upload {
@@ -968,7 +944,7 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 		outputs.ChecksumUpload(r.uploadDir(), github.AssetsFilter...),
 	)
 	if r.isHashRelease {
-		return append(uploads, r.hashreleaseUpload())
+		return append(uploads, r.hashreleaseUpload(outputs.ChecksumStep))
 	}
 	uploads = append(uploads, r.releaseUploads()...)
 	return append(uploads, charts.IndexUpload(charts.IndexOptions{
