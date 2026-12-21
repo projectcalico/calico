@@ -735,136 +735,121 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		})
 	}
 
-	// Test doesn't use services so ignore the runs with those turned on.
-	if bt.testOpts.protocol == "tcp" && !bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
-		spoofSetup := func() {
-			if bt.testOpts.ipv6 {
-				// XXX the routing needs to be different and may not
-				// apply to ipv6
-				return
-			}
+	spoofGate := bt.variants().proto("tcp").ct(false).dsr(false).v4().
+		because("no service involved, so CTLB and DSR add nothing; the spoof routing is IPv4 only")
+	spoofSetup := func() {
+		By("Disabling dev RPF")
+		setRPF(bt.tc.Felixes, bt.testOpts.tunnel, 0, 0)
+		// Make sure the workload is up and has configured its routes.
+		By("Having basic connectivity")
+		bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+		bt.cc.CheckConnectivity()
 
-			if !bt.testOpts.ipv6 {
-				By("Disabling dev RPF")
-				setRPF(bt.tc.Felixes, bt.testOpts.tunnel, 0, 0)
-			}
-			// Make sure the workload is up and has configured its routes.
-			By("Having basic connectivity")
-			bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
-			bt.cc.CheckConnectivity()
+		// Add a second interface to the workload, this will allow us to adjust the routes
+		// inside the workload to move connections from one interface to the other.
+		By("Having basic connectivity after setting up the spoof interface")
+		bt.w[0][0].AddSpoofInterface()
+		// Check that the route manipulation succeeded.
+		bt.cc.CheckConnectivity()
+		bt.cc.ResetExpectations()
+	}
 
-			// Add a second interface to the workload, this will allow us to adjust the routes
-			// inside the workload to move connections from one interface to the other.
-			By("Having basic connectivity after setting up the spoof interface")
-			bt.w[0][0].AddSpoofInterface()
-			// Check that the route manipulation succeeded.
-			bt.cc.CheckConnectivity()
-			bt.cc.ResetExpectations()
+	// Basic single-shot connectivity checks to check that the test infra
+	// is basically doing what we want.  I.e. if felix and the workload disagree on
+	// interface then new connections get dropped.
+	ItIn(spoofGate, "should not be able to spoof new TCP connections", func() {
+		spoofSetup()
+
+		// Switch routes to use the spoofed interface, should fail.
+		By("Workload using spoof0, felix expecting eth0, should fail")
+		bt.w[0][0].UseSpoofInterface(true)
+		bt.cc.Expect(None, bt.w[0][0], bt.w[1][0])
+		bt.cc.CheckConnectivity()
+		bt.cc.ResetExpectations()
+
+		By("Workload using spoof0, felix expecting spoof0, should succeed")
+		bt.w[0][0].RemoveFromInfra(bt.infra)
+		bt.w[0][0].ConfigureInInfraAsSpoofInterface(bt.infra)
+		bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+		bt.cc.CheckConnectivity()
+		bt.cc.ResetExpectations()
+
+		By("Both back to eth0, should succeed")
+		bt.w[0][0].RemoveSpoofWEPFromInfra(bt.infra)
+		bt.w[0][0].ConfigureInInfra(bt.infra)
+		bt.w[0][0].UseSpoofInterface(false)
+		bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+		bt.cc.CheckConnectivity()
+		bt.cc.ResetExpectations()
+	})
+
+	// Keep a connection up and move it from one interface to the other using the pod's
+	// routes.  To the host this looks like one workload is spoofing the other.
+	ItIn(spoofGate, "should not be able to spoof existing TCP connections", func() {
+		spoofSetup()
+
+		By("Starting permanent connection")
+		pc := bt.w[0][0].StartPersistentConnection(bt.w[1][0].IP, 8055, workload.PersistentConnectionOpts{
+			MonitorConnectivity: true,
+			Timeout:             60 * time.Second,
+		})
+
+		expectPongs := func() {
+			EventuallyWithOffset(1, pc.SinceLastPong, "5s").Should(
+				BeNumerically("<", time.Second),
+				"Expected to see pong responses on the connection but didn't receive any")
+			log.Info("Pongs received within last 1s")
+		}
+		expectNoPongs := func() {
+			EventuallyWithOffset(1, pc.SinceLastPong, "5s").Should(
+				BeNumerically(">", time.Second),
+				"Expected to see pong responses stop but continued to receive them")
+			log.Info("No pongs received for >1s")
 		}
 
-		// Basic single-shot connectivity checks to check that the test infra
-		// is basically doing what we want.  I.e. if felix and the workload disagree on
-		// interface then new connections get dropped.
-		It("should not be able to spoof new TCP connections", func() {
-			spoofSetup()
-			if bt.testOpts.ipv6 {
-				return
-			}
+		// Simulate a second WEP for the spoof interface.
+		bt.w[0][0].ConfigureOtherWEPInInfraAsSpoofInterface(bt.infra)
 
-			// Switch routes to use the spoofed interface, should fail.
-			By("Workload using spoof0, felix expecting eth0, should fail")
-			bt.w[0][0].UseSpoofInterface(true)
-			bt.cc.Expect(None, bt.w[0][0], bt.w[1][0])
-			bt.cc.CheckConnectivity()
-			bt.cc.ResetExpectations()
+		// Should get some pongs to start with...
+		By("Should get pongs to start with")
+		expectPongs()
 
-			By("Workload using spoof0, felix expecting spoof0, should succeed")
-			bt.w[0][0].RemoveFromInfra(bt.infra)
-			bt.w[0][0].ConfigureInInfraAsSpoofInterface(bt.infra)
-			bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
-			bt.cc.CheckConnectivity()
-			bt.cc.ResetExpectations()
+		// Switch the route, should start dropping packets.
+		bt.w[0][0].UseSpoofInterface(true)
+		By("Should no longer get pongs when using the spoof interface")
+		expectNoPongs()
 
-			By("Both back to eth0, should succeed")
-			bt.w[0][0].RemoveSpoofWEPFromInfra(bt.infra)
-			bt.w[0][0].ConfigureInInfra(bt.infra)
-			bt.w[0][0].UseSpoofInterface(false)
-			bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
-			bt.cc.CheckConnectivity()
-			bt.cc.ResetExpectations()
-		})
+		// Switch the route back, should work.
+		bt.w[0][0].UseSpoofInterface(false)
+		By("Should get pongs again after switching back")
+		expectPongs()
 
-		// Keep a connection up and move it from one interface to the other using the pod's
-		// routes.  To the host this looks like one workload is spoofing the other.
-		It("should not be able to spoof existing TCP connections", func() {
-			spoofSetup()
-			if bt.testOpts.ipv6 {
-				return
-			}
+		// Switch the route, should start dropping packets.
+		bt.w[0][0].UseSpoofInterface(true)
+		By("Should no longer get pongs when using the spoof interface")
+		expectNoPongs()
 
-			By("Starting permanent connection")
-			pc := bt.w[0][0].StartPersistentConnection(bt.w[1][0].IP, 8055, workload.PersistentConnectionOpts{
-				MonitorConnectivity: true,
-				Timeout:             60 * time.Second,
-			})
+		// Switch back to eth0 and stop the persistent connection
+		// cleanly before the WEP move.  RemoveFromInfra triggers
+		// WorkloadRemoveScannerTCP which marks the CT entry with
+		// FlagSendRST, causing BPF to RST the connection and the
+		// test-connection tool to exit with Fatal.
+		bt.w[0][0].UseSpoofInterface(false)
+		expectPongs()
+		pc.Stop()
 
-			expectPongs := func() {
-				EventuallyWithOffset(1, pc.SinceLastPong, "5s").Should(
-					BeNumerically("<", time.Second),
-					"Expected to see pong responses on the connection but didn't receive any")
-				log.Info("Pongs received within last 1s")
-			}
-			expectNoPongs := func() {
-				EventuallyWithOffset(1, pc.SinceLastPong, "5s").Should(
-					BeNumerically(">", time.Second),
-					"Expected to see pong responses stop but continued to receive them")
-				log.Info("No pongs received for >1s")
-			}
-
-			// Simulate a second WEP for the spoof interface.
-			bt.w[0][0].ConfigureOtherWEPInInfraAsSpoofInterface(bt.infra)
-
-			// Should get some pongs to start with...
-			By("Should get pongs to start with")
-			expectPongs()
-
-			// Switch the route, should start dropping packets.
-			bt.w[0][0].UseSpoofInterface(true)
-			By("Should no longer get pongs when using the spoof interface")
-			expectNoPongs()
-
-			// Switch the route back, should work.
-			bt.w[0][0].UseSpoofInterface(false)
-			By("Should get pongs again after switching back")
-			expectPongs()
-
-			// Switch the route, should start dropping packets.
-			bt.w[0][0].UseSpoofInterface(true)
-			By("Should no longer get pongs when using the spoof interface")
-			expectNoPongs()
-
-			// Switch back to eth0 and stop the persistent connection
-			// cleanly before the WEP move.  RemoveFromInfra triggers
-			// WorkloadRemoveScannerTCP which marks the CT entry with
-			// FlagSendRST, causing BPF to RST the connection and the
-			// test-connection tool to exit with Fatal.
-			bt.w[0][0].UseSpoofInterface(false)
-			expectPongs()
-			pc.Stop()
-
-			// Move WEP to spoof interface.  This simulates a pod being
-			// removed and a new pod being created on the spoof interface.
-			// Verify that new connections work on the new interface.
-			bt.w[0][0].UseSpoofInterface(true)
-			bt.w[0][0].RemoveFromInfra(bt.infra)
-			bt.w[0][0].RemoveSpoofWEPFromInfra(bt.infra)
-			bt.w[0][0].ConfigureInInfraAsSpoofInterface(bt.infra)
-			By("Should have connectivity via new connections after WEP move to spoof iface")
-			bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
-			bt.cc.CheckConnectivity()
-			bt.cc.ResetExpectations()
-		})
-	}
+		// Move WEP to spoof interface.  This simulates a pod being
+		// removed and a new pod being created on the spoof interface.
+		// Verify that new connections work on the new interface.
+		bt.w[0][0].UseSpoofInterface(true)
+		bt.w[0][0].RemoveFromInfra(bt.infra)
+		bt.w[0][0].RemoveSpoofWEPFromInfra(bt.infra)
+		bt.w[0][0].ConfigureInInfraAsSpoofInterface(bt.infra)
+		By("Should have connectivity via new connections after WEP move to spoof iface")
+		bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
+		bt.cc.CheckConnectivity()
+		bt.cc.ResetExpectations()
+	})
 }
 
 func bpfRPFStrictTests(bt *bpfTestContext) {
