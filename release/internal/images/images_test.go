@@ -251,6 +251,12 @@ func TestPublishRetagVersusPush(t *testing.T) {
 			t.Error("a retag without a tag should be rejected")
 		}
 	})
+
+	t.Run("a hashrelease without a retag is an error", func(t *testing.T) {
+		if err := publish(newFakeRunner(nil), ossVariants(), FromHashrelease("some-hashrelease")); err == nil {
+			t.Error("FromHashrelease before WithRetag should be rejected")
+		}
+	})
 }
 
 func TestPublishEnv(t *testing.T) {

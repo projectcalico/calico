@@ -213,6 +213,9 @@ func Publish(repoRoot, version string, variants []Variant, recordsDir string, co
 	if err != nil {
 		return errors.Join(depErr, err)
 	}
+	if s.retag != nil {
+		checkRetag(s, units)
+	}
 	if len(units) == 0 {
 		s.Logger().Info("Every image is already published")
 		if depErr != nil {

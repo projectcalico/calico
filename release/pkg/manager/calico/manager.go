@@ -1311,7 +1311,10 @@ func (r *CalicoManager) publishContainerImages() error {
 		opts = append(opts, images.WithScan(scan))
 	}
 	if r.retagImages {
-		opts = append(opts, images.WithRetag(r.fromRegistry, r.fromTag, !r.gitRef))
+		opts = append(opts,
+			images.WithRetag(r.fromRegistry, r.fromTag, !r.gitRef),
+			images.FromHashrelease(r.hashrelease.Name),
+		)
 	}
 	if err := images.Publish(
 		r.repoRoot, r.calicoVersion.String(),
