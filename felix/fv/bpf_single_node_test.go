@@ -539,21 +539,21 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 				}
 			})
 
-			It("should respond back to host is the original traffic came from the host", func() {
-				if NFTMode() || bt.testOpts.ipv6 {
-					return
-				}
+			// The istio-like SNAT rule below is iptables and IPv4 only.
+			if !NFTMode() && !bt.testOpts.ipv6 {
+				It("should respond back to host is the original traffic came from the host", func() {
 
-				By("Setting up istio-like rules that SNAT host as link-local IP")
+					By("Setting up istio-like rules that SNAT host as link-local IP")
 
-				bt.tc.Felixes[0].Exec("iptables", "-t", "nat", "-A", "POSTROUTING", "-d", w[0].IP, "-j",
-					"SNAT", "--to-source", "169.254.7.127")
+					bt.tc.Felixes[0].Exec("iptables", "-t", "nat", "-A", "POSTROUTING", "-d", w[0].IP, "-j",
+						"SNAT", "--to-source", "169.254.7.127")
 
-				By("Testing connectivity from host to pod")
+					By("Testing connectivity from host to pod")
 
-				bt.cc.Expect(Some, hostW, w[0], ExpectWithSrcIPs("169.254.7.127"))
-				bt.cc.CheckConnectivity()
-			})
+					bt.cc.Expect(Some, hostW, w[0], ExpectWithSrcIPs("169.254.7.127"))
+					bt.cc.CheckConnectivity()
+				})
+			}
 		}
 
 		if bt.testOpts.nonProtoTests {

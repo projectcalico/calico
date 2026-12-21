@@ -150,99 +150,99 @@ func describeBPFOverlayTests(tunnel, hostSourceIP string) bool {
 			cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
 		})
 
-		It("should use the host IP, not the tunnel IP, as the overlay underlay source", func() {
-			if hostSourceIP != "TunnelAddress" {
-				Skip("tunnel-IP-as-source check only applies to TunnelAddress mode")
-			}
-			// The outer (underlay) source of encapsulated host-networked traffic must be
-			// the node's own IP.  The overlay tunnel-device IP is not underlay-routable; a
-			// fabric that checks source addresses (e.g. GCP) drops packets carrying it.
-			// Connectivity alone does not catch this on a permissive underlay, so capture
-			// the encapsulated traffic and check its outer source.  Selection is done with
-			// tcpdump's own filter (by outer source host), not by parsing its text, whose
-			// format varies by tcpdump version.
-			var encap []string
-			var tunnelAddr string
-			switch tunnel {
-			case "vxlan":
-				tunnelAddr = tc.Felixes[0].ExpectedVXLANTunnelAddr
-				encap = []string{"udp", "and", "port", "4789"}
-			case "ipip":
-				tunnelAddr = tc.Felixes[0].ExpectedIPIPTunnelAddr
-				encap = []string{"ip", "proto", "4"}
-			}
-			Expect(tunnelAddr).NotTo(BeEmpty(), "tunnel address should be assigned in TunnelAddress mode")
+		// Only TunnelAddress mode gives the tunnel device an IP.
+		if hostSourceIP == "TunnelAddress" {
+			It("should use the host IP, not the tunnel IP, as the overlay underlay source", func() {
+				// The outer (underlay) source of encapsulated host-networked traffic must be
+				// the node's own IP.  The overlay tunnel-device IP is not underlay-routable; a
+				// fabric that checks source addresses (e.g. GCP) drops packets carrying it.
+				// Connectivity alone does not catch this on a permissive underlay, so capture
+				// the encapsulated traffic and check its outer source.  Selection is done with
+				// tcpdump's own filter (by outer source host), not by parsing its text, whose
+				// format varies by tcpdump version.
+				var encap []string
+				var tunnelAddr string
+				switch tunnel {
+				case "vxlan":
+					tunnelAddr = tc.Felixes[0].ExpectedVXLANTunnelAddr
+					encap = []string{"udp", "and", "port", "4789"}
+				case "ipip":
+					tunnelAddr = tc.Felixes[0].ExpectedIPIPTunnelAddr
+					encap = []string{"ip", "proto", "4"}
+				}
+				Expect(tunnelAddr).NotTo(BeEmpty(), "tunnel address should be assigned in TunnelAddress mode")
 
-			// Any captured packet line contains " > "; the tcpdump banner does not.
-			pkt := regexp.MustCompile(" > ")
+				// Any captured packet line contains " > "; the tcpdump banner does not.
+				pkt := regexp.MustCompile(" > ")
 
-			// Encapsulated packets whose outer source is the node IP (correct).
-			fromNode := tc.Felixes[0].AttachTCPDump("eth0")
-			fromNode.SetLogEnabled(true)
-			fromNode.AddMatcher("pkt", pkt)
-			fromNode.Start(infra, append(append([]string{"-n"}, encap...), "and", "src", "host", tc.Felixes[0].IP)...)
+				// Encapsulated packets whose outer source is the node IP (correct).
+				fromNode := tc.Felixes[0].AttachTCPDump("eth0")
+				fromNode.SetLogEnabled(true)
+				fromNode.AddMatcher("pkt", pkt)
+				fromNode.Start(infra, append(append([]string{"-n"}, encap...), "and", "src", "host", tc.Felixes[0].IP)...)
 
-			// Encapsulated packets whose outer source is the tunnel IP (the bug).
-			fromTunnel := tc.Felixes[0].AttachTCPDump("eth0")
-			fromTunnel.SetLogEnabled(true)
-			fromTunnel.AddMatcher("pkt", pkt)
-			fromTunnel.Start(infra, append(append([]string{"-n"}, encap...), "and", "src", "host", tunnelAddr)...)
+				// Encapsulated packets whose outer source is the tunnel IP (the bug).
+				fromTunnel := tc.Felixes[0].AttachTCPDump("eth0")
+				fromTunnel.SetLogEnabled(true)
+				fromTunnel.AddMatcher("pkt", pkt)
+				fromTunnel.Start(infra, append(append([]string{"-n"}, encap...), "and", "src", "host", tunnelAddr)...)
 
-			// Host-networked -> remote workload drives the encapsulated host-origin flow.
-			cc.ExpectSome(hostW[0], w[1])
-			cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+				// Host-networked -> remote workload drives the encapsulated host-origin flow.
+				cc.ExpectSome(hostW[0], w[1])
+				cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
 
-			Eventually(fromNode.MatchCountFn("pkt"), "5s", "100ms").Should(BeNumerically(">", 0),
-				fmt.Sprintf("overlay outer source should be the node IP %s", tc.Felixes[0].IP))
-			Consistently(fromTunnel.MatchCountFn("pkt"), "2s", "100ms").Should(BeZero(),
-				fmt.Sprintf("overlay outer source must never be the tunnel IP %s", tunnelAddr))
-		})
+				Eventually(fromNode.MatchCountFn("pkt"), "5s", "100ms").Should(BeNumerically(">", 0),
+					fmt.Sprintf("overlay outer source should be the node IP %s", tc.Felixes[0].IP))
+				Consistently(fromTunnel.MatchCountFn("pkt"), "2s", "100ms").Should(BeZero(),
+					fmt.Sprintf("overlay outer source must never be the tunnel IP %s", tunnelAddr))
+			})
+		}
 
-		It("should re-encapsulate a workload's reply to a host-networked client", func() {
-			if hostSourceIP != "HostAddress" {
-				Skip("reply re-encap check only applies to HostAddress mode")
-			}
-			// In HostAddress mode the tunnel device has no IP, so a host-networked client's
-			// encapsulated request carries the node IP as its inner source.  The workload's
-			// reply therefore targets a bare node IP, which has no overlay route: without
-			// re-encapsulation it leaves the node un-encapsulated with a pod-CIDR source,
-			// which a source-checking fabric (e.g. GCP) drops.  Connectivity still succeeds on
-			// a permissive FV underlay, so assert on the wire: the reply must leave the
-			// workload's node encapsulated (outer source = that node IP) and must never appear
-			// with the pod IP as its outer source.  Selection uses tcpdump's own source-host
-			// filter, not text parsing.
-			var encap []string
-			switch tunnel {
-			case "vxlan":
-				encap = []string{"udp", "and", "port", "4789"}
-			case "ipip":
-				encap = []string{"ip", "proto", "4"}
-			}
+		// Only HostAddress mode sends a host client's request with the node IP as inner source.
+		if hostSourceIP == "HostAddress" {
+			It("should re-encapsulate a workload's reply to a host-networked client", func() {
+				// In HostAddress mode the tunnel device has no IP, so a host-networked client's
+				// encapsulated request carries the node IP as its inner source.  The workload's
+				// reply therefore targets a bare node IP, which has no overlay route: without
+				// re-encapsulation it leaves the node un-encapsulated with a pod-CIDR source,
+				// which a source-checking fabric (e.g. GCP) drops.  Connectivity still succeeds on
+				// a permissive FV underlay, so assert on the wire: the reply must leave the
+				// workload's node encapsulated (outer source = that node IP) and must never appear
+				// with the pod IP as its outer source.  Selection uses tcpdump's own source-host
+				// filter, not text parsing.
+				var encap []string
+				switch tunnel {
+				case "vxlan":
+					encap = []string{"udp", "and", "port", "4789"}
+				case "ipip":
+					encap = []string{"ip", "proto", "4"}
+				}
 
-			// Any captured packet line contains " > "; the tcpdump banner does not.
-			pkt := regexp.MustCompile(" > ")
-			podNode := tc.Felixes[1]
+				// Any captured packet line contains " > "; the tcpdump banner does not.
+				pkt := regexp.MustCompile(" > ")
+				podNode := tc.Felixes[1]
 
-			// The reply leaves the workload's node encapsulated, outer source = that node (correct).
-			encapReply := podNode.AttachTCPDump("eth0")
-			encapReply.SetLogEnabled(true)
-			encapReply.AddMatcher("pkt", pkt)
-			encapReply.Start(infra, append(append([]string{"-n"}, encap...), "and", "src", "host", podNode.IP)...)
+				// The reply leaves the workload's node encapsulated, outer source = that node (correct).
+				encapReply := podNode.AttachTCPDump("eth0")
+				encapReply.SetLogEnabled(true)
+				encapReply.AddMatcher("pkt", pkt)
+				encapReply.Start(infra, append(append([]string{"-n"}, encap...), "and", "src", "host", podNode.IP)...)
 
-			// The reply leaves the node un-encapsulated with the pod IP as its outer source (the bug).
-			bareReply := podNode.AttachTCPDump("eth0")
-			bareReply.SetLogEnabled(true)
-			bareReply.AddMatcher("pkt", pkt)
-			bareReply.Start(infra, "-n", "src", "host", w[1].IP)
+				// The reply leaves the node un-encapsulated with the pod IP as its outer source (the bug).
+				bareReply := podNode.AttachTCPDump("eth0")
+				bareReply.SetLogEnabled(true)
+				bareReply.AddMatcher("pkt", pkt)
+				bareReply.Start(infra, "-n", "src", "host", w[1].IP)
 
-			// Host-networked client on nodeA -> workload on nodeB; its reply is the flow under test.
-			cc.ExpectSome(hostW[0], w[1])
-			cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
+				// Host-networked client on nodeA -> workload on nodeB; its reply is the flow under test.
+				cc.ExpectSome(hostW[0], w[1])
+				cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
 
-			Eventually(encapReply.MatchCountFn("pkt"), "5s", "100ms").Should(BeNumerically(">", 0),
-				fmt.Sprintf("workload reply should leave node %s encapsulated", podNode.IP))
-			Consistently(bareReply.MatchCountFn("pkt"), "2s", "100ms").Should(BeZero(),
-				fmt.Sprintf("workload reply must never leave the node un-encapsulated with pod source %s", w[1].IP))
-		})
+				Eventually(encapReply.MatchCountFn("pkt"), "5s", "100ms").Should(BeNumerically(">", 0),
+					fmt.Sprintf("workload reply should leave node %s encapsulated", podNode.IP))
+				Consistently(bareReply.MatchCountFn("pkt"), "2s", "100ms").Should(BeZero(),
+					fmt.Sprintf("workload reply must never leave the node un-encapsulated with pod source %s", w[1].IP))
+			})
+		}
 	})
 }
