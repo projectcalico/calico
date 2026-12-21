@@ -151,38 +151,35 @@ You need them for the steps you run yourself.
    check passing.
 4. **Run (Manual):** for a `vX.Y.0` release only, create a Calico X.Y.x PPA in
    Launchpad.
+5. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
+   open in it to the next milestone first.
+
+   **Check:** this prints `Calico vX.Y.Z`.
+
+   ```sh
+   gh api 'repos/projectcalico/calico/milestones?state=closed&per_page=100' \
+     --jq '.[].title' | grep -x 'Calico vX.Y.Z'
+   ```
 
 ### 2. Build and publish
 
 1. **Run (Manual):** in CI, find the head commit of `build-vX.Y.Z`. Confirm its
    tests passed. Then start the official release job on it ("Publish official
-   release"). The job runs `make release`, `make release-publish`, then
-   `make publish-openstack`.
+   release"). The job runs `make release`, `make release-publish`,
+   `make publish-openstack`, then `make postrelease-checks`.
 
    **Check:**
    - The job passed.
-   - `gh release view vX.Y.Z -R projectcalico/calico` shows a draft release with
-     its assets.
+   - `gh release view vX.Y.Z -R projectcalico/calico` shows a published
+     release with its assets. It is marked latest only if it is newer than the
+     previous latest release.
    - `docker buildx imagetools inspect quay.io/calico/calico:vX.Y.Z` finds the
      image.
 
    **If it fails:** fix the cause and run the job again on the same commit.
    Publish is safe to repeat: it skips what is already published.
 
-### 3. Publish the GitHub release
-
-1. **Run (Manual):** publish the draft. Mark it latest only if `vX.Y` is the
-   newest minor series.
-
-   ```sh
-   gh release edit vX.Y.Z -R projectcalico/calico \
-     --draft=false --latest=<true|false>
-   ```
-
-   **Check:** `gh release view vX.Y.Z -R projectcalico/calico --json isDraft`
-   prints `"isDraft": false`.
-
-### 4. Merge the release PR
+### 3. Merge the release PR
 
 1. **Run (Manual):** merge the `build-vX.Y.Z` PR with a merge commit, then
    delete the branch.
@@ -202,15 +199,13 @@ You need them for the steps you run yourself.
 
 ### After the release
 
-1. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
-   open in it to the next milestone first.
-2. **Run (Manual):** in CI, start the post-release job for tag `vX.Y.Z` (or
-   branch `build-vX.Y.Z`). It runs `make postrelease-checks`.
+1. **Run (Manual):** if the release job's `post-release-checks` step failed,
+   fix the cause. Then start the post-release job on `release-vX.Y` to check
+   again.
 
-   **Check:** the job passed. If a test failed, find out why before calling the
-   release done.
-3. **Run (Manual):** start e2e tests against the released version.
-4. **Run:** update the `projectcalico/api` repository to match this release.
+   **Check:** the post-release checks passed.
+2. **Run (Manual):** start e2e tests against the released version.
+3. **Run:** update the `projectcalico/api` repository to match this release.
 
    ```sh
    git clone git@github.com:projectcalico/api.git && cd api

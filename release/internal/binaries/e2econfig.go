@@ -33,9 +33,8 @@ import (
 const (
 	e2eConfigDir = "config"
 
-	// e2eConfigArchive is the file name, under E2EDir, that scheduled lanes
-	// download. The object store has no directory listing, so the tree ships as
-	// one archive whose paths all start with "config/".
+	// The object store has no directory listing, so the tree ships as one
+	// archive whose paths all start with "config/".
 	e2eConfigArchive = e2eConfigDir + ".tar.gz"
 )
 

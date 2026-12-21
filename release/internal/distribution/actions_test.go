@@ -279,15 +279,15 @@ func TestNode(t *testing.T) {
 
 	t.Run("validates the destination", func(t *testing.T) {
 		n := Node(Upload{Name: "x", Handler: S3{URL: parseURL(t, "s3://bucket/")}})
-		if err := n.Validate(); err == nil {
-			t.Error("Validate() = nil, want an error for an upload with no source")
+		if err := n.Preflight(); err == nil {
+			t.Error("Preflight() = nil, want an error for an upload with no source")
 		}
 	})
 
 	t.Run("validates with a preparer's check", func(t *testing.T) {
 		n := Node(Upload{Name: "x", Handler: Preparer{Kind: "x", Check: func() error { return errors.New("boom") }}})
-		if err := n.Validate(); err == nil {
-			t.Error("Validate() = nil, want the check's error")
+		if err := n.Preflight(); err == nil {
+			t.Error("Preflight() = nil, want the check's error")
 		}
 	})
 

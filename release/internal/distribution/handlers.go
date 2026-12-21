@@ -18,7 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"cloud.google.com/go/storage"
@@ -48,6 +53,14 @@ var (
 	_ Validator = Preparer{}
 )
 
+type bucket struct {
+	URL         url.URL
+	Sync        bool // Sync mirrors the source, deleting objects it no longer has.
+	DryRun      bool
+	CachePolicy string // CachePolicy sets the caching behaviour for the uploaded objects.
+	store       objectStore
+}
+
 // S3Handler points at elem under bucket. The bucket may carry a key prefix,
 // as in "bucket/prefix".
 func S3Handler(profile, bucket string, dryRun bool, elem ...string) S3 {
@@ -55,9 +68,7 @@ func S3Handler(profile, bucket string, dryRun bool, elem ...string) S3 {
 }
 
 type S3 struct {
-	URL url.URL
-
-	Sync bool
+	bucket
 
 	Profile string
 
@@ -66,14 +77,8 @@ type S3 struct {
 
 	Private bool
 
-	DryRun bool
-
-	CachePolicy string // Caching behaviour for the uploaded objects.
-
 	Exclude []string // Pattern matching for files or objects to exclude
 	Include []string // Pattern matching for files or objects to include.
-
-	store objectStore
 }
 
 func (d S3) Name() string { return d.URL.String() }
@@ -103,6 +108,47 @@ func (d S3) Fetch(ctx context.Context, dest string) error {
 	}
 	if err := t.fetch(ctx, key, dest); err != nil {
 		return fmt.Errorf("copying from %s: %w", d.Name(), err)
+	}
+	return nil
+}
+
+// Uploaded fails while a sync of src would still copy something, so a
+// rebuilt file counts as not uploaded.
+func (d S3) Uploaded(ctx context.Context, src string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", src, err)
+	}
+	t, key, err := d.transfer(ctx, false)
+	if err != nil {
+		return err
+	}
+	prefix, root := dirKey(key), src
+	var local map[string]object
+	if info.IsDir() {
+		if local, err = localTree(src); err != nil {
+			return err
+		}
+	} else {
+		name := filepath.Base(src)
+		if key != "" && !strings.HasSuffix(key, "/") {
+			prefix, name = path.Dir(key)+"/", path.Base(key)
+		}
+		root = filepath.Dir(src)
+		local = map[string]object{name: {size: info.Size(), modTime: info.ModTime()}}
+	}
+	local = t.filtered(local)
+	remote, err := t.remoteTree(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	srcPath := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
+	left, err := changed(slices.Sorted(maps.Keys(local)), local, remote, srcPath, t.differs)
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%s: not uploaded: %s", d.Name(), strings.Join(left, ", "))
 	}
 	return nil
 }
@@ -156,16 +202,7 @@ func GCSHandler(bucket string, dryRun bool, elem ...string) GCS {
 	return GCS{URL: bucketURL(gcsScheme, bucket, elem...), DryRun: dryRun}
 }
 
-type GCS struct {
-	URL url.URL
-
-	// Sync mirrors the source, deleting objects it no longer has.
-	Sync bool
-
-	DryRun bool
-
-	store objectStore
-}
+type GCS bucket
 
 func (d GCS) Name() string { return d.URL.String() }
 
@@ -205,7 +242,7 @@ func (d GCS) transfer(ctx context.Context, offline bool) (transfer, string, func
 		if err != nil {
 			return transfer{}, "", nil, fmt.Errorf("%s: storage client: %w", d.Name(), err)
 		}
-		store, done = gcsStore{bucket: client.Bucket(bucket)}, func() { _ = client.Close() }
+		store, done = gcsStore{bucket: client.Bucket(bucket), cacheControl: d.CachePolicy}, func() { _ = client.Close() }
 	}
 	return transfer{store: store, sync: d.Sync, mirror: d.Sync, dryRun: d.DryRun, differs: contentDiffers}, key, done, nil
 }
