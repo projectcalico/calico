@@ -96,6 +96,7 @@ func TestClassOf(t *testing.T) {
 		"bpf-24.04-ipt-with-ut":           classBPF,
 		"bpf-26.04-nft-with-ut-jitharden": classBPF,
 		"bpf-26.04-nft-netkit":            classBPF,
+		"bpf-26.04-nft-tc":                classBPF,
 	} {
 		if got := classOf(group); got != want {
 			t.Errorf("classOf(%q) = %s, want %s", group, got, want)

@@ -271,7 +271,7 @@ steps:
             value: "10"
           - name: VM_RUNNER_BATCHES
             value: "30"
-      # The one lane that runs every _BPF_ spec.
+      # The one lane that runs every _BPF_ spec; scheduled runs add the generic specs on netkit.
       - name: bpf-2604-netkit
         env:
           - name: FELIX_TEST_GROUP
@@ -281,20 +281,20 @@ steps:
             value: Enabled
           - name: FV_FOCUS_OVERRIDE
             value: _BPF_
+          - name: FV_FOCUS_SCHEDULED
+            value: BPF-SAFE|_BPF_
           - name: FV_BATCHES_OVERRIDE
             value: "40"
           - name: VM_POOL_SIZE
             value: "24"
           - name: VM_RUNNER_BATCHES
             value: "72"
-      # veth with TC attach: every _BPF_ spec, with the matrix under the production
-      # default of connect-time load balancing for TCP, not for UDP.
+      # veth with the default attach (TCX): every _BPF_ spec, with the matrix under
+      # the production default of connect-time load balancing for TCP, not for UDP.
       - name: bpf-2604-veth
         env:
           - name: FELIX_TEST_GROUP
             value: bpf-26.04-nft-veth
-          - name: FELIX_FV_BPFATTACHTYPE
-            value: tc
           - name: FV_FOCUS_OVERRIDE
             value: _BPF_
           - name: FV_SKIP_OVERRIDE
@@ -324,6 +324,9 @@ steps:
       fi
       if [ -n "${FV_SKIP_OVERRIDE:-}" ]; then
         export FV_SKIP="${FV_SKIP_OVERRIDE}"
+      fi
+      if [ -n "${CI_CRON_NAME:-}" ] && [ -n "${FV_FOCUS_SCHEDULED:-}" ]; then
+        export FV_FOCUS="${FV_FOCUS_SCHEDULED}"
       fi
       source .semaphore/vms/batch-memo
       batch_memo_init "${FELIX_TEST_GROUP}" || exit 1
@@ -375,6 +378,38 @@ steps:
             value: "11"
           - name: VM_RUNNER_BATCHES
             value: "33"
+    commands: *felix-fv-commands
+    epilogue: *felix-fv-epilogue
+
+  # TC attach, the fallback where TCX is missing, on scheduled runs only: no PR
+  # change matches the gate, and a cron ignores gates.
+  - name: felix-fv-bpf-tc
+    tiers: []
+    depends: [felix-build, build-vm-runner]
+    changes:
+      in:
+        - ^\.argoci/scheduled-only$
+    timeout: 2h50m
+    requests: {cpu: 2000m, memory: 4Gi}
+    secretBundles: *felix-fv-secrets
+    env: *felix-fv-env
+    matrix:
+      - name: bpf-2604-tc
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-26.04-nft-tc
+          - name: FELIX_FV_BPFATTACHTYPE
+            value: tc
+          - name: FV_FOCUS_OVERRIDE
+            value: _BPF_
+          - name: FV_SKIP_OVERRIDE
+            value: tcp, ct=false|udp[^,]*, ct=true
+          - name: FV_BATCHES_OVERRIDE
+            value: "21"
+          - name: VM_POOL_SIZE
+            value: "13"
+          - name: VM_RUNNER_BATCHES
+            value: "39"
     commands: *felix-fv-commands
     epilogue: *felix-fv-epilogue
 
