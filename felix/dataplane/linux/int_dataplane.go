@@ -380,6 +380,7 @@ type InternalDataplane struct {
 	mainRouteTables []routetable.SyncerInterface
 	allTables       []generictables.Table
 	cleanupTables   []generictables.CleanupTable
+	bpfHostAccepts  []*bpfHostFilterAccepts
 	mangleTables    []generictables.Table
 	natTables       []generictables.Table
 	rawTables       []generictables.Table
@@ -734,6 +735,26 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 	}
 	if config.IPv6Enabled && sweepIPTablesNFT(6, nftablesEnabled, backendMode, config.LookPathOverride) {
 		cleanupTables = append(cleanupTables, nftables.NewIPTablesNFTCleanup(6, iptablesOptions.HistoricChainPrefixes, nftablesOptions))
+	}
+
+	// BPF mode's accepts must also be in the host's iptables filter table when Felix programs
+	// nftables; in any other mode this only removes what such a Felix left there.
+	hostAcceptsActive := config.BPFEnabled && nftablesEnabled
+	for _, ipVersion := range []uint8{4, 6} {
+		if ipVersion == 6 && !config.IPv6Enabled {
+			continue
+		}
+		h := newBPFHostFilterAccepts(
+			ipVersion,
+			hostAcceptsActive,
+			bpfHostAcceptRules(ipVersion, config.BPFIpv6Enabled, config.RulesConfig),
+			config.IptablesInsertMode,
+			config.TableRefreshInterval,
+			config.LookPathOverride,
+			dp.reportHealth,
+		)
+		dp.bpfHostAccepts = append(dp.bpfHostAccepts, h)
+		cleanupTables = append(cleanupTables, h)
 	}
 
 	// iptables and nftables implementations.
@@ -2125,6 +2146,13 @@ func (d *InternalDataplane) doStaticDataplaneConfig() {
 	if d.config.BPFEnabled {
 		d.setUpIptablesBPFEarly()
 		d.setUpIptablesBPF()
+		// Before the first apply sweeps the previous Felix's iptables rules, so forwarded flows
+		// never meet the host's DROP policy with no accept in place.
+		for _, h := range d.bpfHostAccepts {
+			if h.active {
+				h.CleanUp()
+			}
+		}
 	} else {
 		d.setUpIptablesNormal()
 	}
