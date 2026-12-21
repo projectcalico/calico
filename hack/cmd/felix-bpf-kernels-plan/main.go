@@ -39,9 +39,13 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/jobfile"
 )
 
-// timeoutMinutes covers a cold host's first job: VM boot, rootfs and kernels,
-// then a 10m DEADLINE.
-const timeoutMinutes = 16
+// jobOverheadMinutes covers a cold host's first job before its DEADLINE starts:
+// VM boot, rootfs and kernels.
+const jobOverheadMinutes = 6
+
+// Scheduled runs wait for a slow kernel: rhel9.7-jit's hardened JIT alone
+// needs about 30m for the largest policy programs.
+const scheduledFullDeadline = 45
 
 // The BPF programs, their Go, tests and runner; every kernel runs for these
 // unless userspacePackages names the package.
@@ -158,7 +162,7 @@ func kernelSensitive(path string) bool {
 // hangs.  The load job goes fourth, behind the longest ranges.
 func matrix(kernels []kernel) []spec {
 	// Every full-suite kernel's 3G VM runs at once on the 8-CPU, 32G host.
-	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(countSuite(kernels, "full")))
+	return matrixOf(kernels, 10, "PARALLEL="+strconv.Itoa(countSuite(kernels, "full")))
 }
 
 // scheduledMatrix adds the nightly kernels to every full job.
@@ -169,17 +173,17 @@ func scheduledMatrix(kernels []kernel) []spec {
 			names = append(names, k.name)
 		}
 	}
-	return matrixOf(kernels, "PARALLEL="+strconv.Itoa(len(names)), "KERNELS="+strings.Join(names, ","))
+	return matrixOf(kernels, scheduledFullDeadline, "PARALLEL="+strconv.Itoa(len(names)), "KERNELS="+strings.Join(names, ","))
 }
 
-func matrixOf(kernels []kernel, fullVars ...string) []spec {
+func matrixOf(kernels []kernel, fullDeadline int, fullVars ...string) []spec {
 	var specs []spec
 	for i, r := range ranges {
 		if i == 3 {
 			specs = append(specs, spec{"load", []string{"SUITE=load", "PARALLEL=" + strconv.Itoa(countSuite(kernels, "load")), "DEADLINE=8m"}})
 		}
 		vars := append([]string{"SUITE=full"}, fullVars...)
-		specs = append(specs, spec{"full-" + r.name, append(vars, "DEADLINE=10m", "FOCUS="+r.focus)})
+		specs = append(specs, spec{"full-" + r.name, append(vars, "DEADLINE="+strconv.Itoa(fullDeadline)+"m", "FOCUS="+r.focus)})
 	}
 	return specs
 }
@@ -218,11 +222,25 @@ func toJobs(specs []spec, calicoDir string) []jobfile.Job {
 		jobs = append(jobs, jobfile.Job{
 			ID:             s.id,
 			Command:        cmd,
-			TimeoutMinutes: timeoutMinutes,
+			TimeoutMinutes: timeoutOf(s),
 			Outputs:        []string{calicoDir + "/felix/report/kernels"},
 		})
 	}
 	return jobs
+}
+
+// timeoutOf gives a job its DEADLINE plus the cold-host overhead, and no less
+// than a 10m DEADLINE gets.
+func timeoutOf(s spec) int {
+	minutes := 10
+	for _, v := range s.vars {
+		if d, ok := strings.CutPrefix(v, "DEADLINE="); ok {
+			if n, err := strconv.Atoi(strings.TrimSuffix(d, "m")); err == nil && n > minutes {
+				minutes = n
+			}
+		}
+	}
+	return minutes + jobOverheadMinutes
 }
 
 func gitDiff(commitRange string) ([]string, error) {
