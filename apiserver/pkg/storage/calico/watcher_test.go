@@ -192,8 +192,46 @@ func testCheckStop(t *testing.T, i int, w watch.Interface) {
 	}
 }
 
+func TestValidateInitialEvents(t *testing.T) {
+	testCases := []struct {
+		name              string
+		sendInitialEvents *bool
+		resourceVersion   string
+		allowBookmarks    bool
+		expectInvalid     bool
+	}{
+		{name: "initial events unset"},
+		{name: "initial events unset, bookmarks allowed", allowBookmarks: true},
+		{name: "initial events unset, resource version set", resourceVersion: "12345", allowBookmarks: true},
+		{name: "defaulted watch, no resource version", sendInitialEvents: ptr.To(true)},
+		{name: "defaulted watch, resource version 0", sendInitialEvents: ptr.To(true), resourceVersion: "0"},
+		{name: "streaming list, no resource version", sendInitialEvents: ptr.To(true), allowBookmarks: true, expectInvalid: true},
+		{name: "streaming list, resource version 0", sendInitialEvents: ptr.To(true), resourceVersion: "0", allowBookmarks: true, expectInvalid: true},
+		{name: "initial events from a resource version", sendInitialEvents: ptr.To(true), resourceVersion: "12345", expectInvalid: true},
+		{name: "initial events turned off, no resource version", sendInitialEvents: ptr.To(false), expectInvalid: true},
+		{name: "initial events turned off, resource version 0", sendInitialEvents: ptr.To(false), resourceVersion: "0", expectInvalid: true},
+		{name: "initial events turned off, resource version set", sendInitialEvents: ptr.To(false), resourceVersion: "12345", expectInvalid: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := validateInitialEvents(storage.ListOptions{
+				SendInitialEvents: testCase.sendInitialEvents,
+				ResourceVersion:   testCase.resourceVersion,
+				Predicate:         storage.SelectionPredicate{AllowWatchBookmarks: testCase.allowBookmarks},
+			})
+			// Client informers only fall back to a plain list on an error response.
+			if testCase.expectInvalid && !aapierrors.IsInvalid(err) {
+				t.Fatalf("expected an Invalid error, got %v", err)
+			}
+			if !testCase.expectInvalid && err != nil {
+				t.Fatalf("expected the watch to be allowed, got %v", err)
+			}
+		})
+	}
+}
+
 func TestWatchRejectsStreamingList(t *testing.T) {
-	store := &resourceStore{aapiType: reflect.TypeFor[v3.NetworkPolicy](), isNamespaced: true, resourceName: "NetworkPolicy"}
+	store := &resourceStore{isNamespaced: true, resourceName: "NetworkPolicy"}
 	streamingList := storage.ListOptions{
 		SendInitialEvents: ptr.To(true),
 		Predicate:         storage.SelectionPredicate{AllowWatchBookmarks: true},
@@ -210,7 +248,6 @@ func TestWatchRejectsStreamingList(t *testing.T) {
 			if watcher != nil {
 				t.Fatalf("expected no watcher, got %v", watcher)
 			}
-			// Client informers only fall back to a plain list on an error response.
 			if !aapierrors.IsInvalid(err) {
 				t.Fatalf("expected an Invalid error, got %v", err)
 			}
