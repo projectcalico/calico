@@ -108,9 +108,10 @@ CI selects the BPF runs by test *name*, using two markers:
 
 - `_BPF-SAFE_` — "run this test in BPF mode". Required on shared
   FV tests; the BPF jobs' Ginkgo focus is built from it.
-- `_BPF_` — "this test targets the BPF dataplane". The reduced BPF
-  jobs focus on it to run a slice of the BPF tests (e.g.
-  `FV_FOCUS='_BPF_.*ct=true'`), so a BPF-specific test wants it.
+- `_BPF_` — "this test targets the BPF dataplane". The BPF lanes
+  split on it: the `_BPF_` lanes focus on it (netkit runs every such
+  spec, veth a slice), and the generic lanes, iptables among them, skip
+  it. A `_BPF_` test therefore never runs with the iptables backend.
 
 `_BPF_` **implies** `_BPF-SAFE_`: the full BPF job's focus is
 `BPF-SAFE|_BPF_` (`felix/.semaphore/fv-prologue`).
