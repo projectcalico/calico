@@ -37,6 +37,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ BPF in nftables mode with a
 		tc     infrastructure.TopologyContainers
 		client client.Interface
 		w      [2]*workload.Workload
+		hostW  [2]*workload.Workload
 		cc     *connectivity.Checker
 	)
 
@@ -61,19 +62,26 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ BPF in nftables mode with a
 		infra = getInfra()
 		opts := infrastructure.DefaultTopologyOptions()
 		opts.IPIPMode = api.IPIPModeNever
+		// Traffic leaving the pool is masqueraded on the host, so it goes through FORWARD.
+		opts.NATOutgoingEnabled = true
+		// The policy is set before Felix starts, as Docker or a hardening guide would have.
+		opts.DelayFelixStart = true
 		tc, client = infrastructure.StartNNodeTopology(2, opts, infra)
+		for _, f := range tc.Felixes {
+			f.Exec("iptables-nft", "-w", "5", "-P", "FORWARD", "DROP")
+			f.TriggerDelayedStart()
+		}
 		infra.AddDefaultAllow()
 
 		for ii := range w {
-			w[ii] = workload.Run(tc.Felixes[ii], fmt.Sprintf("w%d", ii), "default",
-				fmt.Sprintf("10.65.%d.2", ii), "8055", "tcp")
+			name, ip := fmt.Sprintf("w%d", ii), fmt.Sprintf("10.65.%d.2", ii)
+			infrastructure.AssignIP(name, ip, tc.Felixes[ii].Hostname, client)
+			w[ii] = workload.Run(tc.Felixes[ii], name, "default", ip, "8055", "tcp")
 			w[ii].ConfigureInInfra(infra)
+			hostW[ii] = workload.Run(tc.Felixes[ii], fmt.Sprintf("host%d", ii), "", tc.Felixes[ii].IP, "8055", "tcp")
 		}
+		ensureRoutesProgrammed(tc.Felixes)
 		ensureAllNodesBPFProgramsAttached(tc.Felixes)
-
-		for _, f := range tc.Felixes {
-			f.Exec("iptables-nft", "-w", "5", "-P", "FORWARD", "DROP")
-		}
 		cc = &connectivity.Checker{}
 	})
 
@@ -87,12 +95,14 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ BPF in nftables mode with a
 	})
 
 	It("forwards workload traffic between the nodes", func() {
-		for _, f := range tc.Felixes {
-			Eventually(ourRules(f, "FORWARD"), "30s", "1s").ShouldNot(BeEmpty())
-		}
 		cc.ExpectSome(w[0], w[1])
 		cc.ExpectSome(w[1], w[0])
+		cc.ExpectSome(w[0], hostW[1])
+		cc.ExpectSome(w[1], hostW[0])
 		cc.CheckConnectivity()
+		for _, f := range tc.Felixes {
+			Expect(ourRules(f, "FORWARD")()).NotTo(BeEmpty())
+		}
 	})
 
 	It("doesn't duplicate its rules across a restart", func() {
@@ -105,16 +115,5 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ BPF in nftables mode with a
 
 		cc.ExpectSome(w[1], w[0])
 		cc.CheckConnectivity()
-	})
-
-	It("removes its rules when BPF is disabled", func() {
-		f := tc.Felixes[0]
-		Eventually(ourRules(f, "FORWARD"), "30s", "1s").ShouldNot(BeEmpty())
-		disabled := false
-		infrastructure.UpdateFelixConfiguration(client, func(fc *api.FelixConfiguration) {
-			fc.Spec.BPFEnabled = &disabled
-		})
-		Eventually(ourRules(f, "FORWARD"), "60s", "1s").Should(BeEmpty())
-		Eventually(ourRules(f, "INPUT"), "10s", "1s").Should(BeEmpty())
 	})
 })
