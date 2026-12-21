@@ -314,6 +314,9 @@ func (rs *resourceStore) Watch(ctx context.Context, key string, opts storage.Lis
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInitialEvents(opts); err != nil {
+		return nil, err
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
 }
 
@@ -330,7 +333,35 @@ func (rs *resourceStore) WatchList(ctx context.Context, key string, opts storage
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInitialEvents(opts); err != nil {
+		return nil, err
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
+}
+
+// validateInitialEvents refuses the initial-events requests the watcher cannot honor. It sends no bookmarks, so
+// a streaming list would wait forever for the one that ends its initial state, and it starts from the resource
+// version alone, so it cannot send or skip the initial state on request. An Invalid error makes a client
+// informer fall back to a plain list followed by a watch.
+func validateInitialEvents(opts storage.ListOptions) error {
+	if opts.SendInitialEvents == nil {
+		return nil
+	}
+	// The server turns initial events on for every watch with no resource version or resource version 0, and
+	// the watcher already replays the current state for those. With bookmarks allowed the client also waits
+	// for the end-of-list bookmark.
+	unsetResourceVersion := opts.ResourceVersion == "" || opts.ResourceVersion == "0"
+	detail := "is only supported as the default for a watch with no resource version"
+	if *opts.SendInitialEvents && unsetResourceVersion {
+		if !opts.Predicate.AllowWatchBookmarks {
+			return nil
+		}
+		detail = "streaming lists are not supported for this resource"
+	}
+	listOptionsKind := schema.GroupKind{Group: metav1.GroupName, Kind: "ListOptions"}
+	return aapierrors.NewInvalid(listOptionsKind, "", field.ErrorList{
+		field.Forbidden(field.NewPath("sendInitialEvents"), detail),
+	})
 }
 
 // Get unmarshals json found at key into objPtr. On a not found error, will either

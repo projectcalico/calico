@@ -3,11 +3,13 @@
 package calico
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
+	aapierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
+	"k8s.io/utils/ptr"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
@@ -186,5 +189,68 @@ func testCheckStop(t *testing.T, i int, w watch.Interface) {
 		}
 	case <-time.After(wait.ForeverTestTimeout):
 		t.Errorf("#%d: time out after waiting 1s on ResultChan", i)
+	}
+}
+
+func TestValidateInitialEvents(t *testing.T) {
+	testCases := []struct {
+		name              string
+		sendInitialEvents *bool
+		resourceVersion   string
+		allowBookmarks    bool
+		expectInvalid     bool
+	}{
+		{name: "initial events unset"},
+		{name: "initial events unset, bookmarks allowed", allowBookmarks: true},
+		{name: "initial events unset, resource version set", resourceVersion: "12345", allowBookmarks: true},
+		{name: "defaulted watch, no resource version", sendInitialEvents: ptr.To(true)},
+		{name: "defaulted watch, resource version 0", sendInitialEvents: ptr.To(true), resourceVersion: "0"},
+		{name: "streaming list, no resource version", sendInitialEvents: ptr.To(true), allowBookmarks: true, expectInvalid: true},
+		{name: "streaming list, resource version 0", sendInitialEvents: ptr.To(true), resourceVersion: "0", allowBookmarks: true, expectInvalid: true},
+		{name: "initial events from a resource version", sendInitialEvents: ptr.To(true), resourceVersion: "12345", expectInvalid: true},
+		{name: "initial events turned off, no resource version", sendInitialEvents: ptr.To(false), expectInvalid: true},
+		{name: "initial events turned off, resource version 0", sendInitialEvents: ptr.To(false), resourceVersion: "0", expectInvalid: true},
+		{name: "initial events turned off, resource version set", sendInitialEvents: ptr.To(false), resourceVersion: "12345", expectInvalid: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := validateInitialEvents(storage.ListOptions{
+				SendInitialEvents: testCase.sendInitialEvents,
+				ResourceVersion:   testCase.resourceVersion,
+				Predicate:         storage.SelectionPredicate{AllowWatchBookmarks: testCase.allowBookmarks},
+			})
+			// Client informers only fall back to a plain list on an error response.
+			if testCase.expectInvalid && !aapierrors.IsInvalid(err) {
+				t.Fatalf("expected an Invalid error, got %v", err)
+			}
+			if !testCase.expectInvalid && err != nil {
+				t.Fatalf("expected the watch to be allowed, got %v", err)
+			}
+		})
+	}
+}
+
+func TestWatchRejectsStreamingList(t *testing.T) {
+	store := &resourceStore{isNamespaced: true, resourceName: "NetworkPolicy"}
+	streamingList := storage.ListOptions{
+		SendInitialEvents: ptr.To(true),
+		Predicate:         storage.SelectionPredicate{AllowWatchBookmarks: true},
+	}
+	key := "projectcalico.org/networkpolicies/default"
+
+	watchFuncs := map[string]func(context.Context, string, storage.ListOptions) (watch.Interface, error){
+		"Watch":     store.Watch,
+		"WatchList": store.WatchList,
+	}
+	for name, watchFunc := range watchFuncs {
+		t.Run(name, func(t *testing.T) {
+			watcher, err := watchFunc(context.Background(), key, streamingList)
+			if watcher != nil {
+				t.Fatalf("expected no watcher, got %v", watcher)
+			}
+			if !aapierrors.IsInvalid(err) {
+				t.Fatalf("expected an Invalid error, got %v", err)
+			}
+		})
 	}
 }
