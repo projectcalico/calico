@@ -5,6 +5,7 @@ version: condensed-module
 steps:
   - name: hashrelease-validate
     depends: [hashrelease]
+    image: gcr.io/tigera-cc-dev/ci-base/ubuntu-cloud-providers:v0.106
     timeout: 1h
     requests: {cpu: 2000m, memory: 4Gi}
     services:
