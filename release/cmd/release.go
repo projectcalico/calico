@@ -388,7 +388,7 @@ var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli
 	return func(_ context.Context, c *cli.Command) error {
 		configureLogging("postrelease-validation.log")
 
-		ver, operatorVer, err := manifests.Versions(cfg.RepoRootDir)
+		ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 		if err != nil {
 			return err
 		}
