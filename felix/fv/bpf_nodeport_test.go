@@ -236,11 +236,7 @@ func bpfNodePortTests(bt *bpfTestContext) {
 					bt.cc.CheckConnectivity()
 				})
 
-				It("should have connectivity from all host-networked workloads to workload 0 via ExternalIP", func() {
-					if bt.testOpts.connTimeEnabled {
-						// not valid for CTLB as it is just and approx.
-						return
-					}
+				ItIn(bt.variants().ct(false).because("CTLB only approximates external IPs"), "should have connectivity from all host-networked workloads to workload 0 via ExternalIP", func() {
 					// This test is primarily to make sure that the external
 					// IPs do not interfere with the workaround and vise
 					// versa.
@@ -460,13 +456,8 @@ func bpfNodePortTests(bt *bpfTestContext) {
 					bt.cc.CheckConnectivity()
 				})
 
-				It("should have connectivity from all host-networked workloads to workload 0 "+
+				ItIn(bt.variants().ct(false).because("with CTLB, routing picks the right source IP"), "should have connectivity from all host-networked workloads to workload 0 "+
 					"via clusterIP with non-routable address set on lo", func() {
-					// It only makes sense for turned off CTLB as with CTLB routing
-					// picks the right source IP.
-					if bt.testOpts.connTimeEnabled {
-						return
-					}
 					By("Configuring ip on lo")
 					bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
 					bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
