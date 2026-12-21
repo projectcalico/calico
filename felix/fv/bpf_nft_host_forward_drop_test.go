@@ -31,7 +31,7 @@ import (
 
 // The host's iptables FORWARD policy is DROP, as Docker and the CIS guides set it. In nftables mode
 // Felix's own accepts are in a different base chain, which can't override that drop.
-var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ BPF in nftables mode with an iptables FORWARD DROP policy", []apiconfig.DatastoreType{apiconfig.EtcdV3}, func(getInfra infrastructure.InfraFactory) {
+var _ = infrastructure.DatastoreDescribe("_BPF_ _BPF-SAFE_ BPF in nftables mode with an iptables FORWARD DROP policy", []apiconfig.DatastoreType{apiconfig.EtcdV3}, func(getInfra infrastructure.InfraFactory) {
 	var (
 		infra  infrastructure.DatastoreInfra
 		tc     infrastructure.TopologyContainers

@@ -114,7 +114,7 @@ func newBPFHostFilterAccepts(
 			return exec.Command(name, args...).CombinedOutput()
 		},
 		lookPath:     lookPath,
-		hostChains:   hostFilterChains,
+		hostChains:   newHostFilterChains(),
 		timeNow:      time.Now,
 		interval:     refreshInterval,
 		onStillAlive: onStillAlive,
@@ -137,6 +137,11 @@ func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
 		return 0
 	}
 	now := h.timeNow()
+	// Inactive, the first removal waits for an apply, so a mode that has its own accepts writes them first.
+	if !h.active && h.nextPass.IsZero() {
+		h.nextPass = now.Add(hostAcceptRetryInterval)
+		return hostAcceptRetryInterval
+	}
 	if now.Before(h.nextPass) {
 		return h.nextPass.Sub(now)
 	}
@@ -158,7 +163,7 @@ func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
 	if err != nil {
 		log.WithError(err).WithField("ipVersion", h.ipVersion).Warn(
 			"Failed to update the BPF accept rules in the host's iptables filter table; will retry")
-		if !errors.Is(err, errHostTableUnreadable) {
+		if !onlyUnreadable(err) {
 			wait = hostAcceptRetryInterval
 		}
 	}
@@ -167,14 +172,30 @@ func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
 }
 
 func (h *bpfHostFilterAccepts) reconcile() error {
-	var firstErr error
+	var errs []error
 	for _, backend := range []string{environment.IPTablesBackendNFT, environment.IPTablesBackendLegacy} {
 		h.onStillAlive()
-		if err := h.reconcileBackend(backend); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("iptables-%s: %w", backend, err)
+		if err := h.reconcileBackend(backend); err != nil {
+			errs = append(errs, fmt.Errorf("iptables-%s: %w", backend, err))
 		}
 	}
-	return firstErr
+	return errors.Join(errs...)
+}
+
+// onlyUnreadable reports whether every error in err is errHostTableUnreadable.
+func onlyUnreadable(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if !onlyUnreadable(inner) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyUnreadable(e.Unwrap())
+	}
+	return err == errHostTableUnreadable
 }
 
 func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
@@ -190,7 +211,7 @@ func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
 		log.WithField("backend", backend).Debug("No iptables binary for this backend")
 		return nil
 	}
-	var firstErr error
+	var errs []error
 	for _, chain := range []string{"FORWARD", "INPUT"} {
 		if !chains[chain] {
 			continue
@@ -199,21 +220,21 @@ func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
 		if h.active {
 			want = h.desired[chain]
 		}
-		if err := h.reconcileChain(binary, chain, want); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("chain %s: %w", chain, err)
+		if err := h.reconcileChain(binary, chain, want); err != nil {
+			errs = append(errs, fmt.Errorf("chain %s: %w", chain, err))
 		}
 	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
 func (h *bpfHostFilterAccepts) reconcileChain(binary, chain string, want []hostAcceptRule) error {
 	out, err := h.run(binary, "-w", "5", "-S", chain)
+	// iptables-nft can't list rules or base chains only nft can express (#13263), with exit 1 or 0.
+	if s := string(out); strings.Contains(s, "incompatible") && strings.Contains(s, "'nft' tool") {
+		return errHostTableUnreadable
+	}
 	if err != nil {
 		return fmt.Errorf("list rules: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	// iptables-nft exits 0 on a table it can't read (#13263); writing anyway would add duplicates.
-	if strings.Contains(string(out), "is incompatible, use 'nft' tool") {
-		return errHostTableUnreadable
 	}
 
 	wanted := map[string]bool{}
@@ -291,37 +312,51 @@ func (h *bpfHostFilterAccepts) binary(backend string) (string, bool) {
 	return name, true
 }
 
-// hostFilterChains returns the FORWARD/INPUT chains of the host's filter table on one backend. It
-// never creates the table, and it reads legacy only when its modules are already loaded.
-func hostFilterChains(backend string, ipVersion uint8) (map[string]bool, error) {
-	if backend == environment.IPTablesBackendLegacy {
-		if !environment.LegacyIPTablesModulesLoaded(ipVersion) {
-			return nil, nil
+// newHostFilterChains returns a function that lists the FORWARD/INPUT chains of the host's filter
+// table on one backend. It never creates the table, and it reads legacy only when its modules are
+// already loaded.
+func newHostFilterChains() func(backend string, ipVersion uint8) (map[string]bool, error) {
+	var nft knftables.Interface
+	return func(backend string, ipVersion uint8) (map[string]bool, error) {
+		if backend == environment.IPTablesBackendLegacy {
+			return legacyHostFilterChains(ipVersion)
 		}
-		names := "/proc/net/ip_tables_names"
-		if ipVersion == 6 {
-			names = "/proc/net/ip6_tables_names"
-		}
-		data, err := os.ReadFile(names)
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range strings.Fields(string(data)) {
-			if t == "filter" {
-				return map[string]bool{"FORWARD": true, "INPUT": true}, nil
+		if nft == nil {
+			family := knftables.IPv4Family
+			if ipVersion == 6 {
+				family = knftables.IPv6Family
 			}
+			n, err := knftables.New(family, "filter")
+			if err != nil {
+				return nil, err
+			}
+			nft = n
 		}
+		return nftHostFilterChains(nft)
+	}
+}
+
+func legacyHostFilterChains(ipVersion uint8) (map[string]bool, error) {
+	if !environment.LegacyIPTablesModulesLoaded(ipVersion) {
 		return nil, nil
 	}
-
-	family := knftables.IPv4Family
+	names := "/proc/net/ip_tables_names"
 	if ipVersion == 6 {
-		family = knftables.IPv6Family
+		names = "/proc/net/ip6_tables_names"
 	}
-	nft, err := knftables.New(family, "filter")
+	data, err := os.ReadFile(names)
 	if err != nil {
 		return nil, err
 	}
+	for _, t := range strings.Fields(string(data)) {
+		if t == "filter" {
+			return map[string]bool{"FORWARD": true, "INPUT": true}, nil
+		}
+	}
+	return nil, nil
+}
+
+func nftHostFilterChains(nft knftables.Interface) (map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	names, err := nft.List(ctx, "chains")
