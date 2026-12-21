@@ -769,121 +769,119 @@ func bpfClusterIPServiceTests(bt *bpfTestContext) {
 			bt.cc.CheckConnectivity()
 		})
 
-		if !(bt.testOpts.protocol == "udp" && bt.testOpts.connTimeEnabled) {
-			It("should have connectivity after a backend is replaced by a new one", func() {
+		ItIn(bt.variants().except(bt.variants().proto("udp").ct(true)).because("with CTLB, a connected UDP socket keeps the backend it got at connect time"), "should have connectivity after a backend is replaced by a new one", func() {
+			var (
+				testSvc          *v1.Service
+				testSvcNamespace string
+			)
+
+			testSvcName := "test-service"
+
+			By("Setting up the service", func() {
+				testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
+				testSvcNamespace = testSvc.Namespace
+				_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
+					"Service endpoints didn't get created? Is controller-manager happy?")
+			})
+
+			ip := testSvc.Spec.ClusterIP
+			port := uint16(testSvc.Spec.Ports[0].Port)
+
+			By("Syncing with NAT tables", func() {
+				// Sync with NAT tables to prevent creating extra entry when
+				// CTLB misses but regular DNAT hits, but connection fails and
+				// then CTLB succeeds.
 				var (
-					testSvc          *v1.Service
-					testSvcNamespace string
+					natFtKey nat.FrontendKeyInterface
+					family   int
 				)
 
-				testSvcName := "test-service"
-
-				By("Setting up the service", func() {
-					testSvc = k8sService(testSvcName, bt.clusterIP, bt.w[0][0], 80, 8055, 0, bt.testOpts.protocol)
-					testSvcNamespace = testSvc.Namespace
-					_, err := bt.k8sClient.CoreV1().Services(testSvcNamespace).Create(context.Background(), testSvc, metav1.CreateOptions{})
-					Expect(err).NotTo(HaveOccurred())
-					Eventually(checkSvcEndpoints(bt.k8sClient, testSvc), "10s").Should(Equal(1),
-						"Service endpoints didn't get created? Is controller-manager happy?")
-				})
-
-				ip := testSvc.Spec.ClusterIP
-				port := uint16(testSvc.Spec.Ports[0].Port)
-
-				By("Syncing with NAT tables", func() {
-					// Sync with NAT tables to prevent creating extra entry when
-					// CTLB misses but regular DNAT hits, but connection fails and
-					// then CTLB succeeds.
-					var (
-						natFtKey nat.FrontendKeyInterface
-						family   int
-					)
-
-					if bt.testOpts.ipv6 {
-						natFtKey = nat.NewNATKeyV6(net.ParseIP(ip), port, bt.numericProto)
-						family = 6
-					} else {
-						natFtKey = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
-						family = 4
-					}
-					// Check all felixes. In the shared-cgroup FV environment,
-					// felix-0's CTLB program intercepts connects from all
-					// containers, so its NAT maps must be synced too.
-					for _, f := range bt.tc.Felixes {
-						Eventually(func() bool {
-							m, be, _ := dumpNATMapsAny(family, f)
-
-							v, ok := m[natFtKey]
-							if !ok || v.Count() == 0 {
-								return false
-							}
-
-							beKey := nat.NewNATBackendKey(v.ID(), 0)
-							_, ok = be[beKey]
-							return ok
-						}, 5*time.Second).Should(BeTrue())
-					}
-				})
-
-				By("Making sure that backend is ready")
-				bt.cc.Expect(Some, bt.w[1][1], bt.w[0][0], ExpectWithPorts(8055))
-				bt.cc.CheckConnectivity()
-
-				By("Starting a persistent connection to the service")
-				pc := bt.w[1][1].StartPersistentConnection(ip, int(port),
-					workload.PersistentConnectionOpts{
-						MonitorConnectivity: true,
-						Timeout:             60 * time.Second,
-					},
-				)
-				if bt.testOpts.protocol != "tcp" {
-					defer pc.Stop()
-				}
-
-				By("Testing connectivity")
-				prevCount := pc.PongCount()
-				Eventually(pc.PongCount, "5s").Should(BeNumerically(">", prevCount),
-					"Expected to see pong responses on the connection but didn't receive any")
-
-				By("changing the service backend to completely different ones")
-				testSvc2 := k8sService(testSvcName, bt.clusterIP, bt.w[1][0], 80, 8055, 0, bt.testOpts.protocol)
-				k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvc2)
-
-				var tcpd *tcpdump.TCPDump
-				if bt.testOpts.protocol == "tcp" {
-					tcpd = bt.w[1][1].AttachTCPDump()
-					tcpd.SetLogEnabled(true)
-
-					srcIP := bt.clusterIP
-					if bt.testOpts.connTimeEnabled {
-						srcIP = bt.w[0][0].IP
-					}
-					ipRegex := "IP"
-					if bt.testOpts.ipv6 {
-						ipRegex = "IP6"
-					}
-					tcpd.AddMatcher("tcp-rst",
-						regexp.MustCompile(fmt.Sprintf(`%s %s\.\d+ > %s\.\d+: Flags \[[^\]]*R[^\]]*\]`, ipRegex, srcIP, bt.w[1][1].IP)))
-					tcpd.Start(bt.infra)
-				}
-
-				By("Stopping the original backend to make sure it is not reachable")
-				bt.w[0][0].Stop()
-				By("removing the old workload from infra")
-				bt.w[0][0].RemoveFromInfra(bt.infra)
-
-				By("Testing connectivity continues")
-				if bt.testOpts.protocol == "tcp" {
-					Eventually(func() int { return tcpd.MatchCount("tcp-rst") }, "25s").ShouldNot(BeZero(),
-						"Expected to see TCP RSTs on the connection after backend change")
-					Eventually(pc.IsConnectionReset, "5s").Should(BeTrue(),
-						"Expected the persistent connection to detect the reset after RST seen in tcpdump")
+				if bt.testOpts.ipv6 {
+					natFtKey = nat.NewNATKeyV6(net.ParseIP(ip), port, bt.numericProto)
+					family = 6
 				} else {
-					prevCount = pc.PongCount()
-					Eventually(pc.PongCount, "15s").Should(BeNumerically(">", prevCount),
-						"Expected to see pong responses on the connection but didn't receive any")
+					natFtKey = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
+					family = 4
+				}
+				// Check all felixes. In the shared-cgroup FV environment,
+				// felix-0's CTLB program intercepts connects from all
+				// containers, so its NAT maps must be synced too.
+				for _, f := range bt.tc.Felixes {
+					Eventually(func() bool {
+						m, be, _ := dumpNATMapsAny(family, f)
+
+						v, ok := m[natFtKey]
+						if !ok || v.Count() == 0 {
+							return false
+						}
+
+						beKey := nat.NewNATBackendKey(v.ID(), 0)
+						_, ok = be[beKey]
+						return ok
+					}, 5*time.Second).Should(BeTrue())
 				}
 			})
-		}
+
+			By("Making sure that backend is ready")
+			bt.cc.Expect(Some, bt.w[1][1], bt.w[0][0], ExpectWithPorts(8055))
+			bt.cc.CheckConnectivity()
+
+			By("Starting a persistent connection to the service")
+			pc := bt.w[1][1].StartPersistentConnection(ip, int(port),
+				workload.PersistentConnectionOpts{
+					MonitorConnectivity: true,
+					Timeout:             60 * time.Second,
+				},
+			)
+			if bt.testOpts.protocol != "tcp" {
+				defer pc.Stop()
+			}
+
+			By("Testing connectivity")
+			prevCount := pc.PongCount()
+			Eventually(pc.PongCount, "5s").Should(BeNumerically(">", prevCount),
+				"Expected to see pong responses on the connection but didn't receive any")
+
+			By("changing the service backend to completely different ones")
+			testSvc2 := k8sService(testSvcName, bt.clusterIP, bt.w[1][0], 80, 8055, 0, bt.testOpts.protocol)
+			k8sUpdateService(bt.k8sClient, testSvcNamespace, testSvcName, testSvc, testSvc2)
+
+			var tcpd *tcpdump.TCPDump
+			if bt.testOpts.protocol == "tcp" {
+				tcpd = bt.w[1][1].AttachTCPDump()
+				tcpd.SetLogEnabled(true)
+
+				srcIP := bt.clusterIP
+				if bt.testOpts.connTimeEnabled {
+					srcIP = bt.w[0][0].IP
+				}
+				ipRegex := "IP"
+				if bt.testOpts.ipv6 {
+					ipRegex = "IP6"
+				}
+				tcpd.AddMatcher("tcp-rst",
+					regexp.MustCompile(fmt.Sprintf(`%s %s\.\d+ > %s\.\d+: Flags \[[^\]]*R[^\]]*\]`, ipRegex, srcIP, bt.w[1][1].IP)))
+				tcpd.Start(bt.infra)
+			}
+
+			By("Stopping the original backend to make sure it is not reachable")
+			bt.w[0][0].Stop()
+			By("removing the old workload from infra")
+			bt.w[0][0].RemoveFromInfra(bt.infra)
+
+			By("Testing connectivity continues")
+			if bt.testOpts.protocol == "tcp" {
+				Eventually(func() int { return tcpd.MatchCount("tcp-rst") }, "25s").ShouldNot(BeZero(),
+					"Expected to see TCP RSTs on the connection after backend change")
+				Eventually(pc.IsConnectionReset, "5s").Should(BeTrue(),
+					"Expected the persistent connection to detect the reset after RST seen in tcpdump")
+			} else {
+				prevCount = pc.PongCount()
+				Eventually(pc.PongCount, "15s").Should(BeNumerically(">", prevCount),
+					"Expected to see pong responses on the connection but didn't receive any")
+			}
+		})
 	})
 }
