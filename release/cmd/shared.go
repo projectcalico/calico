@@ -198,7 +198,7 @@ func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, operatorVer, err := manifests.Versions(cfg.RepoRootDir)
+	_, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
 		return nil, fmt.Errorf("operator version from manifests: %w", err)
 	}
@@ -219,7 +219,7 @@ var releaseVersion = func(cfg *Config, c *cli.Command) (*version.Version, error)
 		}
 		return &ver, nil
 	}
-	ver, _, err := manifests.Versions(cfg.RepoRootDir)
+	ver, _, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
 		return nil, fmt.Errorf("version from manifest: %w", err)
 	}
