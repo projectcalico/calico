@@ -143,7 +143,7 @@ var operatorFor = func(cfg *Config, c *cli.Command, pin pinned) (*operator.Opera
 }
 
 var releaseOperator = func(cfg *Config, c *cli.Command) (*operator.Operator, error) {
-	ver, operatorVer, err := manifests.Versions(cfg.RepoRootDir)
+	ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
 		return nil, err
 	}
