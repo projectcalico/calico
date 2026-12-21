@@ -137,11 +137,18 @@ func (c *typhaComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obj
 
 	// Add deployment last, as it may depend on the creation of previous objects in the list.
 	objs = append(objs, c.typhaDeployment()...)
+
+	var objsToDelete []client.Object
 	if c.cfg.Installation.TyphaMetricsPort != nil {
 		objs = append(objs, c.typhaPrometheusService())
+	} else {
+		objsToDelete = append(objsToDelete, &corev1.Service{
+			TypeMeta:   metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+			ObjectMeta: metav1.ObjectMeta{Name: TyphaMetricsName, Namespace: common.CalicoNamespace},
+		})
 	}
 
-	return objs, nil
+	return objs, objsToDelete
 }
 
 func (c *typhaComponent) typhaPodDisruptionBudget() *policyv1.PodDisruptionBudget {

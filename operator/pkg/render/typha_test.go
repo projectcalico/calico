@@ -426,6 +426,18 @@ var _ = Describe("Typha rendering tests", func() {
 		Expect(d.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(notExpectedEnvVar))
 	})
 
+	It("should delete the typha metrics Service only when TyphaMetricsPort is nil", func() {
+		installation.TyphaMetricsPort = nil
+		resources, toDelete := render.Typha(&cfg).Objects()
+		Expect(rtest.GetResource(resources, "calico-typha-metrics", "calico-system", "", "v1", "Service")).To(BeNil())
+		Expect(rtest.GetResource(toDelete, "calico-typha-metrics", "calico-system", "", "v1", "Service")).NotTo(BeNil())
+
+		installation.TyphaMetricsPort = ptr.To[int32](9093)
+		resources, toDelete = render.Typha(&cfg).Objects()
+		Expect(rtest.GetResource(resources, "calico-typha-metrics", "calico-system", "", "v1", "Service")).NotTo(BeNil())
+		Expect(rtest.GetResource(toDelete, "calico-typha-metrics", "calico-system", "", "v1", "Service")).To(BeNil())
+	})
+
 	It("should set TYPHA_PROMETHEUSMETRICSPORT with a custom value if TyphaMetricsPort is set", func() {
 		var typhaMetricsPort int32 = 1234
 		installation.TyphaMetricsPort = &typhaMetricsPort
