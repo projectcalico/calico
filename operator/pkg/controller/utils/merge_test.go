@@ -38,6 +38,9 @@ var (
 	extended = opv1.ProductVariant("Extended")
 	enabled  = opv1.NetworkPolicyManagementEnabled
 	disabled = opv1.NetworkPolicyManagementDisabled
+
+	flexVolumeDriverCleanupEnabled  = opv1.FlexVolumeDriverCleanupEnabled
+	flexVolumeDriverCleanupDisabled = opv1.FlexVolumeDriverCleanupDisabled
 )
 
 func npSpec(m *opv1.NetworkPolicyManagement) *opv1.NetworkPolicySpec {
@@ -586,6 +589,19 @@ var _ = Describe("Installation merge tests", func() {
 		Entry("Second only set", nil, "pathx", "pathx"),
 		Entry("Both set equal", "pathx", "pathx", "pathx"),
 		Entry("Both set not matching", "pathx", "pathy", "pathy"),
+	)
+
+	DescribeTable("merge FlexVolumeDriverCleanup", func(main, second, expect *opv1.FlexVolumeDriverCleanupType) {
+		m := opv1.InstallationSpec{FlexVolumeDriverCleanup: main}
+		s := opv1.InstallationSpec{FlexVolumeDriverCleanup: second}
+		inst := OverrideInstallationSpec(m, s)
+		Expect(inst.FlexVolumeDriverCleanup).To(Equal(expect))
+	},
+		Entry("Both unset", nil, nil, nil),
+		Entry("Main only set", &flexVolumeDriverCleanupDisabled, nil, &flexVolumeDriverCleanupDisabled),
+		Entry("Second only set", nil, &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled),
+		Entry("Both set equal", &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled),
+		Entry("Both set not matching", &flexVolumeDriverCleanupEnabled, &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled),
 	)
 
 	DescribeTable("merge CalicoRunHostPath", func(main, second, expect string) {
