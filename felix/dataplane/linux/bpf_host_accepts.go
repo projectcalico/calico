@@ -38,8 +38,9 @@ const (
 	// Not "cali:", so neither iptables sweep treats these rules as stale Felix state.
 	hostAcceptCommentPrefix = "calico-host-accept:"
 
-	defaultHostAcceptInterval = 90 * time.Second
-	hostAcceptRetryInterval   = 10 * time.Second
+	defaultHostAcceptInterval  = 90 * time.Second
+	hostAcceptRetryInterval    = 10 * time.Second
+	hostAcceptInactiveAttempts = 3
 )
 
 var (
@@ -73,6 +74,7 @@ type bpfHostFilterAccepts struct {
 	timeNow      func() time.Time
 	interval     time.Duration
 	nextPass     time.Time
+	attempts     int
 	cleaned      bool
 	onStillAlive func()
 }
@@ -120,7 +122,8 @@ func (h *bpfHostFilterAccepts) IPVersion() uint8 {
 }
 
 // CleanUp reconciles at most once per interval; the dataplane calls it on every apply. Inactive, it
-// stops after one clean pass, since only an active Felix adds these rules.
+// stops after one clean pass, or after a few failed ones: it runs in every mode, on hosts where these
+// rules were most likely never added.
 func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
 	if h.cleaned {
 		return 0
@@ -129,16 +132,27 @@ func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
 	if now.Before(h.nextPass) {
 		return h.nextPass.Sub(now)
 	}
+	err := h.reconcile()
+	if !h.active {
+		h.attempts++
+		if err == nil || h.attempts >= hostAcceptInactiveAttempts {
+			if err != nil {
+				log.WithError(err).WithField("ipVersion", h.ipVersion).Info(
+					"Couldn't check the host's iptables filter table for BPF accept rules to remove; giving up")
+			}
+			h.cleaned = true
+			return 0
+		}
+		h.nextPass = now.Add(hostAcceptRetryInterval)
+		return hostAcceptRetryInterval
+	}
 	wait := h.interval
-	if err := h.reconcile(); err != nil {
+	if err != nil {
 		log.WithError(err).WithField("ipVersion", h.ipVersion).Warn(
 			"Failed to update the BPF accept rules in the host's iptables filter table; will retry")
 		if !errors.Is(err, errHostTableUnreadable) {
 			wait = hostAcceptRetryInterval
 		}
-	} else if !h.active {
-		h.cleaned = true
-		return 0
 	}
 	h.nextPass = now.Add(wait)
 	return wait

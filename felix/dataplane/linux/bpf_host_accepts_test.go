@@ -255,12 +255,39 @@ var _ = Describe("BPF host filter accepts", func() {
 			Expect(fake.calls).To(BeEmpty())
 		})
 
-		It("keeps trying until a pass succeeds", func() {
+		It("retries a failed pass", func() {
 			fake.listErr = errors.New("exit status 1")
 			h := newSUT(false, "insert")
 			Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
 			fake.listErr = nil
 			now = now.Add(hostAcceptRetryInterval)
+			Expect(h.CleanUp()).To(BeZero())
+		})
+
+		It("gives up after a few failed passes", func() {
+			fake.listErr = errors.New("exit status 1")
+			h := newSUT(false, "insert")
+			for i := 1; i < hostAcceptInactiveAttempts; i++ {
+				Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
+				now = now.Add(hostAcceptRetryInterval)
+			}
+			Expect(h.CleanUp()).To(BeZero())
+
+			fake.calls = nil
+			now = now.Add(time.Hour)
+			Expect(h.CleanUp()).To(BeZero())
+			Expect(fake.calls).To(BeEmpty())
+		})
+
+		It("gives up when the host's tables can't be read at all", func() {
+			h := newSUT(false, "insert")
+			h.hostChains = func(string, uint8) (map[string]bool, error) {
+				return nil, errors.New("nft: not found")
+			}
+			for i := 1; i < hostAcceptInactiveAttempts; i++ {
+				h.CleanUp()
+				now = now.Add(hostAcceptRetryInterval)
+			}
 			Expect(h.CleanUp()).To(BeZero())
 		})
 	})
