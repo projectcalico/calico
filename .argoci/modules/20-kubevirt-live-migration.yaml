@@ -99,5 +99,5 @@ steps:
           MOCKVIRT_MANIFESTS_DIR=/tmp/kubevirt-manifests \
           /tmp/kubevirt-manifests/ci-deploy-kind.sh
         # The tests find this peer by name on the kind network.
-        docker run -d --name "${BIRD_BGPPEER_CONTAINER_NAME}" --privileged --network kind calico/bird:v0.3.3-211-g9111ec3c
+        docker run -d --name "${BIRD_BGPPEER_CONTAINER_NAME}" --privileged --network kind calico/bird:v0.3.3-223-gdfb7352a
         make e2e-run KUBECONFIG="$(pwd)/hack/test/kind/kind-kubeconfig.yaml"
