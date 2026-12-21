@@ -128,13 +128,15 @@ func (r *ReconcileTiers) Reconcile(ctx context.Context, request reconcile.Reques
 	reqLogger := log.WithValues("Request.Namespace", request.Namespace, "Request.Name", request.Name)
 	reqLogger.Info("Reconciling Tiers")
 
+	// Tiers live in the projectcalico.org/v3 API, which a v1-mode cluster doesn't serve while it
+	// migrates. Its tiers already exist, so report nothing until the operator restarts into v3.
+	if !utils.IsProjectCalicoV3Available(r.opts) {
+		r.status.OnCRNotFound()
+		return reconcile.Result{}, nil
+	}
+
 	// Mark CR as found even though this controller is not associated with a CR, as OnCRFound() enables TigeraStatus reporting.
 	r.status.OnCRFound()
-
-	if !utils.IsProjectCalicoV3Available(r.client, r.opts, reqLogger) {
-		r.status.SetDegraded(operatorv1.ResourceNotReady, "Waiting for Tigera API server to be ready", nil, reqLogger)
-		return reconcile.Result{RequeueAfter: utils.StandardRetry}, nil
-	}
 
 	if err := r.opts.Extensions.Tiers().Reconcile(ctx, r.client); err != nil {
 		r.status.SetDegraded(operatorv1.ResourcePatchError, "Error patching tier", err, reqLogger)

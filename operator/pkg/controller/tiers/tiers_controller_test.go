@@ -24,6 +24,7 @@ import (
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/stretchr/testify/mock"
 	appsv1 "k8s.io/api/apps/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -80,6 +81,7 @@ var _ = Describe("tier controller tests", func() {
 			policyWatchesReady: readyFlag,
 			opts: options.ControllerOptions{
 				DetectedProvider: operatorv1.ProviderNone,
+				UseV3CRDs:        true,
 			},
 		}
 
@@ -126,27 +128,18 @@ var _ = Describe("tier controller tests", func() {
 		Expect(c.Get(ctx, client.ObjectKey{Name: "calico-system"}, &tier)).To(BeNil())
 	})
 
-	It("waits for API server to be available before reconciling", func() {
-		err := c.Delete(ctx, &operatorv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "tigera-secure"}})
-		Expect(err).ShouldNot(HaveOccurred())
-		mockStatus = &status.MockStatus{}
-		mockStatus.On("OnCRFound").Return()
-		mockStatus.On("SetDegraded", operatorv1.ResourceNotReady, "Waiting for Tigera API server to be ready", mock.Anything, mock.Anything).Return()
-		r = ReconcileTiers{
-			client:             c,
-			scheme:             scheme,
-			status:             mockStatus,
-			tierWatchReady:     readyFlag,
-			policyWatchesReady: readyFlag,
-			opts: options.ControllerOptions{
-				DetectedProvider: operatorv1.ProviderNone,
-			},
-		}
+	It("leaves tiers alone in v1 mode, where the projectcalico.org/v3 API isn't served", func() {
+		mockStatus.On("OnCRNotFound").Return()
+		r.opts.UseV3CRDs = false
 
-		_, err = r.Reconcile(ctx, reconcile.Request{})
-
+		result, err := r.Reconcile(ctx, reconcile.Request{})
 		Expect(err).ShouldNot(HaveOccurred())
-		mockStatus.AssertExpectations(GinkgoT())
+		Expect(result.RequeueAfter).To(BeZero())
+
+		err = c.Get(ctx, client.ObjectKey{Name: "calico-system"}, &v3.Tier{})
+		Expect(kerrors.IsNotFound(err)).To(BeTrue(), "calico-system tier was written: %v", err)
+		mockStatus.AssertCalled(GinkgoT(), "OnCRNotFound")
+		mockStatus.AssertNotCalled(GinkgoT(), "SetDegraded", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
 	It("allows DNS access to the namespaces the variant contributes", func() {

@@ -64,7 +64,6 @@ var _ = Describe("apiserver controller tests", func() {
 		apiSecret             *corev1.Secret
 	)
 
-	notReady := &utils.ReadyFlag{}
 	ready := &utils.ReadyFlag{}
 	ready.MarkAsReady()
 
@@ -147,6 +146,8 @@ var _ = Describe("apiserver controller tests", func() {
 				opts: options.ControllerOptions{
 					Variant:          operatorv1.Calico,
 					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        true,
+					ClusterDomain:    dns.DefaultClusterDomain,
 				},
 			}
 			_, err := r.Reconcile(ctx, reconcile.Request{})
@@ -155,27 +156,16 @@ var _ = Describe("apiserver controller tests", func() {
 			d := appsv1.Deployment{
 				TypeMeta: metav1.TypeMeta{Kind: "Deployment", APIVersion: "v1"},
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "calico-apiserver",
+					Name:      "calico-webhooks",
 					Namespace: "calico-system",
 				},
 			}
 			Expect(test.GetResource(cli, &d)).To(BeNil())
 			Expect(d.Spec.Template.Spec.Containers).To(HaveLen(1))
-			apiserver := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-apiserver")
-			Expect(apiserver).ToNot(BeNil())
-			Expect(apiserver.Image).To(Equal(
-				fmt.Sprintf("some.registry.org/%s%s:%s",
-					components.CalicoImagePath,
-					components.ComponentCalico.Image,
-					components.ComponentCalico.Version)))
-			Expect(d.Spec.Template.Spec.InitContainers).To(HaveLen(1))
-			csrinit := test.GetContainer(d.Spec.Template.Spec.InitContainers, "calico-apiserver-certs-key-cert-provisioner")
-			Expect(csrinit).ToNot(BeNil())
-			Expect(csrinit.Image).To(Equal(
-				fmt.Sprintf("some.registry.org/%s%s:%s",
-					components.CalicoImagePath,
-					components.ComponentCalico.Image,
-					components.ComponentCalico.Version)))
+			webhooks := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-webhooks")
+			Expect(webhooks).ToNot(BeNil())
+			expectedImage := fmt.Sprintf("some.registry.org/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)
+			Expect(webhooks.Image).To(Equal(expectedImage))
 		})
 		It("should use images from imageset", func() {
 			installation.Spec.CertificateManagement = certificateManagement
@@ -200,6 +190,8 @@ var _ = Describe("apiserver controller tests", func() {
 				opts: options.ControllerOptions{
 					Variant:          operatorv1.Calico,
 					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        true,
+					ClusterDomain:    dns.DefaultClusterDomain,
 				},
 			}
 			_, err := r.Reconcile(ctx, reconcile.Request{})
@@ -208,26 +200,16 @@ var _ = Describe("apiserver controller tests", func() {
 			d := appsv1.Deployment{
 				TypeMeta: metav1.TypeMeta{Kind: "Deployment", APIVersion: "v1"},
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "calico-apiserver",
+					Name:      "calico-webhooks",
 					Namespace: "calico-system",
 				},
 			}
 			Expect(test.GetResource(cli, &d)).To(BeNil())
 			Expect(d.Spec.Template.Spec.Containers).To(HaveLen(1))
-			apiserver := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-apiserver")
-			Expect(apiserver).ToNot(BeNil())
-			Expect(apiserver.Image).To(Equal(
-				fmt.Sprintf("some.registry.org/%s%s@%s",
-					components.CalicoImagePath,
-					components.ComponentCalico.Image,
-					"sha256:calicohash")))
-			csrinit := test.GetContainer(d.Spec.Template.Spec.InitContainers, "calico-apiserver-certs-key-cert-provisioner")
-			Expect(csrinit).ToNot(BeNil())
-			Expect(csrinit.Image).To(Equal(
-				fmt.Sprintf("some.registry.org/%s%s@%s",
-					components.CalicoImagePath,
-					components.ComponentCalico.Image,
-					"sha256:calicohash")))
+			webhooks := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-webhooks")
+			Expect(webhooks).ToNot(BeNil())
+			expectedImage := fmt.Sprintf("some.registry.org/%s%s@%s", components.CalicoImagePath, components.ComponentCalico.Image, "sha256:calicohash")
+			Expect(webhooks.Image).To(Equal(expectedImage))
 		})
 
 		It("should not add OwnerReference to user-supplied apiserver TLS cert secrets", func() {
@@ -296,6 +278,8 @@ var _ = Describe("apiserver controller tests", func() {
 				opts: options.ControllerOptions{
 					Variant:          operatorv1.Calico,
 					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        true,
+					ClusterDomain:    dns.DefaultClusterDomain,
 				},
 			}
 			_, err := r.Reconcile(ctx, reconcile.Request{})
@@ -303,55 +287,7 @@ var _ = Describe("apiserver controller tests", func() {
 
 			policies := v3.NetworkPolicyList{}
 			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
-			Expect(policies.Items).To(HaveLen(1))
-			Expect(policies.Items[0].Name).To(Equal("calico-system.apiserver-access"))
-		})
-
-		It("should omit calico-system policy and not degrade when tier is not ready", func() {
-			Expect(cli.Create(ctx, installation)).To(BeNil())
-			Expect(cli.Delete(ctx, &v3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "calico-system"}})).NotTo(HaveOccurred())
-
-			r := ReconcileAPIServer{
-				ext:                 noopExtensions.APIServer(),
-				client:              cli,
-				scheme:              scheme,
-				status:              mockStatus,
-				tierWatchReady:      ready,
-				migrationWatchReady: &utils.ReadyFlag{},
-				opts: options.ControllerOptions{
-					Variant:          operatorv1.Calico,
-					DetectedProvider: operatorv1.ProviderNone,
-				},
-			}
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-
-			Expect(err).ShouldNot(HaveOccurred())
-			policies := v3.NetworkPolicyList{}
-			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
-			Expect(policies.Items).To(HaveLen(0))
-		})
-
-		It("should omit calico-system policy and not degrade when tier watch is not ready", func() {
-			Expect(cli.Create(ctx, installation)).To(BeNil())
-
-			r := ReconcileAPIServer{
-				ext:                 noopExtensions.APIServer(),
-				client:              cli,
-				scheme:              scheme,
-				status:              mockStatus,
-				tierWatchReady:      notReady,
-				migrationWatchReady: &utils.ReadyFlag{},
-				opts: options.ControllerOptions{
-					Variant:          operatorv1.Calico,
-					DetectedProvider: operatorv1.ProviderNone,
-				},
-			}
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-
-			Expect(err).ShouldNot(HaveOccurred())
-			policies := v3.NetworkPolicyList{}
-			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
-			Expect(policies.Items).To(HaveLen(0))
+			Expect(policies.Items).To(ContainElement(HaveField("Name", "calico-system.apiserver-access")))
 		})
 
 		It("should render calico-system policy when installation is calico when tier and tier watch are ready", func() {
@@ -370,6 +306,8 @@ var _ = Describe("apiserver controller tests", func() {
 				opts: options.ControllerOptions{
 					Variant:          operatorv1.Calico,
 					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        true,
+					ClusterDomain:    dns.DefaultClusterDomain,
 				},
 			}
 			_, err := r.Reconcile(ctx, reconcile.Request{})
@@ -377,61 +315,7 @@ var _ = Describe("apiserver controller tests", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			policies := v3.NetworkPolicyList{}
 			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
-			Expect(policies.Items).To(HaveLen(1))
-			Expect(policies.Items[0].Name).To(Equal("calico-system.apiserver-access"))
-		})
-
-		It("should omit calico-system policy and not degrade when installation is calico when tier is not ready", func() {
-			Expect(netv1.SchemeBuilder.AddToScheme(scheme)).ShouldNot(HaveOccurred())
-			installation.Spec.Variant = operatorv1.Calico
-			installation.Status.Variant = operatorv1.Calico
-			Expect(cli.Create(ctx, installation)).To(BeNil())
-			Expect(cli.Delete(ctx, &v3.Tier{ObjectMeta: metav1.ObjectMeta{Name: "calico-system"}})).NotTo(HaveOccurred())
-
-			r := ReconcileAPIServer{
-				ext:                 noopExtensions.APIServer(),
-				client:              cli,
-				scheme:              scheme,
-				status:              mockStatus,
-				tierWatchReady:      ready,
-				migrationWatchReady: &utils.ReadyFlag{},
-				opts: options.ControllerOptions{
-					Variant:          operatorv1.Calico,
-					DetectedProvider: operatorv1.ProviderNone,
-				},
-			}
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-
-			Expect(err).ShouldNot(HaveOccurred())
-			policies := v3.NetworkPolicyList{}
-			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
-			Expect(policies.Items).To(HaveLen(0))
-		})
-
-		It("should omit calico-system policy and not degrade when installation is calico when tier watch is not ready", func() {
-			Expect(netv1.SchemeBuilder.AddToScheme(scheme)).ShouldNot(HaveOccurred())
-			installation.Spec.Variant = operatorv1.Calico
-			installation.Status.Variant = operatorv1.Calico
-			Expect(cli.Create(ctx, installation)).To(BeNil())
-
-			r := ReconcileAPIServer{
-				ext:                 noopExtensions.APIServer(),
-				client:              cli,
-				scheme:              scheme,
-				status:              mockStatus,
-				tierWatchReady:      notReady,
-				migrationWatchReady: &utils.ReadyFlag{},
-				opts: options.ControllerOptions{
-					Variant:          operatorv1.Calico,
-					DetectedProvider: operatorv1.ProviderNone,
-				},
-			}
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-
-			Expect(err).ShouldNot(HaveOccurred())
-			policies := v3.NetworkPolicyList{}
-			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
-			Expect(policies.Items).To(HaveLen(0))
+			Expect(policies.Items).To(ContainElement(HaveField("Name", "calico-system.apiserver-access")))
 		})
 
 		It("should create the cert secrets in the calico-system namespace", func() {
@@ -825,22 +709,24 @@ var _ = Describe("apiserver controller tests", func() {
 		})
 	})
 
-	Context("API server cutover", func() {
-		var r ReconcileAPIServer
-
-		BeforeEach(func() {
+	Context("v1 mode", func() {
+		It("removes the aggregated API server and renders no calico-system policy", func() {
 			Expect(cli.Create(ctx, installation)).To(BeNil())
-			Expect(cli.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tigera-system"}})).NotTo(HaveOccurred())
+
+			// Pre-create what an earlier operator ran, to prove this one removes it.
+			Expect(cli.Create(ctx, &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: render.APIServerName, Namespace: render.APIServerNamespace},
+			})).NotTo(HaveOccurred())
 			Expect(cli.Create(ctx, &apiregv1.APIService{
 				ObjectMeta: metav1.ObjectMeta{Name: render.APIServiceName},
 				Spec: apiregv1.APIServiceSpec{
 					Group:   "projectcalico.org",
 					Version: "v3",
-					Service: &apiregv1.ServiceReference{Name: "tigera-api", Namespace: "tigera-system"},
+					Service: &apiregv1.ServiceReference{Name: render.APIServerServiceName, Namespace: render.APIServerNamespace},
 				},
 			})).NotTo(HaveOccurred())
 
-			r = ReconcileAPIServer{
+			r := ReconcileAPIServer{
 				ext:                 noopExtensions.APIServer(),
 				client:              cli,
 				scheme:              scheme,
@@ -850,86 +736,20 @@ var _ = Describe("apiserver controller tests", func() {
 				opts: options.ControllerOptions{
 					Variant:          operatorv1.Calico,
 					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        false,
 				},
 			}
-		})
-
-		apiService := func() *apiregv1.APIService {
-			s := &apiregv1.APIService{}
-			Expect(cli.Get(ctx, types.NamespacedName{Name: render.APIServiceName}, s)).NotTo(HaveOccurred())
-			return s
-		}
-
-		It("leaves the previous API server in service while the new one is not ready", func() {
 			_, err := r.Reconcile(ctx, reconcile.Request{})
 			Expect(err).ShouldNot(HaveOccurred())
 
-			Expect(apiService().Spec.Service.Namespace).To(Equal("tigera-system"))
-			Expect(cli.Get(ctx, types.NamespacedName{Name: "tigera-system"}, &corev1.Namespace{})).NotTo(HaveOccurred())
+			err = cli.Get(ctx, types.NamespacedName{Name: render.APIServerName, Namespace: render.APIServerNamespace}, &appsv1.Deployment{})
+			Expect(kerror.IsNotFound(err)).To(BeTrue(), "calico-apiserver Deployment still exists: %v", err)
+			err = cli.Get(ctx, types.NamespacedName{Name: render.APIServiceName}, &apiregv1.APIService{})
+			Expect(kerror.IsNotFound(err)).To(BeTrue(), "v3.projectcalico.org APIService still exists: %v", err)
 
-			// The workload it will hand over to is still created, so it has a chance to become ready.
-			d := &appsv1.Deployment{}
-			Expect(cli.Get(ctx, types.NamespacedName{Name: render.APIServerName, Namespace: render.APIServerNamespace}, d)).NotTo(HaveOccurred())
-		})
-
-		It("repoints the APIService once the new API server is ready", func() {
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-			Expect(err).ShouldNot(HaveOccurred())
-
-			d := &appsv1.Deployment{}
-			Expect(cli.Get(ctx, types.NamespacedName{Name: render.APIServerName, Namespace: render.APIServerNamespace}, d)).NotTo(HaveOccurred())
-			d.Status.ReadyReplicas = 2
-			Expect(cli.Status().Update(ctx, d)).NotTo(HaveOccurred())
-
-			_, err = r.Reconcile(ctx, reconcile.Request{})
-			Expect(err).ShouldNot(HaveOccurred())
-
-			Expect(apiService().Spec.Service.Namespace).To(Equal(render.APIServerNamespace))
-			err = cli.Get(ctx, types.NamespacedName{Name: "tigera-system"}, &corev1.Namespace{})
-			Expect(kerror.IsNotFound(err)).To(BeTrue())
-		})
-
-		It("writes the API server's own policy before the workload while holding", func() {
-			r.client = &orderRecordingClient{Client: cli}
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-			Expect(err).ShouldNot(HaveOccurred())
-
-			recorder, ok := r.client.(*orderRecordingClient)
-			Expect(ok).To(BeTrue())
-			Expect(recorder.created).To(ContainElement(render.APIServerPolicyName))
-			Expect(recorder.created).To(ContainElement(render.APIServerName))
-			Expect(indexOf(recorder.created, render.APIServerPolicyName)).To(BeNumerically("<", indexOf(recorder.created, render.APIServerName)))
-		})
-
-		It("does not hold on a cluster that has already migrated", func() {
-			s := apiService()
-			s.Spec.Service.Namespace = render.APIServerNamespace
-			Expect(cli.Update(ctx, s)).NotTo(HaveOccurred())
-
-			hold, err := holdAPIServiceCutover(ctx, cli)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(hold).To(BeFalse())
+			policies := v3.NetworkPolicyList{}
+			Expect(cli.List(ctx, &policies)).ToNot(HaveOccurred())
+			Expect(policies.Items).To(BeEmpty())
 		})
 	})
 })
-
-// orderRecordingClient records the names of objects created through it, in order.
-type orderRecordingClient struct {
-	client.Client
-
-	created []string
-}
-
-func (c *orderRecordingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	c.created = append(c.created, obj.GetName())
-	return c.Client.Create(ctx, obj, opts...)
-}
-
-func indexOf(names []string, name string) int {
-	for i, n := range names {
-		if n == name {
-			return i
-		}
-	}
-	return -1
-}

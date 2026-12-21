@@ -501,6 +501,50 @@ var _ = Describe("IP Pool controller tests", func() {
 		mockStatus.AssertExpectations(GinkgoT())
 	})
 
+	It("should write pools through the v1 CRDs in v1 mode, even with a ready APIServer", func() {
+		// A Ready APIServer CR doesn't imply projectcalico.org/v3 is served.
+		Expect(c.Create(ctx, &operator.APIServer{
+			ObjectMeta: metav1.ObjectMeta{Name: "default"},
+			Status:     operator.APIServerStatus{State: operator.TigeraStatusReady},
+		})).NotTo(HaveOccurred())
+
+		// A separate client stands in for projectcalico.org/v3, so a write through it is visible.
+		v3Client := ctrlrfake.DefaultFakeClientBuilder(r.scheme).Build()
+		r.clientv3 = v3Client
+
+		instance := &operator.Installation{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "default",
+				Finalizers: []string{"tigera.io/operator-cleanup"},
+			},
+			Spec: operator.InstallationSpec{
+				Variant:  operator.Calico,
+				Registry: "some.registry.org/",
+				CNI: &operator.CNISpec{
+					Type: operator.PluginCalico,
+					IPAM: &operator.IPAMSpec{Type: operator.IPAMPluginCalico},
+				},
+			},
+		}
+		createInstallation(ctx, c, instance)
+
+		mockStatus.On("OnCRFound")
+		mockStatus.On("SetMetaData", mock.Anything)
+		mockStatus.On("IsAvailable").Return(true)
+		mockStatus.On("ReadyToMonitor")
+		mockStatus.On("ClearDegraded")
+
+		_, err := r.Reconcile(ctx, reconcile.Request{})
+		Expect(err).ShouldNot(HaveOccurred())
+
+		v1Pools := v3.IPPoolList{}
+		Expect(c.List(ctx, &v1Pools)).ShouldNot(HaveOccurred())
+		Expect(v1Pools.Items).To(HaveLen(1))
+		v3Pools := v3.IPPoolList{}
+		Expect(v3Client.List(ctx, &v3Pools)).ShouldNot(HaveOccurred())
+		Expect(v3Pools.Items).To(BeEmpty())
+	})
+
 	It("should disallow deletion if there is no API server", func() {
 		instance := &operator.Installation{
 			ObjectMeta: metav1.ObjectMeta{
