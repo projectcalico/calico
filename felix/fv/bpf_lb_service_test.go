@@ -331,23 +331,23 @@ func bpfLoadBalancerServiceTests(bt *bpfTestContext) {
 			bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 		})
 
-		It("should police workload 0 reaching itself via a service by its own address", func() {
-			if bt.testOpts.connTimeEnabled {
-				Skip("CTLB connects the workload to itself directly, never through its own endpoint")
-			}
-			bt.pol.Spec.Ingress = append([]api.Rule{{
-				Action: "Deny",
-				Source: api.EntityRule{Selector: "name=='" + bt.w[0][0].Name + "'"},
-			}}, bt.pol.Spec.Ingress...)
-			bt.pol = bt.updatePolicy(bt.pol)
+		// CTLB connects the workload to itself directly, never through its own endpoint.
+		if !bt.testOpts.connTimeEnabled {
+			It("should police workload 0 reaching itself via a service by its own address", func() {
+				bt.pol.Spec.Ingress = append([]api.Rule{{
+					Action: "Deny",
+					Source: api.EntityRule{Selector: "name=='" + bt.w[0][0].Name + "'"},
+				}}, bt.pol.Spec.Ingress...)
+				bt.pol = bt.updatePolicy(bt.pol)
 
-			ip := testSvc.Spec.ClusterIP
-			port := uint16(testSvc.Spec.Ports[0].Port)
+				ip := testSvc.Spec.ClusterIP
+				port := uint16(testSvc.Spec.Ports[0].Port)
 
-			bt.cc.ExpectNone(bt.w[0][0], TargetIP(ip), port)
-			bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
-			bt.cc.CheckConnectivity()
-		})
+				bt.cc.ExpectNone(bt.w[0][0], TargetIP(ip), port)
+				bt.cc.ExpectSome(bt.w[0][1], TargetIP(ip), port)
+				bt.cc.CheckConnectivity()
+			})
+		}
 
 		/* Below Context handles the following transitions.
 		   Cluster IP -> External IP
