@@ -735,19 +735,12 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		})
 	}
 
-	// Test doesn't use services so ignore the runs with those turned on.
-	if bt.testOpts.protocol == "tcp" && !bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
+	// Test doesn't use services so ignore the runs with those turned on. The spoof
+	// routing is IPv4 only.
+	if bt.testOpts.protocol == "tcp" && !bt.testOpts.connTimeEnabled && !bt.testOpts.dsr && !bt.testOpts.ipv6 {
 		spoofSetup := func() {
-			if bt.testOpts.ipv6 {
-				// XXX the routing needs to be different and may not
-				// apply to ipv6
-				return
-			}
-
-			if !bt.testOpts.ipv6 {
-				By("Disabling dev RPF")
-				setRPF(bt.tc.Felixes, bt.testOpts.tunnel, 0, 0)
-			}
+			By("Disabling dev RPF")
+			setRPF(bt.tc.Felixes, bt.testOpts.tunnel, 0, 0)
 			// Make sure the workload is up and has configured its routes.
 			By("Having basic connectivity")
 			bt.cc.Expect(Some, bt.w[0][0], bt.w[1][0])
@@ -767,9 +760,6 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		// interface then new connections get dropped.
 		It("should not be able to spoof new TCP connections", func() {
 			spoofSetup()
-			if bt.testOpts.ipv6 {
-				return
-			}
 
 			// Switch routes to use the spoofed interface, should fail.
 			By("Workload using spoof0, felix expecting eth0, should fail")
@@ -798,9 +788,6 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		// routes.  To the host this looks like one workload is spoofing the other.
 		It("should not be able to spoof existing TCP connections", func() {
 			spoofSetup()
-			if bt.testOpts.ipv6 {
-				return
-			}
 
 			By("Starting permanent connection")
 			pc := bt.w[0][0].StartPersistentConnection(bt.w[1][0].IP, 8055, workload.PersistentConnectionOpts{

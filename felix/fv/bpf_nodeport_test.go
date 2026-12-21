@@ -236,93 +236,92 @@ func bpfNodePortTests(bt *bpfTestContext) {
 					bt.cc.CheckConnectivity()
 				})
 
-				It("should have connectivity from all host-networked workloads to workload 0 via ExternalIP", func() {
-					if bt.testOpts.connTimeEnabled {
-						// not valid for CTLB as it is just and approx.
-						return
-					}
-					// This test is primarily to make sure that the external
-					// IPs do not interfere with the workaround and vise
-					// versa.
-					By("Setting ExternalIPs")
-					bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "dev", "eth0")
-					bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "dev", "eth0")
+				// Not valid with CTLB, which only approximates external IPs.
+				if !bt.testOpts.connTimeEnabled {
+					It("should have connectivity from all host-networked workloads to workload 0 via ExternalIP", func() {
+						// This test is primarily to make sure that the external
+						// IPs do not interfere with the workaround and vise
+						// versa.
+						By("Setting ExternalIPs")
+						bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "dev", "eth0")
+						bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "dev", "eth0")
 
-					ipRoute := []string{"ip"}
-					if bt.testOpts.ipv6 {
-						ipRoute = append(ipRoute, "-6")
-					}
+						ipRoute := []string{"ip"}
+						if bt.testOpts.ipv6 {
+							ipRoute = append(ipRoute, "-6")
+						}
 
-					// The external IPs must be routable
-					By("Setting routes for the ExternalIPs")
-					cmd := append(ipRoute[:len(ipRoute):len(ipRoute)],
-						"route", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "via", bt.felixIP(1))
-					bt.tc.Felixes[0].Exec(cmd...)
-					cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-						"route", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "via", bt.felixIP(0))
-					bt.tc.Felixes[1].Exec(cmd...)
-					cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-						"route", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "via", bt.felixIP(1))
-					bt.externalClient.Exec(cmd...)
-					cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
-						"route", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "via", bt.felixIP(0))
-					bt.externalClient.Exec(cmd...)
+						// The external IPs must be routable
+						By("Setting routes for the ExternalIPs")
+						cmd := append(ipRoute[:len(ipRoute):len(ipRoute)],
+							"route", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "via", bt.felixIP(1))
+						bt.tc.Felixes[0].Exec(cmd...)
+						cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
+							"route", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "via", bt.felixIP(0))
+						bt.tc.Felixes[1].Exec(cmd...)
+						cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
+							"route", "add", bt.testSvcExtIP1+"/"+bt.ipMask(), "via", bt.felixIP(1))
+						bt.externalClient.Exec(cmd...)
+						cmd = append(ipRoute[:len(ipRoute):len(ipRoute)],
+							"route", "add", bt.testSvcExtIP0+"/"+bt.ipMask(), "via", bt.felixIP(0))
+						bt.externalClient.Exec(cmd...)
 
-					By("Allow ingress from external client", func() {
-						bt.pol = api.NewGlobalNetworkPolicy()
-						bt.pol.Namespace = "fv"
-						bt.pol.Name = "policy-ext-client"
-						bt.pol.Spec.Ingress = []api.Rule{
-							{
-								Action: "Allow",
-								Source: api.EntityRule{
-									Nets: []string{bt.containerIP(bt.externalClient) + "/" + bt.ipMask()},
+						By("Allow ingress from external client", func() {
+							bt.pol = api.NewGlobalNetworkPolicy()
+							bt.pol.Namespace = "fv"
+							bt.pol.Name = "policy-ext-client"
+							bt.pol.Spec.Ingress = []api.Rule{
+								{
+									Action: "Allow",
+									Source: api.EntityRule{
+										Nets: []string{bt.containerIP(bt.externalClient) + "/" + bt.ipMask()},
+									},
 								},
-							},
-						}
-						w00Selector := fmt.Sprintf("name=='%s'", bt.w[0][0].Name)
-						bt.pol.Spec.Selector = w00Selector
+							}
+							w00Selector := fmt.Sprintf("name=='%s'", bt.w[0][0].Name)
+							bt.pol.Spec.Selector = w00Selector
 
-						bt.pol = bt.createPolicy(bt.pol)
+							bt.pol = bt.createPolicy(bt.pol)
+						})
+
+						node0IP := bt.felixIP(0)
+						node1IP := bt.felixIP(1)
+
+						hostW0SrcIP := ExpectWithSrcIPs(node0IP)
+						hostW1SrcIP := ExpectWithSrcIPs(node1IP)
+						hostW11SrcIP := ExpectWithSrcIPs(bt.testSvcExtIP1)
+
+						if bt.testOpts.ipv6 {
+							switch bt.testOpts.tunnel {
+							case "none":
+								hostW0SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP0)
+								hostW1SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP1)
+							case "wireguard":
+								hostW0SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP0)
+								hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+								hostW11SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+							}
+						} else {
+							switch bt.testOpts.tunnel {
+							case "wireguard":
+								hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+								hostW11SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+							}
+						}
+
+						ports := ExpectWithPorts(80)
+
+						bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.testSvcExtIP0), ports, ExpectWithSrcIPs(bt.testSvcExtIP0))
+						bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.testSvcExtIP0), ports, hostW1SrcIP)
+						bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.testSvcExtIP1), ports, hostW0SrcIP)
+						bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.testSvcExtIP1), ports, hostW11SrcIP)
+
+						bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.testSvcExtIP0), ports)
+						bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.testSvcExtIP1), ports)
+
+						bt.cc.CheckConnectivity()
 					})
-
-					node0IP := bt.felixIP(0)
-					node1IP := bt.felixIP(1)
-
-					hostW0SrcIP := ExpectWithSrcIPs(node0IP)
-					hostW1SrcIP := ExpectWithSrcIPs(node1IP)
-					hostW11SrcIP := ExpectWithSrcIPs(bt.testSvcExtIP1)
-
-					if bt.testOpts.ipv6 {
-						switch bt.testOpts.tunnel {
-						case "none":
-							hostW0SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP0)
-							hostW1SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP1)
-						case "wireguard":
-							hostW0SrcIP = ExpectWithSrcIPs(bt.testSvcExtIP0)
-							hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
-							hostW11SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
-						}
-					} else {
-						switch bt.testOpts.tunnel {
-						case "wireguard":
-							hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
-							hostW11SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
-						}
-					}
-
-					ports := ExpectWithPorts(80)
-
-					bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.testSvcExtIP0), ports, ExpectWithSrcIPs(bt.testSvcExtIP0))
-					bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.testSvcExtIP0), ports, hostW1SrcIP)
-					bt.cc.Expect(Some, bt.hostW[0], TargetIP(bt.testSvcExtIP1), ports, hostW0SrcIP)
-					bt.cc.Expect(Some, bt.hostW[1], TargetIP(bt.testSvcExtIP1), ports, hostW11SrcIP)
-
-					bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.testSvcExtIP0), ports)
-					bt.cc.Expect(Some, bt.externalClient, TargetIP(bt.testSvcExtIP1), ports)
-
-					bt.cc.CheckConnectivity()
-				})
+				}
 
 				_ = bt.testIfNotUDPUConnected && // two app with two sockets cannot conflict
 					Context("with conflict from host-networked workloads via clusterIP and directly", func() {
@@ -460,40 +459,38 @@ func bpfNodePortTests(bt *bpfTestContext) {
 					bt.cc.CheckConnectivity()
 				})
 
-				It("should have connectivity from all host-networked workloads to workload 0 "+
-					"via clusterIP with non-routable address set on lo", func() {
-					// It only makes sense for turned off CTLB as with CTLB routing
-					// picks the right source IP.
-					if bt.testOpts.connTimeEnabled {
-						return
-					}
-					By("Configuring ip on lo")
-					bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
-					bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
+				// With CTLB, routing picks the right source IP, so only the TC NAT path needs this.
+				if !bt.testOpts.connTimeEnabled {
+					It("should have connectivity from all host-networked workloads to workload 0 "+
+						"via clusterIP with non-routable address set on lo", func() {
+						By("Configuring ip on lo")
+						bt.tc.Felixes[0].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
+						bt.tc.Felixes[1].Exec("ip", "addr", "add", bt.loIP+"/"+bt.ipMask(), "dev", "lo")
 
-					By("testing connectivity")
+						By("testing connectivity")
 
-					node0IP := bt.felixIP(0)
-					node1IP := bt.felixIP(1)
-					hostW0SrcIP := ExpectWithSrcIPs(node0IP)
-					hostW1SrcIP := ExpectWithSrcIPs(node1IP)
+						node0IP := bt.felixIP(0)
+						node1IP := bt.felixIP(1)
+						hostW0SrcIP := ExpectWithSrcIPs(node0IP)
+						hostW1SrcIP := ExpectWithSrcIPs(node1IP)
 
-					switch bt.testOpts.tunnel {
-					case "wireguard":
-						if bt.testOpts.ipv6 {
-							hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
-						} else {
-							hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+						switch bt.testOpts.tunnel {
+						case "wireguard":
+							if bt.testOpts.ipv6 {
+								hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardV6TunnelAddr)
+							} else {
+								hostW1SrcIP = ExpectWithSrcIPs(bt.tc.Felixes[1].ExpectedWireguardTunnelAddr)
+							}
 						}
-					}
-					clusterIP := testSvc.Spec.ClusterIP
-					ports := ExpectWithPorts(uint16(testSvc.Spec.Ports[0].Port))
+						clusterIP := testSvc.Spec.ClusterIP
+						ports := ExpectWithPorts(uint16(testSvc.Spec.Ports[0].Port))
 
-					bt.cc.Expect(Some, bt.hostW[0], TargetIP(clusterIP), ports, hostW0SrcIP)
-					bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
+						bt.cc.Expect(Some, bt.hostW[0], TargetIP(clusterIP), ports, hostW0SrcIP)
+						bt.cc.Expect(Some, bt.hostW[1], TargetIP(clusterIP), ports, hostW1SrcIP)
 
-					bt.cc.CheckConnectivity()
-				})
+						bt.cc.CheckConnectivity()
+					})
+				}
 			})
 		}
 
