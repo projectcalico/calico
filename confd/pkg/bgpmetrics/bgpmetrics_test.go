@@ -77,6 +77,10 @@ func TestCollectorReportsEachSession(t *testing.T) {
 	)}
 
 	expected := `
+# HELP calico_bgp_bird_query_success Whether querying BIRD for its BGP sessions succeeded (1) or not (0).
+# TYPE calico_bgp_bird_query_success gauge
+calico_bgp_bird_query_success{ip_version="4"} 1
+calico_bgp_bird_query_success{ip_version="6"} 1
 # HELP calico_bgp_peer_up Whether the BGP session with a peer is established (1) or not (0).
 # TYPE calico_bgp_peer_up gauge
 calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2"} 1
@@ -85,54 +89,53 @@ calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.7",peer_type="GlobalPeer",sess
 calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.9",peer_type="NodePeer",session="Node_10_0_0_9"} 0
 calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.9",peer_type="NodePeer",session="Node_10_0_0_9_port_1790"} 1
 `
-	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(expected)))
+	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(expected), "calico_bgp_bird_query_success", "calico_bgp_peer_up"))
 }
 
-func TestCollectorFailsScrapeOnBIRDError(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"read error", errors.New("read timeout")},
-		// The socket left behind by a BIRD that crashed.
-		{"connection refused", socketErr(syscall.ECONNREFUSED, fs.ErrNotExist)},
-		{"permission denied", socketErr(fs.ErrPermission, fs.ErrNotExist)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := &collector{readSessions: fakeSessions(nil, map[populator.IPFamily]error{populator.IPFamilyV4: tc.err})}
-			reg := prometheus.NewPedanticRegistry()
-			reg.MustRegister(c)
-			_, err := reg.Gather()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.err.Error())
-		})
-	}
-}
-
-func TestCollectorFailsScrapeWhenEitherBIRDSocketIsMissing(t *testing.T) {
+func TestCollectorReportsBIRDQueryFailurePerFamily(t *testing.T) {
 	missing := socketErr(fs.ErrNotExist, fs.ErrNotExist)
+	v4Session := session("Mesh_10_0_0_2", "10.0.0.2", "NodeMesh", true)
+	v6Session := session("Mesh_fd00__2", "fd00::2", "NodeMesh", true)
 	for _, tc := range []struct {
 		name     string
-		sessions map[populator.IPFamily][]populator.BGPSession
 		errs     map[populator.IPFamily]error
+		expected string
 	}{
-		// The other family answering, even with no sessions, must not hide the missing one.
-		{"IPv4 missing", nil, map[populator.IPFamily]error{populator.IPFamilyV4: missing}},
-		{
-			"IPv6 missing",
-			map[populator.IPFamily][]populator.BGPSession{
-				populator.IPFamilyV4: {session("Mesh_10_0_0_2", "10.0.0.2", "NodeMesh", true)},
-			},
-			map[populator.IPFamily]error{populator.IPFamilyV6: missing},
-		},
-		{"both missing", nil, map[populator.IPFamily]error{populator.IPFamilyV4: missing, populator.IPFamilyV6: missing}},
+		{"read error", map[populator.IPFamily]error{populator.IPFamilyV4: errors.New("read timeout")}, `
+calico_bgp_bird_query_success{ip_version="4"} 0
+calico_bgp_bird_query_success{ip_version="6"} 1
+calico_bgp_peer_up{ip_version="6",peer_ip="fd00::2",peer_type="NodeMesh",session="Mesh_fd00__2"} 1
+`},
+		// The socket left behind by a BIRD that crashed.
+		{"connection refused", map[populator.IPFamily]error{populator.IPFamilyV6: socketErr(syscall.ECONNREFUSED, fs.ErrNotExist)}, `
+calico_bgp_bird_query_success{ip_version="4"} 1
+calico_bgp_bird_query_success{ip_version="6"} 0
+calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2"} 1
+`},
+		{"permission denied", map[populator.IPFamily]error{populator.IPFamilyV4: socketErr(fs.ErrPermission, fs.ErrNotExist)}, `
+calico_bgp_bird_query_success{ip_version="4"} 0
+calico_bgp_bird_query_success{ip_version="6"} 1
+calico_bgp_peer_up{ip_version="6",peer_ip="fd00::2",peer_type="NodeMesh",session="Mesh_fd00__2"} 1
+`},
+		{"both missing", map[populator.IPFamily]error{populator.IPFamilyV4: missing, populator.IPFamilyV6: missing}, `
+calico_bgp_bird_query_success{ip_version="4"} 0
+calico_bgp_bird_query_success{ip_version="6"} 0
+`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			c := &collector{readSessions: fakeSessions(map[populator.IPFamily][]populator.BGPSession{
+				populator.IPFamilyV4: {v4Session},
+				populator.IPFamilyV6: {v6Session},
+			}, tc.errs)}
 			reg := prometheus.NewPedanticRegistry()
-			reg.MustRegister(&collector{readSessions: fakeSessions(tc.sessions, tc.errs)})
-			_, err := reg.Gather()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), missing.Error())
+			reg.MustRegister(c)
+			expected := `
+# HELP calico_bgp_bird_query_success Whether querying BIRD for its BGP sessions succeeded (1) or not (0).
+# TYPE calico_bgp_bird_query_success gauge
+# HELP calico_bgp_peer_up Whether the BGP session with a peer is established (1) or not (0).
+# TYPE calico_bgp_peer_up gauge
+` + tc.expected
+			require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(expected), "calico_bgp_bird_query_success", "calico_bgp_peer_up"))
 		})
 	}
 }

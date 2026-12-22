@@ -50,11 +50,19 @@ var writeTimeout = time.Minute
 // BIRD, which handles its CLI on the same thread as BGP and dumps every protocol on each scrape.
 const maxScrapesInFlight = 2
 
-var peerUpDesc = prometheus.NewDesc(
-	"calico_bgp_peer_up",
-	"Whether the BGP session with a peer is established (1) or not (0).",
-	[]string{"ip_version", "peer_ip", "peer_type", "session"},
-	nil,
+var (
+	birdQuerySuccessDesc = prometheus.NewDesc(
+		"calico_bgp_bird_query_success",
+		"Whether querying BIRD for its BGP sessions succeeded (1) or not (0).",
+		[]string{"ip_version"},
+		nil,
+	)
+	peerUpDesc = prometheus.NewDesc(
+		"calico_bgp_peer_up",
+		"Whether the BGP session with a peer is established (1) or not (0).",
+		[]string{"ip_version", "peer_ip", "peer_type", "session"},
+		nil,
+	)
 )
 
 // SessionReader returns the BGP sessions of one IP family.
@@ -171,26 +179,30 @@ type collector struct {
 }
 
 func (c *collector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- birdQuerySuccessDesc
 	ch <- peerUpDesc
 }
 
 func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	for _, ipv := range []populator.IPFamily{populator.IPFamilyV4, populator.IPFamilyV6} {
 		sessions, err := c.readSessions(ipv)
+		// The success gauge, rather than the missing series of sessions that may be down, flags
+		// a failure.  Even a missing socket is one: wherever confd runs, BIRD runs for both IP
+		// families, whether or not the node uses them.
 		if err != nil {
-			// Fail the scrape rather than silently drop the series of sessions that may be down.
-			// Even a missing socket is an error: wherever confd runs, BIRD runs for both IP
-			// families, whether or not the node uses them.
-			ch <- prometheus.NewInvalidMetric(peerUpDesc, err)
-			continue
+			log.WithError(err).WithField("ipVersion", ipv.String()).Warn("Failed to query BIRD for BGP metrics")
 		}
+		ch <- prometheus.MustNewConstMetric(birdQuerySuccessDesc, prometheus.GaugeValue, boolToFloat(err == nil), ipv.String())
 		for _, s := range sessions {
-			up := 0.0
-			if s.Established {
-				up = 1
-			}
-			ch <- prometheus.MustNewConstMetric(peerUpDesc, prometheus.GaugeValue, up,
+			ch <- prometheus.MustNewConstMetric(peerUpDesc, prometheus.GaugeValue, boolToFloat(s.Established),
 				ipv.String(), s.PeerIP, s.PeerType, s.Name)
 		}
 	}
+}
+
+func boolToFloat(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }
