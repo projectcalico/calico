@@ -434,7 +434,7 @@ func TestPublish(t *testing.T) {
 		latest     bool
 		wantLatest string
 	}{
-		{name: "undrafts", latest: false},
+		{name: "undrafts without marking latest", latest: false, wantLatest: "false"},
 		{name: "marks latest when newest", latest: true, wantLatest: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
