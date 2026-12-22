@@ -110,7 +110,19 @@ func (r *ReconcileInstallation) declareFelixConfiguration(ctx context.Context, i
 		}
 
 		if install.Spec.CalicoNetwork != nil && install.Spec.CalicoNetwork.LinuxDataplane != nil {
-			owned.NFTablesMode = ptr.To(nftablesMode(install))
+			bpfEnabled, err := r.bpfEnabledValue(ctx, install, current, needNsMigration)
+			if err != nil {
+				return nil, err
+			}
+			if bpfEnabled == nil {
+				bpfEnabled = ptr.To(bpfEnabledOnFelixConfig(current))
+			}
+			if install.Spec.BPFEnabled() && !*bpfEnabled {
+				// kube-proxy serves Services until eBPF takes over, so keep the mode that suits it.
+				owned.NFTablesMode = current.Spec.NFTablesMode
+			} else {
+				owned.NFTablesMode = ptr.To(nftablesMode(install))
+			}
 		}
 
 		// Gated on the field being set, so leaving it unset keeps meaning "whatever Calico
@@ -191,7 +203,8 @@ func (r *ReconcileInstallation) declareBPFEnabled(ctx context.Context, install *
 }
 
 // bpfEnabledValue resolves the dataplane Felix should run, or nil to leave the field alone.
-// Turning eBPF on waits for the calico-node rollout to mount the BPF volumes.
+// Turning eBPF on waits for the eBPF calico-node rollout. Turning it off does not wait, because a
+// broken eBPF dataplane can keep that rollout from ever completing.
 func (r *ReconcileInstallation) bpfEnabledValue(ctx context.Context, install *operatorv1.Installation, current *v3.FelixConfiguration, needNsMigration bool) (*bool, error) {
 	ds := &appsv1.DaemonSet{}
 	err := r.client.Get(ctx, types.NamespacedName{Namespace: common.CalicoNamespace, Name: common.NodeDaemonSetName}, ds)
@@ -217,7 +230,7 @@ func (r *ReconcileInstallation) bpfEnabledValue(ctx context.Context, install *op
 	if err != nil {
 		return nil, err
 	}
-	if envVarEnabled || isRolloutCompleteWithBPFVolumes(ds) {
+	if envVarEnabled || isBPFRolloutComplete(ds) {
 		return ptr.To(true), nil
 	}
 	return ptr.To(bpfEnabledOnFelixConfig(current)), nil

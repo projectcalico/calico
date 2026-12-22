@@ -3445,6 +3445,7 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 			expectedEbpfCmd = append(expectedEbpfCmd, "--best-effort")
 		}
 		Expect(ebpfBootstrap.Command).To(Equal(expectedEbpfCmd))
+		Expect(render.IsBPFNodeTemplate(&ds.Spec.Template)).To(Equal(bpf))
 	}
 	Expect(*ebpfBootstrap.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
 	Expect(*ebpfBootstrap.SecurityContext.Privileged).To(BeTrue())
