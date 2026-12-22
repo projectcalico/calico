@@ -16,6 +16,7 @@ defaults:
 
 steps:
   - name: post-release-checks
+    image: gcr.io/tigera-cc-dev/ci-base/ubuntu-cloud-providers:v0.106
     timeout: 30m
     requests: {cpu: 1500m, memory: 4Gi}
     when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH =~ '^release-v'"
