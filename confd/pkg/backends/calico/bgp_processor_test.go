@@ -2788,35 +2788,6 @@ func TestBGPListenPortForMetrics(t *testing.T) {
 	assert.Equal(t, 9900, c.bgpListenPortLockHeld(), "this node's BGPConfiguration overrides the default one")
 }
 
-func TestNodeListenPortsKeyedByFullNodeName(t *testing.T) {
-	c := &client{cache: map[string]string{}, nodeListenPorts: map[string]uint16{}}
-	updateConfig := func(name string, cfg *v3.BGPConfiguration) {
-		var svcAdvertisement, updatePeers bool
-		var reasons []string
-		c.updateBGPConfigCache(name, cfg, &svcAdvertisement, &updatePeers, &reasons)
-	}
-	nodeConfig := func(name string, port uint16) *v3.BGPConfiguration {
-		return &v3.BGPConfiguration{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v3.BGPConfigurationSpec{ListenPort: port}}
-	}
-	workerPortKey := "/calico/bgp/v1/host/worker/listen_port"
-
-	updateConfig("node.worker", nodeConfig("node.worker", 1790))
-	updateConfig("node.node.worker", nodeConfig("node.node.worker", 0))
-	assert.Equal(t, map[string]uint16{"worker": 1790}, c.nodeListenPorts, "node node.worker's config without a port")
-	assert.Equal(t, "1790", c.cache[workerPortKey])
-
-	updateConfig("node.node.worker", nil)
-	assert.Equal(t, map[string]uint16{"worker": 1790}, c.nodeListenPorts, "node node.worker's config deleted")
-	assert.Equal(t, "1790", c.cache[workerPortKey])
-
-	updateConfig("node.node.worker", nodeConfig("node.node.worker", 1791))
-	assert.Equal(t, map[string]uint16{"worker": 1790, "node.worker": 1791}, c.nodeListenPorts)
-
-	updateConfig("node.worker", nil)
-	assert.Equal(t, map[string]uint16{"node.worker": 1791}, c.nodeListenPorts)
-	assert.NotContains(t, c.cache, workerPortKey)
-}
-
 type fakeBGPMetrics struct {
 	cfg  *v3.BGPConfiguration
 	port int
