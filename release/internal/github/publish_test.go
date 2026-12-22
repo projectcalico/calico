@@ -247,7 +247,7 @@ func TestReleasePublish(t *testing.T) {
 		wantLatest     string
 	}{
 		{name: "a final release newer than the latest becomes latest", tag: "v3.30.0", wantLatest: "true"},
-		{name: "a pre-release is never latest", tag: "v3.30.0-1.0", wantPrerelease: true},
+		{name: "a pre-release is never latest", tag: "v3.30.0-1.0", wantPrerelease: true, wantLatest: "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := publish(t, tc.tag, "")
