@@ -1322,9 +1322,9 @@ func (c *client) getListenPortKVPair(v3res *apiv3.BGPConfiguration, key any, upd
 	listenPortKey := getBGPConfigKey("listen_port", key)
 
 	if v3res != nil && v3res.Spec.ListenPort != 0 {
-		switch key.(type) {
+		switch k := key.(type) {
 		case model.NodeBGPConfigKey:
-			c.nodeListenPorts[getNodeName(v3res.Name)] = v3res.Spec.ListenPort
+			c.nodeListenPorts[k.Nodename] = v3res.Spec.ListenPort
 		case model.GlobalBGPConfigKey:
 			c.globalListenPort = v3res.Spec.ListenPort
 		}
@@ -1333,7 +1333,7 @@ func (c *client) getListenPortKVPair(v3res *apiv3.BGPConfiguration, key any, upd
 	} else {
 		switch k := key.(type) {
 		case model.NodeBGPConfigKey:
-			delete(c.nodeListenPorts, getNodeName(k.Nodename))
+			delete(c.nodeListenPorts, k.Nodename)
 		case model.GlobalBGPConfigKey:
 			c.globalListenPort = 0
 		}
@@ -1452,10 +1452,6 @@ func (c *client) getNodeMeshPassword(v3res *apiv3.BGPConfiguration) (password st
 		}
 	}
 	return
-}
-
-func getNodeName(nodeName string) string {
-	return strings.TrimPrefix(nodeName, perNodeConfigNamePrefix)
 }
 
 func getCommunitiesArray(communitiesSet set.Set[string]) []string {
