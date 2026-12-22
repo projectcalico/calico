@@ -3,8 +3,10 @@ version: condensed-module
 
 defaults:
   timeout: 1h
+  useGoBuild: true
 
 steps:
   - name: check-images
     commands: |
+      . hack/ensure-go.sh
       make check-images-availability

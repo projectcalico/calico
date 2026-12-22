@@ -9,6 +9,7 @@ Additional developer docs can be found in [hack/docs](hack/docs).
 These build instructions assume you have a Linux build environment with:
 
 -  Docker
+-  Go 1.21 or later (newer toolchains are fetched as go.mod requires)
 -  git
 -  make
 

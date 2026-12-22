@@ -3,12 +3,14 @@ version: condensed-module
 
 defaults:
   timeout: 5m
+  useGoBuild: true
 
 steps:
   - name: e2e-validation
     jobSize: small
     requests: {cpu: 1750m, memory: 548Mi}
     commands: |
+      . hack/ensure-go.sh
       ./.argoci/scripts/test_scripts/e2e-validation.sh
 
   # The CI's own loader scripts, against stubbed tools.

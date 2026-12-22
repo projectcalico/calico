@@ -44,7 +44,7 @@ st:
 ## Run the fast set of unit tests in a container.
 ut:
 	mkdir -p report
-	$(DOCKER_GO_BUILD) sh -c 'ginkgo -r -race --junit-report=confd_ut.xml --output-dir=report/ --skip-package=tests .'
+	$(DOCKER_GO_BUILD) sh -c '$(GINKGO) -r -race --junit-report=confd_ut.xml --output-dir=report/ --skip-package=tests .'
 
 UPDATE_EXPECTED_DATA?=false
 
