@@ -116,7 +116,7 @@ up() {
 # is absent because it is built from PR source and loaded separately.
 SEED_IMAGES=(
 	"docker.io/alpine:3"
-	"calico/bird:v0.3.3-211-g9111ec3c"
+	"calico/bird:v0.3.3-223-gdfb7352a"
 	"registry.k8s.io/e2e-test-images/agnhost:2.47"
 )
 
