@@ -21,13 +21,17 @@ import (
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/apis"
+	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/controller/managedfields"
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
+	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
 var _ = Describe("FelixConfiguration declarations", func() {
@@ -170,5 +174,102 @@ var _ = Describe("FelixConfiguration declarations", func() {
 		Expect(d.Policies).To(HaveLen(1))
 		Expect(d.Policies["spec.bpfEnabled"]).To(Equal(managedfields.ConflictError))
 		Expect(d.Owned.Spec.BPFEnabled).To(Equal(ptr.To(false)))
+	})
+
+	Context("switching a running cluster to eBPF", func() {
+		const nodes = 4
+
+		var i *operatorv1.Installation
+		var ds *appsv1.DaemonSet
+
+		bootstrap := func(args ...string) []corev1.Container {
+			return []corev1.Container{{
+				Name:    render.BPFBootstrapContainerName,
+				Command: append([]string{"calico", "component", "node", "init"}, args...),
+			}}
+		}
+
+		// declared returns the bpfEnabled and nftablesMode values the operator would write.
+		declared := func(current *v3.FelixConfiguration) (*bool, *v3.NFTablesMode) {
+			bpf, err := r.declareBPFEnabled(context.Background(), i, false)(current)
+			Expect(err).NotTo(HaveOccurred())
+			main, err := r.declareFelixConfiguration(context.Background(), i, false)(current)
+			Expect(err).NotTo(HaveOccurred())
+			return bpf.Owned.Spec.BPFEnabled, main.Owned.Spec.NFTablesMode
+		}
+
+		current := func(bpfEnabled bool, mode v3.NFTablesMode) *v3.FelixConfiguration {
+			return &v3.FelixConfiguration{Spec: v3.FelixConfigurationSpec{
+				BPFEnabled:   &bpfEnabled,
+				NFTablesMode: &mode,
+			}}
+		}
+
+		BeforeEach(func() {
+			i = install()
+			i.Spec.CalicoNetwork.LinuxDataplane = ptr.To(operatorv1.LinuxDataplaneBPF)
+
+			// Every dataplane mounts bpffs, so the volume says nothing about the rollout.
+			ds = &appsv1.DaemonSet{
+				ObjectMeta: metav1.ObjectMeta{Name: common.NodeDaemonSetName, Namespace: common.CalicoNamespace},
+				Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					InitContainers: bootstrap("--best-effort"),
+					Containers:     []corev1.Container{{Name: render.CalicoNodeObjectName}},
+					Volumes:        []corev1.Volume{{Name: render.BPFVolumeName}},
+				}}},
+				Status: appsv1.DaemonSetStatus{
+					CurrentNumberScheduled: nodes,
+					DesiredNumberScheduled: nodes,
+					NumberAvailable:        nodes,
+					UpdatedNumberScheduled: nodes,
+				},
+			}
+		})
+
+		DescribeTable("holds both dataplane fields until the eBPF rollout completes",
+			func(before v3.NFTablesMode) {
+				By("the old DaemonSet being fully rolled out")
+				Expect(r.client.Create(context.Background(), ds)).NotTo(HaveOccurred())
+				bpfEnabled, mode := declared(current(false, before))
+				Expect(bpfEnabled).To(Equal(ptr.To(false)))
+				Expect(mode).To(Equal(&before))
+
+				By("the eBPF DaemonSet being partly rolled out")
+				ds.Spec.Template.Spec.InitContainers = bootstrap()
+				Expect(r.client.Update(context.Background(), ds)).NotTo(HaveOccurred())
+				ds.Status.UpdatedNumberScheduled = 1
+				Expect(r.client.Status().Update(context.Background(), ds)).NotTo(HaveOccurred())
+				bpfEnabled, mode = declared(current(false, before))
+				Expect(bpfEnabled).To(Equal(ptr.To(false)))
+				Expect(mode).To(Equal(&before))
+
+				By("the eBPF DaemonSet being fully rolled out")
+				ds.Status.UpdatedNumberScheduled = nodes
+				Expect(r.client.Status().Update(context.Background(), ds)).NotTo(HaveOccurred())
+				bpfEnabled, mode = declared(current(false, before))
+				Expect(bpfEnabled).To(Equal(ptr.To(true)))
+				Expect(mode).To(Equal(ptr.To(v3.NFTablesModeEnabled)))
+			},
+			Entry("from Iptables", v3.NFTablesModeDisabled),
+			Entry("from Nftables", v3.NFTablesModeAuto),
+		)
+
+		It("keeps eBPF on through later rollouts", func() {
+			ds.Spec.Template.Spec.InitContainers = bootstrap()
+			ds.Status.UpdatedNumberScheduled = 1
+			Expect(r.client.Create(context.Background(), ds)).NotTo(HaveOccurred())
+			bpfEnabled, mode := declared(current(true, v3.NFTablesModeEnabled))
+			Expect(bpfEnabled).To(Equal(ptr.To(true)))
+			Expect(mode).To(Equal(ptr.To(v3.NFTablesModeEnabled)))
+		})
+
+		It("turns eBPF off without waiting, so a broken eBPF rollout can be backed out", func() {
+			i.Spec.CalicoNetwork.LinuxDataplane = ptr.To(operatorv1.LinuxDataplaneIptables)
+			ds.Status.NumberAvailable = 0
+			Expect(r.client.Create(context.Background(), ds)).NotTo(HaveOccurred())
+			bpfEnabled, mode := declared(current(true, v3.NFTablesModeEnabled))
+			Expect(bpfEnabled).To(Equal(ptr.To(false)))
+			Expect(mode).To(Equal(ptr.To(v3.NFTablesModeDisabled)))
+		})
 	})
 })
