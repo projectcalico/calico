@@ -3371,6 +3371,18 @@ func configureExpectedNodeEnvIPVersions(expectedNodeEnv []corev1.EnvVar, default
 	return expectedNodeEnv
 }
 
+var _ = DescribeTable("IsBPFNodeTemplate",
+	func(initContainer corev1.Container, expected bool) {
+		template := &corev1.PodTemplateSpec{Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "install-cni"}, initContainer}}}
+		Expect(render.IsBPFNodeTemplate(template)).To(Equal(expected))
+	},
+	Entry("eBPF", corev1.Container{Name: "ebpf-bootstrap", Command: []string{"calico", "component", "node", "init"}}, true),
+	Entry("another dataplane", corev1.Container{Name: "ebpf-bootstrap", Command: []string{"calico", "component", "node", "init", "--best-effort"}}, false),
+	Entry("eBPF, from an older operator", corev1.Container{Name: "ebpf-bootstrap", Command: []string{"calico-node", "-init"}}, true),
+	Entry("another dataplane, from an older operator", corev1.Container{Name: "ebpf-bootstrap", Command: []string{"calico-node", "-init", "-best-effort"}}, false),
+	Entry("no bootstrap container", corev1.Container{Name: "flexvol-driver"}, false),
+)
+
 func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.InstallationSpec) {
 	// Validate correct number of init containers.
 	numInitContainers := 1
@@ -3492,6 +3504,7 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 			expectedEbpfCmd = append(expectedEbpfCmd, "--best-effort")
 		}
 		Expect(ebpfBootstrap.Command).To(Equal(expectedEbpfCmd))
+		Expect(render.IsBPFNodeTemplate(&ds.Spec.Template)).To(Equal(bpf))
 	}
 	Expect(*ebpfBootstrap.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
 	Expect(*ebpfBootstrap.SecurityContext.Privileged).To(BeTrue())

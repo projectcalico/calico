@@ -29,7 +29,7 @@ import (
 var _ = Describe("BPF functional tests", func() {
 	Context("Daemonset rollout completion tests", func() {
 		var ds *appsv1.DaemonSet
-		var bpfVolume corev1.Volume
+		var bpfBootstrap corev1.Container
 		BeforeEach(func() {
 			ds = &appsv1.DaemonSet{
 				ObjectMeta: metav1.ObjectMeta{Name: common.NodeDaemonSetName, Namespace: common.CalicoNamespace},
@@ -46,41 +46,69 @@ var _ = Describe("BPF functional tests", func() {
 				},
 			}
 
-			bpfVolume = corev1.Volume{Name: render.BPFVolumeName}
+			bpfBootstrap = corev1.Container{Name: render.BPFBootstrapContainerName}
 		})
 
-		It("should return false if volume is not found", func() {
-			completed := isRolloutCompleteWithBPFVolumes(ds)
+		It("should return false if the eBPF bootstrap container is not found", func() {
+			completed := isBPFRolloutComplete(ds)
 			Expect(completed).To(BeFalse())
 		})
 
-		It("should return false if CurrentNumberScheduled is not matching UpdatedNumberScheduled", func() {
-			ds.Spec.Template.Spec.Volumes = append(ds.Spec.Template.Spec.Volumes, bpfVolume)
+		It("should return false if the status describes an older generation", func() {
+			ds.Spec.Template.Spec.InitContainers = []corev1.Container{bpfBootstrap}
+			ds.Generation = 2
+			ds.Status.ObservedGeneration = 1
+			Expect(isBPFRolloutComplete(ds)).To(BeFalse())
+		})
 
+		It("should return false if a node has no calico-node pod", func() {
+			ds.Spec.Template.Spec.InitContainers = []corev1.Container{bpfBootstrap}
+
+			// Kubernetes leaves such a node out of every count except the desired one.
+			ds.Status.DesiredNumberScheduled = 4
+			ds.Status.CurrentNumberScheduled = 3
+			ds.Status.UpdatedNumberScheduled = 3
+			ds.Status.NumberAvailable = 3
+			Expect(isBPFRolloutComplete(ds)).To(BeFalse())
+		})
+
+		It("should return false if the only node is between its old and new pods", func() {
+			ds.Spec.Template.Spec.InitContainers = []corev1.Container{bpfBootstrap}
+
+			ds.Status.DesiredNumberScheduled = 1
+			Expect(isBPFRolloutComplete(ds)).To(BeFalse())
+		})
+
+		It("should return false if some pods run the old template", func() {
+			ds.Spec.Template.Spec.InitContainers = []corev1.Container{bpfBootstrap}
+
+			ds.Status.DesiredNumberScheduled = 4
 			ds.Status.CurrentNumberScheduled = 4
 			ds.Status.UpdatedNumberScheduled = 2
 			ds.Status.NumberAvailable = 4
-			completed := isRolloutCompleteWithBPFVolumes(ds)
+			completed := isBPFRolloutComplete(ds)
 			Expect(completed).To(BeFalse())
 		})
 
-		It("should return false if CurrentNumberScheduled is not matching NumberAvailable", func() {
-			ds.Spec.Template.Spec.Volumes = append(ds.Spec.Template.Spec.Volumes, bpfVolume)
+		It("should return false if some pods are not available", func() {
+			ds.Spec.Template.Spec.InitContainers = []corev1.Container{bpfBootstrap}
 
+			ds.Status.DesiredNumberScheduled = 4
 			ds.Status.CurrentNumberScheduled = 4
 			ds.Status.UpdatedNumberScheduled = 4
 			ds.Status.NumberAvailable = 2
-			completed := isRolloutCompleteWithBPFVolumes(ds)
+			completed := isBPFRolloutComplete(ds)
 			Expect(completed).To(BeFalse())
 		})
 
-		It("should return true if CurrentNumberScheduled is matching NumberAvailable and CurrentNumberScheduled", func() {
-			ds.Spec.Template.Spec.Volumes = append(ds.Spec.Template.Spec.Volumes, bpfVolume)
+		It("should return true if every node has an updated and available pod", func() {
+			ds.Spec.Template.Spec.InitContainers = []corev1.Container{bpfBootstrap}
 
+			ds.Status.DesiredNumberScheduled = 4
 			ds.Status.CurrentNumberScheduled = 4
 			ds.Status.UpdatedNumberScheduled = 4
 			ds.Status.NumberAvailable = 4
-			completed := isRolloutCompleteWithBPFVolumes(ds)
+			completed := isBPFRolloutComplete(ds)
 			Expect(completed).To(BeTrue())
 		})
 	})
