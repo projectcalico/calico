@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/google/go-github/v53/github"
 
@@ -249,11 +250,7 @@ func (r *Releases) Publish(ctx context.Context, tag string, latest bool) error {
 	if !found {
 		return fmt.Errorf("no %s release %s to publish", r.repo, tag)
 	}
-
-	edit := &github.RepositoryRelease{Draft: github.Bool(false)}
-	if latest {
-		edit.MakeLatest = github.String("true")
-	}
+	edit := &github.RepositoryRelease{Draft: github.Bool(false), MakeLatest: github.String(strconv.FormatBool(latest))}
 	if _, _, err := r.svc.EditRelease(ctx, r.repo.Owner, r.repo.Name, rel.GetID(), edit); err != nil {
 		return fmt.Errorf("publishing %s release %s: %w", r.repo, tag, err)
 	}
