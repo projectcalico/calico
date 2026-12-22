@@ -1155,17 +1155,9 @@ func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, reque
 	// is reported and skipped rather than fought over, so the reconcile carries on: freezing
 	// everything the operator manages does not win the field back.
 	var fieldConflicts []error
-	if _, err := r.fieldManager.Apply(ctx, r.declareFelixConfiguration(ctx, defaulted, needsNamespaceMigration)); err != nil {
-		if !managedfields.IsFieldConflict(err) {
-			r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error updating FelixConfiguration", err, reqLogger)
-			return reconcile.Result{}, err
-		}
-		fieldConflicts = append(fieldConflicts, err)
-	}
 
-	// The return carries both writes, so the render below sees the health port and cgroup path
-	// a user may have kept.
-	felixConfiguration, err := r.fieldManager.Apply(ctx, r.declareBPFEnabled(ctx, defaulted, needsNamespaceMigration))
+	// The render below reads the health port and cgroup path a user may have kept.
+	felixConfiguration, err := r.applyFelixConfiguration(ctx, defaulted, needsNamespaceMigration)
 	if err != nil {
 		if !managedfields.IsFieldConflict(err) {
 			r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error updating FelixConfiguration", err, reqLogger)
@@ -1585,7 +1577,7 @@ func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, reque
 	certificateManager.AddToStatusManager(r.status, common.CalicoNamespace)
 
 	// Re-check whether eBPF can be enabled within Felix once calico-node has rolled out.
-	if _, err := r.fieldManager.Apply(ctx, r.declareBPFEnabled(ctx, defaulted, needsNamespaceMigration)); err != nil {
+	if _, err := r.applyFelixConfiguration(ctx, defaulted, needsNamespaceMigration); err != nil {
 		if !managedfields.IsFieldConflict(err) {
 			r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error updating resource", err, reqLogger)
 			return reconcile.Result{}, err
