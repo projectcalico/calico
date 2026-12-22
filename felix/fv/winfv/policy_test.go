@@ -277,4 +277,141 @@ var _ = Describe("Windows policy test", func() {
 			kubectlExec(fmt.Sprintf(`-t porter -- powershell -Command 'Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 %v'`, nginxB))
 		})
 	})
+
+	// A blocked connection doesn't show that a policy is programmed: a leftover tier
+	// or a transient drop during an HNS update looks the same.  So each spec first
+	// waits for a connection that only its new policy allows, and only then checks
+	// what that policy blocks.
+	Context("notNets tests", func() {
+		var calicoClient clientv3.Interface
+
+		BeforeEach(func() {
+			calicoClient = newClient()
+
+			By("waiting for the previous spec's tier to leave the dataplane")
+			Eventually(func() error { return porterGet(nginx) }, "60s", "2s").Should(Succeed())
+			Eventually(func() error { return wgetFrom("client", porter) }, "60s", "2s").Should(Succeed())
+		})
+
+		It("ingress allow with source notNets admits everything but the excluded pod", func() {
+			createTierWithPorterPolicy(calicoClient, "notnets-ingress", v3.Deny, func(p *v3.NetworkPolicy) {
+				p.Spec.Types = []v3.PolicyType{v3.PolicyTypeIngress}
+				p.Spec.Ingress = []v3.Rule{{
+					Action: v3.Allow,
+					Source: v3.EntityRule{NotNets: []string{client + "/32"}},
+				}}
+			})
+
+			Eventually(func() error { return wgetFrom("client-b", porter) }, "60s", "2s").Should(Succeed(),
+				"client-b should be allowed: it is outside the rule's notNets")
+			Eventually(func() error { return wgetFrom("client", porter) }, "60s", "2s").ShouldNot(Succeed(),
+				"client should hit the tier's default deny: it is inside the rule's notNets")
+		})
+
+		It("egress allow with destination notNets admits everything but the excluded pod", func() {
+			createTierWithPorterPolicy(calicoClient, "notnets-egress", v3.Deny, func(p *v3.NetworkPolicy) {
+				p.Spec.Types = []v3.PolicyType{v3.PolicyTypeEgress}
+				p.Spec.Egress = []v3.Rule{{
+					Action:      v3.Allow,
+					Destination: v3.EntityRule{NotNets: []string{nginx + "/32"}},
+				}}
+			})
+
+			Eventually(func() error { return porterGet(nginxB) }, "60s", "2s").Should(Succeed(),
+				"nginx-b should be allowed: it is outside the rule's notNets")
+			Eventually(func() error { return porterGet(nginx) }, "60s", "2s").ShouldNot(Succeed(),
+				"nginx should hit the tier's default deny: it is inside the rule's notNets")
+		})
+
+		It("egress deny with destination notNets denies everything but the excluded pod", func() {
+			// The allow for nginx-b gives the spec a connection that only this policy permits.
+			setNotNets := func(p *v3.NetworkPolicy, notNets ...string) {
+				p.Spec.Types = []v3.PolicyType{v3.PolicyTypeEgress}
+				p.Spec.Egress = []v3.Rule{
+					{
+						Action:      v3.Allow,
+						Destination: v3.EntityRule{Nets: []string{nginxB + "/32"}},
+					},
+					{
+						Action:      v3.Deny,
+						Destination: v3.EntityRule{NotNets: notNets},
+					},
+				}
+			}
+			policy := createTierWithPorterPolicy(calicoClient, "notnets-deny", v3.Pass, func(p *v3.NetworkPolicy) {
+				setNotNets(p, nginxB+"/32")
+			})
+
+			Eventually(func() error { return porterGet(nginxB) }, "60s", "2s").Should(Succeed(),
+				"nginx-b should be allowed by the policy's first rule")
+			Eventually(func() error { return porterGet(nginx) }, "60s", "2s").ShouldNot(Succeed(),
+				"nginx should be denied: it is outside the deny rule's notNets")
+
+			By("excluding nginx from the deny instead")
+			policy, err := calicoClient.NetworkPolicies().Get(context.Background(), policy.Namespace, policy.Name, options.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			setNotNets(policy, nginx+"/32")
+			_, err = calicoClient.NetworkPolicies().Update(context.Background(), policy, options.SetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func() error { return porterGet(nginx) }, "60s", "2s").Should(Succeed(),
+				"nginx should pass to the baseline allow: it is inside the rule's notNets")
+		})
+	})
 })
+
+// createTierWithPorterPolicy creates a tier ahead of the default tier, holding one
+// policy that selects the porter pod, and registers their deletion with DeferCleanup.
+func createTierWithPorterPolicy(
+	c clientv3.Interface,
+	name string,
+	defaultAction v3.Action,
+	configure func(*v3.NetworkPolicy),
+) *v3.NetworkPolicy {
+	ctx := context.Background()
+
+	tier := v3.NewTier()
+	tier.Name = name
+	order := float64(10)
+	tier.Spec.Order = &order
+	tier.Spec.DefaultAction = &defaultAction
+	_, err := c.Tiers().Create(ctx, tier, options.SetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() {
+		_, err := c.Tiers().Delete(ctx, name, options.DeleteOptions{})
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	p := v3.NewNetworkPolicy()
+	p.Name = name + ".porter"
+	p.Namespace = "demo"
+	p.Spec.Tier = name
+	p.Spec.Selector = "app == 'porter'"
+	configure(p)
+	p, err = c.NetworkPolicies().Create(ctx, p, options.SetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() {
+		_, err := c.NetworkPolicies().Delete(ctx, "demo", p.Name, options.DeleteOptions{})
+		Expect(err).NotTo(HaveOccurred())
+	})
+	return p
+}
+
+func wgetFrom(pod, ip string) error {
+	return kubectlExecErr(fmt.Sprintf(`-t %s -- wget %v -T 5 -qO -`, pod, ip))
+}
+
+func porterGet(ip string) error {
+	return kubectlExecErr(fmt.Sprintf(`-t porter -- powershell -Command 'Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 %v'`, ip))
+}
+
+// kubectlExecErr is kubectlExec for use inside Eventually: it returns the error
+// instead of failing the spec.
+func kubectlExecErr(command string) error {
+	cmd := fmt.Sprintf(`c:\k\kubectl.exe --kubeconfig=c:\k\config -n demo exec %v`, command)
+	_, stdErr, err := powershell(cmd)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, stdErr)
+	}
+	return nil
+}
