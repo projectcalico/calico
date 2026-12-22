@@ -155,6 +155,24 @@ func TestPRMatrixLeavesOutTheNightlyKernels(t *testing.T) {
 	}
 }
 
+func TestScheduledRunsWaitLongerForFullJobs(t *testing.T) {
+	kernels := realKernels(t)
+	for refType, want := range map[string][2]string{"PR": {"DEADLINE=10m", "16"}, "NIGHTLY": {"DEADLINE=45m", "51"}} {
+		_, specs := plan(refType, "", "", nil, kernels)
+		for _, j := range toJobs(specs, "calico") {
+			if j.ID == "load" {
+				if j.TimeoutMinutes != 16 {
+					t.Errorf("%s load: timeout %d, want 16", refType, j.TimeoutMinutes)
+				}
+				continue
+			}
+			if !slices.Contains(j.Command, want[0]) || strconv.Itoa(j.TimeoutMinutes) != want[1] {
+				t.Errorf("%s %s: %v, timeout %d; want %s, %s", refType, j.ID, j.Command, j.TimeoutMinutes, want[0], want[1])
+			}
+		}
+	}
+}
+
 func TestCronRunMatchesTheScheduledRun(t *testing.T) {
 	kernels := realKernels(t)
 	reason, specs := plan("PR", "calico-nightly", "a...b", diffOf("felix/bpf/ipsets/map.go"), kernels)

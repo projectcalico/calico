@@ -39,6 +39,37 @@ func TestReadLanes(t *testing.T) {
 	}
 }
 
+func TestReadLanesReadsEveryFVStep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "module.yaml")
+	module := `
+steps:
+  - name: felix-fv-plan
+  - name: felix-fv
+    matrix:
+      - name: a
+        env: [{name: FELIX_TEST_GROUP, value: 22.04-ipt}]
+  - name: felix-fv-bpf-iptables
+    matrix:
+      - name: b
+        env: [{name: FELIX_TEST_GROUP, value: bpf-24.04-ipt}]
+  - name: felix-ut
+    matrix:
+      - name: c
+        env: [{name: FELIX_TEST_GROUP, value: 22.04-nft}]
+`
+	if err := os.WriteFile(path, []byte(module), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lanes, err := readLanes(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []lane{{"22.04-ipt", classNonBPF}, {"bpf-24.04-ipt", classBPF}}
+	if !slices.Equal(lanes, want) {
+		t.Errorf("got %v, want %v", lanes, want)
+	}
+}
+
 func TestReadLanesRejectsDuplicateGroups(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "module.yaml")
 	module := `
@@ -64,6 +95,8 @@ func TestClassOf(t *testing.T) {
 		"22.04-nft":                       classNonBPF,
 		"bpf-24.04-ipt-with-ut":           classBPF,
 		"bpf-26.04-nft-with-ut-jitharden": classBPF,
+		"bpf-26.04-nft-netkit":            classBPF,
+		"bpf-26.04-nft-tc":                classBPF,
 	} {
 		if got := classOf(group); got != want {
 			t.Errorf("classOf(%q) = %s, want %s", group, got, want)
@@ -191,12 +224,13 @@ func TestManifestInputs(t *testing.T) {
 		{classNonBPF, `^felix/bpf-gpl/Makefile$`, true},
 		{classNonBPF, `^felix/bpf-gpl/include/`, false},
 		{classNonBPF, `^felix/bpf-apache/[^/]*\.c$`, true},
-		// The BPF lanes' "ut" batch runs both of these.
-		{classBPF, `^felix/bpf/ut/`, true},
-		{classBPF, `^felix/bpf/bpf_test\.go$`, true},
+		// No FV lane runs the BPF UTs; the kernel matrix does.
+		{classBPF, `^felix/bpf/ut/`, false},
+		{classBPF, `^felix/bpf/bpf_test\.go$`, false},
 		{classNonBPF, `^felix/bpf/ut/`, false},
 		{classNonBPF, `^felix/bpf/bpf_test\.go$`, false},
-		{classBPF, `^felix/hack/run-ut-bpf$`, true},
+		{classBPF, `^felix/hack/run-ut-bpf$`, false},
+		{classBPF, `^felix/hack/bpf-kernels/`, false},
 		{classNonBPF, `^felix/hack/run-ut-bpf$`, false},
 		{classNonBPF, `^felix/hack/bpf-kernels/`, false},
 		// Not compiled into anything FV runs.

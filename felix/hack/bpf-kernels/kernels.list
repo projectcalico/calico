@@ -12,7 +12,7 @@
 7.2   quay.io/lvh-images/kernel-images:7.2-20261021.083220@sha256:bf63595a91e8a7e9ed1d14e8446a9b2f4f72edaefe52b90f0c028b29e3eabbd8   load,full  yes  no  -
 # RHEL 9.7 (5.14 with backports): TCX backported, no netkit. Has CONFIG_BPF_JIT_ALWAYS_ON=y.
 rhel9.7      quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load,full  no   no   -
-rhel9.7-jit  quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load       no   yes  -
+rhel9.7-jit  quay.io/lvh-images/kernel-images:rhel9.7-20261021.083220@sha256:fc4795839d3ca7a153c00facc288b1c3642ada765fff4fb76d1b549f67b66ae9  load,nightly  no   yes  -
 # The kernel under development: catches verifier changes before they ship.
 bpf-next     quay.io/lvh-images/kernel-images:bpf-next-main  nightly  yes  no  -
 # Below the 5.17 floor: survey only, never in a default run.

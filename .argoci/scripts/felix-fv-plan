@@ -20,9 +20,9 @@ mkdir -p "$plan"
 
 # Calculate the scope of the memoization cache: the prefix of every key.  It
 # is per PR, so a run reuses only passes from earlier runs of its own PR, and
-# empty (memoization off) for anything else.
+# empty (memoization off) for anything else, a cron started from a PR included.
 scope=""
-if [ "${CI_GIT_REF_TYPE:-}" = PR ] && [ "${FELIX_FV_MEMO:-on}" = on ]; then
+if [ "${CI_GIT_REF_TYPE:-}" = PR ] && [ -z "${CI_CRON_NAME:-}" ] && [ "${FELIX_FV_MEMO:-on}" = on ]; then
   scope="felix-fv-memo/pr-${CI_GIT_PR_NUMBER}"
 fi
 echo "$scope" > "$plan/scope"
