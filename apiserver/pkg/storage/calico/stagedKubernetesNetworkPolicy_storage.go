@@ -122,6 +122,8 @@ func (rc StagedKubernetesNetworkPolicyConverter) convertToAAPIList(libcalicoList
 	for _, item := range lcgPolicyList.Items {
 		aapiPolicy := v3.StagedKubernetesNetworkPolicy{}
 		rc.convertToAAPI(&item, &aapiPolicy)
-		aapiPolicyList.Items = append(aapiPolicyList.Items, aapiPolicy)
+		if matched, err := pred.Matches(&aapiPolicy); err == nil && matched {
+			aapiPolicyList.Items = append(aapiPolicyList.Items, aapiPolicy)
+		}
 	}
 }
