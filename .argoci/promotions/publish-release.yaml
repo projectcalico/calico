@@ -72,6 +72,7 @@ steps:
 
   - name: post-release-checks
     depends: [openstack-packages]
+    image: gcr.io/tigera-cc-dev/ci-base/ubuntu-cloud-providers:v0.106
     timeout: 30m
     requests: {cpu: 1500m, memory: 4Gi}
     secretBundles:
