@@ -26,9 +26,18 @@ import (
 // birdPeer is how BIRD lists a BGP protocol in its reply to "show protocols all": a row of the
 // protocol table and then its details, cut down to the fields read.
 func birdPeer(row, bgpState, neighbor string) string {
+	return birdPeerWithRoutes(row, "", bgpState, neighbor)
+}
+
+// birdPeerWithRoutes is birdPeer with the route counts line that BIRD shows while the protocol is up.
+func birdPeerWithRoutes(row, routes, bgpState, neighbor string) string {
+	if routes != "" {
+		routes = "   Routes:         " + routes + "\n"
+	}
 	return "1002-" + row + "\n" +
 		"1006-  Description:    Connection to BGP peer\n" +
 		"   Preference:     100\n" +
+		routes +
 		"   BGP state:          " + bgpState + "\n" +
 		"     Neighbor address: " + neighbor + "\n" +
 		"     Neighbor AS:      64512\n" +
@@ -206,13 +215,13 @@ var _ = Describe("BIRD BGP sessions", func() {
 			birdPeer("Mesh_192_168_97_4 BGP      master   down   10:35:07    ", "Down", "192.168.97.4") +
 			birdPeer("Local_Workload_192_168_162_134 BGP      master   up     10:04:47    Established   ", "Established", "192.168.162.134") +
 			"0000 \n"
-		mesh := BGPSession{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh", Established: false}
+		mesh := BGPSession{Name: "Mesh_192_168_97_4", PeerIP: "192.168.97.4", PeerType: "NodeMesh"}
 
 		peers, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table), true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(toSessions(peers)).To(Equal([]BGPSession{
 			mesh,
-			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true},
+			{Name: "Local_Workload_192_168_162_134", PeerIP: "192.168.162.134", PeerType: "LocalWorkload", Established: true, State: v3.BGPSessionStateEstablished},
 		}))
 
 		By("leaving local workloads out for CalicoNodeStatus")
@@ -231,7 +240,26 @@ var _ = Describe("BIRD BGP sessions", func() {
 			Name:     "Local_Workload_fd00_10_244_0_586d_4461_e980_a284",
 			PeerIP:   "fd00:10:244:0:586d:4461:e980:a284",
 			PeerType: "LocalWorkload",
+			State:    v3.BGPSessionStateActive,
 		}}))
+	})
+
+	It("reports route counts when BIRD shows them, and session states", func() {
+		table := birdTableStart +
+			birdPeerWithRoutes("Mesh_10_0_0_1 BGP      master   up     10:04:47    Established", "12 imported, 34 exported, 100 preferred", "Established", "10.0.0.1") +
+			birdPeerWithRoutes("Mesh_10_0_0_2 BGP      master   up     10:04:47    Established", "5 imported, 2 filtered, 7 exported, 3 preferred", "Established", "10.0.0.2") +
+			birdPeer("Mesh_10_0_0_3 BGP      master   start  10:04:47    Connect", "Connect", "10.0.0.3") +
+			birdPeer("Mesh_10_0_0_4 BGP      master   start  10:04:47    Passive", "Passive", "10.0.0.4") +
+			"0000 \n"
+		peers, err := readBIRDPeers(getMockBirdConn(IPFamilyV4, table), true)
+		Expect(err).NotTo(HaveOccurred())
+		sessions := toSessions(peers)
+		Expect(sessions).To(HaveLen(4))
+		Expect(sessions[0].Routes).To(Equal(&BGPRoutes{Imported: 12, Exported: 34, Preferred: 100}))
+		Expect(sessions[1].Routes).To(Equal(&BGPRoutes{Imported: 5, Exported: 7, Preferred: 3}))
+		Expect(sessions[2].Routes).To(BeNil())
+		Expect(sessions[2].State).To(Equal(v3.BGPSessionStateConnect))
+		Expect(sessions[3].State).To(Equal(v3.BGPSessionStateIdle))
 	})
 
 	It("rejects a reply that ends before BIRD's end-of-reply marker", func() {

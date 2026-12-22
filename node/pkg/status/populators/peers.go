@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,10 @@ const localWorkloadPeerType = "Local_Workload"
 // Check for Word_<IP> where every octate is separated by "_", regardless of IP protocols
 // Example match: "Mesh_192_168_56_101" or "Mesh_fd80_24e2_f998_72d7__2"
 var bgpPeerRegex = regexp.MustCompile(`^(Global|Node|Mesh|` + localWorkloadPeerType + `)_(.+)$`)
+
+// birdRoutesRegex matches a BGP protocol's route counts in BIRD v1 "show protocols all" output,
+// which leaves them out while the protocol is down, e.g. disabled.
+var birdRoutesRegex = regexp.MustCompile(`^Routes:\s+(\d+) imported, (?:\d+ filtered, )?(\d+) exported, (\d+) preferred$`)
 
 // errIncompleteBIRDReply means BIRD closed the connection before the end of its reply, which
 // would otherwise look like a reply with fewer sessions or fields in it.
@@ -63,6 +68,7 @@ type bgpPeer struct {
 	since    string
 	bgpState string
 	info     string
+	routes   *BGPRoutes
 }
 
 var birdStateToBGPState map[string]apiv3.BGPSessionState = map[string]apiv3.BGPSessionState{
@@ -73,6 +79,17 @@ var birdStateToBGPState map[string]apiv3.BGPSessionState = map[string]apiv3.BGPS
 	"OpenConfirm": apiv3.BGPSessionStateOpenConfirm,
 	"Established": apiv3.BGPSessionStateEstablished,
 	"Close":       apiv3.BGPSessionStateClose,
+}
+
+// BGPSessionStates lists the BGP session states in the order of the BGP finite state machine.
+var BGPSessionStates = []apiv3.BGPSessionState{
+	apiv3.BGPSessionStateIdle,
+	apiv3.BGPSessionStateConnect,
+	apiv3.BGPSessionStateActive,
+	apiv3.BGPSessionStateOpenSent,
+	apiv3.BGPSessionStateOpenConfirm,
+	apiv3.BGPSessionStateEstablished,
+	apiv3.BGPSessionStateClose,
 }
 
 func (b *bgpPeer) toNodeStatusAPI() apiv3.CalicoNodePeer {
@@ -255,10 +272,13 @@ func scanBIRDPeers(ipv IPFamily, conn net.Conn) ([]*bgpPeer, error) {
 			if peer == nil {
 				break
 			}
-			if state, ok := strings.CutPrefix(strings.TrimSpace(line), "BGP state:"); ok {
+			detail := strings.TrimSpace(line)
+			if state, ok := strings.CutPrefix(detail, "BGP state:"); ok {
 				peer.bgpState = strings.TrimSpace(state)
-			} else if ip, ok := strings.CutPrefix(strings.TrimSpace(line), "Neighbor address:"); ok {
+			} else if ip, ok := strings.CutPrefix(detail, "Neighbor address:"); ok {
 				peer.peerIP = strings.TrimSpace(ip)
+			} else if m := birdRoutesRegex.FindStringSubmatch(detail); m != nil {
+				peer.routes = &BGPRoutes{Imported: atoi(m[1]), Exported: atoi(m[2]), Preferred: atoi(m[3])}
 			}
 		default:
 			return nil, fmt.Errorf("unexpected output line from BIRD: %s", str)
@@ -276,6 +296,12 @@ func scanBIRDPeers(ipv IPFamily, conn net.Conn) ([]*bgpPeer, error) {
 		return nil, err
 	}
 	return nil, errIncompleteBIRDReply
+}
+
+// atoi is only given strings of digits, so it can only fail on overflow.
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 func getBGPPeers(ipv IPFamily, includeLocalWorkloads bool) ([]*bgpPeer, error) {
@@ -303,6 +329,19 @@ type BGPSession struct {
 	// PeerType is NodeMesh, NodePeer, GlobalPeer or LocalWorkload.
 	PeerType    string
 	Established bool
+	// State is empty if BIRD reports a state outside the BGP state machine, e.g. for a
+	// disabled session.
+	State apiv3.BGPSessionState
+	// Routes is nil if BIRD did not report route counts, which it leaves out while the protocol is
+	// down, e.g. disabled.  A session that is merely not established still reports them.
+	Routes *BGPRoutes
+}
+
+// BGPRoutes counts the routes of a BGP session.
+type BGPRoutes struct {
+	Imported  int
+	Exported  int
+	Preferred int
 }
 
 // GetBGPSessions queries BIRD for its BGP sessions in the given IP family.  It returns an
@@ -322,11 +361,18 @@ func toSessions(peers []*bgpPeer) []BGPSession {
 		if p.peerType == localWorkloadPeerType {
 			peerType = "LocalWorkload"
 		}
+		state := birdStateToBGPState[p.bgpState]
+		if p.bgpState == "Passive" {
+			// A passive peer waiting for an incoming connection is Idle in the BGP FSM.
+			state = apiv3.BGPSessionStateIdle
+		}
 		sessions = append(sessions, BGPSession{
 			Name:        p.session,
 			PeerIP:      p.peerIP,
 			PeerType:    peerType,
-			Established: birdStateToBGPState[p.bgpState] == apiv3.BGPSessionStateEstablished,
+			Established: state == apiv3.BGPSessionStateEstablished,
+			State:       state,
+			Routes:      p.routes,
 		})
 	}
 	return sessions
