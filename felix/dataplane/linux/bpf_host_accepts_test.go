@@ -183,7 +183,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		Expect(fwd).To(ContainElement(MatchRegexp(
 			`^-A FORWARD -m mark --mark 0x5000000/0x5000000 -m conntrack --ctstate RELATED,ESTABLISHED ` +
 				`-m comment --comment "calico-host-accept:fwd-pre-bpf-flow-[0-9a-f]{8}" -j ACCEPT$`)))
-		Expect(fwd).To(ContainElement(ourRule("FORWARD", "fwd-to-wl-cali")))
+		Expect(fwd).To(ContainElement(ourRule("FORWARD", "fwd-to-wl")))
 		Expect(fake.rules("iptables-nft", "INPUT")).To(HaveLen(1))
 		Expect(fake.chains).NotTo(HaveKey("iptables-legacy"), "legacy has no filter table here")
 		for _, c := range fake.writes() {
@@ -208,19 +208,19 @@ var _ = Describe("BPF host filter accepts", func() {
 
 	It("matches by ID, so the way iptables lists a rule doesn't cause churn", func() {
 		fake.setRules("iptables-nft", "FORWARD", []string{
-			ourRule("FORWARD", "fwd-from-wl-cali"),
+			ourRule("FORWARD", "fwd-from-wl"),
 		})
 		newSUT(true, "insert").Reconcile()
 		Expect(fake.writes()).NotTo(ContainElement(ContainSubstring("-D FORWARD")))
-		Expect(fake.writes()).NotTo(ContainElement(ContainSubstring("fwd-from-wl-cali")))
+		Expect(fake.writes()).NotTo(ContainElement(ContainSubstring("fwd-from-wl")))
 	})
 
 	It("removes our stale and duplicate rules but not anyone else's", func() {
 		foreign := "-A FORWARD -j DOCKER-USER"
 		fake.setRules("iptables-nft", "FORWARD", []string{
 			foreign,
-			ourRule("FORWARD", "fwd-from-wl-cali"),
-			ourRule("FORWARD", "fwd-from-wl-cali"),
+			ourRule("FORWARD", "fwd-from-wl"),
+			ourRule("FORWARD", "fwd-from-wl"),
 			ourRule("FORWARD", "fwd-old-rule"),
 		})
 		newSUT(true, "insert").Reconcile()
@@ -309,7 +309,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		}
 
 		It("waits for one apply before removing anything", func() {
-			fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-from-wl-cali")})
+			fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-from-wl")})
 			h := newSUT(false, "insert")
 			Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
 			Expect(fake.calls).To(BeEmpty())
@@ -323,7 +323,7 @@ var _ = Describe("BPF host filter accepts", func() {
 
 		It("removes our rules, keeps others, then stops", func() {
 			foreign := "-A FORWARD -j DOCKER-USER"
-			fake.setRules("iptables-nft", "FORWARD", []string{foreign, ourRule("FORWARD", "fwd-from-wl-cali")})
+			fake.setRules("iptables-nft", "FORWARD", []string{foreign, ourRule("FORWARD", "fwd-from-wl")})
 			fake.setRules("iptables-nft", "INPUT", []string{ourRule("INPUT", "in-pre-bpf-flow")})
 
 			h := newSUT(false, "insert")
@@ -397,9 +397,9 @@ var _ = Describe("BPF host accept rules", func() {
 		rc := rules.Config{WorkloadIfacePrefixes: []string{"cali", "tap"}, EndpointToHostAction: "ACCEPT",
 			WireguardEnabled: true, WireguardListeningPort: 51820}
 		r := bpfHostAcceptRules(4, false, rc)
-		Expect(ids(r["INPUT"])).To(Equal([]string{"in-pre-bpf-flow", "in-from-wl-cali", "in-from-wl-tap"}))
+		Expect(ids(r["INPUT"])).To(Equal([]string{"in-pre-bpf-flow", "in-from-wl", "in-from-wl"}))
 		Expect(ids(r["FORWARD"])).To(ConsistOf("fwd-bypass", "fwd-bpfout", "fwd-pre-bpf-flow",
-			"fwd-to-wl-cali", "fwd-from-wl-cali", "fwd-to-wl-tap", "fwd-from-wl-tap"))
+			"fwd-to-wl", "fwd-from-wl", "fwd-to-wl", "fwd-from-wl"))
 	})
 
 	It("accepts WireGuard to the host otherwise", func() {
@@ -424,7 +424,7 @@ var _ = Describe("BPF host accept rules", func() {
 		fwd := bpfHostAcceptRules(4, false, rc)["FORWARD"]
 		seen := map[string]bool{}
 		for _, r := range fwd {
-			Expect(seen).NotTo(HaveKey(r.id), "prefixes that map to the same name still get distinct IDs")
+			Expect(seen).NotTo(HaveKey(r.id), "rules that share a name get distinct IDs")
 			seen[r.id] = true
 		}
 	})
@@ -434,6 +434,7 @@ var _ = Describe("BPF host accept rules", func() {
 			for _, r := range rs {
 				comment := r.render()[slices.Index(r.render(), "--comment")+1]
 				Expect(comment).NotTo(HavePrefix("cali:"))
+				Expect(comment).NotTo(ContainSubstring("cali-"), "the cleanup FVs check iptables-save for it")
 				Expect(comment).NotTo(ContainSubstring(" "))
 			}
 		}

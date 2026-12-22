@@ -396,14 +396,15 @@ func bpfHostAcceptRules(ipVersion uint8, bpfIPv6 bool, rc rules.Config) map[stri
 	in := []hostAcceptRule{
 		newHostAcceptRule("in-pre-bpf-flow", fallThroughEstablished...),
 	}
+	// Names leave out the interface prefix, which the ID's hash covers: "cali-" in an iptables
+	// comment reads as a Calico rule that cleanup missed.
 	for _, prefix := range rc.WorkloadIfacePrefixes {
-		p := hostAcceptID(prefix)
 		fwd = append(fwd,
-			newHostAcceptRule("fwd-to-wl-"+p, "-o", prefix+"+"),
-			newHostAcceptRule("fwd-from-wl-"+p, "-i", prefix+"+"),
+			newHostAcceptRule("fwd-to-wl", "-o", prefix+"+"),
+			newHostAcceptRule("fwd-from-wl", "-i", prefix+"+"),
 		)
 		if rc.EndpointToHostAction == "ACCEPT" {
-			in = append(in, newHostAcceptRule("in-from-wl-"+p,
+			in = append(in, newHostAcceptRule("in-from-wl",
 				append([]string{"-i", prefix + "+"}, mark(tcdefs.MarkSeen, tcdefs.MarkSeenMask)...)...))
 		}
 	}
@@ -421,16 +422,4 @@ func bpfHostAcceptRules(ipVersion uint8, bpfIPv6 bool, rc rules.Config) map[stri
 		}
 	}
 	return map[string][]hostAcceptRule{"FORWARD": fwd, "INPUT": in}
-}
-
-func hostAcceptID(s string) string {
-	var b strings.Builder
-	for _, c := range strings.ToLower(s) {
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
-			b.WriteRune(c)
-		} else {
-			b.WriteRune('-')
-		}
-	}
-	return b.String()
 }
