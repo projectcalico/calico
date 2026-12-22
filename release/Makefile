@@ -32,8 +32,11 @@ bin/release: $(shell find . -name "*.go" -or -name "*.gotmpl") internal/defaults
 ###############################################################################
 GOTESTSUM          := $(if $(DOCKER_GO_BUILD),gotestsum,bin/gotestsum)
 # An empty DOCKER_GO_BUILD runs the tests on the host.
-UT_RUN             := $(DOCKER_GO_BUILD) $(GOTESTSUM)
-FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(GOTESTSUM)
+# A worktree exports GIT_DIR, which would point every test's temp repo at the
+# real checkout.
+NO_GIT_DIR         := env -u GIT_DIR -u GIT_WORK_TREE
+UT_RUN             := $(DOCKER_GO_BUILD) $(NO_GIT_DIR) $(GOTESTSUM)
+FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(NO_GIT_DIR) $(GOTESTSUM)
 
 # Each test layer runs only the relevant tests for that layer.
 UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*'))))
@@ -100,7 +103,7 @@ ci: static-checks ut fv
 ###############################################################################
 # Hashrelease
 ###############################################################################
-.PHONY: hashrelease hashrelease-build hashrelease-publish
+.PHONY: hashrelease hashrelease-build hashrelease-publish hashrelease-validate
 hashrelease: hashrelease-build hashrelease-publish
 
 # Ensures helm is in the bin dir relative to repo root
@@ -112,6 +115,14 @@ hashrelease-build: bin/release
 
 hashrelease-publish: bin/release ../bin/helm
 	@bin/release hashrelease publish
+
+# Ensures gotestsum is in the bin dir relative to repo root
+../bin/gotestsum:
+	@$(MAKE) -C ../ bin/gotestsum
+
+# Reads the pin hashrelease-build wrote to tmp/, so a later CI step must restore it first.
+hashrelease-validate: bin/release ../bin/helm ../bin/gotestsum
+	@bin/release hashrelease validate
 
 hashrelease-svr-gc: bin/release
 	@bin/release hashrelease garbage-collect

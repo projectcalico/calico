@@ -145,7 +145,8 @@ func (s s3Store) remove(ctx context.Context, key string) error {
 }
 
 type gcsStore struct {
-	bucket *storage.BucketHandle
+	bucket       *storage.BucketHandle
+	cacheControl string
 }
 
 func (s gcsStore) list(ctx context.Context, prefix string) (map[string]object, error) {
@@ -175,6 +176,7 @@ func (s gcsStore) put(ctx context.Context, key, src string) error {
 	if ct := contentType(key); ct != "" {
 		out.ContentType = ct
 	}
+	out.CacheControl = s.cacheControl
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
 		return err

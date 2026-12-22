@@ -192,6 +192,9 @@ func GetPackages(releaseStream string) map[string][]PackageRevision {
 }
 
 func TestOpenStackPackages(t *testing.T) {
+	runWhen(t, false, actionRelease)
+	checkVersion(t, releaseVersion)
+
 	packageList := GetPackages(releaseVersion)
 	for packagePlatform, packageObjList := range packageList {
 		for _, packageObj := range packageObjList {
