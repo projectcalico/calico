@@ -310,10 +310,10 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
       -e CI_GIT_REPO_SLUG -e CI_GIT_BRANCH -e CI_GIT_REF_TYPE
       -e CI_GIT_PR_BRANCH -e CI_GIT_PR_NUMBER -e CI_GIT_PR_TITLE
     )
-    if [[ -n "${SANDCAT_INLINE_CALICO_MCP_BIN}" ]]; then
+    if [[ -n "${SANDCAT_INLINE_MYLO_BIN}" ]]; then
       sandcat_inline+=(
-        -v "${SANDCAT_INLINE_CALICO_MCP_BIN}:/usr/local/bin/calico-mcp:ro"
-        -e CALICO_MCP_BIN=/usr/local/bin/calico-mcp
+        -v "${SANDCAT_INLINE_MYLO_BIN}:/usr/local/bin/mylo:ro"
+        -e MYLO_BIN=/usr/local/bin/mylo
       )
     fi
     if [[ -n "${SANDCAT_INLINE_PR_CONTEXT}" ]]; then
