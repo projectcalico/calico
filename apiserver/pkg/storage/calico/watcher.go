@@ -58,6 +58,11 @@ func (rs *resourceStore) watchStreamingList(ctx context.Context, key string,
 
 	initialEvents := make([]watch.Event, 0, len(items)+1)
 	for _, item := range items {
+		// A later event for an object the client did not select is dropped, so one sent here would never be
+		// removed from the client's cache.
+		if matched, err := p.Matches(item); err != nil || !matched {
+			continue
+		}
 		initialEvents = append(initialEvents, watch.Event{Type: watch.Added, Object: item})
 	}
 	endBookmark := reflect.New(rs.aapiType).Interface().(runtime.Object)

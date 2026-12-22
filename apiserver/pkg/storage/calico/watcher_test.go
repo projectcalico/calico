@@ -345,6 +345,55 @@ func TestStreamingListSendsStateThenBookmarkThenWatches(t *testing.T) {
 	}
 }
 
+// unfilteredListConverter lists every object whatever the selector, so a test can tell the streaming list's own
+// filtering apart from the converter's.
+type unfilteredListConverter struct {
+	BGPFilterConverter
+}
+
+func (unfilteredListConverter) convertToAAPIList(libcalicoListObject resourceListObject, aapiListObj runtime.Object, _ storage.SelectionPredicate) {
+	sourceList := libcalicoListObject.(*v3.BGPFilterList)
+	targetList := aapiListObj.(*v3.BGPFilterList)
+	targetList.ListMeta = sourceList.ListMeta
+	targetList.Items = append(targetList.Items, sourceList.Items...)
+}
+
+func TestStreamingListAppliesSelectorToInitialEvents(t *testing.T) {
+	fakeWatcher := &fakeCalicoWatcher{results: make(chan cwatch.Event, 1)}
+	store := newStreamingListStore("42", nil, fakeWatcher, make(chan options.ListOptions, 1))
+	store.converter = unfilteredListConverter{}
+	store.list = func(context.Context, clientv3.Interface, clientOpts) (resourceListObject, error) {
+		return &v3.BGPFilterList{
+			ListMeta: metav1.ListMeta{ResourceVersion: "42"},
+			Items: []v3.BGPFilter{
+				{ObjectMeta: metav1.ObjectMeta{Name: "filter-selected", Labels: map[string]string{"app": "foo"}}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "filter-other", Labels: map[string]string{"app": "bar"}}},
+			},
+		}, nil
+	}
+
+	opts := streamingListOptions()
+	opts.Predicate.Label = labels.SelectorFromSet(labels.Set{"app": "foo"})
+	opts.Predicate.GetAttrs = func(obj runtime.Object) (labels.Set, fields.Set, error) {
+		return labels.Set(obj.(*v3.BGPFilter).Labels), nil, nil
+	}
+
+	watcher, err := store.WatchList(context.Background(), "projectcalico.org/bgpfilters", opts)
+	if err != nil {
+		t.Fatalf("streaming list failed: %v", err)
+	}
+	defer watcher.Stop()
+
+	selected := nextEvent(t, watcher)
+	if selected.Type != watch.Added || selected.Object.(*v3.BGPFilter).Name != "filter-selected" {
+		t.Fatalf("expected ADDED for filter-selected, got %s %v", selected.Type, selected.Object)
+	}
+	// Nothing would ever delete an unselected object from the client's cache, so it must not be sent at all.
+	if afterSelected := nextEvent(t, watcher); afterSelected.Type != watch.Bookmark {
+		t.Fatalf("expected the end-of-list BOOKMARK right after the selected object, got %s %v", afterSelected.Type, afterSelected.Object)
+	}
+}
+
 func TestStreamingListOfNothingStillSendsBookmark(t *testing.T) {
 	fakeWatcher := &fakeCalicoWatcher{results: make(chan cwatch.Event)}
 	store := newStreamingListStore("7", nil, fakeWatcher, make(chan options.ListOptions, 1))
