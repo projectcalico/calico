@@ -154,6 +154,17 @@ func TestReleaseUpload(t *testing.T) {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
 	})
+
+	t.Run("leaves the caller's requires alone", func(t *testing.T) {
+		requires := make([]string, 1, 4)
+		requires[0] = "extra"
+		u := ReleaseUpload(opts, requires...)
+		_ = append(requires, "images")
+		want := []string{"extra", outputs.MetadataStep, branch.PushTagStep}
+		if diff := cmp.Diff(want, u.Requires); diff != "" {
+			t.Errorf("Requires (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestReleasePublish(t *testing.T) {

@@ -66,6 +66,16 @@ func TestUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("leaves the caller's requires alone", func(t *testing.T) {
+		requires := make([]string, 1, 4)
+		requires[0] = "checksums"
+		u := Upload(opts("hashreleases"), requires...)
+		_ = append(requires, "images")
+		if diff := cmp.Diff([]string{"checksums", "metadata"}, u.Requires); diff != "" {
+			t.Errorf("Requires (-want +got):\n%s", diff)
+		}
+	})
+
 	t.Run("skips", func(t *testing.T) {
 		o := opts("hashreleases")
 		o.Skip = true
@@ -96,6 +106,12 @@ func TestServerValidate(t *testing.T) {
 		{name: "no bucket", source: "/out", release: "hr", wantErr: missing},
 		{name: "no source", bucket: "hashreleases", release: "hr", wantErr: "has no source"},
 		{name: "no hashrelease name", bucket: "hashreleases", source: "/out", wantErr: "no hashrelease name"},
+		{name: "name is .", bucket: "hashreleases", source: "/out", release: ".", wantErr: "must not be"},
+		{name: "name is ..", bucket: "hashreleases", source: "/out", release: "..", wantErr: "must not be"},
+		{name: "name is /", bucket: "hashreleases", source: "/out", release: "/", wantErr: "must not be"},
+		{name: "name climbs back to the root", bucket: "hashreleases", source: "/out", release: "a/..", wantErr: "must not be"},
+		{name: "name climbs into another folder", bucket: "hashreleases", source: "/out", release: "../x", wantErr: "must not be"},
+		{name: "name with dots inside", bucket: "hashreleases", source: "/out", release: "v3..30"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := Upload(UploadOptions{
