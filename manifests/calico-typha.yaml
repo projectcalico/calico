@@ -7248,7 +7248,8 @@ rules:
       - list
       - watch
       - delete
-  # Migration controller: manage API services during migration.
+  # Migration controller: manage API services during migration. An abort restores the
+  # aggregated APIService in place, so the controller needs update as well as create.
   - apiGroups: ["apiregistration.k8s.io"]
     resources:
       - apiservices
@@ -7257,6 +7258,7 @@ rules:
       - list
       - watch
       - create
+      - update
       - delete
   # Migration controller: read v1 resources and write v3 resources.
   - apiGroups: ["projectcalico.org"]

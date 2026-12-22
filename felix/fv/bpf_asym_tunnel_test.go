@@ -155,17 +155,22 @@ func describeBPFAsymTunnelTests() bool {
 			dumpW1.AddMatcher("forward", regexp.MustCompile(`10\.65\.0\.2\.30444 > 10\.65\.1\.2\.30444`))
 			dumpW1.Start(infra, "udp", "and", "dst", "host", "10.65.1.2")
 
-			for i, round := range []int{1, 3} {
+			// Two exchanges on one flow: the second checks the established entry. Replies use fwdID+1.
+			for _, fwdID := range []int{1, 3} {
 				By("Injecting the forward packet natively via eth20 (src = remote tunneled pod IP)")
-				_, err := extRouter.RunCmd("pktgen", w0.IP, w1.IP, "udp",
-					"--ip-id", fmt.Sprint(round), "--port-src", "30444", "--port-dst", "30444")
-				Expect(err).NotTo(HaveOccurred())
-				Eventually(dumpW1.MatchCountFn("forward"), "5s", "100ms").Should(BeNumerically("==", i+1),
+				// Resend: the first packets may race dataplane programming and be dropped.
+				before := dumpW1.MatchCount("forward")
+				Eventually(func() int {
+					_, err := extRouter.RunCmd("pktgen", w0.IP, w1.IP, "udp",
+						"--ip-id", fmt.Sprint(fwdID), "--port-src", "30444", "--port-dst", "30444")
+					Expect(err).NotTo(HaveOccurred())
+					return dumpW1.MatchCount("forward")
+				}, "10s", "1s").Should(BeNumerically(">", before),
 					"forward packet did not reach the local workload")
 
 				By("Sending the reply from the local workload")
-				_, err = w1.RunCmd("pktgen", w1.IP, w0.IP, "udp",
-					"--ip-id", fmt.Sprint(round+1), "--port-src", "30444", "--port-dst", "30444")
+				_, err := w1.RunCmd("pktgen", w1.IP, w0.IP, "udp",
+					"--ip-id", fmt.Sprint(fwdID+1), "--port-src", "30444", "--port-dst", "30444")
 				Expect(err).NotTo(HaveOccurred())
 			}
 

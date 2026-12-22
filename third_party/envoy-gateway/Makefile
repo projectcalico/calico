@@ -11,7 +11,7 @@ ENVOY_GATEWAY_VERSION=v1.9.4
 
 # This tree's go.mod needs a newer Go than GO_VERSION. "+auto" sets a floor
 # and moves higher only when go.mod asks.
-EXTRA_DOCKER_ARGS += -e GOTOOLCHAIN=go1.26.11+auto
+EXTRA_DOCKER_ARGS += -e GOTOOLCHAIN=go1.26.12+auto
 
 ##############################################################################
 # Include lib.Makefile before anything else

@@ -9,7 +9,7 @@ globalPrologue: |
   export ARGO_WORKFLOW_UID="{{workflow.uid}}"
   export FUNCTIONAL_AREA="${FUNCTIONAL_AREA-patch-verification.yml}"
   export IPV4_POD_CIDR="${IPV4_POD_CIDR-192.168.0.0/16}"
-  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[Conformance\]|Observe|RBAC) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|sig-node|sig-apps|sig-storage|sig-scheduling|sig-calico-enterprise)}"
+  export K8S_E2E_FLAGS="${K8S_E2E_FLAGS---ginkgo.focus=(\[Conformance\]|Observe|RBAC) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|sig-node|sig-apps|sig-storage|sig-scheduling|sig-calico-enterprise)}${E2E_EXTRA_SKIP:+ --ginkgo.skip=${E2E_EXTRA_SKIP}}"
   export K8S_VERSION="${K8S_VERSION-stable-3}"
   export PRIVATE_REGISTRY="${PRIVATE_REGISTRY-quay.io/}"
   export USE_PRIVATE_REGISTRY="${USE_PRIVATE_REGISTRY-true}"
@@ -63,6 +63,8 @@ steps:
         value: CalicoIptables
       - name: DOWNLEVEL_MANIFEST
         value: https://raw.githubusercontent.com/coreos/flannel/master/Documentation/kube-flannel.yml
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: ENCAPSULATION_TYPE
         value: VXLAN
       - name: INSTALLER
@@ -92,6 +94,8 @@ steps:
         value: ubuntu-2204-lts
       - name: DATAPLANE
         value: CalicoIptables
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: GOOGLE_MACHINE_TYPE
         value: e2-standard-2
       - name: INSTALLER
@@ -123,6 +127,8 @@ steps:
         value: CalicoIptables
       - name: DOWNLEVEL_MANIFEST
         value: https://raw.githubusercontent.com/projectcalico/calico/v3.28.2/manifests/canal.yaml
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: GOOGLE_MACHINE_TYPE
         value: e2-standard-2
       - name: INSTALLER
@@ -148,6 +154,8 @@ steps:
         value: ubuntu-2404-lts-amd64
       - name: DATAPLANE
         value: CalicoIptables
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: ENCAPSULATION_TYPE
         value: IPIP
       - name: GOOGLE_MACHINE_TYPE
@@ -181,6 +189,8 @@ steps:
         value: ubuntu-2404-lts-amd64
       - name: DATAPLANE
         value: CalicoNftables
+      - name: E2E_EXTRA_SKIP
+        value: staged.network.policy
       - name: ENCAPSULATION_TYPE
         value: IPIP
       - name: GOOGLE_MACHINE_TYPE

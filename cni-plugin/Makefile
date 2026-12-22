@@ -156,17 +156,21 @@ $(CONTAINERNETWORKING_PLUGINS_CLONED):
 	@$(foreach file,$(CN_FILES),find bin -name $(file) -type f -delete;)
 	git clone https://github.com/containernetworking/plugins.git containernetworking-plugins
 	git -C containernetworking-plugins checkout $(CNI_VERSION)
+	for patch in containernetworking-plugins-patches/*.patch; do \
+		patch -d containernetworking-plugins -p1 < "$$patch" || exit 1; \
+	done
 	touch $@
 
 CN_FLAGS=-ldflags "-X github.com/containernetworking/plugins/pkg/utils/buildversion.BuildVersion=$(GIT_VERSION)"
 
+# The CVE patch changes go.mod, so the vendor directory that upstream commits is rebuilt to match.
 $(BIN)/host-local $(BIN)/loopback $(BIN)/portmap $(BIN)/tuning  &: $(CONTAINERNETWORKING_PLUGINS_CLONED)
 	docker run \
 		$(EXTRA_DOCKER_ARGS) \
 		-v $(CURDIR)/containernetworking-plugins:/go/src/github.com/containernetworking/plugins:z \
 		-e LOCAL_USER_ID=$(LOCAL_USER_ID) -w /go/src/github.com/containernetworking/plugins --rm $(CALICO_BUILD) \
 		/bin/sh -xe -c ' \
-			GOFLAGS='-buildvcs=false' CGO_ENABLED=0 GOARCH=$(ARCH) ./build_linux.sh $(CN_FLAGS)'
+			go mod vendor && GOFLAGS='-buildvcs=false' CGO_ENABLED=0 GOARCH=$(ARCH) ./build_linux.sh $(CN_FLAGS)'
 	-mkdir -p $(BIN)
 	@$(foreach file,$(CN_FILES),cp containernetworking-plugins/bin/$(file) $(BIN);)
 

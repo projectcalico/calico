@@ -1,4 +1,4 @@
-FROM quay.io/coreos/etcd:v3.6.0 AS etcd
+FROM quay.io/coreos/etcd:v3.6.17 AS etcd
 
 FROM python:3.8
 
