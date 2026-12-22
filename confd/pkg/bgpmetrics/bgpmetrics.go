@@ -50,6 +50,8 @@ var writeTimeout = time.Minute
 // BIRD, which handles its CLI on the same thread as BGP and dumps every protocol on each scrape.
 const maxScrapesInFlight = 2
 
+var peerLabels = []string{"ip_version", "peer_ip", "peer_type", "session"}
+
 var (
 	birdQuerySuccessDesc = prometheus.NewDesc(
 		"calico_bgp_bird_query_success",
@@ -60,7 +62,19 @@ var (
 	peerUpDesc = prometheus.NewDesc(
 		"calico_bgp_peer_up",
 		"Whether the BGP session with a peer is established (1) or not (0).",
-		[]string{"ip_version", "peer_ip", "peer_type", "session"},
+		peerLabels,
+		nil,
+	)
+	peerStateDesc = prometheus.NewDesc(
+		"calico_bgp_peer_state",
+		"Whether the BGP session with a peer is in the given BGP state (1) or not (0).",
+		append(peerLabels, "state"),
+		nil,
+	)
+	peerRoutesDesc = prometheus.NewDesc(
+		"calico_bgp_peer_routes",
+		"Number of routes of the BGP session with a peer, by whether they were imported, exported or preferred.",
+		append(peerLabels, "route_type"),
 		nil,
 	)
 )
@@ -181,6 +195,8 @@ type collector struct {
 func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- birdQuerySuccessDesc
 	ch <- peerUpDesc
+	ch <- peerStateDesc
+	ch <- peerRoutesDesc
 }
 
 func (c *collector) Collect(ch chan<- prometheus.Metric) {
@@ -194,8 +210,18 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(birdQuerySuccessDesc, prometheus.GaugeValue, boolToFloat(err == nil), ipv.String())
 		for _, s := range sessions {
-			ch <- prometheus.MustNewConstMetric(peerUpDesc, prometheus.GaugeValue, boolToFloat(s.Established),
-				ipv.String(), s.PeerIP, s.PeerType, s.Name)
+			labels := []string{ipv.String(), s.PeerIP, s.PeerType, s.Name}
+			ch <- prometheus.MustNewConstMetric(peerUpDesc, prometheus.GaugeValue, boolToFloat(s.Established), labels...)
+			for _, state := range populator.BGPSessionStates {
+				ch <- prometheus.MustNewConstMetric(peerStateDesc, prometheus.GaugeValue,
+					boolToFloat(s.State == state), append(labels, string(state))...)
+			}
+			if r := s.Routes; r != nil {
+				for routeType, n := range map[string]int{"imported": r.Imported, "exported": r.Exported, "preferred": r.Preferred} {
+					ch <- prometheus.MustNewConstMetric(peerRoutesDesc, prometheus.GaugeValue,
+						float64(n), append(labels, routeType)...)
+				}
+			}
 		}
 	}
 }

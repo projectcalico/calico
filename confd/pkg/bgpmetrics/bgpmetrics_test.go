@@ -50,7 +50,11 @@ func fakeSessions(byFamily map[populator.IPFamily][]populator.BGPSession, errs m
 }
 
 func session(name, ip, peerType string, established bool) populator.BGPSession {
-	return populator.BGPSession{Name: name, PeerIP: ip, PeerType: peerType, Established: established}
+	s := populator.BGPSession{Name: name, PeerIP: ip, PeerType: peerType, Established: established}
+	if established {
+		s.State = apiv3.BGPSessionStateEstablished
+	}
+	return s
 }
 
 func socketErr(errs ...error) error {
@@ -90,6 +94,43 @@ calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.9",peer_type="NodePeer",sessio
 calico_bgp_peer_up{ip_version="4",peer_ip="10.0.0.9",peer_type="NodePeer",session="Node_10_0_0_9_port_1790"} 1
 `
 	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(expected), "calico_bgp_bird_query_success", "calico_bgp_peer_up"))
+}
+
+func TestCollectorReportsStateAndRoutes(t *testing.T) {
+	established := session("Mesh_10_0_0_2", "10.0.0.2", "NodeMesh", true)
+	established.Routes = &populator.BGPRoutes{Imported: 12, Exported: 34, Preferred: 10}
+	// BIRD reports no route counts for a session that is down.
+	active := session("Mesh_fd00__3", "fd00::3", "NodeMesh", false)
+	active.State = apiv3.BGPSessionStateActive
+	c := &collector{readSessions: fakeSessions(map[populator.IPFamily][]populator.BGPSession{
+		populator.IPFamilyV4: {established},
+		populator.IPFamilyV6: {active},
+	}, nil)}
+
+	expected := `
+# HELP calico_bgp_peer_routes Number of routes of the BGP session with a peer, by whether they were imported, exported or preferred.
+# TYPE calico_bgp_peer_routes gauge
+calico_bgp_peer_routes{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",route_type="exported",session="Mesh_10_0_0_2"} 34
+calico_bgp_peer_routes{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",route_type="imported",session="Mesh_10_0_0_2"} 12
+calico_bgp_peer_routes{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",route_type="preferred",session="Mesh_10_0_0_2"} 10
+# HELP calico_bgp_peer_state Whether the BGP session with a peer is in the given BGP state (1) or not (0).
+# TYPE calico_bgp_peer_state gauge
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="Active"} 0
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="Close"} 0
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="Connect"} 0
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="Established"} 1
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="Idle"} 0
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="OpenConfirm"} 0
+calico_bgp_peer_state{ip_version="4",peer_ip="10.0.0.2",peer_type="NodeMesh",session="Mesh_10_0_0_2",state="OpenSent"} 0
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="Active"} 1
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="Close"} 0
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="Connect"} 0
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="Established"} 0
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="Idle"} 0
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="OpenConfirm"} 0
+calico_bgp_peer_state{ip_version="6",peer_ip="fd00::3",peer_type="NodeMesh",session="Mesh_fd00__3",state="OpenSent"} 0
+`
+	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(expected), "calico_bgp_peer_routes", "calico_bgp_peer_state"))
 }
 
 func TestCollectorReportsBIRDQueryFailurePerFamily(t *testing.T) {
