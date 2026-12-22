@@ -176,7 +176,7 @@ var _ = Describe("BPF host filter accepts", func() {
 
 	It("adds the accepts to the existing chains of the host's filter table", func() {
 		h := newSUT(true, "insert")
-		Expect(h.CleanUp()).To(Equal(90 * time.Second))
+		Expect(h.Reconcile()).To(Equal(90 * time.Second))
 
 		fwd := fake.rules("iptables-nft", "FORWARD")
 		Expect(fwd).To(HaveLen(5))
@@ -193,15 +193,15 @@ var _ = Describe("BPF host filter accepts", func() {
 
 	It("leaves rules that are already there alone", func() {
 		h := newSUT(true, "insert")
-		h.CleanUp()
+		h.Reconcile()
 		fake.calls = nil
 
 		now = now.Add(30 * time.Second)
-		Expect(h.CleanUp()).To(Equal(60 * time.Second))
+		Expect(h.Reconcile()).To(Equal(60 * time.Second))
 		Expect(fake.calls).To(BeEmpty(), "rate limited")
 
 		now = now.Add(60 * time.Second)
-		h.CleanUp()
+		h.Reconcile()
 		Expect(fake.calls).NotTo(BeEmpty())
 		Expect(fake.writes()).To(BeEmpty(), "no delete and re-add")
 	})
@@ -210,7 +210,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		fake.setRules("iptables-nft", "FORWARD", []string{
 			ourRule("FORWARD", "fwd-from-wl-cali"),
 		})
-		newSUT(true, "insert").CleanUp()
+		newSUT(true, "insert").Reconcile()
 		Expect(fake.writes()).NotTo(ContainElement(ContainSubstring("-D FORWARD")))
 		Expect(fake.writes()).NotTo(ContainElement(ContainSubstring("fwd-from-wl-cali")))
 	})
@@ -223,7 +223,7 @@ var _ = Describe("BPF host filter accepts", func() {
 			ourRule("FORWARD", "fwd-from-wl-cali"),
 			ourRule("FORWARD", "fwd-old-rule"),
 		})
-		newSUT(true, "insert").CleanUp()
+		newSUT(true, "insert").Reconcile()
 
 		fwd := fake.rules("iptables-nft", "FORWARD")
 		Expect(fwd).To(ContainElement(foreign))
@@ -236,7 +236,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		old := ourRule("INPUT", "in-wireguard")
 		fake.setRules("iptables-nft", "INPUT", []string{old})
 		rc.WireguardListeningPort = 51821
-		newSUT(true, "insert").CleanUp()
+		newSUT(true, "insert").Reconcile()
 
 		in := fake.rules("iptables-nft", "INPUT")
 		Expect(in).NotTo(ContainElement(old))
@@ -247,13 +247,13 @@ var _ = Describe("BPF host filter accepts", func() {
 	It("still updates INPUT when FORWARD fails", func() {
 		fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-old-rule")})
 		fake.delErr = errors.New("exit status 1")
-		Expect(newSUT(true, "insert").CleanUp()).To(Equal(hostAcceptRetryInterval))
+		Expect(newSUT(true, "insert").Reconcile()).To(Equal(hostAcceptRetryInterval))
 		Expect(fake.rules("iptables-nft", "INPUT")).To(ConsistOf(ourRule("INPUT", "in-pre-bpf-flow")))
 	})
 
 	It("adds before it deletes", func() {
 		fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-old-rule")})
-		newSUT(true, "insert").CleanUp()
+		newSUT(true, "insert").Reconcile()
 		w := fake.writes()
 		lastAdd := slices.IndexFunc(w, func(c string) bool { return strings.Contains(c, " -I FORWARD ") })
 		del := slices.IndexFunc(w, func(c string) bool { return strings.Contains(c, " -D FORWARD ") })
@@ -262,32 +262,32 @@ var _ = Describe("BPF host filter accepts", func() {
 	})
 
 	It("appends in append mode", func() {
-		newSUT(true, "Append").CleanUp()
+		newSUT(true, "Append").Reconcile()
 		Expect(fake.writes()).To(HaveEach(ContainSubstring(" -A ")))
 	})
 
 	It("touches no backend whose filter table doesn't exist", func() {
 		chains = map[string]map[string]bool{}
-		newSUT(true, "insert").CleanUp()
+		newSUT(true, "insert").Reconcile()
 		Expect(fake.calls).To(BeEmpty())
 	})
 
 	It("doesn't create a chain the host doesn't have", func() {
 		chains[environment.IPTablesBackendNFT] = map[string]bool{"FORWARD": true}
-		newSUT(true, "insert").CleanUp()
+		newSUT(true, "insert").Reconcile()
 		Expect(fake.calls).NotTo(ContainElement(ContainSubstring("INPUT")))
 	})
 
 	It("retries sooner after a failure", func() {
 		fake.listErr = errors.New("exit status 1")
-		Expect(newSUT(true, "insert").CleanUp()).To(Equal(hostAcceptRetryInterval))
+		Expect(newSUT(true, "insert").Reconcile()).To(Equal(hostAcceptRetryInterval))
 	})
 
 	DescribeTable("writes nothing to a chain iptables-nft can't read",
 		func(l fakeList) {
 			fake.lists["iptables-nft FORWARD"] = l
 			fake.lists["iptables-nft INPUT"] = l
-			Expect(newSUT(true, "insert").CleanUp()).To(Equal(90*time.Second), "no fast retry; it won't fix itself")
+			Expect(newSUT(true, "insert").Reconcile()).To(Equal(90*time.Second), "no fast retry; it won't fix itself")
 			Expect(fake.writes()).To(BeEmpty())
 		},
 		Entry("a rule only nft can express", fakeList{out: incompatibleRule, err: errors.New("exit status 1")}),
@@ -298,7 +298,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		chains[environment.IPTablesBackendLegacy] = map[string]bool{"FORWARD": true}
 		fake.lists["iptables-nft FORWARD"] = fakeList{out: incompatibleBaseChain}
 		fake.lists["iptables-legacy FORWARD"] = fakeList{out: "Another app is currently holding the xtables lock", err: errors.New("exit status 4")}
-		Expect(newSUT(true, "insert").CleanUp()).To(Equal(hostAcceptRetryInterval))
+		Expect(newSUT(true, "insert").Reconcile()).To(Equal(hostAcceptRetryInterval))
 	})
 
 	Describe("inactive", func() {

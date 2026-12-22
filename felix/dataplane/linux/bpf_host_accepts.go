@@ -66,13 +66,13 @@ func newHostAcceptRule(name string, args ...string) hostAcceptRule {
 // its own nftables table can't override a DROP policy that Docker or a hardening guide set on the
 // iptables FORWARD or INPUT chain.
 //
-// When inactive it only removes rules an earlier Felix inserted.
+// Active, the dataplane calls Reconcile on every apply. Inactive, it's a CleanupTable that only
+// removes rules an earlier Felix inserted.
 //
 // It drives the iptables CLI one chain at a time instead of iptables-save/restore: iptables-nft-save
 // refuses a whole table that holds a rule it can't express (#13263), and the host owns this table.
 type bpfHostFilterAccepts struct {
 	ipVersion uint8
-	active    bool
 	desired   map[string][]hostAcceptRule
 	appendTo  bool
 
@@ -105,9 +105,11 @@ func newBPFHostFilterAccepts(
 	if onStillAlive == nil {
 		onStillAlive = func() {}
 	}
+	if !active {
+		desired = nil
+	}
 	return &bpfHostFilterAccepts{
 		ipVersion: ipVersion,
-		active:    active,
 		desired:   desired,
 		appendTo:  strings.EqualFold(insertMode, "append"),
 		run: func(name string, args ...string) ([]byte, error) {
@@ -129,38 +131,14 @@ func (h *bpfHostFilterAccepts) IPVersion() uint8 {
 	return h.ipVersion
 }
 
-// CleanUp reconciles at most once per interval; the dataplane calls it on every apply. Inactive, it
-// stops after one clean pass, or after a few failed ones: it runs in every mode, on hosts where these
-// rules were most likely never added.
-func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
-	if h.cleaned {
-		return 0
-	}
+// Reconcile adds missing accepts and removes stale ones, at most once per interval.
+func (h *bpfHostFilterAccepts) Reconcile() time.Duration {
 	now := h.timeNow()
-	// Inactive, the first removal waits for an apply, so a mode that has its own accepts writes them first.
-	if !h.active && h.nextPass.IsZero() {
-		h.nextPass = now.Add(hostAcceptRetryInterval)
-		return hostAcceptRetryInterval
-	}
 	if now.Before(h.nextPass) {
 		return h.nextPass.Sub(now)
 	}
-	err := h.reconcile()
-	if !h.active {
-		h.attempts++
-		if err == nil || h.attempts >= hostAcceptInactiveAttempts {
-			if err != nil {
-				log.WithError(err).WithField("ipVersion", h.ipVersion).Info(
-					"Couldn't check the host's iptables filter table for BPF accept rules to remove; giving up")
-			}
-			h.cleaned = true
-			return 0
-		}
-		h.nextPass = now.Add(hostAcceptRetryInterval)
-		return hostAcceptRetryInterval
-	}
 	wait := h.interval
-	if err != nil {
+	if err := h.reconcile(); err != nil {
 		log.WithError(err).WithField("ipVersion", h.ipVersion).Warn(
 			"Failed to update the BPF accept rules in the host's iptables filter table; will retry")
 		if !onlyUnreadable(err) {
@@ -169,6 +147,35 @@ func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
 	}
 	h.nextPass = now.Add(wait)
 	return wait
+}
+
+// CleanUp removes the accepts. It stops after one clean pass, or after a few failed ones: it runs in
+// every mode but BPF with nftables, on hosts where these rules were most likely never added.
+func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
+	if h.cleaned {
+		return 0
+	}
+	now := h.timeNow()
+	// The first removal waits for an apply, so a mode that has its own accepts writes them first.
+	if h.nextPass.IsZero() {
+		h.nextPass = now.Add(hostAcceptRetryInterval)
+		return hostAcceptRetryInterval
+	}
+	if now.Before(h.nextPass) {
+		return h.nextPass.Sub(now)
+	}
+	err := h.reconcile()
+	h.attempts++
+	if err == nil || h.attempts >= hostAcceptInactiveAttempts {
+		if err != nil {
+			log.WithError(err).WithField("ipVersion", h.ipVersion).Info(
+				"Couldn't check the host's iptables filter table for BPF accept rules to remove; giving up")
+		}
+		h.cleaned = true
+		return 0
+	}
+	h.nextPass = now.Add(hostAcceptRetryInterval)
+	return hostAcceptRetryInterval
 }
 
 func (h *bpfHostFilterAccepts) reconcile() error {
@@ -216,11 +223,7 @@ func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
 		if !chains[chain] {
 			continue
 		}
-		var want []hostAcceptRule
-		if h.active {
-			want = h.desired[chain]
-		}
-		if err := h.reconcileChain(binary, chain, want); err != nil {
+		if err := h.reconcileChain(binary, chain, h.desired[chain]); err != nil {
 			errs = append(errs, fmt.Errorf("chain %s: %w", chain, err))
 		}
 	}
