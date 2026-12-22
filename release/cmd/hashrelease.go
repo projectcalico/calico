@@ -527,7 +527,7 @@ var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli
 			}
 		}
 		if c.Bool(helmChartsFlagName) && c.Bool(helmIndexFlagName) {
-			p.ChartIndexURL = site + "/" + charts.DirName
+			p.ChartIndexURL = hashreleaseserver.HashreleaseURL(pin.ReleaseName, charts.DirName)
 		}
 		return runPostreleaseChecks(cfg, p)
 	}

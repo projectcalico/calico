@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 
@@ -56,7 +58,7 @@ func Upload(o UploadOptions, requires ...string) distribution.Upload {
 		Name:     PublishStep,
 		Source:   o.Source,
 		Skip:     o.Skip,
-		Requires: append(requires, outputs.MetadataStep),
+		Requires: slices.Concat(requires, []string{outputs.MetadataStep}),
 		Handler: Server{
 			GCS:         bucket,
 			Release:     o.Release,
@@ -100,10 +102,13 @@ func (s Server) Publish(ctx context.Context, src string) error {
 
 func (s Server) Validate(u distribution.Upload) error {
 	var errs []error
-	// The name is the bucket prefix: without one, the sync mirrors onto the
-	// bucket root and deletes everything else there.
-	if s.Release.Name == "" {
+	// The name is the bucket prefix, and the sync deletes whatever else is
+	// under it: a name that resolves to the root or another folder wipes it.
+	switch n := s.Release.Name; {
+	case n == "":
 		errs = append(errs, fmt.Errorf("no hashrelease name"))
+	case n == "." || n == ".." || strings.Contains(n, "/"):
+		errs = append(errs, fmt.Errorf("hashrelease name %q must not be . or .. or contain /", n))
 	}
 	if !s.Config.Valid() {
 		errs = append(errs, fmt.Errorf("missing hashrelease server configuration"))
