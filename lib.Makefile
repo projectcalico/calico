@@ -423,7 +423,7 @@ DOCKER_PULL =
 endif
 
 # DOCKER_BUILD is the base build command used for building all images.
-DOCKER_BUILD=docker buildx build --load --platform=linux/$(ARCH) $(DOCKER_PULL) \
+DOCKER_BUILD=docker buildx build --load --provenance=false --platform=linux/$(ARCH) $(DOCKER_PULL) \
 	--build-arg CALICO_BASE=$(CALICO_BASE) \
 	--build-arg GIT_VERSION=$(GIT_VERSION) \
 	--build-arg UBI_IMAGE=$(UBI_IMAGE)
@@ -432,7 +432,8 @@ DOCKER_BUILD=docker buildx build --load --platform=linux/$(ARCH) $(DOCKER_PULL) 
 # prompt, which hangs a CI job until the pipeline timeout.
 export GIT_TERMINAL_PROMPT ?= 0
 
-fetch_file = $(REPO_ROOT)/hack/fetch-file $(1) $(2)
+# Other repos download this file as their Makefile.common and have no hack/ scripts.
+fetch_file = $(if $(wildcard $(REPO_ROOT)/hack/fetch-file),$(REPO_ROOT)/hack/fetch-file $(1) $(2),curl -sSfL --retry 5 -o $(2) $(1))
 fetch_repo = $(REPO_ROOT)/hack/fetch-repo $(1) $(2) $(3)
 
 DEFAULT_GO_CACHE_PATH := $(REPO_ROOT)/.go-pkg-cache
@@ -1389,6 +1390,11 @@ build-images: var-require-all-BUILD_IMAGES
 image-tag-prefix:
 	@echo $(IMAGETAG_PREFIX)
 
+# valid-arches echoes the arches this component builds. A Makefile that sets
+# ARCHES itself overrides the ones a release asks for.
+valid-arches:
+	@echo $(VALIDARCHES)
+
 # sem-cut-release triggers the cut-release pipeline (or test-cut-release if CONFIRM is not specified) in semaphore to
 # cut the release. The pipeline is triggered for the current commit, and the branch it's triggered on is calculated
 # from the RELEASE_VERSION, CNX, and OS variables given.
@@ -1579,6 +1585,7 @@ CRANE_OS = Windows
 else
 CRANE_OS = $(shell uname -s)
 endif
+CRANE_VERSION ?= v0.21.6
 CRANE_URL = https://github.com/google/go-containerregistry/releases/download/$(CRANE_VERSION)/go-containerregistry_$(CRANE_OS)_$(CRANE_ARCH).tar.gz
 
 .PHONY: bin/crane

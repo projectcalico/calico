@@ -15,13 +15,16 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/sirupsen/logrus"
+	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/fsutil"
@@ -55,6 +58,14 @@ func Build(m Manifests, generate, ocpBundle bool, opts ...BuildOption) error {
 	return s.buildOCPBundle()
 }
 
+func Built(root, outputDir string, ocpBundle bool) error {
+	errs := []error{Archive(root).Present()}
+	if ocpBundle {
+		errs = append(errs, fsutil.FilePresent(BundlePath(outputDir)))
+	}
+	return errors.Join(errs...)
+}
+
 func (s settings) generate() (cleanup func() error, err error) {
 	cleanup = s.reset
 
@@ -78,29 +89,25 @@ func (s settings) reset() error {
 	return nil
 }
 
+// Clearing dest first drops what an earlier run collected but generation no
+// longer makes.
 func (s settings) collectInto(dest string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return s.Errorf("clearing %s: %w", dest, err)
+	}
 	if err := os.MkdirAll(dest, fsutil.DirPerms); err != nil {
 		return s.Errorf("creating %s: %w", dest, err)
 	}
-	// Trailing separators stop rsync nesting the directory inside itself.
-	args := rsyncArgs()
-	args = append(args, Dir(s.RepoRoot)+"/", dest+"/")
-	if _, err := s.Run("rsync", args, command.WithLogFile(s.LogPath("rsync"))); err != nil {
+	src := Dir(s.RepoRoot)
+	files, err := fsutil.ListFiles(src, shipped...)
+	if err != nil {
+		return s.Errorf("listing manifests in %s: %w", src, err)
+	}
+	if err := fsutil.LinkOrCopyFiles(src, dest, files); err != nil {
 		return s.Errorf("copying manifests to %s: %w", dest, err)
 	}
-	s.Logger().WithField("dir", dest).Info("Collected manifests")
+	s.Logger().WithField("dir", dest).WithField("files", len(files)).Info("Collected manifests")
 	return nil
-}
-
-func rsyncArgs() []string {
-	args := []string{"-av", "--delete"}
-	for _, name := range excluded {
-		args = append(args, "--exclude="+name)
-	}
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		args = append(args, "--verbose", "--progress")
-	}
-	return args
 }
 
 // The make target writes the bundle outside the manifests tree, so it needs
@@ -165,8 +172,8 @@ func AssertVersions(m Manifests, opts ...AssertOption) error {
 const imageKey = "image"
 
 func isImage(ref, image string) bool {
-	name, _, _ := strings.Cut(ref, ":")
-	return name == image || strings.HasSuffix(name, "/"+image)
+	repo, _, _ := strings.Cut(ref, ":")
+	return repo == image || strings.HasSuffix(repo, "/"+image)
 }
 
 func (s settings) assertImage(file, img string) error {
@@ -205,15 +212,47 @@ func applyTo(opt any, s *settings) error {
 	}
 }
 
+// Images are matched by name alone, since a release rewrites their registry and org.
 var (
-	productImage     = "calico/calico"
+	productImage     = "calico"
 	productManifest  = "ocp/02-tigera-operator.yaml"
 	operatorManifest = "tigera-operator.yaml"
 )
 
-// Versions returns the product and operator versions the manifests in the tree are at.
-func Versions(repoRoot string) (version.Version, version.Version, error) {
+// branchTagError means an image carries a release branch's name, as it does
+// until that branch's first release.
+type branchTagError struct {
+	image, manifest, stream string
+}
+
+func (e *branchTagError) Error() string {
+	return fmt.Sprintf("%s in manifest %s is tagged with a release branch name", e.image, e.manifest)
+}
+
+// Versions returns the product and operator versions the manifests in the tree
+// are at. Before a branch's first release, both come from its cut's dev tag.
+func Versions(r command.CommandRunner, repoRoot string) (version.Version, version.Version, error) {
 	productVersion, err := versionFromManifest(repoRoot, productManifest, productImage)
+	var branchTag *branchTagError
+	if errors.As(err, &branchTag) {
+		desc, err := command.Git(r).In(repoRoot).Version(true)
+		if err != nil {
+			return version.Version{}, version.Version{}, fmt.Errorf("git version: %w", err)
+		}
+		gitVer, err := version.New(desc)
+		if err != nil {
+			return version.Version{}, version.Version{}, fmt.Errorf("no version tag found from %q, tags may need fetching: %w", desc, err)
+		}
+		first, err := version.DetermineReleaseVersion(gitVer, defaults.DevTagSuffix())
+		if err != nil {
+			return version.Version{}, version.Version{}, fmt.Errorf("first release from %s: %w", gitVer, err)
+		}
+		// A dev tag from another stream means this branch's own cut tag is missing.
+		if want := strings.Split(branchTag.stream, "-")[0]; first.PrimaryStream() != want {
+			return version.Version{}, version.Version{}, fmt.Errorf("dev tag %s is not on the %s stream", desc, want)
+		}
+		return first, first, nil
+	}
 	if err != nil {
 		return version.Version{}, version.Version{}, err
 	}
@@ -230,16 +269,20 @@ func versionFromManifest(repoRoot, manifest, imgMatch string) (version.Version, 
 		return version.Version{}, fmt.Errorf("read %s image from manifest %s: %w", imgMatch, manifest, err)
 	}
 	for _, i := range imgs {
-		if strings.Contains(i, imgMatch) {
-			splits := strings.SplitAfter(i, ":")
-			ver := splits[len(splits)-1]
-			// On the default branch the image is tagged "master", which is not a
-			// valid semver; treat it as the v0.0.0 dev version.
-			if ver == defaults.Branch {
-				ver = "v0.0.0"
-			}
-			return version.New(ver)
+		tag, err := name.NewTag(i)
+		if err != nil || path.Base(tag.RepositoryStr()) != imgMatch {
+			continue
 		}
+		ver := tag.TagStr()
+		if stream, ok := branch.ParseReleaseBranch(defaults.ReleaseBranchPrefix(), ver); ok {
+			return version.Version{}, &branchTagError{image: i, manifest: manifest, stream: stream}
+		}
+		// On the default branch the image is tagged "master", which is not a
+		// valid semver; treat it as the v0.0.0 dev version.
+		if ver == defaults.Branch {
+			ver = "v0.0.0"
+		}
+		return version.New(ver)
 	}
 	return version.Version{}, fmt.Errorf("no images matching %s in manifest %s", imgMatch, manifest)
 }
