@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,7 @@ const (
 // Config is the configuration for the image scanner.
 type Config struct {
 	// APIURL is the URL for the Image Scan Service API
-	APIURL string
+	APIURL *url.URL
 
 	// Token is the token for the Image Scan Service API
 	Token string
@@ -44,8 +45,21 @@ type Config struct {
 	Scanner string
 }
 
-func (c *Config) Valid() bool {
-	return c.APIURL != "" && c.Token != "" && c.Scanner != ""
+func (c *Config) Valid() error {
+	var errs []string
+	if c.APIURL == nil {
+		errs = append(errs, "APIURL is empty")
+	}
+	if c.Token == "" {
+		errs = append(errs, "Token is empty")
+	}
+	if c.Scanner == "" {
+		errs = append(errs, "Scanner is empty")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid config: %s", strings.Join(errs, ", "))
+	}
+	return nil
 }
 
 type scanResult struct {
@@ -66,8 +80,8 @@ func New(cfg Config) *Scanner {
 
 // Scan sends a request to the image scanner to scan the given images for the given product code and stream.
 func (i *Scanner) Scan(productCode string, images []string, stream string, release bool, outputDir string) error {
-	if !i.config.Valid() {
-		return fmt.Errorf("invalid image scanner configuration")
+	if err := i.config.Valid(); err != nil {
+		return err
 	}
 	if len(images) == 0 {
 		logrus.Warn("No images to send to scanner, skipping...")
@@ -90,7 +104,7 @@ func (i *Scanner) Scan(productCode string, images []string, stream string, relea
 		logrus.WithError(err).Error("Failed to marshal payload for image scanner")
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/iss/scan", i.config.APIURL), bytes.NewReader(marshalled))
+	req, err := http.NewRequest(http.MethodPost, i.config.APIURL.JoinPath("iss", "scan").String(), bytes.NewReader(marshalled))
 	if err != nil {
 		logrus.WithError(err).Error("Failed to create request for image scanner")
 		return err

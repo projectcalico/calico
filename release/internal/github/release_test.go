@@ -26,6 +26,9 @@ import (
 	"testing"
 
 	"github.com/google/go-github/v53/github"
+
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 // fakeReleases records what a call did, so a test asserts on the request
@@ -497,4 +500,61 @@ func TestLatestTag(t *testing.T) {
 			t.Errorf("got (%q, %v), want (\"\", nil)", got, err)
 		}
 	})
+}
+
+// fakeMilestones serves one milestone per page, so a lookup must follow pages.
+type fakeMilestones map[string]string
+
+func (f fakeMilestones) ListMilestones(_ context.Context, _, _ string, opts *github.MilestoneListOptions) ([]*github.Milestone, *github.Response, error) {
+	var titles []string
+	for title, state := range f {
+		if opts.State == "all" || state == opts.State {
+			titles = append(titles, title)
+		}
+	}
+	slices.Sort(titles)
+	page := max(opts.Page, 1)
+	resp := &github.Response{}
+	if page < len(titles) {
+		resp.NextPage = page + 1
+	}
+	if page > len(titles) {
+		return nil, resp, nil
+	}
+	return []*github.Milestone{{Title: github.String(titles[page-1]), State: github.String(f[titles[page-1]])}}, resp, nil
+}
+
+func TestGetMilestone(t *testing.T) {
+	ver, err := version.New("v3.30.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	this := defaults.ProductName + " v3.30.1"
+	for _, tc := range []struct {
+		name       string
+		milestones fakeMilestones
+		want       MilestoneState
+		wantErr    bool
+	}{
+		{name: "closed", milestones: fakeMilestones{this: "closed"}, want: MilestoneClosed},
+		{name: "open", milestones: fakeMilestones{this: "open"}, want: MilestoneOpen},
+		{name: "found on a later page", milestones: fakeMilestones{defaults.ProductName + " v3.30.0": "closed", this: "closed"}, want: MilestoneClosed},
+		{name: "missing", milestones: fakeMilestones{defaults.ProductName + " v3.30.2": "open"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := GetMilestone(context.Background(), tc.milestones, Repo{Owner: "projectcalico", Name: "calico"}, ver)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("GetMilestone() = %+v, want an error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetMilestone() error: %v", err)
+			}
+			if got.Title != this || got.State != tc.want {
+				t.Errorf("GetMilestone() = %+v, want %q %s", got, this, tc.want)
+			}
+		})
+	}
 }

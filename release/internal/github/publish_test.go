@@ -16,6 +16,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,6 +76,32 @@ func TestReleaseUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("a notes file must hold the notes", func(t *testing.T) {
+		dir := t.TempDir()
+		present := filepath.Join(dir, "notes.md")
+		if err := os.WriteFile(present, []byte("notes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			file    string
+			wantErr bool
+		}{
+			{name: "no file to check"},
+			{name: "present", file: present},
+			{name: "missing", file: filepath.Join(dir, "missing.md"), wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := opts
+				o.Notes.File = tc.file
+				u := ReleaseUpload(o)
+				if err := u.Handler.(distribution.Validator).Validate(u); (err != nil) != tc.wantErr {
+					t.Errorf("Validate() = %v, want error %v", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
 	t.Run("a release without a repo fails validation", func(t *testing.T) {
 		o := opts
 		o.Repo = Repo{}
@@ -105,7 +132,7 @@ func TestReleaseUpload(t *testing.T) {
 
 	t.Run("waits for the required steps", func(t *testing.T) {
 		u := ReleaseUpload(opts)
-		if diff := cmp.Diff([]string{outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep}, u.Requires); diff != "" {
+		if diff := cmp.Diff([]string{outputs.MetadataStep, branch.PushTagStep}, u.Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
 		if u.Name != ReleaseStep || u.Source != opts.Source {
@@ -122,7 +149,7 @@ func TestReleaseUpload(t *testing.T) {
 	})
 
 	t.Run("also waits for the steps the caller names", func(t *testing.T) {
-		want := []string{"extra", outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep}
+		want := []string{"extra", outputs.MetadataStep, branch.PushTagStep}
 		if diff := cmp.Diff(want, ReleaseUpload(opts, "extra").Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
@@ -237,6 +264,111 @@ func TestReleasePublish(t *testing.T) {
 // LatestTag returns an empty string when a repository has no published
 // release. Parsing that as a version fails, so a first release could never
 // be published.
+func TestReleaseDone(t *testing.T) {
+	published := func(f *fakeReleases) {
+		f.byTag = map[string]*github.RepositoryRelease{"v3.30.0": {TagName: github.String("v3.30.0")}}
+	}
+	asset := func(name, state string, size int) *github.ReleaseAsset {
+		return &github.ReleaseAsset{ID: github.Int64(7), Name: github.String(name), State: github.String(state), Size: github.Int(size)}
+	}
+	for _, tc := range []struct {
+		name    string
+		draft   bool
+		src     []string
+		fake    func(*fakeReleases)
+		wantErr string
+	}{
+		{
+			name: "a published release is done",
+			fake: published,
+		},
+		{
+			name:    "a draft is not done",
+			fake:    func(f *fakeReleases) { f.draft("v3.30.0", &github.RepositoryRelease{Draft: github.Bool(true)}) },
+			wantErr: "no published",
+		},
+		{name: "no release is not done", fake: func(*fakeReleases) {}, wantErr: "no published"},
+		{
+			name:  "a draft is done when the release is a draft",
+			draft: true,
+			fake:  func(f *fakeReleases) { f.draft("v3.30.0", &github.RepositoryRelease{Draft: github.Bool(true)}) },
+		},
+		{
+			name:  "a draft published by hand is done when the release is a draft",
+			draft: true,
+			fake: func(f *fakeReleases) {
+				f.byTag = map[string]*github.RepositoryRelease{"v3.30.0": {TagName: github.String("v3.30.0")}}
+			},
+		},
+		{name: "no draft is not done", draft: true, fake: func(*fakeReleases) {}, wantErr: "no v3.30.0 github release"},
+		{
+			name: "a release with every file attached in full is done",
+			src:  []string{"release.tgz"},
+			fake: func(f *fakeReleases) {
+				published(f)
+				f.assets = []*github.ReleaseAsset{asset("release.tgz", "uploaded", len("release.tgz"))}
+			},
+		},
+		{
+			name: "a release missing a file is not done",
+			src:  []string{"release.tgz", outputs.SumsFileName},
+			fake: func(f *fakeReleases) {
+				published(f)
+				f.assets = []*github.ReleaseAsset{asset("release.tgz", "uploaded", len("release.tgz"))}
+			},
+			wantErr: "lacks assets: " + outputs.SumsFileName,
+		},
+		{
+			name: "a truncated upload is not done, and is left in place",
+			src:  []string{"release.tgz"},
+			fake: func(f *fakeReleases) {
+				published(f)
+				f.assets = []*github.ReleaseAsset{asset("release.tgz", "uploaded", 3)}
+			},
+			wantErr: "lacks assets: release.tgz",
+		},
+		{
+			name: "an upload still in progress is not done",
+			src:  []string{"release.tgz"},
+			fake: func(f *fakeReleases) {
+				published(f)
+				f.assets = []*github.ReleaseAsset{asset("release.tgz", "new", len("release.tgz"))}
+			},
+			wantErr: "lacks assets: release.tgz",
+		},
+		{
+			name:    "a failed lookup is not done",
+			fake:    func(f *fakeReleases) { f.getErr = errors.New("rate limited") },
+			wantErr: "rate limited",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useAssetsFilter(t, fsutil.DirFiles)
+			var src string
+			if tc.src != nil {
+				src = t.TempDir()
+				for _, n := range tc.src {
+					if err := os.WriteFile(filepath.Join(src, n), []byte(n), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			f := &fakeReleases{}
+			tc.fake(f)
+			err := Release{releases: testReleases(t, f), Tag: "v3.30.0", Draft: tc.draft}.Verify(src)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("Verify() = %v, want nil", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("Verify() = %v, want an error containing %q", err, tc.wantErr)
+			}
+			if f.created != nil || f.edited != nil || len(f.deleted) > 0 {
+				t.Error("Verify changed a release")
+			}
+		})
+	}
+}
+
 func TestReleaseMakeLatest(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
