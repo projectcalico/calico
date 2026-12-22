@@ -7,7 +7,7 @@ BUILD_IMAGES ?= $(ENVOY_RATELIMIT_IMAGE)
 
 # For updating this version please see
 # operator/docs/common_tasks.md, "Updating the bundled version of Envoy Gateway".
-ENVOY_RATELIMIT_VERSION=0060f4cc34b16e5f7d7669b0885e29b293dd9d85
+ENVOY_RATELIMIT_VERSION=2dcfc283e287ae97d4bfe99a1c22b9fa062bec56
 ENVOY_RATELIMIT_REPO=https://github.com/envoyproxy/ratelimit.git
 
 ##############################################################################
