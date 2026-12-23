@@ -18084,11 +18084,23 @@ spec:
                     - Enabled
                     - Disabled
                   type: string
+                flexVolumeDriverCleanup:
+                  description: |-
+                    FlexVolumeDriverCleanup controls whether calico-node removes the deprecated FlexVolume driver that earlier
+                    releases installed on each node. If set to Disabled, calico-node does not mount the FlexVolume plugin
+                    directories and any driver already installed on a node is left in place, where kubelet can still run it.
+                    Only disable this if the clean-up cannot run on your nodes and you have removed the driver yourself.
+                    Default: Enabled
+                  enum:
+                    - Enabled
+                    - Disabled
+                  type: string
                 flexVolumePath:
                   description: |-
-                    FlexVolumePath optionally specifies a custom path for FlexVolume. If not specified, FlexVolume will be
-                    enabled by default. If set to 'None', FlexVolume will not be installed, but a driver already installed in
-                    the default path is updated. The default is based on the kubernetesProvider.
+                    FlexVolumePath locates the deprecated FlexVolume driver that earlier releases installed on each node, so
+                    that it can be removed; pods must use the csi.tigera.io CSI driver instead. The driver is always removed
+                    from the default path for the kubernetesProvider. If kubelet's FlexVolume plugin path has been customized,
+                    set that path here so that the driver is removed from there too. 'None' is the same as leaving this unset.
                   type: string
                 imagePath:
                   description: |-

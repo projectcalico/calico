@@ -150,11 +150,21 @@ type InstallationSpec struct {
 	// +optional
 	TyphaMetricsPort *int32 `json:"typhaMetricsPort,omitempty"`
 
-	// FlexVolumePath optionally specifies a custom path for FlexVolume. If not specified, FlexVolume will be
-	// enabled by default. If set to 'None', FlexVolume will not be installed, but a driver already installed in
-	// the default path is updated. The default is based on the kubernetesProvider.
+	// FlexVolumePath locates the deprecated FlexVolume driver that earlier releases installed on each node, so
+	// that it can be removed; pods must use the csi.tigera.io CSI driver instead. The driver is always removed
+	// from the default path for the kubernetesProvider. If kubelet's FlexVolume plugin path has been customized,
+	// set that path here so that the driver is removed from there too. 'None' is the same as leaving this unset.
 	// +optional
 	FlexVolumePath string `json:"flexVolumePath,omitempty"`
+
+	// FlexVolumeDriverCleanup controls whether calico-node removes the deprecated FlexVolume driver that earlier
+	// releases installed on each node. If set to Disabled, calico-node does not mount the FlexVolume plugin
+	// directories and any driver already installed on a node is left in place, where kubelet can still run it.
+	// Only disable this if the clean-up cannot run on your nodes and you have removed the driver yourself.
+	// Default: Enabled
+	// +optional
+	// +kubebuilder:validation:Enum=Enabled;Disabled
+	FlexVolumeDriverCleanup *FlexVolumeDriverCleanupType `json:"flexVolumeDriverCleanup,omitempty"`
 
 	// CalicoRunHostPath optionally specifies the host path mounted into calico-node containers at
 	// /var/run/calico. Environments such as microk8s place Calico runtime state under a non-standard
@@ -283,6 +293,14 @@ type BPFNetworkBootstrapType string
 const (
 	BPFNetworkBootstrapEnabled  BPFNetworkBootstrapType = "Enabled"
 	BPFNetworkBootstrapDisabled BPFNetworkBootstrapType = "Disabled"
+)
+
+// FlexVolumeDriverCleanupType specifies whether the deprecated FlexVolume driver is removed from each node.
+type FlexVolumeDriverCleanupType string
+
+const (
+	FlexVolumeDriverCleanupEnabled  FlexVolumeDriverCleanupType = "Enabled"
+	FlexVolumeDriverCleanupDisabled FlexVolumeDriverCleanupType = "Disabled"
 )
 
 // KubeProxyManagementType specifies whether kube-proxy management is enabled.
@@ -1209,6 +1227,12 @@ func (installation *InstallationSpec) BPFNetworkBootstrapEnabled() bool {
 		installation.CalicoNetwork != nil &&
 		installation.CalicoNetwork.BPFNetworkBootstrap != nil &&
 		*installation.CalicoNetwork.BPFNetworkBootstrap == BPFNetworkBootstrapEnabled
+}
+
+func (installation *InstallationSpec) FlexVolumeDriverCleanupEnabled() bool {
+	return installation == nil ||
+		installation.FlexVolumeDriverCleanup == nil ||
+		*installation.FlexVolumeDriverCleanup != FlexVolumeDriverCleanupDisabled
 }
 
 func (installation *InstallationSpec) KubeProxyManagementEnabled() bool {
