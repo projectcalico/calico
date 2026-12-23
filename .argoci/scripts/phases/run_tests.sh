@@ -26,7 +26,8 @@ if [[ -n "${RUN_LOCAL_TESTS:-}" ]]; then
   # Build the e2e binary from the local source tree.
   echo "[INFO] building e2e binary from local source..."
   pushd "${CI_HOME}/${CI_GIT_DIR}" || exit
-  make -C e2e build |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/${TEST_TYPE}-build.log.gz")
+  # A lane may set KIND_CONFIG to inline YAML, but make reads it as a file path.
+  env -u KIND_CONFIG make -C e2e build |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/${TEST_TYPE}-build.log.gz")
   E2E_BINARY=e2e/bin/k8s/e2e.test
 elif [[ "${TEST_TYPE}" == "k8s-e2e" ]]; then
   # Scheduled e2e: download the pre-built e2e binary from the hashrelease.
@@ -56,7 +57,8 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
   # the runner. Fetch a K8S_VERSION-pinned binary via the repo's `make
   # kubectl` target; it lands in hack/test/kind/ which is bind-mounted into
   # the container, and we prepend that to PATH inside the bash -c below.
-  make kubectl
+  # A lane may set KIND_CONFIG to inline YAML, but make reads it as a file path.
+  env -u KIND_CONFIG make kubectl
 
   # EKS kubeconfigs exec aws-iam-authenticator (PATH lookup); the aws-eks
   # provisioner installs it on the host, so bind-mount it when present (no-op

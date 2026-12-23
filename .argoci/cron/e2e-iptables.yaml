@@ -227,20 +227,6 @@ steps:
         value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|WireGuard|Feature:Maglev)
       - name: K8S_VERSION
         value: stable-1
-      - name: KIND_CONFIG
-        value: |
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          networking:
-            disableDefaultCNI: true
-            ipFamily: dual
-            podSubnet: "192.168.0.0/16,fd00:10:244::/64"
-          nodes:
-          # the control plane node
-          - role: control-plane
-          - role: worker
-          - role: worker
-          - role: worker
       - name: PROVISIONER
         value: local-kind
     matrix:
@@ -272,20 +258,6 @@ steps:
         value: --ginkgo.focus=(\[sig-calico\]|\[Conformance\]) --ginkgo.skip=(\[Slow\]|\[Disruptive\]|\[DataPath\]|WireGuard|EndpointSlice|Feature:Maglev)
       - name: K8S_VERSION
         value: stable-1
-      - name: KIND_CONFIG
-        value: |
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          networking:
-            disableDefaultCNI: true
-            ipFamily: dual
-            podSubnet: "192.168.0.0/16,fd00:10:244::/64"
-          nodes:
-          # the control plane node
-          - role: control-plane
-          - role: worker
-          - role: worker
-          - role: worker
       - name: MANIFEST_FILE
         value: calico-etcd.yaml
       - name: PROVISIONER
