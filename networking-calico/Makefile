@@ -9,7 +9,7 @@ export BUILDKIT_PROGRESS=plain
 # The test environment, for both the container and a native run.
 TEST_PYTHON_VERSION := 3.8
 TEST_TOX_VERSION := 3.28.0
-TEST_ETCD_VERSION := v3.6.0
+TEST_ETCD_VERSION := v3.6.17
 
 # NATIVE_PYTHON=true runs tox on this machine rather than in a container, with
 # the same interpreter, tox and etcd. tox reformats with an unpinned black, whose

@@ -19,13 +19,48 @@ include ../../lib.Makefile
 # bandwidth is intentionally excluded — Calico has its own QoS support.
 CN_FILES := host-local portmap loopback tuning
 
-CONTAINERNETWORKING_PLUGINS_CLONED = .containernetworking-plugins-$(CNI_VERSION).cloned
-FLANNEL_CNI_PLUGIN_CLONED          = .flannel-cni-plugin-$(FLANNEL_VERSION).cloned
+CONTAINERNETWORKING_PLUGINS_CLONED  = .containernetworking-plugins-$(CNI_VERSION).cloned
+CONTAINERNETWORKING_PLUGINS_PATCHED = .containernetworking-plugins-$(CNI_VERSION).patched
+FLANNEL_CNI_PLUGIN_CLONED           = .flannel-cni-plugin-$(FLANNEL_VERSION).cloned
 
+DEP_PINS=dep-pins.txt
+
+# Upstream commits its vendor directory. It is dropped here because it stops
+# matching go.mod once a pin moves; the build recreates it.
 $(CONTAINERNETWORKING_PLUGINS_CLONED):
-	rm -rf containernetworking-plugins .containernetworking-plugins-*.cloned
+	rm -rf containernetworking-plugins .containernetworking-plugins-*.cloned .containernetworking-plugins-*.patched
 	$(call fetch_repo,$(CONTAINERNETWORKING_PLUGINS_REPO),$(CNI_VERSION),containernetworking-plugins)
+	rm -rf containernetworking-plugins/vendor
 	touch $@
+
+# patches/02-auto-gen-patches/ is derived from $(DEP_PINS): regenerated as a
+# whole directory, not edited. -F0 drops patch's default fuzz, so a stale patch
+# fails instead of landing somewhere approximate.
+$(CONTAINERNETWORKING_PLUGINS_PATCHED): $(CONTAINERNETWORKING_PLUGINS_CLONED) $(wildcard patches/02-auto-gen-patches/*.patch)
+	cd containernetworking-plugins && git checkout -- go.mod go.sum
+	for patch in patches/02-auto-gen-patches/*.patch; do \
+		if [ -f "$$patch" ]; then \
+			patch -d containernetworking-plugins -p1 -F0 < "$$patch" || exit 1; \
+		fi; \
+	done
+	touch $@
+
+# go mod tidy's output depends on the Go version, so this runs in the pinned toolchain.
+.PHONY: regen-dep-patches
+regen-dep-patches: $(CONTAINERNETWORKING_PLUGINS_CLONED)
+	rm -f .containernetworking-plugins-*.patched
+	$(DOCKER_GO_BUILD) ../../hack/thirdparty/regen-dep-patch.sh containernetworking-plugins $(DEP_PINS) patches/02-auto-gen-patches/0001-cve-dependency-fixes.patch
+
+.PHONY: check-dep-patches
+check-dep-patches: regen-dep-patches
+	@changed=$$(git status --porcelain -- patches/02-auto-gen-patches); \
+	[ -z "$$changed" ] || { \
+		git --no-pager diff -- patches/02-auto-gen-patches; \
+		echo "$$changed"; \
+		echo "ERROR: patches/02-auto-gen-patches/ is not what $(DEP_PINS) produces."; \
+		echo "Run 'make -C third_party/cni-plugins regen-dep-patches' and commit the result."; \
+		exit 1; \
+	}
 
 $(FLANNEL_CNI_PLUGIN_CLONED):
 	rm -rf flannel-cni-plugin .flannel-cni-plugin-*.cloned
@@ -51,10 +86,10 @@ endif
 # Pre-create the host-side module cache before docker mounts it. Without this,
 # Docker creates the path as root if it doesn't exist, leaving user 1001 inside
 # the container unable to write to /go/pkg/mod (e.g. fresh CI workers).
-$(BIN)/host-local $(BIN)/loopback $(BIN)/portmap $(BIN)/tuning &: $(CONTAINERNETWORKING_PLUGINS_CLONED)
+$(BIN)/host-local $(BIN)/loopback $(BIN)/portmap $(BIN)/tuning &: $(CONTAINERNETWORKING_PLUGINS_PATCHED)
 	mkdir -p $(GOMOD_CACHE)
 	$(call run_in,containernetworking-plugins,/go/src/github.com/containernetworking/plugins) \
-		/bin/sh -xe -c 'GOFLAGS="-buildvcs=false" CGO_ENABLED=0 GOARCH=$(ARCH) ./build_linux.sh $(CN_FLAGS)'
+		/bin/sh -xe -c 'go mod vendor && GOFLAGS="-buildvcs=false" CGO_ENABLED=0 GOARCH=$(ARCH) ./build_linux.sh $(CN_FLAGS)'
 	mkdir -p $(BIN)
 	@$(foreach file,$(CN_FILES),cp containernetworking-plugins/bin/$(file) $(BIN)/$(file);)
 
@@ -83,7 +118,7 @@ build: $(BIN)/host-local $(BIN)/portmap $(BIN)/loopback $(BIN)/tuning $(BIN)/fla
 
 .PHONY: clean
 clean:
-	rm -f .containernetworking-plugins-*.cloned .flannel-cni-plugin-*.cloned .*.created* .*.published* .release.*
+	rm -f .containernetworking-plugins-*.cloned .containernetworking-plugins-*.patched .flannel-cni-plugin-*.cloned .*.created* .*.published* .release.*
 	rm -rf bin/ containernetworking-plugins/ flannel-cni-plugin/
 	-docker image rm -f $$(docker images $(CNI_PLUGINS_IMAGE) -a -q) 2>/dev/null || true
 
@@ -100,7 +135,7 @@ CNI_PLUGINS_HASH_INPUTS := \
 	$(FLANNEL_VERSION) \
 	$(GO_BUILD_VER) \
 	$(CALICO_BASE_VER) \
-	$(shell find Dockerfile Makefile cmd -type f | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
+	$(shell find Dockerfile Makefile cmd $(DEP_PINS) patches -type f | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
 CNI_PLUGINS_HASH := $(shell echo "$(CNI_PLUGINS_HASH_INPUTS)" | sha256sum | cut -c1-12)
 
 # The cache registry to probe for an existing content-addressed image. Defaults
