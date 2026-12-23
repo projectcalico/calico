@@ -759,11 +759,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			config.LookPathOverride,
 			dp.reportHealth,
 		)
-		if hostAcceptsActive {
-			dp.hostReconcilers = append(dp.hostReconcilers, h)
-		} else {
-			cleanupTables = append(cleanupTables, h)
-		}
+		dp.hostReconcilers = append(dp.hostReconcilers, h)
 	}
 
 	// iptables and nftables implementations.
@@ -2155,11 +2151,6 @@ func (d *InternalDataplane) doStaticDataplaneConfig() {
 	if d.config.BPFEnabled {
 		d.setUpIptablesBPFEarly()
 		d.setUpIptablesBPF()
-		// Before the first apply sweeps the previous Felix's iptables rules, so forwarded flows
-		// never meet the host's DROP policy with no accept in place.
-		for _, r := range d.hostReconcilers {
-			r.Reconcile()
-		}
 	} else {
 		d.setUpIptablesNormal()
 	}
@@ -3075,6 +3066,16 @@ func (d *InternalDataplane) apply() {
 	var reschedDelayMutex sync.Mutex
 	var reschedDelay time.Duration
 	var iptablesWG sync.WaitGroup
+
+	// Before the tables: after BPF attach, before the sweep of an earlier Felix's rules, and before
+	// iptables mode appends its own chains below any stale accepts.
+	for _, r := range d.hostReconcilers {
+		if after := r.Reconcile(); after != 0 && (reschedDelay == 0 || after < reschedDelay) {
+			reschedDelay = after
+		}
+		d.reportHealth()
+	}
+
 	runTable := func(f func() time.Duration) {
 		iptablesWG.Add(1)
 		go func() {
@@ -3091,9 +3092,6 @@ func (d *InternalDataplane) apply() {
 	}
 	for _, t := range d.allTables {
 		runTable(t.Apply)
-	}
-	for _, r := range d.hostReconcilers {
-		runTable(r.Reconcile)
 	}
 
 	// Sweep the tables we're no longer programming, for whatever a previous Felix left in them.

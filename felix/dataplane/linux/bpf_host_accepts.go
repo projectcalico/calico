@@ -39,14 +39,13 @@ const (
 	// Not "cali:", so neither iptables sweep treats these rules as stale Felix state.
 	hostAcceptCommentPrefix = "calico-host-accept:"
 
-	defaultHostAcceptInterval  = 90 * time.Second
-	hostAcceptRetryInterval    = 10 * time.Second
-	hostAcceptInactiveAttempts = 3
+	defaultHostAcceptInterval = 90 * time.Second
+	hostAcceptRetryInterval   = 10 * time.Second
 )
 
 var (
 	hostAcceptCommentRegexp = regexp.MustCompile(`--comment "?` + hostAcceptCommentPrefix + `([a-z0-9-]+)"?`)
-	errHostTableUnreadable  = errors.New("iptables-nft can't read the filter table; it holds rules only nft can express")
+	errHostTableUnreadable  = errors.New("iptables-nft can't use this chain; it holds rules, or is a base chain, only nft can express")
 )
 
 type hostAcceptRule struct {
@@ -66,8 +65,8 @@ func newHostAcceptRule(name string, args ...string) hostAcceptRule {
 // its own nftables table can't override a DROP policy that Docker or a hardening guide set on the
 // iptables FORWARD or INPUT chain.
 //
-// Active, the dataplane calls Reconcile on every apply. Inactive, it's a CleanupTable that only
-// removes rules an earlier Felix inserted.
+// The dataplane calls Reconcile on every apply, before the tables. Inactive, it has no rules to add,
+// so it only removes the ones an earlier Felix added.
 //
 // It drives the iptables CLI one chain at a time instead of iptables-save/restore: iptables-nft-save
 // refuses a whole table that holds a rule it can't express (#13263), and the host owns this table.
@@ -82,8 +81,6 @@ type bpfHostFilterAccepts struct {
 	timeNow      func() time.Time
 	interval     time.Duration
 	nextPass     time.Time
-	attempts     int
-	cleaned      bool
 	onStillAlive func()
 }
 
@@ -123,14 +120,6 @@ func newBPFHostFilterAccepts(
 	}
 }
 
-func (h *bpfHostFilterAccepts) Name() string {
-	return "bpf-host-accepts"
-}
-
-func (h *bpfHostFilterAccepts) IPVersion() uint8 {
-	return h.ipVersion
-}
-
 // Reconcile adds missing accepts and removes stale ones, at most once per interval.
 func (h *bpfHostFilterAccepts) Reconcile() time.Duration {
 	now := h.timeNow()
@@ -147,35 +136,6 @@ func (h *bpfHostFilterAccepts) Reconcile() time.Duration {
 	}
 	h.nextPass = now.Add(wait)
 	return wait
-}
-
-// CleanUp removes the accepts. It stops after one clean pass, or after a few failed ones: it runs in
-// every mode but BPF with nftables, on hosts where these rules were most likely never added.
-func (h *bpfHostFilterAccepts) CleanUp() time.Duration {
-	if h.cleaned {
-		return 0
-	}
-	now := h.timeNow()
-	// The first removal waits for an apply, so a mode that has its own accepts writes them first.
-	if h.nextPass.IsZero() {
-		h.nextPass = now.Add(hostAcceptRetryInterval)
-		return hostAcceptRetryInterval
-	}
-	if now.Before(h.nextPass) {
-		return h.nextPass.Sub(now)
-	}
-	err := h.reconcile()
-	h.attempts++
-	if err == nil || h.attempts >= hostAcceptInactiveAttempts {
-		if err != nil {
-			log.WithError(err).WithField("ipVersion", h.ipVersion).Info(
-				"Couldn't check the host's iptables filter table for BPF accept rules to remove; giving up")
-		}
-		h.cleaned = true
-		return 0
-	}
-	h.nextPass = now.Add(hostAcceptRetryInterval)
-	return hostAcceptRetryInterval
 }
 
 func (h *bpfHostFilterAccepts) reconcile() error {
@@ -231,12 +191,12 @@ func (h *bpfHostFilterAccepts) reconcileBackend(backend string) error {
 }
 
 func (h *bpfHostFilterAccepts) reconcileChain(binary, chain string, want []hostAcceptRule) error {
+	// A warning that some other base chain is incompatible comes with exit 0 and a usable listing.
 	out, err := h.run(binary, "-w", "5", "-S", chain)
-	// iptables-nft can't list rules or base chains only nft can express (#13263), with exit 1 or 0.
-	if s := string(out); strings.Contains(s, "incompatible") && strings.Contains(s, "'nft' tool") {
-		return errHostTableUnreadable
-	}
 	if err != nil {
+		if s := string(out); strings.Contains(s, "incompatible") && strings.Contains(s, "'nft' tool") {
+			return errHostTableUnreadable
+		}
 		return fmt.Errorf("list rules: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
@@ -272,6 +232,10 @@ func (h *bpfHostFilterAccepts) reconcileChain(binary, chain string, want []hostA
 		}
 		args = append(args, r.render()...)
 		if out, err := h.run(binary, args...); err != nil {
+			// The chain itself is a base chain iptables-nft can't express; -S listed it as empty.
+			if strings.Contains(string(out), "CHAIN_ADD failed (Operation not supported)") {
+				return errHostTableUnreadable
+			}
 			return fmt.Errorf("add %s: %w: %s", r.id, err, strings.TrimSpace(string(out)))
 		}
 		log.WithFields(log.Fields{"binary": binary, "chain": chain, "rule": r.id}).Info(

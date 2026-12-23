@@ -35,6 +35,7 @@ type fakeHostIptables struct {
 	listErr  error
 	delErr   error
 	lists    map[string]fakeList
+	addFails map[string]fakeList
 	binaries map[string]bool
 }
 
@@ -47,12 +48,14 @@ type fakeList struct {
 const (
 	incompatibleRule      = "iptables v1.8.10 (nf_tables): chain `FORWARD' in table `filter' is incompatible, use 'nft' tool.\n"
 	incompatibleBaseChain = "# Table `filter' contains incompatible base-chains, use 'nft' tool to list them.\n-P FORWARD DROP\n"
+	chainAddUnsupported   = "iptables v1.8.10 (nf_tables):  CHAIN_ADD failed (Operation not supported): chain FORWARD\n"
 )
 
 func newFakeHostIptables() *fakeHostIptables {
 	return &fakeHostIptables{
 		chains:   map[string]map[string][]string{},
 		lists:    map[string]fakeList{},
+		addFails: map[string]fakeList{},
 		binaries: map[string]bool{"iptables-nft": true, "iptables-legacy": true, "ip6tables-nft": true},
 	}
 }
@@ -80,6 +83,9 @@ func (f *fakeHostIptables) run(name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
 	Expect(args[:2]).To(Equal([]string{"-w", "5"}))
 	op, chain, rest := args[2], args[3], args[4:]
+	if l, ok := f.addFails[name+" "+chain]; ok && (op == "-I" || op == "-A") {
+		return []byte(l.out), l.err
+	}
 	switch op {
 	case "-S":
 		if f.listErr != nil {
@@ -283,98 +289,70 @@ var _ = Describe("BPF host filter accepts", func() {
 		Expect(newSUT(true, "insert").Reconcile()).To(Equal(hostAcceptRetryInterval))
 	})
 
-	DescribeTable("writes nothing to a chain iptables-nft can't read",
-		func(l fakeList) {
+	DescribeTable("writes nothing to a chain iptables-nft can't use",
+		func(l fakeList, add fakeList) {
 			fake.lists["iptables-nft FORWARD"] = l
 			fake.lists["iptables-nft INPUT"] = l
+			if add.err != nil {
+				fake.addFails["iptables-nft FORWARD"] = add
+				fake.addFails["iptables-nft INPUT"] = add
+			}
 			Expect(newSUT(true, "insert").Reconcile()).To(Equal(90*time.Second), "no fast retry; it won't fix itself")
-			Expect(fake.writes()).To(BeEmpty())
+			Expect(fake.rules("iptables-nft", "FORWARD")).To(BeEmpty())
+			Expect(fake.rules("iptables-nft", "INPUT")).To(BeEmpty())
 		},
-		Entry("a rule only nft can express", fakeList{out: incompatibleRule, err: errors.New("exit status 1")}),
-		Entry("a base chain only nft can express", fakeList{out: incompatibleBaseChain}),
+		Entry("a rule only nft can express", fakeList{out: incompatibleRule, err: errors.New("exit status 1")}, fakeList{}),
+		Entry("a base chain only nft can express",
+			fakeList{out: "# Table `filter' contains incompatible base-chains, use 'nft' tool to list them.\n-P FORWARD ACCEPT\n"},
+			fakeList{out: chainAddUnsupported, err: errors.New("exit status 4")}),
 	)
+
+	It("still uses a chain when only another base chain is incompatible", func() {
+		fake.lists["iptables-nft FORWARD"] = fakeList{out: incompatibleBaseChain}
+		Expect(newSUT(true, "insert").Reconcile()).To(Equal(90 * time.Second))
+		Expect(fake.rules("iptables-nft", "FORWARD")).To(HaveLen(5))
+	})
 
 	It("still retries sooner when another chain failed for another reason", func() {
 		chains[environment.IPTablesBackendLegacy] = map[string]bool{"FORWARD": true}
-		fake.lists["iptables-nft FORWARD"] = fakeList{out: incompatibleBaseChain}
+		fake.lists["iptables-nft FORWARD"] = fakeList{out: incompatibleRule, err: errors.New("exit status 1")}
 		fake.lists["iptables-legacy FORWARD"] = fakeList{out: "Another app is currently holding the xtables lock", err: errors.New("exit status 4")}
 		Expect(newSUT(true, "insert").Reconcile()).To(Equal(hostAcceptRetryInterval))
 	})
 
 	Describe("inactive", func() {
-		// skipFirst passes the first call, which only waits for the new mode's first apply.
-		skipFirst := func(h *bpfHostFilterAccepts) {
-			Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
-			now = now.Add(hostAcceptRetryInterval)
-		}
-
-		It("waits for one apply before removing anything", func() {
-			fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-from-wl")})
-			h := newSUT(false, "insert")
-			Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
-			Expect(fake.calls).To(BeEmpty())
-			now = now.Add(time.Second)
-			Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval - time.Second))
-			Expect(fake.calls).To(BeEmpty())
-			now = now.Add(hostAcceptRetryInterval)
-			Expect(h.CleanUp()).To(BeZero())
-			Expect(fake.rules("iptables-nft", "FORWARD")).To(BeEmpty())
-		})
-
-		It("removes our rules, keeps others, then stops", func() {
+		It("removes our rules on the first pass and keeps others", func() {
 			foreign := "-A FORWARD -j DOCKER-USER"
 			fake.setRules("iptables-nft", "FORWARD", []string{foreign, ourRule("FORWARD", "fwd-from-wl")})
 			fake.setRules("iptables-nft", "INPUT", []string{ourRule("INPUT", "in-pre-bpf-flow")})
 
-			h := newSUT(false, "insert")
-			skipFirst(h)
-			Expect(h.CleanUp()).To(BeZero())
+			Expect(newSUT(false, "Append").Reconcile()).To(Equal(90 * time.Second))
 			Expect(fake.rules("iptables-nft", "FORWARD")).To(Equal([]string{foreign}))
 			Expect(fake.rules("iptables-nft", "INPUT")).To(BeEmpty())
-
-			fake.calls = nil
-			now = now.Add(time.Hour)
-			Expect(h.CleanUp()).To(BeZero())
-			Expect(fake.calls).To(BeEmpty())
+			Expect(fake.writes()).To(HaveEach(ContainSubstring(" -D ")))
 		})
 
-		It("retries a failed pass", func() {
+		It("removes rules that come back later", func() {
+			h := newSUT(false, "insert")
+			h.Reconcile()
+			fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-from-wl")})
+
+			now = now.Add(90 * time.Second)
+			Expect(h.Reconcile()).To(Equal(90 * time.Second))
+			Expect(fake.rules("iptables-nft", "FORWARD")).To(BeEmpty())
+		})
+
+		It("keeps retrying failed passes", func() {
+			fake.setRules("iptables-nft", "FORWARD", []string{ourRule("FORWARD", "fwd-from-wl")})
 			fake.listErr = errors.New("exit status 1")
 			h := newSUT(false, "insert")
-			skipFirst(h)
-			Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
+			for range 5 {
+				Expect(h.Reconcile()).To(Equal(hostAcceptRetryInterval))
+				now = now.Add(hostAcceptRetryInterval)
+			}
 			fake.listErr = nil
-			now = now.Add(hostAcceptRetryInterval)
-			Expect(h.CleanUp()).To(BeZero())
-		})
-
-		It("gives up after a few failed passes", func() {
-			fake.listErr = errors.New("exit status 1")
-			h := newSUT(false, "insert")
-			skipFirst(h)
-			for i := 1; i < hostAcceptInactiveAttempts; i++ {
-				Expect(h.CleanUp()).To(Equal(hostAcceptRetryInterval))
-				now = now.Add(hostAcceptRetryInterval)
-			}
-			Expect(h.CleanUp()).To(BeZero())
-
-			fake.calls = nil
-			now = now.Add(time.Hour)
-			Expect(h.CleanUp()).To(BeZero())
-			Expect(fake.calls).To(BeEmpty())
-		})
-
-		It("gives up when the host's tables can't be read at all", func() {
-			h := newSUT(false, "insert")
-			h.hostChains = func(string, uint8) (map[string]bool, error) {
-				return nil, errors.New("nft: not found")
-			}
-			skipFirst(h)
-			for i := 1; i < hostAcceptInactiveAttempts; i++ {
-				h.CleanUp()
-				now = now.Add(hostAcceptRetryInterval)
-			}
-			Expect(h.CleanUp()).To(BeZero())
+			Expect(h.Reconcile()).To(Equal(90 * time.Second))
+			Expect(fake.rules("iptables-nft", "FORWARD")).To(BeEmpty())
 		})
 	})
 })
