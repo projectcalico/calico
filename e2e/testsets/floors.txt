@@ -18,8 +18,8 @@ cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-ipip | 212
 cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-vxlan | 212
 cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-ipip | 219
 cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-vxlan | 219
-cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 561
-cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 562
+cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 564
+cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 565
 cron/e2e-bpf/bpf-run-matrix-aws-talos-no-encap-dsr | 220
 cron/e2e-bpf/bpf-run-matrix-bpf-aks-w-aks-cni-overlay | 208
 cron/e2e-bpf/bpf-run-matrix-eks-w-aws-cni-aws | 208
