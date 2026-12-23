@@ -11,6 +11,18 @@
 ---
 {{ $.Files.Get $path | replace "admissionregistration.k8s.io/v1beta1" $apiVersion }}
 {{- end }}
+{{- /* The network-ready taint is opt-in: without it enabled, nothing tells kube-controllers to manage it. */}}
+{{- if .Values.networkReadyTaint.enabled }}
+{{- $taintFailurePolicy := .Values.networkReadyTaint.failurePolicy }}
+{{- if not (has $taintFailurePolicy (list "Fail" "Ignore")) }}
+{{- fail (printf "networkReadyTaint.failurePolicy must be Fail or Ignore, not %q" $taintFailurePolicy) }}
+{{- end }}
+{{ range $path, $_ := .Files.Glob "admission/network-ready-taint/*.yaml" }}
+---
+{{- /* The policy ships with Fail; the value can switch it to Ignore. */}}
+{{ $.Files.Get $path | replace "admissionregistration.k8s.io/v1beta1" $apiVersion | replace "failurePolicy: Fail" (printf "failurePolicy: %s" $taintFailurePolicy) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- /* On etcd the CNI plugin keeps workload endpoints in etcd, not in these pod annotations. */}}
 {{- if eq .Values.datastore "kubernetes" }}

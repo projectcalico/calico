@@ -29,6 +29,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/libcalico-go/lib/nodestatus"
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/components"
@@ -300,6 +301,18 @@ func KubeControllersRoleCommonRules(cfg *KubeControllersConfiguration) []rbacv1.
 			Verbs:     []string{"watch", "list", "get"},
 		},
 		{
+			// The node controller marks a node's network unavailable while its calico-node isn't ready.
+			APIGroups: []string{""},
+			Resources: []string{"nodes/status"},
+			Verbs:     []string{"patch"},
+		},
+		{
+			// The node controller adds and removes the network-ready taint.
+			APIGroups: []string{""},
+			Resources: []string{"nodes"},
+			Verbs:     []string{"update"},
+		},
+		{
 			// Pods are watched to check for existence as part of IPAM GC.
 			APIGroups: []string{""},
 			Resources: []string{"pods"},
@@ -374,6 +387,13 @@ func KubeControllersRoleCommonRules(cfg *KubeControllersConfiguration) []rbacv1.
 			Resources:     []string{"daemonsets"},
 			Verbs:         []string{"get"},
 			ResourceNames: []string{"calico-node"},
+		},
+		{
+			// The node controller watches the calico-node DaemonSets to learn which nodes calico-node
+			// runs on. Without this, its DaemonSet cache never syncs and the node controller never starts.
+			APIGroups: []string{"apps"},
+			Resources: []string{"daemonsets"},
+			Verbs:     []string{"list", "watch"},
 		},
 		{
 			// The policy name migrator needs to be able to CRUD Calico NetworkPolicies.
@@ -477,6 +497,12 @@ func (c *kubeControllersComponent) controllersDeployment() *appsv1.Deployment {
 	}
 
 	env = append(env, c.cfg.K8sServiceEpPodNetwork.EnvVars()...)
+
+	// The node controller adds the network-ready taint back to a node whose calico-node stops being
+	// ready, but only when told to. Removing the taint needs no flag.
+	if slices.Contains(c.cfg.EnabledControllers, "node") && c.cfg.Installation.NetworkReadyTaintIsEnabled() {
+		env = append(env, corev1.EnvVar{Name: nodestatus.NetworkReadyTaintEnvVar, Value: "true"})
+	}
 	env = append(env, c.cfg.ExtraEnv...)
 
 	if c.cfg.TrustedBundle != nil {

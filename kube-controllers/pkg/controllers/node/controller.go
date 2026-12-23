@@ -55,6 +55,9 @@ type NodeController struct {
 	podInformer  cache.SharedIndexInformer
 	k8sClientset kubernetes.Interface
 
+	// daemonSetInformer watches DaemonSets in calico-node's namespace, for the node condition controller.
+	daemonSetInformer cache.SharedIndexInformer
+
 	// For accessing Calico datastore.
 	calicoClient client.Interface
 	dataFeed     *utils.DataFeed
@@ -63,6 +66,7 @@ type NodeController struct {
 	ipamCtrl               *IPAMController
 	hostEndpointController *autoHostEndpointController
 	nodeLabelController    *nodeLabelController
+	nodeConditionCtrl      *nodeConditionController
 }
 
 // NewNodeController Constructor for NodeController
@@ -70,19 +74,20 @@ func NewNodeController(ctx context.Context,
 	k8sClientset kubernetes.Interface,
 	calicoClient client.Interface,
 	cfg config.NodeControllerConfig,
-	nodeInformer, podInformer cache.SharedIndexInformer,
+	nodeInformer, podInformer, calicoNodeDaemonSetInformer cache.SharedIndexInformer,
 	dataFeed *utils.DataFeed,
 	tracker *accounting.Tracker,
 	deferredInformers *kubevirt.DeferredInformers,
 ) controller.Controller {
 	nc := &NodeController{
-		ctx:          ctx,
-		cfg:          cfg,
-		calicoClient: calicoClient,
-		k8sClientset: k8sClientset,
-		dataFeed:     dataFeed,
-		nodeInformer: nodeInformer,
-		podInformer:  podInformer,
+		ctx:               ctx,
+		cfg:               cfg,
+		calicoClient:      calicoClient,
+		k8sClientset:      k8sClientset,
+		dataFeed:          dataFeed,
+		nodeInformer:      nodeInformer,
+		podInformer:       podInformer,
+		daemonSetInformer: calicoNodeDaemonSetInformer,
 	}
 
 	// Store functions to call on node deletion.
@@ -135,6 +140,10 @@ func NewNodeController(ctx context.Context,
 	// is responsible for cleaning up after itself in case it was previously enabled.
 	nc.hostEndpointController = NewAutoHEPController(cfg, calicoClient)
 	nc.hostEndpointController.RegisterWith(nc.dataFeed)
+
+	// Create the node condition controller that watches calico-node pods and
+	// sets NetworkUnavailable=True on nodes where calico-node is not Ready.
+	nc.nodeConditionCtrl = newNodeConditionController(k8sClientset, nodeInformer, podInformer, calicoNodeDaemonSetInformer)
 
 	if cfg.SyncLabels {
 		// Note that the configuration code has already handled disabling this if
@@ -230,11 +239,19 @@ func (c *NodeController) Run(stopCh chan struct{}) {
 		return
 	}
 
+	// The node condition controller releases a node with no calico-node pod only once it can see
+	// the DaemonSets, so it can't start before they're listed.
+	if !cache.WaitForNamedCacheSync("daemonsets", stopCh, c.daemonSetInformer.HasSynced) {
+		log.Info("Failed to sync resources, received signal for controller to shut down.")
+		return
+	}
+
 	log.Debug("Finished syncing with Kubernetes API (Nodes and Pods)")
 
 	// We're in-sync. Start the sub-controllers.
 	c.ipamCtrl.Start(stopCh)
 	c.hostEndpointController.Start(stopCh)
+	c.nodeConditionCtrl.Start(stopCh)
 
 	if c.cfg.SyncLabels {
 		c.nodeLabelController.Start(stopCh)
