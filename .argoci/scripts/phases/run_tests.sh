@@ -168,7 +168,7 @@ check_component_logs() {
 # Prefer the manifest URL bz installed the cluster from, so the pod's calicoctl
 # matches the cluster; the latest hashrelease may have moved on since.
 install_calicoctl_pod() {
-  local url hashrel stream kubectl=("${BZ_LOCAL_DIR}/bin/kubectl" --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig")
+  local url hashrel kubectl=("${BZ_LOCAL_DIR}/bin/kubectl" --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig")
 
   url="${DOCS_MANIFEST_URL:-}"
   if [[ -z "${url}" ]]; then
@@ -180,12 +180,8 @@ install_calicoctl_pod() {
       echo "[ERROR] CALICOCTL_INSTALL_TYPE=k8s-pod needs DOCS_MANIFEST_URL when USE_HASH_RELEASE is not true"
       exit 1
     fi
-    stream=${UPLEVEL_RELEASE_STREAM:-${RELEASE_STREAM}}
-    # An unchecked failure here would leave a relative URL that resolves to the
-    # repo's own manifests/ and silently install a mismatched calicoctl.
-    hashrel="$(curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${stream}.txt")" \
-      && [[ -n "${hashrel}" ]] \
-      || { echo "[ERROR] could not look up the ${stream} hashrelease for calicoctl.yaml"; exit 1; }
+    hashrel="${HASHREL_URL:-$(e2e_hashrelease_url)}" || hashrel=""
+    [[ -n "${hashrel}" ]] || { echo "[ERROR] could not look up the hashrelease for calicoctl.yaml"; exit 1; }
     url="${hashrel%/}/manifests"
   fi
   url="${url%/}"
