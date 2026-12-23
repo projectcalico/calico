@@ -766,3 +766,57 @@ func mustParseMAC(s string) net.HardwareAddr {
 	}
 	return hwAddr
 }
+
+// TestVXLANFDB_HostIPNeighbours covers the BPF dataplane's entries: a neighbour
+// for each remote host IP that resolves to the remote tunnel MAC.
+func TestVXLANFDB_HostIPNeighbours(t *testing.T) {
+	RegisterTestingT(t)
+	logrusr.ConfigureLoggingForTestingT(t)
+
+	dataplane := mocknetlink.New()
+	fdb := New(
+		unix.AF_INET,
+		ifaceName,
+		&environment.FakeFeatureDetector{},
+		10*time.Second,
+		WithNetlinkHandleShim(dataplane.NewMockNetlink),
+		WithNeighUpdatesOnly(),
+		WithHostIPNeighbours(),
+	)
+	dataplane.AddIface(2, ifaceName, true, true)
+
+	neigh := func(addr ip.Addr, mac net.HardwareAddr) netlink.Neigh {
+		return netlink.Neigh{
+			Family:       unix.AF_INET,
+			LinkIndex:    2,
+			State:        netlink.NUD_PERMANENT,
+			Type:         unix.RTN_UNICAST,
+			IP:           addr.AsNetIP(),
+			HardwareAddr: mac,
+		}
+	}
+
+	fdb.SetVTEPs([]VTEP{
+		{HostIP: hostIP1, TunnelIP: tunnelIP1, TunnelMAC: hwAddr1},
+		{HostIP: hostIP2, TunnelIP: tunnelIP2, TunnelMAC: hwAddr2},
+	})
+	Expect(fdb.Apply()).To(Succeed())
+	dataplane.ExpectNeighs(unix.AF_INET,
+		neigh(tunnelIP1, hwAddr1),
+		neigh(hostIP1, hwAddr1),
+		neigh(tunnelIP2, hwAddr2),
+		neigh(hostIP2, hwAddr2),
+	)
+	dataplane.ExpectNeighs(unix.AF_BRIDGE)
+
+	// A new tunnel MAC replaces both entries of its host, and a removed host
+	// loses both of its entries.
+	fdb.SetVTEPs([]VTEP{
+		{HostIP: hostIP1, TunnelIP: tunnelIP1, TunnelMAC: hwAddr3},
+	})
+	Expect(fdb.Apply()).To(Succeed())
+	dataplane.ExpectNeighs(unix.AF_INET,
+		neigh(tunnelIP1, hwAddr3),
+		neigh(hostIP1, hwAddr3),
+	)
+}
