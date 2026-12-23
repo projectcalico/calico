@@ -344,6 +344,12 @@ type UpdateBatchResolver interface {
 	ResolveUpdateBatch() error
 }
 
+// periodicReconciler keeps state Felix doesn't own in the desired shape. Reconcile returns the
+// minimum time to wait before another pass is worth making.
+type periodicReconciler interface {
+	Reconcile() time.Duration
+}
+
 // InternalDataplane implements an in-process Felix dataplane driver based on iptables
 // and ipsets.  It communicates with the datastore-facing part of Felix via the
 // Send/RecvMessage methods, which operate on the protobuf-defined API objects.
@@ -380,6 +386,7 @@ type InternalDataplane struct {
 	mainRouteTables []routetable.SyncerInterface
 	allTables       []generictables.Table
 	cleanupTables   []generictables.CleanupTable
+	hostReconcilers []periodicReconciler
 	mangleTables    []generictables.Table
 	natTables       []generictables.Table
 	rawTables       []generictables.Table
@@ -734,6 +741,25 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 	}
 	if config.IPv6Enabled && sweepIPTablesNFT(6, nftablesEnabled, backendMode, config.LookPathOverride) {
 		cleanupTables = append(cleanupTables, nftables.NewIPTablesNFTCleanup(6, iptablesOptions.HistoricChainPrefixes, nftablesOptions))
+	}
+
+	// BPF mode's accepts must also be in the host's iptables filter table when Felix programs
+	// nftables; in any other mode this only removes what such a Felix left there.
+	hostAcceptsActive := config.BPFEnabled && nftablesEnabled
+	for _, ipVersion := range []uint8{4, 6} {
+		if ipVersion == 6 && !config.IPv6Enabled {
+			continue
+		}
+		h := newBPFHostFilterAccepts(
+			ipVersion,
+			hostAcceptsActive,
+			bpfHostAcceptRules(ipVersion, config.BPFIpv6Enabled, config.RulesConfig),
+			config.IptablesInsertMode,
+			config.TableRefreshInterval,
+			config.LookPathOverride,
+			dp.reportHealth,
+		)
+		dp.hostReconcilers = append(dp.hostReconcilers, h)
 	}
 
 	// iptables and nftables implementations.
@@ -3040,6 +3066,16 @@ func (d *InternalDataplane) apply() {
 	var reschedDelayMutex sync.Mutex
 	var reschedDelay time.Duration
 	var iptablesWG sync.WaitGroup
+
+	// Before the tables: after BPF attach, before the sweep of an earlier Felix's rules, and before
+	// iptables mode appends its own chains below any stale accepts.
+	for _, r := range d.hostReconcilers {
+		if after := r.Reconcile(); after != 0 && (reschedDelay == 0 || after < reschedDelay) {
+			reschedDelay = after
+		}
+		d.reportHealth()
+	}
+
 	runTable := func(f func() time.Duration) {
 		iptablesWG.Add(1)
 		go func() {
