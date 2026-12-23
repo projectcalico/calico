@@ -104,12 +104,8 @@
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC collection delete should deny a collection delete by a user without tier policy access [Conformance]
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC default tier should not allow deleting the default tier
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC default tier should not allow updating the default tier
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC namespace-scoped tier access should confine a namespaced tier grant to its own namespace [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC read-only access should allow reading but deny writing for a read-only user [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should allow staged global policy writes by a user with full tier RBAC
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should allow staged policy writes by a user with full tier RBAC [Conformance]
 [sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should deny staged global policy creation by a user without tier GET access
