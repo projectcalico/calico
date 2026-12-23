@@ -70,8 +70,6 @@ NODE_CONTAINER_CREATED=.calico_node.created-$(ARCH)
 WINDOWS_BINARY = $(NODE_CONTAINER_BIN_DIR)/calico.exe
 TOOLS_MOUNTNS_BINARY = $(NODE_CONTAINER_BIN_DIR)/mountns-$(ARCH)
 
-WINDOWS_INSTALL_SCRIPT := dist/install-calico-windows.ps1
-
 # Variables for the Windows packaging.
 # Name of the Windows release ZIP archive.
 WINDOWS_PACKAGING_ROOT := windows-packaging
@@ -176,7 +174,6 @@ clean-windows: clean-windows-builder
 	rm -f $(WINDOWS_ARCHIVE_ROOT)/cni/*.exe
 	rm -f $(WINDOWS_ARCHIVE_ROOT)/../nssm.zip
 	rm -f $(WINDOWS_ARCHIVE_ROOT)/../nssm.exe
-	rm -f $(WINDOWS_INSTALL_SCRIPT)
 	rm -rf "$(WINDOWS_DIST)"
 	-docker image rm -f $$(docker images $(WINDOWS_IMAGE) -a -q)
 
@@ -424,7 +421,6 @@ release-build: .release-$(VERSION).created
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	# Generate the Windows zip archives.
 	$(MAKE) release-windows-archive
-	$(MAKE) $(WINDOWS_INSTALL_SCRIPT)
 	touch $@
 
 ## Produces the Windows installation ZIP archive for the release.
@@ -513,12 +509,6 @@ build-windows-archive: $(WINDOWS_ARCHIVE_FILES) windows-packaging/nssm.zip
 
 $(WINDOWS_ARCHIVE_BINARY): $(WINDOWS_BINARY)
 	cp $< $@
-
-# Build the docs site and copy over the install-calico-windows.ps1 script.
-$(WINDOWS_INSTALL_SCRIPT):
-	-mkdir -p dist
-	cp $(CURDIR)/windows-packaging/install-calico-windows.ps1 $@
-	sed -i s/VERSION/$(GIT_VERSION)/g $@
 
 # NOTE: WINDOWS_IMAGE_REQS must be defined with the requirements to build the windows
 # image. These must be added as reqs to 'image-windows' (originally defined in

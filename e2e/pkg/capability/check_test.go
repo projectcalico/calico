@@ -27,6 +27,7 @@ import (
 	"github.com/onsi/ginkgo/v2/reporters"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -204,6 +205,7 @@ type probeCase struct {
 	capability  Capability
 	objects     []ctrlclient.Object
 	groups      []string
+	extNode     ExternalNodeConfig
 	wantPresent bool
 }
 
@@ -215,22 +217,26 @@ func TestProbes(t *testing.T) {
 		{name: "calico-apiserver isn't V3CRDs", capability: V3CRDs, objects: []ctrlclient.Object{calicoAPIService(true)}},
 		{name: "unencapsulated pool", capability: NoEncap, objects: []ctrlclient.Object{ipPool("a", "", v3.VXLANModeNever)}, wantPresent: true},
 		{name: "IPIP pool", capability: NoEncap, objects: []ctrlclient.Object{ipPool("a", v3.IPIPModeAlways, "")}},
-		{name: "mesh with IPIP", capability: BGPMesh, objects: []ctrlclient.Object{iptablesInstall(), ipPool("a", v3.IPIPModeAlways, "")}, wantPresent: true},
-		{name: "mesh beside VXLAN", capability: BGPMesh, objects: []ctrlclient.Object{iptablesInstall(), ipPool("a", "", v3.VXLANModeAlways)}},
-		{name: "BIRD routing", capability: BGPRouting, objects: []ctrlclient.Object{iptablesInstall(), felixConfig(felixDefaults)}, wantPresent: true},
-		{name: "Felix routing", capability: BGPRouting, objects: []ctrlclient.Object{iptablesInstall(), felixConfig(felixProgramsRoutes)}},
 		{name: "BPF with DSR", capability: BPFDSR, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneBPF), felixConfig(externalServiceMode("dsr"))}, wantPresent: true},
 		{name: "BPF with tunnel", capability: BPFDSR, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneBPF), felixConfig(externalServiceMode("Tunnel"))}},
+		{name: "BGP with BIRD", capability: BGP, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneIptables)}, wantPresent: true},
+		{name: "VPP replaces BIRD", capability: BGP, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneVPP)}},
 		{name: "VPP has no tiers", capability: PolicyTiers, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneVPP)}},
 		{name: "BPF has tiers", capability: PolicyTiers, objects: []ctrlclient.Object{operatorInstall(operatorv1.LinuxDataplaneBPF)}, wantPresent: true},
-		{name: "WireGuard v6 only", capability: WireGuard, objects: []ctrlclient.Object{felixConfig(wireGuardV6On)}, wantPresent: true},
+		{name: "WireGuard v4", capability: WireGuard, objects: []ctrlclient.Object{felixConfig(wireGuardV4On)}, wantPresent: true},
+		{name: "WireGuard v6 only", capability: WireGuard, objects: []ctrlclient.Object{felixConfig(wireGuardV6On)}},
 		{name: "WireGuard off", capability: WireGuard, objects: []ctrlclient.Object{felixConfig(felixDefaults)}},
-		{name: "Goldmane available", capability: Goldmane, objects: []ctrlclient.Object{goldmaneStatus(operatorv1.ConditionTrue)}, wantPresent: true},
-		{name: "Goldmane degraded", capability: Goldmane, objects: []ctrlclient.Object{goldmaneStatus(operatorv1.ConditionFalse)}},
+		{name: "Goldmane and Whisker available", capability: Goldmane, objects: flowStatuses(operatorv1.ConditionTrue, operatorv1.ConditionTrue), wantPresent: true},
+		{name: "Goldmane degraded", capability: Goldmane, objects: flowStatuses(operatorv1.ConditionFalse, operatorv1.ConditionTrue)},
+		{name: "Goldmane without Whisker", capability: Goldmane, objects: []ctrlclient.Object{tigeraStatus("goldmane", operatorv1.ConditionTrue)}},
+		{name: "external node fully configured", capability: ExternalNode, extNode: ExternalNodeConfig{IP: "10.0.0.9", SSHKey: "/key", User: "ubuntu"}, wantPresent: true},
+		{name: "external node without SSH user", capability: ExternalNode, extNode: ExternalNodeConfig{IP: "10.0.0.9", SSHKey: "/key"}},
 		{name: "every node on AWS", capability: AWS, objects: []ctrlclient.Object{node("a", "aws:///us-west-2a/i-1"), node("b", "aws:///us-west-2a/i-2")}, wantPresent: true},
 		{name: "one node off AWS", capability: AWS, objects: []ctrlclient.Object{node("a", "aws:///us-west-2a/i-1"), node("b", "kind://docker/kind/b")}},
 		{name: "dual-stack nodes have IPv6", capability: IPv6, objects: []ctrlclient.Object{nodeWithIPs("a", "10.0.0.1", "fd00::1")}, wantPresent: true},
 		{name: "IPv4-only nodes lack IPv6", capability: IPv6, objects: []ctrlclient.Object{nodeWithIPs("a", "10.0.0.1")}},
+		{name: "IPv6 Services", capability: IPv6, objects: []ctrlclient.Object{nodeWithIPs("a", "10.0.0.1", "fd00::1"), serviceCIDR("10.96.0.0/12", "fd00:96::/108")}, wantPresent: true},
+		{name: "IPv4-only Services lack IPv6", capability: IPv6, objects: []ctrlclient.Object{nodeWithIPs("a", "10.0.0.1", "fd00::1"), serviceCIDR("10.96.0.0/12")}},
 		{name: "IPv6-only nodes lack IPv4", capability: IPv4, objects: []ctrlclient.Object{nodeWithIPs("a", "fd00::1")}},
 		{name: "IPv4 on every node", capability: IPv4, objects: []ctrlclient.Object{nodeWithIPs("a", "10.0.0.1"), nodeWithIPs("b", "10.0.0.2", "fd00::2")}, wantPresent: true},
 		{name: "OpenShift served", capability: OpenShift, groups: []string{"config.openshift.io"}, wantPresent: true},
@@ -246,6 +252,7 @@ func TestProbes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := fakeCluster(t, tc.objects...)
 			cluster.discovery = fakeDiscovery{groups: tc.groups}
+			cluster.extNode = tc.extNode
 
 			f, err := probes[tc.capability](context.Background(), cluster)
 			if err != nil {
@@ -304,10 +311,6 @@ func operatorInstall(dataplane operatorv1.LinuxDataplaneOption) *operatorv1.Inst
 	}
 }
 
-func iptablesInstall() *operatorv1.Installation {
-	return operatorInstall(operatorv1.LinuxDataplaneIptables)
-}
-
 func calicoAPIService(aggregated bool) *apiregistrationv1.APIService {
 	svc := &apiregistrationv1.APIService{ObjectMeta: metav1.ObjectMeta{Name: calicoAPIServiceName}}
 	if aggregated {
@@ -328,8 +331,8 @@ type felixConfigEdit func(fc *v3.FelixConfiguration)
 
 func felixDefaults(*v3.FelixConfiguration) {}
 
-func felixProgramsRoutes(fc *v3.FelixConfiguration) {
-	fc.Spec.ProgramClusterRoutes = ptr.To(v3.Enabled)
+func wireGuardV4On(fc *v3.FelixConfiguration) {
+	fc.Spec.WireguardEnabled = ptr.To(true)
 }
 
 func wireGuardV6On(fc *v3.FelixConfiguration) {
@@ -348,9 +351,22 @@ func felixConfig(edit felixConfigEdit) *v3.FelixConfiguration {
 	return fc
 }
 
-func goldmaneStatus(available operatorv1.ConditionStatus) *operatorv1.TigeraStatus {
+// serviceCIDR is the cluster's default ServiceCIDR, holding the given ranges.
+func serviceCIDR(cidrs ...string) *networkingv1.ServiceCIDR {
+	return &networkingv1.ServiceCIDR{
+		ObjectMeta: metav1.ObjectMeta{Name: "kubernetes"},
+		Spec:       networkingv1.ServiceCIDRSpec{CIDRs: cidrs},
+	}
+}
+
+// flowStatuses are the TigeraStatuses the operator writes for Goldmane and Whisker.
+func flowStatuses(goldmane, whisker operatorv1.ConditionStatus) []ctrlclient.Object {
+	return []ctrlclient.Object{tigeraStatus("goldmane", goldmane), tigeraStatus("whisker", whisker)}
+}
+
+func tigeraStatus(name string, available operatorv1.ConditionStatus) *operatorv1.TigeraStatus {
 	return &operatorv1.TigeraStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: "goldmane"},
+		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Status: operatorv1.TigeraStatusStatus{
 			Conditions: []operatorv1.TigeraStatusCondition{{Type: operatorv1.ComponentAvailable, Status: available}},
 		},

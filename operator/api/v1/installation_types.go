@@ -520,11 +520,6 @@ var (
 	TigeraSecureEnterprise ProductVariant = "TigeraSecureEnterprise"
 )
 
-// IsEnterprise returns true if the variant is an enterprise variant (either CalicoEnterprise or TigeraSecureEnterprise).
-func (v ProductVariant) IsEnterprise() bool {
-	return v == CalicoEnterprise || v == TigeraSecureEnterprise
-}
-
 // NonPrivilegedType specifies whether Calico runs as permissioned or not
 //
 // One of: Enabled, Disabled

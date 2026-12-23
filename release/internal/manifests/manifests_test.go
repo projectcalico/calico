@@ -15,6 +15,7 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
@@ -115,14 +117,16 @@ func madeTarget(r *command.Recorder, target string) bool {
 func TestBuild(t *testing.T) {
 	t.Run("generates and collects", func(t *testing.T) {
 		r := &command.Recorder{}
-		if err := Build(testManifests(t), true, false, WithRunner(r), WithCollect()); err != nil {
+		m := testManifests(t)
+		writeManifest(t, m.RepoRoot, "calico.yaml")
+		if err := Build(m, true, false, WithRunner(r), WithCollect()); err != nil {
 			t.Fatalf("Build: %v", err)
 		}
 		if !madeTarget(r, generateTarget) {
 			t.Error("expected the manifests to be generated")
 		}
-		if got := len(named(r, "rsync")); got != 1 {
-			t.Errorf("expected the manifests to be collected once, got %d", got)
+		if _, err := os.Stat(filepath.Join(Dir(m.OutputDir), "calico.yaml")); err != nil {
+			t.Errorf("expected the manifests to be collected: %v", err)
 		}
 		if madeTarget(r, ocpBundleTarget) {
 			t.Error("expected no OCP bundle")
@@ -141,8 +145,8 @@ func TestBuild(t *testing.T) {
 		if madeTarget(r, generateTarget) {
 			t.Error("expected no manifest generation")
 		}
-		if len(named(r, "rsync")) != 0 {
-			t.Error("expected no manifests copy")
+		if _, err := os.Stat(Dir(m.OutputDir)); !os.IsNotExist(err) {
+			t.Errorf("expected no manifests copy, got %v", err)
 		}
 		if !madeTarget(r, ocpBundleTarget) {
 			t.Error("expected the OCP bundle to be built")
@@ -211,20 +215,32 @@ func TestBuild(t *testing.T) {
 		}
 	})
 
-	t.Run("excludes repo mechanics from the copy", func(t *testing.T) {
-		r := &command.Recorder{}
+	t.Run("copies only the shipped files", func(t *testing.T) {
 		m := testManifests(t)
-		if err := Build(m, true, false, WithRunner(r), WithCollect()); err != nil {
+		nested := filepath.Join("ocp", "02-tigera-operator.yaml")
+		writeManifest(t, m.RepoRoot, nested)
+		for _, name := range excluded {
+			writeManifest(t, m.RepoRoot, name)
+			writeManifest(t, m.RepoRoot, filepath.Join("ocp", name))
+		}
+		writeManifest(t, m.OutputDir, "stale.yaml")
+		if err := Build(m, true, false, WithRunner(&command.Recorder{}), WithCollect()); err != nil {
 			t.Fatalf("Build: %v", err)
 		}
-		args := named(r, "rsync")[0].Args
-		for _, name := range excluded {
-			if !slices.Contains(args, "--exclude="+name) {
-				t.Errorf("expected %s to be excluded, got %v", name, args)
+		var got []string
+		err := filepath.WalkDir(Dir(m.OutputDir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
 			}
+			rel, err := filepath.Rel(Dir(m.OutputDir), path)
+			got = append(got, rel)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := args[len(args)-1]; got != Dir(m.OutputDir)+"/" {
-			t.Errorf("expected the destination to be %s, got %s", Dir(m.OutputDir), got)
+		if !slices.Equal(got, []string{nested}) {
+			t.Errorf("expected only %s collected, got %v", nested, got)
 		}
 	})
 
@@ -476,6 +492,16 @@ func TestRegistry(t *testing.T) {
 }
 
 func TestVersions(t *testing.T) {
+	describe := func(out string, err error) *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			if c.Name == "git" && slices.Contains(c.Args, "describe") {
+				return out, err
+			}
+			return "", nil
+		}}
+	}
+	noGit := describe("", errors.New("git must not run"))
+
 	for _, tc := range []struct {
 		name         string
 		productTag   string
@@ -490,7 +516,7 @@ func TestVersions(t *testing.T) {
 			writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+tc.productTag)
 			writeManifest(t, root, "tigera-operator.yaml", "quay.io/tigera/operator:v1.38.2")
 
-			product, operator, err := Versions(root)
+			product, operator, err := Versions(noGit, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -503,11 +529,79 @@ func TestVersions(t *testing.T) {
 		})
 	}
 
+	t.Run("matches the image name in any registry and org", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			product  string
+			operator string
+		}{
+			{name: "a release registry", product: "quay.io/calico/calico:v3.30.1", operator: "quay.io/tigera/operator:v1.40.0"},
+			{name: "another org", product: "quay.io/example/calico:v3.30.1", operator: "quay.io/example/operator:v1.40.0"},
+			{name: "a registry with a port and a nested path", product: "localhost:5000/mirror/calico/calico:v3.30.1", operator: "localhost:5000/mirror/tigera/operator:v1.40.0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/tigera/operator:v1.40.0", tc.product)
+				writeManifest(t, root, "tigera-operator.yaml", "quay.io/tigera/prometheus-operator:v0.80.0", tc.operator)
+				product, operator, err := Versions(noGit, root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if product.String() != "v3.30.1" || operator.String() != "v1.40.0" {
+					t.Errorf("Versions() = %s, %s, want v3.30.1, v1.40.0", product, operator)
+				}
+			})
+		}
+	})
+
 	t.Run("missing image is an error", func(t *testing.T) {
 		root := t.TempDir()
 		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/other/image:v1.0.0")
-		if _, _, err := Versions(root); err == nil {
+		if _, _, err := Versions(noGit, root); err == nil {
 			t.Error("want an error")
+		}
+	})
+
+	t.Run("a release branch tag reads the first release from the dev tag", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		writeManifest(t, root, "tigera-operator.yaml", "quay.io/calico/operator:"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		r := describe("v3.34.0-"+defaults.DevTagSuffix()+"-12-g1a2b3c4d5e67", nil)
+		product, operator, err := Versions(r, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if product.String() != "v3.34.0" || operator.String() != "v3.34.0" {
+			t.Errorf("Versions() = %s, %s, want v3.34.0, v3.34.0", product, operator)
+		}
+		if calls := r.Calls(); len(calls) != 1 || calls[0].Dir != root {
+			t.Errorf("ran %v, want one git describe in %s", calls, root)
+		}
+	})
+
+	t.Run("a release branch tag with another stream's dev tag is an error", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		r := describe("v3.33.0-"+defaults.DevTagSuffix()+"-12-g1a2b3c4d5e67", nil)
+		if _, _, err := Versions(r, root); err == nil {
+			t.Error("want an error")
+		}
+	})
+
+	t.Run("a release branch tag with a failed git describe is an error", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		if _, _, err := Versions(describe("", errors.New("no tags")), root); err == nil {
+			t.Error("want an error")
+		}
+	})
+
+	t.Run("a release branch tag with no version tags says to fetch them", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		_, _, err := Versions(describe("b394af5027c7", nil), root)
+		if err == nil || !strings.Contains(err.Error(), "no version tag found") {
+			t.Errorf("Versions() error = %v, want one saying no version tag was found", err)
 		}
 	})
 }

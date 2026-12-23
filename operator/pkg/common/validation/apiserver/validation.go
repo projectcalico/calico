@@ -37,16 +37,13 @@ func ValidateAPIServerDeploymentInitContainer(container corev1.Container) error 
 	return errs.ToAggregate()
 }
 
-// validateContainerPorts validates the given container's ports comparing the port name against the container name.
+// validateContainerPorts rejects the API server's port name on any other container. A variant
+// that renders more containers into the pod validates its own port names.
 func validateContainerPorts(container corev1.Container) field.ErrorList {
 	allErrs := field.ErrorList{}
 	fldPath := field.NewPath("spec", "template", "spec", "containers", "ports", "name")
-	ports := container.Ports
-	// Validate if the port name can be attributed to the container.
-	for _, port := range ports {
-		if (port.Name == render.APIServerPortName && container.Name != render.APIServerContainerName) ||
-			(port.Name == render.QueryServerPortName && container.Name != render.TigeraAPIServerQueryServerContainerName) ||
-			(port.Name == render.L7AdmissionControllerPortName && container.Name != render.L7AdmissionControllerContainerName) {
+	for _, port := range container.Ports {
+		if port.Name == render.APIServerPortName && container.Name != render.APIServerContainerName {
 			msg := fmt.Sprintf("port name %s is not valid for container %s", port.Name, container.Name)
 			allErrs = append(allErrs, field.Invalid(fldPath, port.Name, msg))
 		}

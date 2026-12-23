@@ -33,176 +33,176 @@ import (
 )
 
 var _ = Describe("imageset tests", func() {
+	// otherBuild stands in for a variant that registers its own images and ImageSet prefix.
+	otherBuild := components.Build{Release: "v1.2.3", ImageSetPrefix: "other"}
+	otherBuildSetName := "other-v1.2.3"
+	defaultSetName := fmt.Sprintf("calico-%s", components.CalicoRelease)
+
 	BeforeEach(func() {
 		Expect(apis.AddToScheme(kscheme.Scheme, false)).NotTo(HaveOccurred())
 	})
 
 	Context("no imageset is fine", func() {
-		var c client.Client
+		var cli client.Client
 		BeforeEach(func() {
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).Build()
+			cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).Build()
 		})
-		It("should not error for Calico", func() {
-			e := ApplyImageSet(context.Background(), c, operator.Calico)
-			Expect(e).To(BeNil())
-		})
-		It("should not error for Enterprise", func() {
-			e := ApplyImageSet(context.Background(), c, operator.CalicoEnterprise)
+		It("should not error", func() {
+			e := ApplyImageSet(context.Background(), cli)
 			Expect(e).To(BeNil())
 		})
 	})
 
 	Context("Test imageset validation", func() {
-		DescribeTable("", func(v operator.ProductVariant) {
-			nm := fmt.Sprintf("calico-%s", components.CalicoRelease)
-			if v.IsEnterprise() {
-				nm = fmt.Sprintf("enterprise-%s", components.BuildRelease())
-			}
-			c := fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: nm,
-					},
-					Spec: operator.ImageSetSpec{
-						Images: []operator.Image{
-							{Image: "calico/node", Digest: "sha256:xxxxxxxxx"},
-							{Image: "calico/calico", Digest: "sha256:xxxxxxxxx"},
+		DescribeTable(
+			"",
+			func(b components.Build, nm string) {
+				DeferCleanup(components.UseBuild(b))
+				cli := fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: nm,
+						},
+						Spec: operator.ImageSetSpec{
+							Images: []operator.Image{
+								{Image: "calico/node", Digest: "sha256:xxxxxxxxx"},
+								{Image: "calico/calico", Digest: "sha256:xxxxxxxxx"},
+							},
 						},
 					},
-				},
-			).Build()
-			Expect(ApplyImageSet(context.Background(), c, v)).To(BeNil())
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: nm,
-					},
-					Spec: operator.ImageSetSpec{
-						Images: []operator.Image{
-							{Image: "calico/node", Digest: "sha256:xxxxxxxxx"},
-							{Image: "calico/calico", Digest: "sha256:xxxxxxxxx"},
-							{Image: "tigera/unknown", Digest: "sha256:xxxxxxxxx"},
+				).Build()
+				Expect(ApplyImageSet(context.Background(), cli)).To(BeNil())
+				cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: nm,
+						},
+						Spec: operator.ImageSetSpec{
+							Images: []operator.Image{
+								{Image: "calico/node", Digest: "sha256:xxxxxxxxx"},
+								{Image: "calico/calico", Digest: "sha256:xxxxxxxxx"},
+								{Image: "tigera/unknown", Digest: "sha256:xxxxxxxxx"},
+							},
 						},
 					},
-				},
-			).Build()
-			err := ApplyImageSet(context.Background(), c, v)
-			Expect(err).ToNot(BeNil())
-			Expect(err.Error()).To(ContainSubstring("unexpected images"))
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: nm,
-					},
-					Spec: operator.ImageSetSpec{
-						Images: []operator.Image{
-							{Image: "calico/node", Digest: "xxxxxxxxx"},
+				).Build()
+				err := ApplyImageSet(context.Background(), cli)
+				Expect(err).ToNot(BeNil())
+				Expect(err.Error()).To(ContainSubstring("unexpected images"))
+				cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: nm,
+						},
+						Spec: operator.ImageSetSpec{
+							Images: []operator.Image{
+								{Image: "calico/node", Digest: "xxxxxxxxx"},
+							},
 						},
 					},
-				},
-			).Build()
-			err = ApplyImageSet(context.Background(), c, v)
-			Expect(err).ToNot(BeNil())
-			Expect(err.Error()).To(ContainSubstring("bad digest images"))
-		},
-			Entry("Calico variant", operator.Calico),
-			Entry("Enterprise variant", operator.CalicoEnterprise),
+				).Build()
+				err = ApplyImageSet(context.Background(), cli)
+				Expect(err).ToNot(BeNil())
+				Expect(err.Error()).To(ContainSubstring("bad digest images"))
+			},
+			Entry("the images this build ships", components.Build{}, defaultSetName),
+			Entry("a variant's registered images", otherBuild, otherBuildSetName),
 		)
 	})
 
 	Context("Test imageset variant handling", func() {
-		DescribeTable("", func(v operator.ProductVariant) {
-			isName := fmt.Sprintf("calico-%s", components.CalicoRelease)
-			nonVariantISName := fmt.Sprintf("enterprise-%s", components.BuildRelease())
-			isNameWrongVer := "calico-wrong"
-			if v.IsEnterprise() {
-				isName = fmt.Sprintf("enterprise-%s", components.BuildRelease())
-				nonVariantISName = fmt.Sprintf("calico-%s", components.CalicoRelease)
-				isNameWrongVer = "enterprise-wrong"
-			}
-			isSpec := operator.ImageSetSpec{
-				Images: []operator.Image{
-					{Image: "calico/node", Digest: "sha256:xxxxxxxxx"},
-					{Image: "calico/calico", Digest: "sha256:xxxxxxxxx"},
-				},
-			}
-			c := fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: isNameWrongVer,
+		DescribeTable(
+			"",
+			func(b components.Build, isName, nonVariantISName, isNameWrongVer string) {
+				DeferCleanup(components.UseBuild(b))
+				isSpec := operator.ImageSetSpec{
+					Images: []operator.Image{
+						{Image: "calico/node", Digest: "sha256:xxxxxxxxx"},
+						{Image: "calico/calico", Digest: "sha256:xxxxxxxxx"},
 					},
-					Spec: isSpec,
-				},
-			).Build()
-			// Expect this to error because the ImageSet doesn't have the correct
-			// version
-			Expect(ApplyImageSet(context.Background(), c, v)).ToNot(BeNil())
-
-			// With only a variant ImageSet check this returns false
-			x, err := DoesNonVariantImageSetExist(context.Background(), c, v)
-			Expect(err).To(BeNil())
-			Expect(x).To(BeFalse())
-
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects().Build()
-			// With no ImageSet check this returns false
-			x, err = DoesNonVariantImageSetExist(context.Background(), c, v)
-			Expect(err).To(BeNil())
-			Expect(x).To(BeFalse())
-
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: nonVariantISName,
+				}
+				cli := fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: isNameWrongVer,
+						},
+						Spec: isSpec,
 					},
-					Spec: isSpec,
-				},
-			).Build()
-			// Having an ImageSet for the other variant should not produce
-			// an error
-			Expect(ApplyImageSet(context.Background(), c, v)).To(BeNil())
+				).Build()
 
-			// With a non-variant ImageSet check this returns true
-			x, err = DoesNonVariantImageSetExist(context.Background(), c, v)
-			Expect(err).To(BeNil())
-			Expect(x).To(BeTrue())
+				// Expect this to error because the ImageSet doesn't have the correct
+				// version
+				Expect(ApplyImageSet(context.Background(), cli)).ToNot(BeNil())
 
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: nonVariantISName,
-					},
-					Spec: isSpec,
-				},
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: isNameWrongVer,
-					},
-					Spec: isSpec,
-				},
-			).Build()
-			// Expect this to error because the ImageSet doesn't have the correct
-			// version
-			Expect(ApplyImageSet(context.Background(), c, v)).ToNot(BeNil())
+				// With only a variant ImageSet check this returns false
+				otherExists, err := DoesNonVariantImageSetExist(context.Background(), cli)
+				Expect(err).To(BeNil())
+				Expect(otherExists).To(BeFalse())
 
-			c = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: isName,
+				cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects().Build()
+
+				// With no ImageSet check this returns false
+				otherExists, err = DoesNonVariantImageSetExist(context.Background(), cli)
+				Expect(err).To(BeNil())
+				Expect(otherExists).To(BeFalse())
+
+				cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: nonVariantISName,
+						},
+						Spec: isSpec,
 					},
-					Spec: isSpec,
-				},
-				&operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: isNameWrongVer,
+				).Build()
+
+				// Having an ImageSet for the other variant should not produce
+				// an error
+				Expect(ApplyImageSet(context.Background(), cli)).To(BeNil())
+
+				// With a non-variant ImageSet check this returns true
+				otherExists, err = DoesNonVariantImageSetExist(context.Background(), cli)
+				Expect(err).To(BeNil())
+				Expect(otherExists).To(BeTrue())
+
+				cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: nonVariantISName,
+						},
+						Spec: isSpec,
 					},
-					Spec: isSpec,
-				},
-			).Build()
-			// Expect no error because a correct ImageSet exists
-			Expect(ApplyImageSet(context.Background(), c, v)).To(BeNil())
-		},
-			Entry("Calico variant", operator.Calico),
-			Entry("Enterprise variant", operator.CalicoEnterprise),
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: isNameWrongVer,
+						},
+						Spec: isSpec,
+					},
+				).Build()
+
+				// Expect this to error because the ImageSet doesn't have the correct
+				// version
+				Expect(ApplyImageSet(context.Background(), cli)).ToNot(BeNil())
+
+				cli = fake.NewClientBuilder().WithScheme(kscheme.Scheme).WithObjects(
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: isName,
+						},
+						Spec: isSpec,
+					},
+					&operator.ImageSet{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: isNameWrongVer,
+						},
+						Spec: isSpec,
+					},
+				).Build()
+
+				// Expect no error because a correct ImageSet exists
+				Expect(ApplyImageSet(context.Background(), cli)).To(BeNil())
+			},
+			Entry("the images this build ships", components.Build{}, defaultSetName, otherBuildSetName, "calico-wrong"),
+			Entry("a variant's registered images", otherBuild, otherBuildSetName, defaultSetName, "other-wrong"),
 		)
 	})
 })

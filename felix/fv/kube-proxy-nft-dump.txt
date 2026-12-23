@@ -1,0 +1,62 @@
+table ip kube-proxy {
+	comment "rules for kube-proxy"
+	set cluster-ips {
+		type ipv4_addr
+		comment "Active ClusterIPs"
+		elements = { 10.96.0.1 }
+	}
+
+	map service-ips {
+		type ipv4_addr . inet_proto . inet_service : verdict
+		comment "ClusterIP, ExternalIP and LoadBalancer IP traffic"
+	}
+
+	chain filter-prerouting {
+		type filter hook prerouting priority dstnat - 10; policy accept;
+		ct state new jump firewall-check
+	}
+
+	chain firewall-check {
+	}
+
+	chain mark-for-masquerade {
+		meta mark set meta mark | 0x00004000
+	}
+
+	chain masquerading {
+		meta mark & 0x00004000 == 0x00000000 return
+		meta mark set meta mark ^ 0x00004000
+		masquerade fully-random
+	}
+
+	chain services {
+		ip daddr . meta l4proto . th dport vmap @service-ips
+	}
+
+	chain nat-prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		jump services
+	}
+
+	chain nat-output {
+		type nat hook output priority -100; policy accept;
+		jump services
+	}
+
+	chain nat-postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		jump masquerading
+	}
+
+	chain endpoint-QAX236RR-default-kubernetes-tcp-https__10.128.0.183-6443 {
+		ip saddr 10.128.0.183 jump mark-for-masquerade
+		meta l4proto tcp dnat to 10.128.0.183:6443
+	}
+
+	chain service-NPX46M4P-default-kubernetes-tcp-https {
+		ip daddr 10.96.0.1 tcp dport 443 ip saddr != 192.168.0.0/16 jump mark-for-masquerade
+		numgen random mod 1 vmap { 0 : goto endpoint-QAX236RR-default-kubernetes-tcp-https__10.128.0.183-6443 }
+	}
+}
+
+add element ip kube-proxy service-ips { 10.96.0.1 . tcp . 443 : goto service-NPX46M4P-default-kubernetes-tcp-https }

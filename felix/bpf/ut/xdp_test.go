@@ -15,8 +15,10 @@
 package ut_test
 
 import (
+	"bytes"
 	"fmt"
 	"net"
+	"os"
 	"testing"
 
 	"github.com/gopacket/gopacket"
@@ -396,37 +398,64 @@ func TestXDPV6Programs(t *testing.T) {
 
 	defer func() { bpfIfaceName = "" }()
 
-	for i, tc := range xdpV6TestCases {
-		bpfIfaceName = fmt.Sprintf("XDPV6-%d", i)
-		runBpfTest(t, "xdp_calico_entrypoint", tc.Rules, func(bpfrun bpfProgRunFn) {
+	hasXDPLoadBytes := kernelHasXDPLoadBytes()
 
-			var pktBytes []byte
-			var err error
-			if tc.NextHeader != nil {
-				hop := ipv6HopByHopExt()
-				hop.(*layers.IPv6HopByHop).NextHeader = tc.IPProto
-				_, _, _, _, pktBytes, err = testPacketV6(nil, tc.IPv6Header, tc.NextHeader, nil, hop)
+	for i, tc := range xdpV6TestCases {
+		// L4 cases run without an extension header, and with one where the kernel can walk it.
+		extHdrVariants := []bool{false}
+		if tc.NextHeader != nil {
+			if hasXDPLoadBytes {
+				extHdrVariants = append(extHdrVariants, true)
 			} else {
-				_, _, _, _, pktBytes, err = testPacketV6(nil, tc.IPv6Header, tc.NextHeader, nil)
+				t.Logf("No bpf_xdp_load_bytes: skipping %q with an extension header", tc.Description)
 			}
-			Expect(err).NotTo(HaveOccurred())
-			res, err := bpfrun(pktBytes)
-			Expect(err).NotTo(HaveOccurred())
-			result := "XDP_PASS"
-			if tc.Drop {
-				result = "XDP_DROP"
-			}
-			pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
-			fmt.Printf("pktR = %+v\n", pktR)
-			Expect(res.RetvalStrXDP()).To(Equal(result), fmt.Sprintf("expected the program to return %s", result))
-			Expect(res.dataOut).To(HaveLen(len(pktBytes)))
-			if tc.Metadata {
-				Expect(res.dataOut[FLOW_BYTE]).To(Equal(uint8(TOS_SET)))
-				res.dataOut[FLOW_BYTE] = TOS_NOTSET
-			} else {
-				Expect(res.dataOut[FLOW_BYTE]).To(Equal(uint8(TOS_NOTSET)))
-			}
-			Expect(res.dataOut).To(Equal(pktBytes))
-		}, withXDP(), withIPv6())
+		}
+		for _, extHdr := range extHdrVariants {
+			runXDPV6Case(t, i, tc, extHdr)
+		}
 	}
+}
+
+func runXDPV6Case(t *testing.T, i int, tc xdpTestV6, extHdr bool) {
+	bpfIfaceName = fmt.Sprintf("XDPV6-%d", i)
+	if extHdr {
+		bpfIfaceName += "-ext"
+	}
+	runBpfTest(t, "xdp_calico_entrypoint", tc.Rules, func(bpfrun bpfProgRunFn) {
+
+		var pktBytes []byte
+		var err error
+		if extHdr {
+			hop := ipv6HopByHopExt()
+			hop.(*layers.IPv6HopByHop).NextHeader = tc.IPProto
+			_, _, _, _, pktBytes, err = testPacketV6(nil, tc.IPv6Header, tc.NextHeader, nil, hop)
+		} else {
+			_, _, _, _, pktBytes, err = testPacketV6(nil, tc.IPv6Header, tc.NextHeader, nil)
+		}
+		Expect(err).NotTo(HaveOccurred())
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+		result := "XDP_PASS"
+		if tc.Drop {
+			result = "XDP_DROP"
+		}
+		pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
+		fmt.Printf("pktR = %+v\n", pktR)
+		Expect(res.RetvalStrXDP()).To(Equal(result), fmt.Sprintf("expected the program to return %s", result))
+		Expect(res.dataOut).To(HaveLen(len(pktBytes)))
+		if tc.Metadata {
+			Expect(res.dataOut[FLOW_BYTE]).To(Equal(uint8(TOS_SET)))
+			res.dataOut[FLOW_BYTE] = TOS_NOTSET
+		} else {
+			Expect(res.dataOut[FLOW_BYTE]).To(Equal(uint8(TOS_NOTSET)))
+		}
+		Expect(res.dataOut).To(Equal(pktBytes))
+	}, withXDP(), withIPv6())
+}
+
+// kernelHasXDPLoadBytes mirrors the program's CO-RE check: the helper exists iff kernel BTF names it.
+func kernelHasXDPLoadBytes() bool {
+	btf, err := os.ReadFile("/sys/kernel/btf/vmlinux")
+	Expect(err).NotTo(HaveOccurred(), "the BPF programs need kernel BTF to load")
+	return bytes.Contains(btf, []byte("BPF_FUNC_xdp_load_bytes\x00"))
 }

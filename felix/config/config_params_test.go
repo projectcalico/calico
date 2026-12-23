@@ -33,6 +33,7 @@ import (
 	"github.com/projectcalico/calico/felix/idalloc"
 	"github.com/projectcalico/calico/felix/testutils"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
+	"github.com/projectcalico/calico/libcalico-go/lib/backend/syncersv1/updateprocessors"
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
 
@@ -232,6 +233,31 @@ var (
 	t                  bool = true
 )
 
+var (
+	defaultFailsafeInboundHostPorts = []config.ProtoPort{
+		{Protocol: "tcp", Port: 22},
+		{Protocol: "udp", Port: 68},
+		{Protocol: "tcp", Port: 179},
+		{Protocol: "tcp", Port: 2379},
+		{Protocol: "tcp", Port: 2380},
+		{Protocol: "tcp", Port: 5473},
+		{Protocol: "tcp", Port: 6443},
+		{Protocol: "tcp", Port: 6666},
+		{Protocol: "tcp", Port: 6667},
+	}
+	defaultFailsafeOutboundHostPorts = []config.ProtoPort{
+		{Protocol: "udp", Port: 53},
+		{Protocol: "udp", Port: 67},
+		{Protocol: "tcp", Port: 179},
+		{Protocol: "tcp", Port: 2379},
+		{Protocol: "tcp", Port: 2380},
+		{Protocol: "tcp", Port: 5473},
+		{Protocol: "tcp", Port: 6443},
+		{Protocol: "tcp", Port: 6666},
+		{Protocol: "tcp", Port: 6667},
+	}
+)
+
 var _ = DescribeTable("Config parsing",
 	func(key, value string, expected any, errorExpected ...bool) {
 		cfg := config.New()
@@ -251,6 +277,54 @@ var _ = DescribeTable("Config parsing",
 	},
 
 	Entry("Netlink Timeout - default value", "NetlinkTimeoutSecs", "", time.Duration(10*time.Second), false),
+
+	// Durations: a positive value outside the range is clamped; a value <= 0
+	// either disables the feature or falls back to the default.
+	Entry("Seconds fractional", "RouteRefreshInterval", "2.5", 2500*time.Millisecond, false),
+	Entry("Seconds below min clamped", "RouteRefreshInterval", "0.000000001", time.Second, false),
+	Entry("Seconds zero disables", "RouteRefreshInterval", "0", time.Duration(0), false),
+	Entry("Seconds negative disables", "RouteRefreshInterval", "-5", time.Duration(0), false),
+	Entry("Seconds NaN uses default", "RouteRefreshInterval", "NaN", 90*time.Second, false),
+	Entry("Seconds huge clamped", "RouteRefreshInterval", "1e12", 10*365*24*time.Hour, false),
+	Entry("Seconds +Inf clamped", "RouteRefreshInterval", "+Inf", 10*365*24*time.Hour, false),
+	Entry("Seconds zero not allowed uses default", "NetlinkTimeoutSecs", "0", 10*time.Second, false),
+	Entry("Seconds negative not allowed uses default", "NetlinkTimeoutSecs", "-1", 10*time.Second, false),
+	Entry("Seconds tiny clamped", "NetlinkTimeoutSecs", "0.0000001", time.Second, false),
+	Entry("Seconds -Inf not allowed uses default", "FlowLogsFlushInterval", "-Inf", 300*time.Second, false),
+	Entry("Seconds above max clamped", "BPFKubeProxyMinSyncPeriod", "7200", time.Hour, false),
+	Entry("Seconds negative clamped to min", "BPFKubeProxyMinSyncPeriod", "-1", time.Duration(0), false),
+	Entry("Seconds in range", "UsageReportingIntervalSecs", "7200", 2*time.Hour, false),
+	Entry("Seconds below min clamped (usage)", "UsageReportingIntervalSecs", "0.001", time.Hour, false),
+	Entry("Seconds debug negative disables", "DebugPanicAfter", "-1", time.Duration(0), false),
+	Entry("Millis", "IptablesLockProbeIntervalMillis", "1.5", 1500*time.Microsecond, false),
+	Entry("Millis NaN uses default", "IptablesLockProbeIntervalMillis", "NaN", 50*time.Millisecond, false),
+
+	// Map sizes: a positive value below the floor is clamped up to it; a value
+	// <= 0, above the max or unparseable falls back to the default.
+	Entry("Map size 1 clamped", "BPFMapSizeConntrack", "1", 1024, false),
+	Entry("Map size below floor clamped", "BPFMapSizeConntrack", "1023", 1024, false),
+	Entry("Map size at floor", "BPFMapSizeConntrack", "1024", 1024, false),
+	Entry("Map size above floor", "BPFMapSizeConntrack", "1025", 1025, false),
+	Entry("Map size at max", "BPFMapSizeConntrack", "4294967295", 4294967295, false),
+	Entry("Map size zero uses default", "BPFMapSizeConntrack", "0", 512000, false),
+	Entry("Map size negative uses default", "BPFMapSizeConntrack", "-1", 512000, false),
+	Entry("Map size above max uses default", "BPFMapSizeConntrack", "4294967296", 512000, false),
+	Entry("Map size garbage uses default", "BPFMapSizeConntrack", "garbage", 512000, false),
+	Entry("CT cleanup queue clamped", "BPFMapSizeConntrackCleanupQueue", "1", 1024, false),
+	Entry("NAT frontend clamped", "BPFMapSizeNATFrontend", "1", 1024, false),
+	Entry("NAT backend clamped", "BPFMapSizeNATBackend", "1", 1024, false),
+	Entry("NAT affinity clamped", "BPFMapSizeNATAffinity", "1", 1024, false),
+	Entry("Route map clamped", "BPFMapSizeRoute", "1", 1024, false),
+	Entry("IP sets map clamped", "BPFMapSizeIPSets", "1", 1024, false),
+	Entry("Ifstate map clamped", "BPFMapSizeIfState", "127", 128, false),
+	Entry("Ifstate map at floor", "BPFMapSizeIfState", "128", 128, false),
+	Entry("MaxIpsetSize clamped", "MaxIpsetSize", "1", 1024, false),
+	Entry("MaxIpsetSize zero uses default", "MaxIpsetSize", "0", 1048576, false),
+	Entry("Per-CPU CT zero disables", "BPFMapSizePerCPUConntrack", "0", 0, false),
+	Entry("Per-CPU CT 1 clamped", "BPFMapSizePerCPUConntrack", "1", 1024, false),
+	Entry("Per-CPU CT below floor clamped", "BPFMapSizePerCPUConntrack", "1023", 1024, false),
+	Entry("Per-CPU CT at floor", "BPFMapSizePerCPUConntrack", "1024", 1024, false),
+	Entry("Per-CPU CT negative uses default", "BPFMapSizePerCPUConntrack", "-1", 0, false),
 
 	Entry("EndpointStatusPathPrefix - default value", "EndpointStatusPathPrefix", "", "/var/run/calico", false),
 
@@ -372,9 +446,13 @@ var _ = DescribeTable("Config parsing",
 		"yes", true),
 	Entry("EndpointReportingDelaySecs", "EndpointReportingDelaySecs",
 		"10", 10*time.Second),
+	Entry("EndpointReportingDelaySecs above max", "EndpointReportingDelaySecs",
+		"7200", time.Hour),
 
 	Entry("MaxIpsetSize", "MaxIpsetSize", "12345", int(12345)),
 	Entry("IptablesMarkMask", "IptablesMarkMask", "0xf0f0", uint32(0xf0f0)),
+	Entry("IptablesMarkMask 5 bits", "IptablesMarkMask", "0x1f", uint32(0x1f)),
+	Entry("IptablesMarkMask 4 bits", "IptablesMarkMask", "0xf", uint32(0xffff0000), true),
 
 	Entry("HealthEnabled", "HealthEnabled", "true", true),
 	Entry("HealthHost", "HealthHost", "127.0.0.1", "127.0.0.1"),
@@ -478,6 +556,25 @@ var _ = DescribeTable("Config parsing",
 		},
 		true,
 	),
+
+	// The syncer passes invalid failsafe entries through as placeholders that
+	// Felix must reject; the API no longer blocks every such value.
+	Entry("FailsafeInboundHostPorts syncer invalid net placeholder -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:"+updateprocessors.InvalidFailsafeNet+":22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts syncer invalid protocol placeholder -> defaulted", "FailsafeInboundHostPorts",
+		updateprocessors.InvalidFailsafeProtocol+":22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeOutboundHostPorts syncer invalid net placeholder -> defaulted", "FailsafeOutboundHostPorts",
+		"tcp:"+updateprocessors.InvalidFailsafeNet+":22", defaultFailsafeOutboundHostPorts, true),
+	Entry("FailsafeOutboundHostPorts syncer invalid protocol placeholder -> defaulted", "FailsafeOutboundHostPorts",
+		updateprocessors.InvalidFailsafeProtocol+":22", defaultFailsafeOutboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts prefix out of range -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:10.0.0.0/33:22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts bracketed garbage -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:[garbage]:22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeInboundHostPorts unterminated IPv6 brackets -> defaulted", "FailsafeInboundHostPorts",
+		"tcp:[fd00::1]/64:22", defaultFailsafeInboundHostPorts, true),
+	Entry("FailsafeOutboundHostPorts unterminated IPv6 brackets -> defaulted", "FailsafeOutboundHostPorts",
+		"tcp:[fd00::1]/64:22", defaultFailsafeOutboundHostPorts, true),
 
 	Entry("FailsafeInboundHostPorts none", "FailsafeInboundHostPorts", "none", []config.ProtoPort(nil)),
 	Entry("FailsafeOutboundHostPorts none", "FailsafeOutboundHostPorts", "none", []config.ProtoPort(nil)),
@@ -1035,6 +1132,15 @@ var _ = Describe("ParamForField", func() {
 		Expect(intParam.Ranges[2].Min).To(BeNumerically("==", math.MinInt))
 		Expect(intParam.Ranges[2].Max).To(BeNumerically("==", 63))
 		Expect(defaultStr).To(Equal("1024"))
+		Expect(flags).To(Equal(""))
+	})
+	It("int(0:0,1024:4294967295,clamp-up);0", func() {
+		param, defaultStr, flags := config.ParamForField("TestField", "int(0:0,1024:4294967295,clamp-up);0")
+		Expect(param).To(BeAssignableToTypeOf(&config.IntParam{}))
+		intParam := param.(*config.IntParam)
+		Expect(intParam.ClampUp).To(BeTrue())
+		Expect(intParam.Ranges).To(Equal([]config.MinMax{{Min: 0, Max: 0}, {Min: 1024, Max: 4294967295}}))
+		Expect(defaultStr).To(Equal("0"))
 		Expect(flags).To(Equal(""))
 	})
 	It("handles int with no params", func() {

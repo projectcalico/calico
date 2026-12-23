@@ -72,6 +72,7 @@ components:
       - ^libcalico-go/lib/watch/[^/]*\.go$
       - ^libcalico-go/lib/winutils/[^/]*\.go$
       - ^metadata\.mk$
+      - ^webhooks/pkg/rbac/authorizer/[^/]*\.go$
     exclude:
       - ^(?:[^/]+/)*AUTHORS[^/]*$
       - ^(?:[^/]+/)*CONTRIBUTING[^/]*$
@@ -86,6 +87,7 @@ components:
       - ^felix/(?:[^/]+/)*[^/]*_test\.go$
       - ^lib/(?:[^/]+/)*[^/]*_test\.go$
       - ^libcalico-go/(?:[^/]+/)*[^/]*_test\.go$
+      - ^webhooks/(?:[^/]+/)*[^/]*_test\.go$
   app-policy:
     in:
       - ^api/[^/]*\.go$
@@ -297,7 +299,6 @@ components:
       - ^apiserver/pkg/apiserver/[^/]*\.go$
       - ^apiserver/pkg/printers/projectcalico/[^/]*\.go$
       - ^apiserver/pkg/rbac/[^/]*\.go$
-      - ^apiserver/pkg/registry/projectcalico/authorizer/[^/]*\.go$
       - ^apiserver/pkg/registry/projectcalico/bgpconfiguration/[^/]*\.go$
       - ^apiserver/pkg/registry/projectcalico/bgpfilter/[^/]*\.go$
       - ^apiserver/pkg/registry/projectcalico/bgppeer/[^/]*\.go$
@@ -481,6 +482,7 @@ components:
       - ^goldmane/pkg/emitter/[^/]*\.go$
       - ^goldmane/pkg/goldmane/[^/]*\.go$
       - ^goldmane/pkg/internal/flowcache/[^/]*\.go$
+      - ^goldmane/pkg/internal/topk/[^/]*\.go$
       - ^goldmane/pkg/internal/utils/[^/]*\.go$
       - ^goldmane/pkg/server/[^/]*\.go$
       - ^goldmane/pkg/storage/[^/]*\.go$
@@ -519,7 +521,6 @@ components:
       - ^kube-controllers/pkg/converter/[^/]*\.go$
       - ^kube-controllers/pkg/discovery/[^/]*\.go$
       - ^kube-controllers/pkg/kubecontrollers/[^/]*\.go$
-      - ^kube-controllers/pkg/status/[^/]*\.go$
       - ^lib/datastructures/hashring/[^/]*\.go$
       - ^lib/httpmachinery/pkg/apiutil/[^/]*\.go$
       - ^lib/httpmachinery/pkg/codec/[^/]*\.go$
@@ -633,7 +634,9 @@ components:
       - ^typha/pkg/validator/v1/[^/]*\.go$
       - ^webhooks/pkg/clusterinfo/[^/]*\.go$
       - ^webhooks/pkg/rbac/[^/]*\.go$
+      - ^webhooks/pkg/rbac/authorizer/[^/]*\.go$
       - ^webhooks/pkg/utils/[^/]*\.go$
+      - ^webhooks/pkg/validation/[^/]*\.go$
       - ^webhooks/pkg/webhook/[^/]*\.go$
       - ^whisker-backend/cmd/whiskerbackend/[^/]*\.go$
       - ^whisker-backend/pkg/apis/v1/[^/]*\.go$
@@ -934,6 +937,7 @@ components:
       - ^goldmane/pkg/client/[^/]*\.go$
       - ^goldmane/pkg/goldmane/[^/]*\.go$
       - ^goldmane/pkg/internal/flowcache/[^/]*\.go$
+      - ^goldmane/pkg/internal/topk/[^/]*\.go$
       - ^goldmane/pkg/server/[^/]*\.go$
       - ^goldmane/pkg/storage/[^/]*\.go$
       - ^goldmane/pkg/stream/[^/]*\.go$
@@ -1316,7 +1320,6 @@ components:
       - ^libcalico-go/lib/winutils/[^/]*\.go$
       - ^metadata\.mk$
       - ^node/pkg/lifecycle/utils/[^/]*\.go$
-      - ^pkg/buildinfo/[^/]*\.go$
       - ^pkg/cmdwrapper/[^/]*\.go$
       - ^typha/pkg/config/[^/]*\.go$
       - ^typha/pkg/logging/[^/]*\.go$
@@ -1514,6 +1517,7 @@ components:
       - ^goldmane/pkg/client/[^/]*\.go$
       - ^goldmane/pkg/goldmane/[^/]*\.go$
       - ^goldmane/pkg/internal/flowcache/[^/]*\.go$
+      - ^goldmane/pkg/internal/topk/[^/]*\.go$
       - ^goldmane/pkg/server/[^/]*\.go$
       - ^goldmane/pkg/storage/[^/]*\.go$
       - ^goldmane/pkg/stream/[^/]*\.go$
@@ -1890,7 +1894,6 @@ components:
       - ^api/pkg/client/clientset_generated/clientset/scheme/[^/]*\.go$
       - ^api/pkg/client/clientset_generated/clientset/typed/projectcalico/v3/[^/]*\.go$
       - ^api/pkg/lib/numorstring/[^/]*\.go$
-      - ^apiserver/pkg/registry/projectcalico/authorizer/[^/]*\.go$
       - ^crypto/pkg/tls/[^/]*\.go$
       - ^hack/test/certs/
       - ^lib/logrusr/[^/]*\.go$
@@ -1927,7 +1930,6 @@ components:
       - ^(?:[^/]+/)*[^/]*\.md$
       - ^(?:[^/]+/)*\.gitignore$
       - ^api/(?:[^/]+/)*[^/]*_test\.go$
-      - ^apiserver/(?:[^/]+/)*[^/]*_test\.go$
       - ^crypto/(?:[^/]+/)*[^/]*_test\.go$
       - ^lib/(?:[^/]+/)*[^/]*_test\.go$
       - ^libcalico-go/(?:[^/]+/)*[^/]*_test\.go$

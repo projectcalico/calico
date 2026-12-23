@@ -207,8 +207,12 @@ var builtSources = func(repoRoot string) []archives.DirSource {
 
 // A leftover from another build can fill a source dir, so presence alone
 // does not show this build's arches were built.
-var archBinaries = func(repoRoot, arch string) []string {
-	return []string{filepath.Join(sourceDir(repoRoot, CalicoctlComponent), CalicoctlComponent+"-linux-"+arch)}
+var archBinaries = func(repoRoot string, arches []string) []string {
+	out := make([]string, 0, len(arches))
+	for _, arch := range arches {
+		out = append(out, filepath.Join(sourceDir(repoRoot, CalicoctlComponent), CalicoctlComponent+"-linux-"+arch))
+	}
+	return out
 }
 
 func archiveLabel(name string, qualifier ...string) string {

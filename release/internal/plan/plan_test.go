@@ -44,7 +44,7 @@ func TestNew(t *testing.T) {
 		},
 		{
 			name:  "a node that only checks is accepted",
-			nodes: []Node{{Name: "a", Validate: noop}},
+			nodes: []Node{{Name: "a", Preflight: noop}},
 		},
 		{
 			name:    "a node with nothing to do fails",
@@ -99,21 +99,21 @@ func TestRun(t *testing.T) {
 			{
 				name:  "a skipped requirement that is done is met",
 				opts:  Options{Skip: map[string]bool{"a": true}},
-				nodes: []Node{{Name: "a", Do: noop, Done: noop}, {Name: "b", Requires: []string{"a"}, Do: noop}},
+				nodes: []Node{{Name: "a", Do: noop, Verify: noop}, {Name: "b", Requires: []string{"a"}, Do: noop}},
 			},
 			{
 				name:  "a requirement turned off that is done is met, wherever it sits",
-				nodes: []Node{{Name: "b", Requires: []string{"a"}, Do: noop}, {Name: "a", When: func() bool { return false }, Do: noop, Done: noop}},
+				nodes: []Node{{Name: "b", Requires: []string{"a"}, Do: noop}, {Name: "a", When: func() bool { return false }, Do: noop, Verify: noop}},
 			},
 			{
 				name:    "a skipped requirement that is not done fails",
 				opts:    Options{Skip: map[string]bool{"a": true}},
-				nodes:   []Node{{Name: "a", Do: noop, Done: func() error { return errors.New("no output") }}, {Name: "b", Requires: []string{"a"}, Do: noop}},
+				nodes:   []Node{{Name: "a", Do: noop, Verify: func() error { return errors.New("no output") }}, {Name: "b", Requires: []string{"a"}, Do: noop}},
 				wantErr: `node "b" requires "a", which is off and not done: no output`,
 			},
 			{
 				name:    "a requirement that is on must still run first, even when done",
-				nodes:   []Node{{Name: "b", Requires: []string{"a"}, Do: noop}, {Name: "a", Do: noop, Done: noop}},
+				nodes:   []Node{{Name: "b", Requires: []string{"a"}, Do: noop}, {Name: "a", Do: noop, Verify: noop}},
 				wantErr: `node "b" requires "a", which runs after it`,
 			},
 			{
@@ -123,13 +123,13 @@ func TestRun(t *testing.T) {
 			{
 				name:    "a skipped requirement whose own requirement runs fails as stale",
 				opts:    Options{Skip: map[string]bool{"b": true}},
-				nodes:   []Node{{Name: "a", Do: noop}, {Name: "b", Requires: []string{"a"}, Do: noop, Done: noop}, {Name: "c", Requires: []string{"b"}, Do: noop}},
+				nodes:   []Node{{Name: "a", Do: noop}, {Name: "b", Requires: []string{"a"}, Do: noop, Verify: noop}, {Name: "c", Requires: []string{"b"}, Do: noop}},
 				wantErr: `node "c" requires "b", which is off but would be stale: it requires "a", which runs in this run`,
 			},
 			{
 				name:  "a dry run does not check a skipped requirement",
 				opts:  Options{Skip: map[string]bool{"a": true}, Local: true},
-				nodes: []Node{{Name: "a", Do: noop, Done: func() error { return errors.New("not on the remote") }}, {Name: "b", Requires: []string{"a"}, Do: noop}},
+				nodes: []Node{{Name: "a", Do: noop, Verify: func() error { return errors.New("not on the remote") }}, {Name: "b", Requires: []string{"a"}, Do: noop}},
 			},
 			{
 				name:    "a dry run still fails a skipped requirement that cannot tell",
@@ -169,14 +169,14 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("each node's Done runs once per plan, however many nodes require it", func(t *testing.T) {
+	t.Run("each node's Verify runs once per plan, however many nodes require it", func(t *testing.T) {
 		checks := map[string]int{}
 		done := func(name string) func() error {
 			return func() error { checks[name]++; return nil }
 		}
 		p, err := New(Options{Skip: map[string]bool{"a": true}},
-			Node{Name: "a", Do: noop, Done: done("a")},
-			Node{Name: "b", Do: noop, Done: done("b")},
+			Node{Name: "a", Do: noop, Verify: done("a")},
+			Node{Name: "b", Do: noop, Verify: done("b")},
 			Node{Name: "c", Requires: []string{"a", "b"}, Do: noop},
 			Node{Name: "d", Requires: []string{"a", "b"}, Do: noop},
 		)
@@ -187,7 +187,7 @@ func TestRun(t *testing.T) {
 			t.Fatalf("Run: %v", err)
 		}
 		if diff := cmp.Diff(map[string]int{"a": 1, "b": 1}, checks); diff != "" {
-			t.Errorf("Done calls (-want +got):\n%s", diff)
+			t.Errorf("Verify calls (-want +got):\n%s", diff)
 		}
 	})
 
@@ -212,7 +212,7 @@ func TestRun(t *testing.T) {
 				return nil
 			}
 		}
-		return Node{Name: name, Validate: call("validate"), Do: call("do"), Done: call("done"), Rollback: call("rollback")}
+		return Node{Name: name, Preflight: call("preflight"), Do: call("do"), Verify: call("done"), Rollback: call("rollback")}
 	}
 
 	tests := []struct {
@@ -222,23 +222,23 @@ func TestRun(t *testing.T) {
 		wantErr   bool
 	}{
 		{
-			name: "every node validates before any node runs",
+			name: "every node runs its preflight before any node runs",
 			wantCalls: []string{
-				"validate a", "validate b",
+				"preflight a", "preflight b",
 				"do a", "done a", "do b", "done b",
 			},
 		},
 		{
-			name:      "validate failures stop the run before any node runs",
-			fail:      map[string]string{"a": "validate", "b": "validate"},
-			wantCalls: []string{"validate a", "validate b"},
+			name:      "preflight failures stop the run before any node runs",
+			fail:      map[string]string{"a": "preflight", "b": "preflight"},
+			wantCalls: []string{"preflight a", "preflight b"},
 			wantErr:   true,
 		},
 		{
 			name: "a failed node rolls back the nodes before it",
 			fail: map[string]string{"b": "do"},
 			wantCalls: []string{
-				"validate a", "validate b",
+				"preflight a", "preflight b",
 				"do a", "done a", "do b",
 				"rollback a",
 			},
@@ -248,7 +248,7 @@ func TestRun(t *testing.T) {
 			name: "a failed done check rolls back its own node too, newest first",
 			fail: map[string]string{"b": "done"},
 			wantCalls: []string{
-				"validate a", "validate b",
+				"preflight a", "preflight b",
 				"do a", "done a", "do b", "done b",
 				"rollback b", "rollback a",
 			},
@@ -258,7 +258,7 @@ func TestRun(t *testing.T) {
 			name: "a failed rollback is reported and the rest still roll back",
 			fail: map[string]string{"a": "rollback", "b": "rollback", "c": "do"},
 			wantCalls: []string{
-				"validate a", "validate b", "validate c",
+				"preflight a", "preflight b", "preflight c",
 				"do a", "done a", "do b", "done b", "do c",
 				"rollback b", "rollback a",
 			},
@@ -291,7 +291,7 @@ func TestRun(t *testing.T) {
 		})
 	}
 
-	t.Run("off and skipped nodes neither validate nor run", func(t *testing.T) {
+	t.Run("off and skipped nodes neither preflight nor run", func(t *testing.T) {
 		var calls []string
 		off := node(&calls, "off", "")
 		off.When = func() bool { return false }
@@ -302,7 +302,7 @@ func TestRun(t *testing.T) {
 		if err := p.Run(); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if diff := cmp.Diff([]string{"validate a", "do a", "done a"}, calls); diff != "" {
+		if diff := cmp.Diff([]string{"preflight a", "do a", "done a"}, calls); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
 		}
 	})
@@ -341,7 +341,7 @@ func TestRun(t *testing.T) {
 		off.When = func() bool { return false }
 		needs := node(&calls, "c", "")
 		needs.Requires = []string{"missing"}
-		p, err := New(Options{Preview: true}, node(&calls, "a", "validate"), node(&calls, "b", ""), off, needs)
+		p, err := New(Options{Preview: true}, node(&calls, "a", "preflight"), node(&calls, "b", ""), off, needs)
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -373,24 +373,24 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("a plan-only run validates, and runs nothing even when validation fails", func(t *testing.T) {
+	t.Run("a plan-only run runs every preflight, and nothing else even when one fails", func(t *testing.T) {
 		var calls []string
-		p, err := New(Options{Preview: true}, node(&calls, "a", "validate"), node(&calls, "b", ""))
+		p, err := New(Options{Preview: true}, node(&calls, "a", "preflight"), node(&calls, "b", ""))
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
 		if err := p.Run(); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if diff := cmp.Diff([]string{"validate a", "validate b"}, calls); diff != "" {
+		if diff := cmp.Diff([]string{"preflight a", "preflight b"}, calls); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
 		}
 	})
 
-	t.Run("a node that only checks validates and runs nothing", func(t *testing.T) {
+	t.Run("a node that only checks runs its preflight and nothing else", func(t *testing.T) {
 		var calls []string
 		check := node(&calls, "check", "")
-		check.Do, check.Done, check.Rollback = nil, nil, nil
+		check.Do, check.Verify, check.Rollback = nil, nil, nil
 		p, err := New(Options{}, check, node(&calls, "a", ""))
 		if err != nil {
 			t.Fatalf("New: %v", err)
@@ -398,12 +398,12 @@ func TestRun(t *testing.T) {
 		if err := p.Run(); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if diff := cmp.Diff([]string{"validate check", "validate a", "do a", "done a"}, calls); diff != "" {
+		if diff := cmp.Diff([]string{"preflight check", "preflight a", "do a", "done a"}, calls); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
 		}
 	})
 
-	t.Run("a local run does not check Done after Do", func(t *testing.T) {
+	t.Run("a local run does not run Verify after Do", func(t *testing.T) {
 		var calls []string
 		p, err := New(Options{Local: true}, node(&calls, "a", ""), node(&calls, "b", ""))
 		if err != nil {
@@ -412,7 +412,7 @@ func TestRun(t *testing.T) {
 		if err := p.Run(); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if diff := cmp.Diff([]string{"validate a", "validate b", "do a", "do b"}, calls); diff != "" {
+		if diff := cmp.Diff([]string{"preflight a", "preflight b", "do a", "do b"}, calls); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
 		}
 	})
@@ -440,7 +440,7 @@ func TestRun(t *testing.T) {
 			}()
 			_ = p.Run()
 		}()
-		want := []string{"validate a", "do a", "done a", "rollback a"}
+		want := []string{"preflight a", "do a", "done a", "rollback a"}
 		if diff := cmp.Diff(want, calls); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
 		}

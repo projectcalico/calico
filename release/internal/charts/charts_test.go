@@ -17,16 +17,18 @@ package charts
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 	"sigs.k8s.io/yaml"
 
 	"github.com/projectcalico/calico/release/internal/command"
@@ -70,7 +72,7 @@ func (f *fakeRunner) reply(c command.Call) (string, error) {
 				f.staged = append(f.staged, e.Name())
 			}
 		}
-		_ = os.WriteFile(filepath.Join(c.Args[2], indexFileName), []byte("entries:"), 0o644)
+		_ = os.WriteFile(filepath.Join(c.Args[2], IndexFileName), []byte("entries:"), 0o644)
 	}
 	key := failKey(c.Name, c.Args)
 	if n := f.failures[key]; n > 0 {
@@ -137,13 +139,39 @@ func resolvesAny() registry.DigestResolver {
 func testChart(t *testing.T) Chart {
 	t.Helper()
 	dir := t.TempDir()
+	names := []string{"chart-one", "chart-two"}
+	orig := Indexed
+	t.Cleanup(func() { Indexed = orig })
+	Indexed = func() []string { return names }
 	return Chart{
 		RepoRoot:       dir,
 		ProductVersion: "v3.30.0",
-		Names:          []string{"chart-one", "chart-two"},
+		Names:          names,
 		BaseDir:        filepath.Join(dir, "output"),
-		RepoURL:        testRepoURL,
+		RepoURL:        serveIndex(t, nil),
 	}
+}
+
+// serveIndex answers request n with statuses[n] when there is one, else the index.
+func serveIndex(t *testing.T, gets *atomic.Int32, statuses ...int) string {
+	t.Helper()
+	if gets == nil {
+		gets = &atomic.Int32{}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(gets.Add(1)) - 1
+		if r.URL.Path != "/"+IndexFileName {
+			http.NotFound(w, r)
+			return
+		}
+		if n < len(statuses) && statuses[n] != http.StatusOK {
+			w.WriteHeader(statuses[n])
+			return
+		}
+		_, _ = w.Write([]byte("entries:"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 func writeCharts(t *testing.T, c Chart, names ...string) {
@@ -242,13 +270,15 @@ func TestBuildRestoresTreeWhenBuildFails(t *testing.T) {
 // Building the index reaches the network; packaging charts must not.
 func TestBuildDoesNotBuildTheIndex(t *testing.T) {
 	c := testChart(t)
+	var gets atomic.Int32
+	c.RepoURL = serveIndex(t, &gets)
 	writeCharts(t, c, c.Names...)
 	f := newFakeRunner(nil)
 
 	if err := Build(c, WithRunner(f)); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if len(f.callsTo("curl")) != 0 {
+	if gets.Load() != 0 {
 		t.Error("expected a build not to download the index")
 	}
 	if len(f.callsTo(helmBinary)) != 0 {
@@ -307,13 +337,12 @@ func TestBuildWithoutLogsDirCapturesInMemory(t *testing.T) {
 	}
 }
 
-const (
-	testRepoURL  = "https://example.test/charts"
-	testChartURL = "https://example.test/download/v3.30.0"
-)
+const testChartURL = "https://example.test/download/v3.30.0"
 
 func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 	c := testChart(t)
+	var gets atomic.Int32
+	c.RepoURL = serveIndex(t, &gets)
 	writeCharts(t, c, c.Names...)
 	f := newFakeRunner(nil)
 	indexDir := filepath.Join(t.TempDir(), "index")
@@ -323,12 +352,8 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	curls := f.callsTo("curl")
-	if len(curls) != 1 {
-		t.Fatalf("expected the published index to be downloaded once, got %d", len(curls))
-	}
-	if !slices.Contains(curls[0].Args, testRepoURL+"/"+indexFileName) {
-		t.Errorf("expected the repo index url to be fetched, got %v", curls[0].Args)
+	if got := gets.Load(); got != 1 {
+		t.Fatalf("expected the published index to be downloaded once, got %d", got)
 	}
 
 	helms := f.callsTo(helmBinary)
@@ -345,7 +370,7 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 	if !slices.Contains(helms[0].Args, testChartURL) {
 		t.Error("expected the index to point at the chart url")
 	}
-	if slices.Contains(helms[0].Args, testRepoURL) {
+	if slices.Contains(helms[0].Args, c.RepoURL) {
 		t.Error("expected the repo url not to be used as the download url")
 	}
 	// helm indexes a whole directory, so it must be pointed at one holding
@@ -359,8 +384,26 @@ func TestBuildIndexMergesThePublishedIndex(t *testing.T) {
 			t.Errorf("expected %s staged for the index, got %v", name, f.staged)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(indexDir, indexFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(indexDir, IndexFileName)); err != nil {
 		t.Errorf("expected the finished index in %s: %v", indexDir, err)
+	}
+}
+
+func TestBuildIndexLeavesOutChartsNotIndexed(t *testing.T) {
+	c := testChart(t)
+	Indexed = func() []string { return []string{"chart-one"} }
+	writeCharts(t, c, c.Names...)
+	f := newFakeRunner(nil)
+
+	if err := Build(c, WithRunner(f),
+		WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir())); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !slices.Contains(f.staged, FileName("chart-one", c.Version())) {
+		t.Errorf("expected chart-one staged for the index, got %v", f.staged)
+	}
+	if slices.Contains(f.staged, FileName("chart-two", c.Version())) {
+		t.Errorf("expected chart-two left out of the index, got %v", f.staged)
 	}
 }
 
@@ -422,6 +465,34 @@ func TestBuildIndexRejectsMissingLocations(t *testing.T) {
 			if err := Build(c, WithRunner(newFakeRunner(nil)),
 				WithIndex(tc.chartURL, tc.indexDir, t.TempDir())); err == nil {
 				t.Fatal("expected an index build missing a location to be rejected")
+			}
+		})
+	}
+}
+
+func TestDownloadIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+		wantGets int32
+		wantErr  bool
+	}{
+		{"retries a failed download", []int{http.StatusBadGateway}, 2, false},
+		{"fails once the retry fails", []int{http.StatusBadGateway, http.StatusNotFound}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testChart(t)
+			var gets atomic.Int32
+			c.RepoURL = serveIndex(t, &gets, tc.statuses...)
+			writeCharts(t, c, c.Names...)
+
+			err := Build(c, WithRunner(newFakeRunner(nil)),
+				WithIndex(testChartURL, filepath.Join(t.TempDir(), "index"), t.TempDir()))
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Build: %v, want error %v", err, tc.wantErr)
+			}
+			if got := gets.Load(); got != tc.wantGets {
+				t.Errorf("downloads = %d, want %d", got, tc.wantGets)
 			}
 		})
 	}
@@ -754,9 +825,9 @@ func TestChartRef(t *testing.T) {
 		}
 	})
 
-	t.Run("tags with the chart version, not the product version", func(t *testing.T) {
+	t.Run("tags with the product version, which helm push takes from Chart.yaml", func(t *testing.T) {
 		c := Chart{ProductVersion: "v3.30.0", ChartVersion: "1"}
-		if got, want := c.Ref("quay.io/calico/charts", "chart-one"), "quay.io/calico/charts/chart-one:v3.30.0-1"; got != want {
+		if got, want := c.Ref("quay.io/calico/charts", "chart-one"), "quay.io/calico/charts/chart-one:v3.30.0"; got != want {
 			t.Errorf("Ref = %q, want %q", got, want)
 		}
 	})
@@ -765,6 +836,31 @@ func TestChartRef(t *testing.T) {
 func TestDir(t *testing.T) {
 	if got, want := Dir("out"), "out/charts"; got != want {
 		t.Errorf("Dir = %q, want %q", got, want)
+	}
+}
+
+func TestSiteURL(t *testing.T) {
+	const site = "https://h.example.test"
+	orig := OutputDir
+	t.Cleanup(func() { OutputDir = orig })
+	for _, tc := range []struct {
+		name      string
+		outputDir func(string) string
+		want      string
+	}{
+		{"charts at the site root", func(dir string) string { return dir }, site},
+		{"charts in their own dir", Dir, site + "/charts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			OutputDir = tc.outputDir
+			got, err := SiteURL(site, "out")
+			if err != nil {
+				t.Fatalf("SiteURL: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("SiteURL = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -857,7 +953,7 @@ func TestBuildLeavesTheIndexWhereAsked(t *testing.T) {
 		WithIndex(testChartURL, indexDir, filepath.Join(c.RepoRoot, "tmp"))); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(indexDir, indexFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(indexDir, IndexFileName)); err != nil {
 		t.Errorf("expected the index in %s: %v", indexDir, err)
 	}
 }
@@ -923,17 +1019,17 @@ func TestChartRepo(t *testing.T) {
 	}
 }
 
-// The digest ref must name the resolved version, not the bare suffix.
-func TestPublishRefsNameTheResolvedVersion(t *testing.T) {
-	// A suffix is what makes the resolved version differ from the product one.
+// helm push tags a chart with its Chart.yaml version, so the digest ref names
+// the product version even when the file name carries a suffix.
+func TestPublishRefsNameTheProductVersion(t *testing.T) {
 	c := testChart(t)
 	c.ChartVersion = "2"
 	writeCharts(t, c, c.Names...)
 	err := Publish(c, []string{"quay.test/charts"}, t.TempDir(), true,
 		WithRunner(newFakeRunner(nil)),
 		WithResolver(func(ref string) (string, bool, error) {
-			if !strings.Contains(ref, ":"+c.Version()) {
-				t.Errorf("ref %q does not name version %q", ref, c.Version())
+			if !strings.HasSuffix(ref, ":"+c.ProductVersion) {
+				t.Errorf("ref %q does not name version %q", ref, c.ProductVersion)
 			}
 			return "sha256:aaa", true, nil
 		}))
@@ -971,8 +1067,8 @@ func TestBuildIndexDropsStaleCharts(t *testing.T) {
 	}
 }
 
-// The make target names its output by GIT_VERSION, so a chart version suffix
-// must reach it: otherwise the build looks for a file the target never wrote.
+// Chart.yaml carries the product version, since users pass it to helm --version.
+// Only the file name carries the chart version suffix.
 func TestBuildWithAChartVersionSuffix(t *testing.T) {
 	c := testChart(t)
 	c.ChartVersion = "2"
@@ -983,7 +1079,7 @@ func TestBuildWithAChartVersionSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stage under the name the make target produces for the GIT_VERSION it is given.
-	stage := func(env []string) {
+	f.onRun = func(env []string) {
 		for _, e := range env {
 			if v, ok := strings.CutPrefix(e, "GIT_VERSION="); ok {
 				gitVersion = v
@@ -993,13 +1089,20 @@ func TestBuildWithAChartVersionSuffix(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(c.BaseDir, FileName(name, gitVersion)), []byte("chart"), 0o644)
 		}
 	}
-	f.onRun = stage
 
 	if err := Build(c, WithRunner(f)); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if want := c.Version(); gitVersion != want {
-		t.Errorf("GIT_VERSION = %q, want %q", gitVersion, want)
+	if gitVersion != c.ProductVersion {
+		t.Errorf("GIT_VERSION = %q, want the product version %q", gitVersion, c.ProductVersion)
+	}
+	for _, name := range c.Names {
+		if _, err := os.Stat(filepath.Join(c.BaseDir, FileName(name, c.Version()))); err != nil {
+			t.Errorf("chart %s not named with the chart version: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(c.BaseDir, FileName(name, c.ProductVersion))); err == nil {
+			t.Errorf("chart %s also left under the product version", name)
+		}
 	}
 }
 
@@ -1122,8 +1225,9 @@ func TestMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Version != "v3.30.0-1" || got.Entries[TigeraOperatorChart].Image != "quay.io/calico/charts/tigera-operator:v3.30.0-1" {
-			t.Errorf("charts = %+v, want version v3.30.0-1", got)
+		e := got.Entries[TigeraOperatorChart]
+		if got.Version != "v3.30.0-1" || e.Image != "quay.io/calico/charts/tigera-operator:v3.30.0" || !strings.HasSuffix(e.URL, "/tigera-operator-v3.30.0-1.tgz") {
+			t.Errorf("charts = %+v, want version v3.30.0-1, image tag v3.30.0 and file v3.30.0-1", got)
 		}
 	})
 
@@ -1142,27 +1246,36 @@ func TestIndexUpload(t *testing.T) {
 	u := IndexUpload(IndexOptions{OutputDir: dir, Handler: distribution.S3{URL: url.URL{Scheme: "s3", Host: "bucket"}, Profile: "prof", DryRun: true}})
 
 	t.Run("uploads the index from the charts dir", func(t *testing.T) {
-		if want := filepath.Join(dir, DirName, indexFileName); u.Source != want {
+		if want := filepath.Join(dir, DirName, IndexFileName); u.Source != want {
 			t.Errorf("Source = %q, want %q", u.Source, want)
 		}
 	})
 
 	t.Run("uploads to the bucket's charts prefix", func(t *testing.T) {
-		want := distribution.S3{
-			URL:         url.URL{Scheme: "s3", Host: "bucket", Path: "/charts/"},
-			Profile:     "prof",
-			CachePolicy: distribution.MutableCachePolicy,
-			DryRun:      true,
+		h, ok := u.Handler.(distribution.S3)
+		if !ok {
+			t.Fatalf("Handler = %T, want distribution.S3", u.Handler)
 		}
-		sameURL := cmp.Comparer(func(a, b url.URL) bool { return a.String() == b.String() })
-		if diff := cmp.Diff(want, u.Handler, sameURL, cmpopts.IgnoreUnexported(distribution.S3{})); diff != "" {
-			t.Errorf("handler (-want +got):\n%s", diff)
+		if got, want := h.Name(), "s3://bucket/charts/"; got != want {
+			t.Errorf("URL = %q, want %q", got, want)
+		}
+		if h.CachePolicy != distribution.MutableCachePolicy {
+			t.Errorf("CachePolicy = %q, want %q", h.CachePolicy, distribution.MutableCachePolicy)
 		}
 	})
 
 	t.Run("waits for the images and the GitHub release", func(t *testing.T) {
 		if diff := cmp.Diff([]string{images.Step, github.ReleaseStep}, u.Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("is not done without a built index", func(t *testing.T) {
+		if u.Verify == nil {
+			t.Fatal("no Verify")
+		}
+		if err := u.Verify(); err == nil {
+			t.Error("Verify passed with no index to compare")
 		}
 	})
 

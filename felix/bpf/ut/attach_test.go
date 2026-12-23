@@ -1386,7 +1386,7 @@ func TestAttachNetkit(t *testing.T) {
 	RegisterTestingT(t)
 
 	if !tc.IsNetkitSupported() {
-		t.Skip("Netkit not supported on this kernel")
+		skipNoNetkit(t)
 	}
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
@@ -1476,7 +1476,7 @@ func TestReadyLinkAttachmentIsKept(t *testing.T) {
 		t.Run(tcase.name, func(t *testing.T) {
 			RegisterTestingT(t)
 			if tcase.netkit && !tc.IsNetkitSupported() {
-				t.Skip("Netkit not supported on this kernel")
+				skipNoNetkit(t)
 			}
 			if !tcase.netkit && !tc.IsTcxSupported() {
 				t.Skip("TCX not supported on this kernel")
@@ -1734,4 +1734,13 @@ func BenchmarkAttachProgram(b *testing.B) {
 			b.Fatalf("AttachProgram failed: %s", err)
 		}
 	}
+}
+
+// skipNoNetkit skips a netkit test, unless the kernel matrix runner set EXPECT_NETKIT=1.
+func skipNoNetkit(t *testing.T) {
+	t.Helper()
+	if os.Getenv("EXPECT_NETKIT") == "1" {
+		t.Fatal("Netkit not supported on this kernel, but EXPECT_NETKIT=1")
+	}
+	t.Skip("Netkit not supported on this kernel")
 }

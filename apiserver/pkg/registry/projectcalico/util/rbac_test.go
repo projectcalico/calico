@@ -32,8 +32,8 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/projectcalico/calico/apiserver/pkg/rbac"
-	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/authorizer"
 	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/util"
+	"github.com/projectcalico/calico/webhooks/pkg/rbac/authorizer"
 )
 
 // fakeTierAuthorizer answers AuthorizeTierOperation against an explicit allow

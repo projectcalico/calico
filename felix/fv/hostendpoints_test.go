@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/gomega"
 	api "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
+	"k8s.io/utils/ptr"
 
 	"github.com/projectcalico/calico/felix/fv/connectivity"
 	"github.com/projectcalico/calico/felix/fv/infrastructure"
@@ -415,6 +416,95 @@ func describeHostEndpointTests(getInfra infrastructure.InfraFactory, allInterfac
 			expectDenyHostToOtherPodTraffic()
 			expectPodToPodTraffic()
 			expectHostToOwnPodTraffic()
+			cc.CheckConnectivity()
+		})
+	})
+
+	// A host process dialing a NodePort is DNAT'd after the kernel has already chosen an
+	// outgoing interface from the pre-DNAT destination. Host endpoint policy for DNAT'd
+	// traffic must therefore be applied only once the real outgoing interface is known, and
+	// a stale-interface verdict from an earlier hook must never be reused.
+	Context("with an allowing wildcard host endpoint and a denying eth0 host endpoint", func() {
+		BeforeEach(func() {
+			if allInterfaces {
+				Skip("This context creates its own wildcard host endpoint")
+			}
+
+			// Wildcard host endpoints allow everything via the default profile.
+			defaultProfileName := infra.AddDefaultAllow()
+			for _, f := range tc.Felixes {
+				wild := api.NewHostEndpoint()
+				wild.Name = "wild-" + f.Name
+				wild.Labels = map[string]string{"hep-role": "wild"}
+				wild.Spec.Node = f.Hostname
+				wild.Spec.ExpectedIPs = []string{f.IP}
+				wild.Spec.InterfaceName = "*"
+				wild.Spec.Profiles = []string{defaultProfileName}
+				_, err := client.HostEndpoints().Create(utils.Ctx, wild, options.SetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+
+				eth0 := api.NewHostEndpoint()
+				eth0.Name = "eth0-" + f.Name
+				eth0.Labels = map[string]string{"hep-role": "eth0", "hostname": f.Hostname}
+				eth0.Spec.Node = f.Hostname
+				eth0.Spec.ExpectedIPs = []string{f.IP}
+				eth0.Spec.InterfaceName = "eth0"
+				_, err = client.HostEndpoints().Create(utils.Ctx, eth0, options.SetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			// The eth0 endpoint allows everything at low priority and denies the test port.
+			allow := api.NewGlobalNetworkPolicy()
+			allow.Name = "eth0-allow"
+			allow.Spec.Order = ptr.To(float64(500))
+			allow.Spec.Selector = "hep-role == 'eth0'"
+			allow.Spec.Ingress = []api.Rule{{Action: api.Allow}}
+			allow.Spec.Egress = []api.Rule{{Action: api.Allow}}
+			_, err := client.GlobalNetworkPolicies().Create(utils.Ctx, allow, utils.NoOptions)
+			Expect(err).NotTo(HaveOccurred())
+
+			deny := api.NewGlobalNetworkPolicy()
+			deny.Name = "eth0-deny"
+			deny.Spec.Order = ptr.To(float64(200))
+			deny.Spec.Selector = "hep-role == 'eth0'"
+			tcp := numorstring.ProtocolFromString("tcp")
+			deny.Spec.Egress = []api.Rule{{
+				Action:      api.Deny,
+				Protocol:    &tcp,
+				Destination: api.EntityRule{Ports: []numorstring.Port{numorstring.SinglePort(8055)}},
+			}}
+			_, err = client.GlobalNetworkPolicies().Create(utils.Ctx, deny, utils.NoOptions)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("should deny host egress to a remote workload via a locally owned service address", func() {
+			// The service address is local, so the kernel first routes it via lo; after the
+			// DNAT the packet leaves by eth0, where the deny applies.
+			serviceIP := "10.101.20.10"
+			tc.Felixes[0].Exec("ip", "addr", "add", serviceIP+"/32", "dev", "lo")
+
+			// Like kube-proxy, masquerade so replies find their way back.
+			tc.Felixes[0].Exec("nft", "add", "table", "inet", "svcsnat")
+			tc.Felixes[0].Exec("nft", "add", "chain", "inet", "svcsnat", "post",
+				"{ type nat hook postrouting priority 100; }")
+			tc.Felixes[0].Exec("nft", "add", "rule", "inet", "svcsnat", "post",
+				"ip", "daddr", w[1].IP, "masquerade")
+
+			createK8sServiceWithoutKubeProxy(createK8sServiceWithoutKubeProxyArgs{
+				infra:     infra,
+				felix:     tc.Felixes[0],
+				w:         w[1],
+				svcName:   "test-svc-hep-deny",
+				serviceIP: serviceIP,
+				targetIP:  w[1].IP,
+				port:      8055,
+				tgtPort:   8055,
+				chain:     "OUTPUT",
+			})
+
+			// Control: the direct path is denied by the eth0 endpoint.
+			cc.ExpectNone(tc.Felixes[0], w[1])
+			cc.ExpectNone(tc.Felixes[0], connectivity.TargetIP(serviceIP), 8055)
 			cc.CheckConnectivity()
 		})
 	})

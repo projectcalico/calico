@@ -15,13 +15,13 @@
         value: >-
           ci-base.yaml
           suite/kubevirt.yaml
+          quarantine/cal-500-kubevirt-ebgp-external-client.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
           cluster/api/v3-crds.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/mock-virt.yaml
@@ -57,7 +57,7 @@
           # Start external BIRD BGP peer container on the KIND Docker network.
           # Tests discover this container via the BIRD_BGPPEER_CONTAINER_NAME env var.
           - export BIRD_BGPPEER_CONTAINER_NAME=bird-bgp-peer
-          - docker run -d --name ${BIRD_BGPPEER_CONTAINER_NAME} --privileged --network kind calico/bird:v0.3.3-211-g9111ec3c
+          - docker run -d --name ${BIRD_BGPPEER_CONTAINER_NAME} --privileged --network kind calico/bird:v0.3.3-223-gdfb7352a
           # Run KubeVirt e2e tests
           - .semaphore/run-and-monitor e2e-kubevirt-kind.log make e2e-run KUBECONFIG=$(pwd)/hack/test/kind/kind-kubeconfig.yaml
     epilogue:

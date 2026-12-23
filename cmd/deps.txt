@@ -1,7 +1,7 @@
 !!! GENERATED FILE, DO NOT EDIT !!!
 Run 'make gen-deps-files' to regenerate.
 
-go 1.27.4
+go 1.27.5
 cel.dev/cel-go v0.33.4
 cel.dev/expr v0.26.0
 github.com/BurntSushi/toml v1.6.0
@@ -42,7 +42,7 @@ github.com/distribution/reference v0.6.0
 github.com/docopt/docopt-go v0.0.0-20180111231733-ee0de3bc6815
 github.com/emicklei/go-restful v2.15.0+incompatible
 github.com/emicklei/go-restful/v3 v3.14.0
-github.com/envoyproxy/go-control-plane v0.14.1-0.20260729145720-a2d8c7492908
+github.com/envoyproxy/go-control-plane v0.14.1-0.20260927022543-fc8912c55e30
 github.com/envoyproxy/go-control-plane/envoy v1.40.0
 github.com/envoyproxy/protoc-gen-validate v1.3.3
 github.com/evanphx/json-patch v5.9.11+incompatible
@@ -60,7 +60,7 @@ github.com/go-logr/logr v1.4.4
 github.com/go-logr/stdr v1.2.2
 github.com/go-openapi/jsonpointer v1.0.3
 github.com/go-openapi/jsonreference v1.0.3
-github.com/go-openapi/swag v0.28.0
+github.com/go-openapi/swag v0.29.2
 github.com/go-openapi/swag/conv v0.29.3
 github.com/go-openapi/swag/jsonutils v0.29.3
 github.com/go-openapi/swag/pools v0.29.3
@@ -79,7 +79,7 @@ github.com/google/go-cmp v0.7.0
 github.com/google/nftables v0.3.0
 github.com/google/safetext v0.1.0
 github.com/google/uuid v1.6.0
-github.com/gopacket/gopacket v1.7.3
+github.com/gopacket/gopacket v1.8.1
 github.com/gorilla/mux v1.8.1
 github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.1
@@ -176,9 +176,9 @@ go.uber.org/zap v1.28.0
 go.yaml.in/yaml/v2 v2.4.5
 go.yaml.in/yaml/v3 v3.0.6
 go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
-golang.org/x/crypto v0.59.0
+golang.org/x/crypto v0.60.0
 golang.org/x/exp v0.0.0-20261201173642-769317750722
-golang.org/x/net v0.63.0
+golang.org/x/net v0.64.0
 golang.org/x/oauth2 v0.38.0
 golang.org/x/sync v0.25.0
 golang.org/x/sys v0.50.0
@@ -254,7 +254,6 @@ local:apiserver/cmd/apiserver/server
 local:apiserver/pkg/apiserver
 local:apiserver/pkg/printers/projectcalico
 local:apiserver/pkg/rbac
-local:apiserver/pkg/registry/projectcalico/authorizer
 local:apiserver/pkg/registry/projectcalico/bgpconfiguration
 local:apiserver/pkg/registry/projectcalico/bgpfilter
 local:apiserver/pkg/registry/projectcalico/bgppeer
@@ -439,6 +438,7 @@ local:goldmane/pkg/daemon
 local:goldmane/pkg/emitter
 local:goldmane/pkg/goldmane
 local:goldmane/pkg/internal/flowcache
+local:goldmane/pkg/internal/topk
 local:goldmane/pkg/internal/utils
 local:goldmane/pkg/server
 local:goldmane/pkg/storage
@@ -476,7 +476,6 @@ local:kube-controllers/pkg/controllers/utils
 local:kube-controllers/pkg/converter
 local:kube-controllers/pkg/discovery
 local:kube-controllers/pkg/kubecontrollers
-local:kube-controllers/pkg/status
 local:lib/datastructures/hashring
 local:lib/httpmachinery/pkg/apiutil
 local:lib/httpmachinery/pkg/codec
@@ -587,7 +586,9 @@ local:typha/pkg/tlsutils
 local:typha/pkg/validator/v1
 local:webhooks/pkg/clusterinfo
 local:webhooks/pkg/rbac
+local:webhooks/pkg/rbac/authorizer
 local:webhooks/pkg/utils
+local:webhooks/pkg/validation
 local:webhooks/pkg/webhook
 local:whisker-backend/cmd/whiskerbackend
 local:whisker-backend/pkg/apis/v1

@@ -61,7 +61,7 @@ var _ = Describe("IPPool FV tests", func() {
 		CleanupResources(c)
 
 		By("Verifying CRDs are installed")
-		VerifyCRDsExist(c, operator.CalicoEnterprise)
+		VerifyCRDsExist(c, operator.Calico)
 
 		By("Creating the tigera-operator namespace, if it doesn't exist")
 		ns := &corev1.Namespace{

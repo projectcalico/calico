@@ -24,22 +24,40 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/testconfig"
 )
 
-const (
-	laneSuiteYAML = `
+// fixtureFile is a config file's path under the config root and its content.
+// The path matters: a config's directory must match the kind it declares.
+type fixtureFile struct {
+	path    string
+	content string
+}
+
+var (
+	// laneSuite selects the specs the lane runs.
+	laneSuite = fixtureFile{path: "suite/lane.yaml", content: `
+kind: suite
 include:
   - sig-calico
+`}
+
+	// lanePolicy is the CI-wide label exclusion.
+	lanePolicy = fixtureFile{path: "ci-base.yaml", content: `
+kind: policy
 exclude:
   labels:
     - label: Slow
       reason: "too slow for CI"
-`
+`}
 
-	laneClusterYAML = `
+	// laneCluster declares the one capability the lane's cluster has.
+	laneCluster = fixtureFile{path: "cluster/cni/calico.yaml", content: `
+kind: cluster
 provides:
   - CalicoCNI
-`
+`}
 
-	laneQuarantineYAML = `
+	// laneQuarantine drops a spec under a ticket, so it counts as a quarantine.
+	laneQuarantine = fixtureFile{path: "quarantine/host-endpoint.yaml", content: `
+kind: quarantine
 exclude:
   namePatterns:
     - group: "Pods never reach Running on the host-endpoint lane"
@@ -47,14 +65,16 @@ exclude:
       quarantined: 2026-09-18
       patterns:
         - 'host endpoint'
-`
+`}
 
-	laneUnticketedYAML = `
+	// laneUnticketed drops the same spec with no ticket, so it is a plain exclusion.
+	laneUnticketed = fixtureFile{path: "quarantine/host-endpoint.yaml", content: `
+kind: quarantine
 exclude:
   namePatterns:
     - pattern: 'host endpoint'
       reason: "being rewritten"
-`
+`}
 )
 
 // laneSpecs are the specs the suite above selects, with the labels the binary
@@ -69,13 +89,16 @@ var laneSpecs = []testconfig.Spec{
 // auditFixture audits laneSpecs for a lane built from the given config files.
 // The runs are what the binary would report, so the audit has to explain the
 // rest.
-func auditFixture(t *testing.T, runs []string, yamls ...string) (Audit, error) {
+func auditFixture(t *testing.T, runs []string, files ...fixtureFile) (Audit, error) {
 	t.Helper()
 	dir := t.TempDir()
 	var paths []string
-	for i, y := range yamls {
-		p := filepath.Join(dir, string(rune('a'+i))+".yaml")
-		if err := os.WriteFile(p, []byte(y), 0o644); err != nil {
+	for _, f := range files {
+		p := filepath.Join(dir, f.path)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f.content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		paths = append(paths, p)
@@ -99,7 +122,7 @@ func auditFixture(t *testing.T, runs []string, yamls ...string) (Audit, error) {
 func TestAuditSelectionAttributesEveryDrop(t *testing.T) {
 	RegisterTestingT(t)
 
-	audit, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuiteYAML, laneClusterYAML, laneQuarantineYAML)
+	audit, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuite, lanePolicy, laneCluster, laneQuarantine)
 	Expect(err).NotTo(HaveOccurred())
 
 	Expect(audit.Runs).To(Equal([]string{"[sig-calico] pod to pod"}))
@@ -115,7 +138,7 @@ func TestAuditSelectionAttributesEveryDrop(t *testing.T) {
 func TestQuarantineCountNeedsATicket(t *testing.T) {
 	RegisterTestingT(t)
 
-	excluded, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuiteYAML, laneClusterYAML, laneUnticketedYAML)
+	excluded, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuite, lanePolicy, laneCluster, laneUnticketed)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(excluded.QuarantineCount()).To(Equal(0))
 }
@@ -125,10 +148,10 @@ func TestQuarantineCountNeedsATicket(t *testing.T) {
 func TestAuditSelectionFailsWhenTheDropperDiverges(t *testing.T) {
 	RegisterTestingT(t)
 
-	_, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuiteYAML)
+	_, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuite, lanePolicy)
 	Expect(err).To(MatchError(ContainSubstring(`the binary skips "[sig-calico] BGP peering"`)))
 
-	_, err = auditFixture(t, []string{"[sig-calico] pod to pod", "[sig-network] other"}, laneSuiteYAML, laneClusterYAML, laneQuarantineYAML)
+	_, err = auditFixture(t, []string{"[sig-calico] pod to pod", "[sig-network] other"}, laneSuite, lanePolicy, laneCluster, laneQuarantine)
 	Expect(err).To(MatchError(ContainSubstring(`the binary runs "[sig-network] other"`)))
 }
 
@@ -160,7 +183,7 @@ func TestExplainNamesTheQuarantineTicket(t *testing.T) {
 	RegisterTestingT(t)
 
 	lane := Lane{Source: ".argoci/cron/e2e-iptables.yaml", Name: "host-endpoint [kind]", Config: "e2e/config/a.yaml e2e/config/b.yaml"}
-	audit, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuiteYAML, laneClusterYAML, laneQuarantineYAML)
+	audit, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuite, lanePolicy, laneCluster, laneQuarantine)
 	Expect(err).NotTo(HaveOccurred())
 
 	all := Explain("cron/e2e-iptables/host-endpoint-kind", lane, audit, "")
@@ -184,7 +207,7 @@ func TestExplainNamesTheQuarantineTicket(t *testing.T) {
 func TestExplainDoesNotQuarantineWithoutATicket(t *testing.T) {
 	RegisterTestingT(t)
 
-	audit, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuiteYAML, laneClusterYAML, laneUnticketedYAML)
+	audit, err := auditFixture(t, []string{"[sig-calico] pod to pod"}, laneSuite, lanePolicy, laneCluster, laneUnticketed)
 	Expect(err).NotTo(HaveOccurred())
 
 	out := Explain("set", Lane{}, audit, "host endpoint")

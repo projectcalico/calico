@@ -1667,8 +1667,9 @@ func TestQoSConnLimitSpuriousRSTReleasesStaleDecClaim(t *testing.T) {
 
 	// Backdate the value's RST timestamp so the two-minute window has already
 	// elapsed. bpf_ktime_get_ns() counts from boot, so 1ns is effectively
-	// "at boot" — any host that has been up longer than 2 minutes satisfies
-	// the check, and the assertion on RSTSeen below catches it if not.
+	// "at boot", which is only two minutes ago once the kernel has been up that
+	// long; a freshly booted test VM may not have been.
+	waitForKTime(2*time.Minute + time.Second)
 	vb := v.AsBytes()
 	binary.LittleEndian.PutUint64(vb[ctv4.VoRSTSeen:ctv4.VoRSTSeen+8], 1)
 	Expect(ctMap.Update(k.AsBytes(), vb[:])).NotTo(HaveOccurred())

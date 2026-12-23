@@ -20,6 +20,20 @@ steps:
       make tox-caracal
       make tox-fv-caracal
 
+  - name: openstack-tox-gazpacho
+    depends: [check-python]
+    env:
+      - name: NATIVE_PYTHON
+        value: "true"
+    requests: {cpu: 1000m, memory: 3Gi}
+    useGoBuild: true
+    commands: |
+      cd networking-calico
+      # Separate invocations: named as two targets, a parallel make would run
+      # them at once and have both tox runs share one .tox/ tree.
+      make tox-gazpacho
+      make tox-fv-gazpacho
+
   # bootstrap.sh publishes the benchmark with this, and DevStack's machine has no
   # docker for make to build it in.
   - name: openstack-perf-results

@@ -171,13 +171,11 @@ steps:
     reports: [felix/report:test-results]
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
-      project: tigera-cc-dev
       env: [NO_LIBBPF_CLONE]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
@@ -200,14 +198,15 @@ steps:
   #
   # The timeout leaves room for a preempted spot batch to rerun in full on
   # demand, after one spot pass and up to 15 minutes of on-demand creation
-  # retries.  The fleet's own watchdog fires first, so it can capture a hung
-  # VM's console.
+  # retries.  vm-runner's job timeouts and --deadline (or the bash fleet's
+  # watchdog) fire first, so a hung VM's console is captured and what ran is
+  # collected.
   - name: felix-fv
     tiers: []
-    depends: [felix-build]
-    timeout: 2h30m
+    depends: [felix-build, build-vm-runner]
+    timeout: 2h50m
     requests: {cpu: 2000m, memory: 4Gi}
-    secretBundles:
+    secretBundles: &felix-fv-secrets
       - name: google-service-account-for-gce
         keys:
           - name: google-service-account-for-gce-key.json
@@ -215,7 +214,7 @@ steps:
       - fv-tests-guru-github-token
       - gemini-api-key
       - fv-guru-db
-    env:
+    env: &felix-fv-env
       - name: JOB_TIMEOUT_MINUTES
         value: "60"
       # STANDARD runs every lane on demand.  A preempted batch reruns once
@@ -231,7 +230,12 @@ steps:
       # The step timeout less the setup before the fleet starts; a preempted
       # batch reruns only if this leaves time for it.
       - name: FV_STEP_TIMEOUT_MINUTES
-        value: "135"
+        value: "155"
+      # go runs the lane on a reused pool of VM_POOL_SIZE VMs, each taking
+      # several of VM_RUNNER_BATCHES in turn; anything else runs the one-VM-
+      # per-batch fleet with FV_BATCHES_OVERRIDE batches.
+      - name: VM_RUNNER
+        value: go
     matrix:
       - name: iptables-2204
         env:
@@ -239,50 +243,69 @@ steps:
             value: 22.04-ipt
           - name: FV_BATCHES_OVERRIDE
             value: "16"
+          - name: VM_POOL_SIZE
+            value: "12"
+          - name: VM_RUNNER_BATCHES
+            value: "36"
       - name: nftables-2204
         env:
           - name: FELIX_TEST_GROUP
             value: 22.04-nft
           - name: FV_BATCHES_OVERRIDE
             value: "16"
-      - name: bpf-2404-iptables
-        env:
-          - name: FELIX_TEST_GROUP
-            value: bpf-24.04-ipt-with-ut
-          - name: FV_BATCHES_OVERRIDE
-            value: "60"
-      - name: bpf-2204-nftables
-        env:
-          - name: FELIX_TEST_GROUP
-            value: bpf-22.04-nft-with-ut
-          - name: FELIX_FV_BPFATTACHTYPE
-            value: tc
-          # Conntrack only, to keep the lane inside its hour.
-          - name: FV_FOCUS_OVERRIDE
-            value: _BPF_.*ct=true
-          - name: FV_BATCHES_OVERRIDE
+          - name: VM_POOL_SIZE
             value: "10"
+          - name: VM_RUNNER_BATCHES
+            value: "30"
+      # The BPF lanes split by tag: _BPF-SAFE_ specs without _BPF_ are Calico
+      # tests every dataplane runs; _BPF_ specs test the BPF dataplane.
+      - name: bpf-2604-generic
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-26.04-nft-generic
+          - name: FV_SKIP_OVERRIDE
+            value: _BPF_
+          - name: FV_BATCHES_OVERRIDE
+            value: "16"
+          - name: VM_POOL_SIZE
+            value: "10"
+          - name: VM_RUNNER_BATCHES
+            value: "30"
+      # The one lane that runs every _BPF_ spec; scheduled runs add the generic specs on netkit.
       - name: bpf-2604-netkit
         env:
           - name: FELIX_TEST_GROUP
-            value: bpf-26.04-nft-no-fv-with-ut
+            value: bpf-26.04-nft-netkit
           # No FELIX_FV_BPFATTACHTYPE: setting one opts the node out of netkit.
           - name: FELIX_FV_NETKIT
             value: Enabled
+          - name: FV_FOCUS_OVERRIDE
+            value: _BPF_
+          - name: FV_FOCUS_SCHEDULED
+            value: BPF-SAFE|_BPF_
           - name: FV_BATCHES_OVERRIDE
-            value: "60"
-      - name: bpf-2604-jitharden
+            value: "40"
+          - name: VM_POOL_SIZE
+            value: "24"
+          - name: VM_RUNNER_BATCHES
+            value: "72"
+      # veth with the default attach (TCX): every _BPF_ spec, with the matrix under
+      # the production default of connect-time load balancing for TCP, not for UDP.
+      - name: bpf-2604-veth
         env:
           - name: FELIX_TEST_GROUP
-            value: bpf-26.04-nft-with-ut-jitharden
-          - name: FELIX_FV_BPFATTACHTYPE
-            value: tc
-          # TCP and conntrack only, to keep the lane inside its hour.
+            value: bpf-26.04-nft-veth
           - name: FV_FOCUS_OVERRIDE
-            value: _BPF_.*tcp.*ct=true
+            value: _BPF_
+          - name: FV_SKIP_OVERRIDE
+            value: tcp, ct=false|udp[^,]*, ct=true
           - name: FV_BATCHES_OVERRIDE
-            value: "16"
-    commands: |
+            value: "21"
+          - name: VM_POOL_SIZE
+            value: "13"
+          - name: VM_RUNNER_BATCHES
+            value: "39"
+    commands: &felix-fv-commands |
       source .argoci/scripts/vm-fleet-setup.sh
       source felix/.semaphore/fv-prologue
       # Both after the prologue, which sets its own.
@@ -291,25 +314,104 @@ steps:
       # older families after the fourth only when every newer one is short.
       # Standard where highcpu would drop below 8GB, or has no such shape.
       export VM_MACHINE_TYPES="c4d-highcpu-4 n4d-highcpu-4 c3-highcpu-4 n4-highcpu-4 t2d-standard-4 c3d-highcpu-4 n1-standard-4 n2-standard-4 c4-highcpu-4"
-      if [ -n "${FV_BATCHES_OVERRIDE:-}" ]; then
+      if [ "${VM_RUNNER:-}" = go ]; then
+        export NUM_FV_BATCHES="${VM_RUNNER_BATCHES}"
+      elif [ -n "${FV_BATCHES_OVERRIDE:-}" ]; then
         export NUM_FV_BATCHES="${FV_BATCHES_OVERRIDE}"
       fi
       if [ -n "${FV_FOCUS_OVERRIDE:-}" ]; then
         export FV_FOCUS="${FV_FOCUS_OVERRIDE}"
       fi
+      if [ -n "${FV_SKIP_OVERRIDE:-}" ]; then
+        export FV_SKIP="${FV_SKIP_OVERRIDE}"
+      fi
+      if [ -n "${CI_CRON_NAME:-}" ] && [ -n "${FV_FOCUS_SCHEDULED:-}" ]; then
+        export FV_FOCUS="${FV_FOCUS_SCHEDULED}"
+      fi
       source .semaphore/vms/batch-memo
       batch_memo_init "${FELIX_TEST_GROUP}" || exit 1
       if [ "${BATCH_MEMO_LANE_HIT}" = true ]; then
         batch_memo_restore_lane artifacts || exit 1
+      elif [ "${VM_RUNNER:-}" = go ]; then
+        .semaphore/vms/run-vm-runner "${VM_PREFIX}"
       else
         .semaphore/vms/run-tests-on-vms "${VM_PREFIX}"
       fi
-    epilogue: |
+    epilogue: &felix-fv-epilogue |
       # The epilogue sees nothing the commands set, VM_PREFIX included.
       cd "${CI_HOME}/${CI_GIT_DIR}"
       source .argoci/scripts/vm-fleet-setup.sh
       source felix/.semaphore/fv-prologue
       source felix/.semaphore/fv-epilogue
+
+  # BPF with iptables differs from nftables outside the BPF programs only, so
+  # this runs the generic specs, and on a PR only when the iptables side changes.
+  - name: felix-fv-bpf-iptables
+    tiers: []
+    depends: [felix-build, build-vm-runner]
+    changes:
+      in:
+        - ^felix/iptables/
+        - ^felix/generictables/
+        - ^felix/rules/
+        # Where BPF mode picks and programs the iptables backend.
+        - ^felix/dataplane/linux/
+        - ^felix/fv/run-batches$
+        - ^felix/\.semaphore/
+        - ^\.semaphore/vms/
+        - ^hack/cmd/vm-runner/
+        - ^\.argoci/modules/20-felix\.yaml$
+    timeout: 2h50m
+    requests: {cpu: 2000m, memory: 4Gi}
+    secretBundles: *felix-fv-secrets
+    env: *felix-fv-env
+    matrix:
+      - name: bpf-2404-iptables
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-24.04-ipt
+          - name: FV_SKIP_OVERRIDE
+            value: _BPF_
+          - name: FV_BATCHES_OVERRIDE
+            value: "16"
+          - name: VM_POOL_SIZE
+            value: "11"
+          - name: VM_RUNNER_BATCHES
+            value: "33"
+    commands: *felix-fv-commands
+    epilogue: *felix-fv-epilogue
+
+  # TC attach, the fallback where TCX is missing, on scheduled runs only: no PR
+  # change matches the gate, and a cron ignores gates.
+  - name: felix-fv-bpf-tc
+    tiers: []
+    depends: [felix-build, build-vm-runner]
+    changes:
+      in:
+        - ^\.argoci/scheduled-only$
+    timeout: 2h50m
+    requests: {cpu: 2000m, memory: 4Gi}
+    secretBundles: *felix-fv-secrets
+    env: *felix-fv-env
+    matrix:
+      - name: bpf-2604-tc
+        env:
+          - name: FELIX_TEST_GROUP
+            value: bpf-26.04-nft-tc
+          - name: FELIX_FV_BPFATTACHTYPE
+            value: tc
+          - name: FV_FOCUS_OVERRIDE
+            value: _BPF_
+          - name: FV_SKIP_OVERRIDE
+            value: tcp, ct=false|udp[^,]*, ct=true
+          - name: FV_BATCHES_OVERRIDE
+            value: "21"
+          - name: VM_POOL_SIZE
+            value: "13"
+          - name: VM_RUNNER_BATCHES
+            value: "39"
+    commands: *felix-fv-commands
+    epilogue: *felix-fv-epilogue
 
   - name: felix-build-windows
     env:
@@ -343,6 +445,7 @@ steps:
         value: 1.7.28
     cache:
       - {name: calico-image, mode: read, path: /cache/calico-image}
+      - {name: node-image, mode: read, path: /cache/node-image}
     checkout: true
     goCache: read
     # Skipped specs are stripped on the machine before this is pushed.
@@ -351,18 +454,17 @@ steps:
     # own.
     runOnVM:
       createVM:
-        # The cache disk's project and zone: a disk attaches only to a machine
-        # in both. A stockout there falls back across families.
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
         machineTypes: [e2-standard-4, n2d-standard-4, n2-standard-4, c2d-standard-4]
-        project: tigera-cc-dev
         zones: [us-central1-a]
         vmImageProject: unique-caldron-775
         # A preempted run reruns once on demand.
         spot: true
-      project: tigera-cc-dev
       env: [AZ_SUBSCRIPTION_ID, AZ_TENANT_ID, AZ_SP_ID, AZ_SP_PASSWORD, ARGOCI_RESOURCE_PREFIX]
       put:
         - /cache/calico-image/calico.tar:calico-build/calico.tar
+        - /cache/node-image/node.tar:calico-build/node.tar
       source: |
         set -euo pipefail
         repo=$PWD
@@ -389,8 +491,24 @@ steps:
         }
         trap finish EXIT
         sudo mkdir -p /home/semaphore && sudo chown "$(id -u):$(id -g)" /home/semaphore
+        # On a fresh machine, boot-time apt runs hold the apt and dpkg locks,
+        # which the installer below doesn't wait for, and a later unattended
+        # upgrade of docker or containerd would restart them mid-suite.
+        timeout 300 cloud-init status --wait >/dev/null || true
+        sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service || true
+        sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+        # The units' KillMode=process leaves a running apt-get or
+        # unattended-upgrade behind, still holding the locks.
+        # Match the upgrader by path: its idle shutdown helper has the same
+        # process name.
+        timeout 600 bash -c 'while pgrep -x "apt|apt-get|dpkg" || pgrep -f "bin/unattended-upgrade( |$)"; do sleep 5; done' >/dev/null || true
+        echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/99wait-for-dpkg-lock >/dev/null
         # The machine image has no Azure CLI; the ASO teardown calls it.
-        curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash
+        for attempt in 1 2 3; do
+          curl -fsSL --retry 5 https://aka.ms/InstallAzureCLIDeb | sudo bash && break
+          [ "$attempt" -lt 3 ] || exit 1
+          sleep 30
+        done
         go_env=$(.argoci/scripts/vm-go-cache felix-windows-fv) || exit 1
         eval "$go_env"
         export AZURE_SUBSCRIPTION_ID="$AZ_SUBSCRIPTION_ID"
@@ -407,6 +525,7 @@ steps:
         # under this same name for the rerun to collide with.
         ( cd process/testing/aso && ./vmss.sh delete )
         export CALICO_IMAGE_TAR="$HOME/calico-build/calico.tar"
+        export NODE_IMAGE_TAR="$HOME/calico-build/node.tar"
         .argoci/scripts/load-cached-images calico node
         # Touched: make would rebuild anything older than the checkout.
         artifact pull workflow win-fv.exe --destination felix/fv/win-fv.exe

@@ -139,6 +139,7 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	IptablesMangleAllowAction *string `json:"iptablesMangleAllowAction,omitempty"`
 	// IptablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
 	// with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+	// REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
 	IptablesFilterDenyAction *string `json:"iptablesFilterDenyAction,omitempty"`
 	// LogPrefix is the log prefix that Felix uses when rendering LOG rules. It is possible to use the following specifiers
 	// to include extra information in the log prefix.
@@ -218,7 +219,7 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	// VXLAN-encapsulated traffic. See VXLANSrcPortMin. [Default: 0 (unset)]
 	VXLANSrcPortMax *int `json:"vxlanSrcPortMax,omitempty"`
 	// VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-	// in use on your system. [Default: 4096]
+	// in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
 	VXLANVNI *int `json:"vxlanVNI,omitempty"`
 	// AllowVXLANPacketsFromWorkloads controls whether Felix will add a rule to drop VXLAN encapsulated traffic
 	// from workloads. [Default: false]
@@ -289,14 +290,14 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	// PrometheusMetricsClientAuth specifies the client authentication type for the /metrics endpoint.
 	// This determines how the server validates client certificates. Default is "NoClientCert".
 	PrometheusMetricsClientAuth *projectcalicov3.PrometheusMetricsClientAuthType `json:"prometheusMetricsClientAuth,omitempty"`
-	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
 	// allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
 	// it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
 	// use the value "[]". The default value allows ssh access, DHCP, BGP, etcd and the Kubernetes API.
 	// [Default: tcp:22, udp:68, tcp:179, tcp:2379, tcp:2380, tcp:5473, tcp:6443, tcp:6666, tcp:6667 ]
 	FailsafeInboundHostPorts *[]ProtoPortApplyConfiguration `json:"failsafeInboundHostPorts,omitempty"`
-	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
 	// will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
 	// to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
@@ -437,6 +438,7 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	NftablesMangleAllowAction *string `json:"nftablesMangleAllowAction,omitempty"`
 	// NftablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default, Calico
 	// blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+	// Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
 	NftablesFilterDenyAction *string `json:"nftablesFilterDenyAction,omitempty"`
 	// NftablesMarkMask is the mask that Felix selects its nftables Mark bits from. Should be a 32 bit hexadecimal
 	// number with at least 8 bits set, none of which clash with any other mark bits in use on the system.

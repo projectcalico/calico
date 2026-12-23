@@ -63,6 +63,8 @@ func (c *namespaceComponent) Objects() ([]client.Object, []client.Object) {
 		ns = []client.Object{}
 	}
 
+	// This is the only copy of the pull secrets in calico-system. Whisker, Goldmane and the
+	// API server reference it rather than rendering their own, so one controller owns the Secret.
 	if len(c.cfg.PullSecrets) > 0 {
 		ns = append(ns, secret.ToRuntimeObjects(secret.CopyToNamespace(common.CalicoNamespace, c.cfg.PullSecrets...)...)...)
 	}

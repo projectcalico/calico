@@ -49,4 +49,4 @@ ut:
 	$(DOCKER_GO_BUILD) gotestsum --junitfile report/goldmane_ut.xml -- ./... -coverprofile coverage.profile -race -count 1
 
 gen-mocks:
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'mockery'
+	$(DOCKER_GO_BUILD) sh -c 'mockery'

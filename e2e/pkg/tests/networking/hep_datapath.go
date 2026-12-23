@@ -15,8 +15,10 @@
 package networking
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	//nolint:staticcheck // Ignore ST1001: should not use dot imports
@@ -39,7 +41,42 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
+
+// hepServerPort is where servers listen. RKE2 ingress holds port 80, and OpenShift pods can't bind it
+// as non-root. OpenShift on AWS only opens 9000-9999 between nodes, so use a free port there.
+const hepServerPort = 9876
+
+// wireGuardDevices returns the WireGuard device for each IP family Felix encrypts. With Calico CNI,
+// pod traffic between nodes leaves on that device instead of the pool's tunnel, so host endpoint
+// policy has to sit there to see it. A cluster with no default FelixConfiguration has no WireGuard.
+func wireGuardDevices(cli ctrlclient.Client) map[utils.IPFamily]string {
+	devices := map[utils.IPFamily]string{}
+
+	// A provider CNI routes pods itself, and AKS with its own CNI passes these specs without the swap.
+	if cfg := utils.InstallationConfig(cli); cfg != nil && cfg.CNI != nil && cfg.CNI.Type != operatorv1.PluginCalico {
+		return devices
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	felixConfig := &v3.FelixConfiguration{}
+	err := cli.Get(ctx, ctrlclient.ObjectKey{Name: "default"}, felixConfig)
+	if apierrors.IsNotFound(err) {
+		return devices
+	}
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "reading the default FelixConfiguration")
+
+	// Felix names the devices wireguard.cali and wg-v6.cali unless the configuration overrides them.
+	if ptr.Deref(felixConfig.Spec.WireguardEnabled, false) {
+		devices[utils.IPv4] = cmp.Or(felixConfig.Spec.WireguardInterfaceName, "wireguard.cali")
+	}
+	if ptr.Deref(felixConfig.Spec.WireguardEnabledV6, false) {
+		devices[utils.IPv6] = cmp.Or(felixConfig.Spec.WireguardInterfaceNameV6, "wg-v6.cali")
+	}
+	return devices
+}
 
 // hepScenario defines a single host endpoint datapath test scenario.
 type hepScenario struct {
@@ -246,7 +283,13 @@ var _ = describe.CalicoDescribe(
 			logrus.Infof("HEP nodes: %v families: %v IPs: %v calico: %v", nodeNames, families, nodeIPs, calicoNames)
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
-			encapIfaces = nodes.EncapDevices
+			encapIfaces = maps.Clone(nodes.EncapDevices)
+
+			// WireGuard carries pod traffic between nodes on its own device, ahead of any pool tunnel.
+			// VPP runs WireGuard inside VPP, so there's no Linux device to put a host endpoint on.
+			if !dp.IsVPP() {
+				maps.Copy(encapIfaces, wireGuardDevices(cli))
+			}
 			logrus.Infof("Encap interfaces: %v", encapIfaces)
 		})
 
@@ -305,8 +348,8 @@ var _ = describe.CalicoDescribe(
 			dstNode := nodeNames[podNode[s.dstPod]]
 			serverName := utils.GenerateRandomName("hep-srv")
 			serverOpts := []conncheck.ServerOption{
-				conncheck.WithEchoServer(),
 				conncheck.WithNodePortService(),
+				conncheck.WithPorts(hepServerPort),
 				conncheck.WithServerPodCustomizer(conncheck.WithNodeName(dstNode)),
 			}
 			if s.dstHostNetworked {
@@ -341,9 +384,9 @@ var _ = describe.CalicoDescribe(
 			for _, fam := range families {
 				switch s.accessType {
 				case "podIP":
-					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(80)
+					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(hepServerPort)
 				case "clusterIP":
-					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(80)
+					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(hepServerPort)
 					if s.dstHostNetworked {
 						expectSNAT = true
 					}
@@ -581,7 +624,7 @@ func hepBuildGNP(name string, order float64, applyOnForward bool, direction stri
 		Action:   action,
 		Protocol: protocolTCP(),
 		Destination: v3.EntityRule{
-			Ports: []numorstring.Port{numorstring.SinglePort(80)},
+			Ports: []numorstring.Port{numorstring.SinglePort(hepServerPort)},
 		},
 	}
 

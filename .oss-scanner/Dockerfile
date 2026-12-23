@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Keep in step with GO_BUILD_VER in metadata.mk.
-FROM calico/go-build:1.27.4-llvm22.1.8-k8s1.38.0-beta.0-1
+FROM calico/go-build:1.27.5-llvm22.1.8-k8s1.38.0-beta.0
 
 # go-build's entrypoint switches to UID 9001, which cannot write /src or use root's build cache.
 ENTRYPOINT []
@@ -60,7 +60,6 @@ RUN go test -count=1 \
       ./felix/bpf/polprog/... \
       ./felix/iptables/... \
       ./felix/nftables/... \
-      ./apiserver/pkg/registry/projectcalico/authorizer/... \
       ./webhooks/pkg/rbac/... \
       ./app-policy/checker/... \
       ./operator/pkg/controller/csr/... \

@@ -316,8 +316,7 @@ func (r *ReconcileWindows) Reconcile(ctx context.Context, request reconcile.Requ
 		return reconcile.Result{}, err
 	}
 
-	// Run the variant's windows controller extension to build the render inputs
-	// (creating no enterprise artifacts in core).
+	// Run the variant's windows controller extension to build the render inputs.
 	ci := controller.Inputs{
 		RenderInputs: render.Inputs{
 			Installation:       &defaulted.Spec,
@@ -351,7 +350,7 @@ func (r *ReconcileWindows) Reconcile(ctx context.Context, request reconcile.Requ
 	}
 	component = render.Windows(&windowsCfg)
 
-	imageSet, err := imageset.GetImageSet(ctx, r.client, defaulted.Spec.Variant)
+	imageSet, err := imageset.GetImageSet(ctx, r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error getting ImageSet", err, reqLogger)
 		return reconcile.Result{}, err

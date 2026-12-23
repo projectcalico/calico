@@ -30,11 +30,6 @@ const (
 	// server image on Windows nodes, since Agnhost has no Windows binary.
 	Porter = "calico/porter"
 
-	// TestWebserver is a minimal HTTP server from the K8s e2e image set. Used
-	// as the default Linux server in conncheck when tests don't need any of
-	// Agnhost's extra endpoints (/clientip, /dial, UDP echo, etc.).
-	TestWebserver = "gcr.io/kubernetes-e2e-test-images/test-webserver:1.0"
-
 	// Agnhost is Kubernetes' swiss-army e2e image. Used via `netexec` for
 	// multi-protocol servers (HTTP/UDP/SCTP on one pod) and via other
 	// subcommands for common test helpers. Version is pinned; bump deliberately.
@@ -55,15 +50,16 @@ const (
 	// wireguard and encap tests.
 	Netshoot = "docker.io/nicolaka/netshoot:v0.13"
 
-	// EchoServer is an alias for Agnhost, used as a convention indicator.
-	// Use with `netexec --http-port=PORT` args. Hit /clientip for source IP.
+	// EchoServer is the default Linux conncheck server; an alias for Agnhost to
+	// make the server role explicit. Run with `netexec --http-port=PORT`; hit
+	// /clientip for the source IP.
 	EchoServer = Agnhost
 
 	// KubeVirtUbuntu: Ubuntu 20.04 containerDisk for KubeVirt VM e2e tests.
 	KubeVirtUbuntu = "mcas/kubevirt-ubuntu-20.04@sha256:35158058769932812d8ec3ba76985b6f3b02ba288e33a22c77445a7b7f8b3e30"
 
 	// CalicoBIRD: Calico BIRD 1.x. Keep in sync with BIRD_VERSION in metadata.mk.
-	CalicoBIRD = "calico/bird:v0.3.3-211-g9111ec3c"
+	CalicoBIRD = "calico/bird:v0.3.3-223-gdfb7352a"
 
 	// RapidClient is the multi-mode rapidclient helper: client mode for Maglev,
 	// MODE=server for the packet-size dataplane server (see

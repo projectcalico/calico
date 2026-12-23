@@ -3047,7 +3047,7 @@ var _ = testutils.E2eDatastoreDescribe("IPAM tests", testutils.DatastoreAll, fun
 				Expect(usage[0].Blocks).To(HaveLen(1))
 				pool, block := usage[0], usage[0].Blocks[0]
 
-				Expect(counts{pool.Capacity, pool.InUse, pool.Reserved, pool.Free}).
+				Expect(counts{int(pool.Capacity.Int64()), pool.InUse, int(pool.Reserved.Int64()), int(pool.Free.Int64())}).
 					To(Equal(expectedPool), "pool totals")
 				Expect(counts{block.Capacity, block.InUse, block.Reserved, block.Free}).
 					To(Equal(expectedBlock), "block totals")
@@ -3077,6 +3077,23 @@ var _ = testutils.E2eDatastoreDescribe("IPAM tests", testutils.DatastoreAll, fun
 				counts{capacity: 256, inUse: 1, reserved: 128, free: 128},
 				counts{capacity: 64, inUse: 1, reserved: 64, free: 0}),
 		)
+
+		It("should report the full size of an IPv6 pool too large for an int", func() {
+			applyPool("fd11:1::/48", true, "")
+			resv := v3.NewIPReservation()
+			resv.Name = "resv"
+			resv.Spec.ReservedCIDRs = []string{"fd11:1::/64"}
+			reservations.Reservations = []v3.IPReservation{*resv}
+
+			usage, err := ic.GetUtilization(context.Background(), GetUtilizationArgs{
+				Pools: []string{"fd11:1::/48"},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(usage).To(HaveLen(1))
+			Expect(usage[0].Capacity.String()).To(Equal("1208925819614629174706176"), "2^80")
+			Expect(usage[0].Reserved.String()).To(Equal("18446744073709551616"), "2^64")
+			Expect(usage[0].Free.String()).To(Equal("1208907372870555465154560"), "2^80 - 2^64")
+		})
 	})
 
 	Describe("GetUtilization with nested pools", func() {

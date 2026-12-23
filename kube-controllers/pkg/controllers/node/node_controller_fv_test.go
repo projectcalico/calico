@@ -43,7 +43,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
-var _ = Describe("Calico node controller FV tests (KDD mode)", Ordered, ContinueOnFailure, func() {
+var _ = Describe("Calico node controller FV tests (KDD mode)", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd              *containers.Container
 		kubeControllers   *containers.Container
@@ -407,7 +407,7 @@ var _ = Describe("Calico node controller FV tests (KDD mode)", Ordered, Continue
 	})
 })
 
-var _ = Describe("Calico node controller FV tests (etcd mode)", Ordered, ContinueOnFailure, func() {
+var _ = Describe("Calico node controller FV tests (etcd mode)", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd              *containers.Container
 		kubeControllers   *containers.Container

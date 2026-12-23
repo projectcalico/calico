@@ -117,3 +117,13 @@ var _ = Describe("Ticker constructor", func() {
 		Expect(func() { NewTicker(1*time.Second, -1*time.Second) }).To(Panic())
 	})
 })
+
+var _ = Describe("Ticker with no jitter", func() {
+	It("should tick at the minimum duration", func() {
+		ticker := NewTicker(10*time.Millisecond, 0)
+		defer ticker.Stop()
+		startTime := time.Now()
+		<-ticker.Channel()
+		Expect(time.Since(startTime)).To(BeNumerically(">=", 10*time.Millisecond))
+	})
+})

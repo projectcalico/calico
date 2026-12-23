@@ -15,6 +15,7 @@
 package utils
 
 import (
+	"fmt"
 	"net"
 
 	corev1 "k8s.io/api/core/v1"
@@ -54,6 +55,22 @@ func (f IPFamily) HeaderBytes() int {
 	return 20
 }
 
+// HostCIDRs returns a single-address CIDR for each IP, deduplicating and
+// skipping empty or unparseable values.
+func HostCIDRs(ips []string) []string {
+	seen := map[string]bool{}
+	var cidrs []string
+	for _, ip := range ips {
+		fam, ok := FamilyOf(ip)
+		if !ok || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		cidrs = append(cidrs, fmt.Sprintf("%s/%d", ip, fam.HostBits()))
+	}
+	return cidrs
+}
+
 // FamilyOf returns the family of a textual IP, and false if it doesn't parse.
 func FamilyOf(ip string) (IPFamily, bool) {
 	parsed := net.ParseIP(ip)
@@ -67,8 +84,8 @@ func FamilyOf(ip string) (IPFamily, bool) {
 }
 
 // PodIPFor fails the spec rather than returning "": families come from the IP
-// pools, so a pod without an address in one is an IPAM or pool-selector problem
-// worth seeing, not a single-stack cluster.
+// pools (or, without pools, from running pods), so a pod without an address in
+// one is an IPAM or pool-selector problem worth seeing, not a single-stack cluster.
 func PodIPFor(pod *corev1.Pod, f IPFamily) string {
 	for _, ip := range pod.Status.PodIPs {
 		if fam, ok := FamilyOf(ip.IP); ok && fam == f {

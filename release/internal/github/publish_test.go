@@ -76,6 +76,32 @@ func TestReleaseUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("a notes file must hold the notes", func(t *testing.T) {
+		dir := t.TempDir()
+		present := filepath.Join(dir, "notes.md")
+		if err := os.WriteFile(present, []byte("notes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			file    string
+			wantErr bool
+		}{
+			{name: "no file to check"},
+			{name: "present", file: present},
+			{name: "missing", file: filepath.Join(dir, "missing.md"), wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := opts
+				o.Notes.File = tc.file
+				u := ReleaseUpload(o)
+				if err := u.Handler.(distribution.Validator).Validate(u); (err != nil) != tc.wantErr {
+					t.Errorf("Validate() = %v, want error %v", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
 	t.Run("a release without a repo fails validation", func(t *testing.T) {
 		o := opts
 		o.Repo = Repo{}
@@ -125,6 +151,17 @@ func TestReleaseUpload(t *testing.T) {
 	t.Run("also waits for the steps the caller names", func(t *testing.T) {
 		want := []string{"extra", outputs.MetadataStep, branch.PushTagStep}
 		if diff := cmp.Diff(want, ReleaseUpload(opts, "extra").Requires); diff != "" {
+			t.Errorf("Requires (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("leaves the caller's requires alone", func(t *testing.T) {
+		requires := make([]string, 1, 4)
+		requires[0] = "extra"
+		u := ReleaseUpload(opts, requires...)
+		_ = append(requires, "images")
+		want := []string{"extra", outputs.MetadataStep, branch.PushTagStep}
+		if diff := cmp.Diff(want, u.Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
 	})
@@ -221,7 +258,7 @@ func TestReleasePublish(t *testing.T) {
 		wantLatest     string
 	}{
 		{name: "a final release newer than the latest becomes latest", tag: "v3.30.0", wantLatest: "true"},
-		{name: "a pre-release is never latest", tag: "v3.30.0-1.0", wantPrerelease: true},
+		{name: "a pre-release is never latest", tag: "v3.30.0-1.0", wantPrerelease: true, wantLatest: "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := publish(t, tc.tag, "")
@@ -329,15 +366,15 @@ func TestReleaseDone(t *testing.T) {
 			}
 			f := &fakeReleases{}
 			tc.fake(f)
-			err := Release{releases: testReleases(t, f), Tag: "v3.30.0", Draft: tc.draft}.Done(src)
+			err := Release{releases: testReleases(t, f), Tag: "v3.30.0", Draft: tc.draft}.Verify(src)
 			if tc.wantErr == "" && err != nil {
-				t.Fatalf("Done() = %v, want nil", err)
+				t.Fatalf("Verify() = %v, want nil", err)
 			}
 			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("Done() = %v, want an error containing %q", err, tc.wantErr)
+				t.Fatalf("Verify() = %v, want an error containing %q", err, tc.wantErr)
 			}
 			if f.created != nil || f.edited != nil || len(f.deleted) > 0 {
-				t.Error("Done changed a release")
+				t.Error("Verify changed a release")
 			}
 		})
 	}

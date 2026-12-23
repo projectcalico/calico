@@ -1,18 +1,23 @@
-# api `make ci`, and the offline validation tests under test/.
+# api CI, and the offline validation tests under test/.
 version: condensed-module
 
 defaults:
   timeout: 30m
 
 steps:
+  # `make ci` but for gen-files, which runs prettier in docker; check-manifests
+  # regenerates the files and checks them.
   - name: api-ci
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     depends: [check-manifests]
     requests: {cpu: 2750m, memory: 2.25Gi}
-    services:
-      - docker
+    goCache: read
     commands: |
       cd api
-      make ci
+      make clean static-checks ut examples
     reports: [api/report:test-results]
 
   # The CRD validation tests run against envtest's binaries, so a pod will do.

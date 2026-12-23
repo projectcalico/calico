@@ -66,6 +66,9 @@ const (
 // memoExclusions drop the gated non-Go files that one class of lane cannot
 // execute.  Nothing checks these, unlike the Go files, so keep them coarse.
 // A file the FV build compiles, such as a cgo header, stays regardless.
+// bpfUTRunners run the BPF UTs in the kernel VMs; no FV lane runs them.
+const bpfUTRunners = `^felix/hack/(bpf-kernels/|run-ut-bpf$)`
+
 var memoExclusions = map[class][]string{
 	classNonBPF: slices.Concat(commonExclusions, []string{
 		// The BPF programs and their tooling, but not the Makefile, which
@@ -73,8 +76,9 @@ var memoExclusions = map[class][]string{
 		`^felix/bpf-gpl/(include|ut)/`,
 		`^felix/bpf-gpl/[^/]*\.[ch]$`,
 		`^felix/bpf-gpl/(calculate-flags|check-headers|list-objs|list-ut-objs)$`,
+		bpfUTRunners,
 	}),
-	classBPF: commonExclusions,
+	classBPF: slices.Concat(commonExclusions, []string{bpfUTRunners}),
 }
 
 var commonExclusions = []string{
@@ -123,17 +127,14 @@ var nonBPFBuild = fvBuild{
 		"./node/pkg/node",
 		// Not run by FV, but a change to how keys are computed must change them.
 		"./hack/cmd/felix-fv-memo",
+		// Runs the batches whose passes the keys cache.
+		"./hack/cmd/vm-runner/...",
 	},
 }
 
 var fvBuilds = map[class]fvBuild{
 	classNonBPF: nonBPFBuild,
-	classBPF: {
-		roots: nonBPFBuild.roots,
-		// The BPF lanes also run a "ut" batch.
-		testedRoots:  slices.Concat(nonBPFBuild.testedRoots, []string{"./felix/bpf", "./felix/bpf/ut"}),
-		shallowRoots: nonBPFBuild.shallowRoots,
-	},
+	classBPF:    nonBPFBuild,
 }
 
 // goBuildConfigs are the build configurations the FV binaries are compiled
@@ -209,8 +210,8 @@ type lane struct {
 	class class
 }
 
-// readLanes returns the felix-fv matrix entries, identified by their
-// FELIX_TEST_GROUP.
+// readLanes returns the matrix entries of felix-fv and of every felix-fv-*
+// step, identified by their FELIX_TEST_GROUP.
 func readLanes(modulePath string) ([]lane, error) {
 	raw, err := os.ReadFile(modulePath)
 	if err != nil {
@@ -235,7 +236,7 @@ func readLanes(modulePath string) ([]lane, error) {
 	var lanes []lane
 	seen := map[string]bool{}
 	for _, step := range module.Steps {
-		if step.Name != "felix-fv" {
+		if step.Name != "felix-fv" && !strings.HasPrefix(step.Name, "felix-fv-") {
 			continue
 		}
 		for _, entry := range step.Matrix {

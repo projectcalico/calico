@@ -18,6 +18,7 @@ package charts
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -44,7 +45,7 @@ const (
 
 const (
 	DirName        = "charts"
-	indexFileName  = "index.yaml"
+	IndexFileName  = "index.yaml"
 	valuesFileName = "values.yaml"
 
 	// Make target for building the chart.
@@ -78,8 +79,13 @@ var All = func() []string {
 	}
 }
 
+// Indexed are the charts listed in the Helm repo index.
+var Indexed = func() []string {
+	return All()
+}
+
 func IndexFilePath(baseDir string) string {
-	return filepath.Join(baseDir, indexFileName)
+	return filepath.Join(baseDir, IndexFileName)
 }
 
 // Version qualifies the product version when the charts rev separately from
@@ -136,9 +142,10 @@ func (c Chart) Version() string {
 	return Version(c.ProductVersion, c.ChartVersion)
 }
 
-// Ref names the chart as pushed to one registry.
+// Ref names the chart as pushed to one registry. helm push tags it with the
+// Chart.yaml version, which is the product version.
 func (c Chart) Ref(reg, name string) string {
-	return unit{chart: name, registry: reg}.repo() + ":" + c.Version()
+	return unit{chart: name, registry: reg}.repo() + ":" + c.ProductVersion
 }
 
 // FileName is the file one chart is packaged into.
@@ -160,6 +167,18 @@ var OutputDir = func(outputDir string) string {
 	return outputDir
 }
 
+// SiteURL is where a site that serves outputDir at siteURL serves its charts.
+func SiteURL(siteURL, outputDir string) (string, error) {
+	rel, err := filepath.Rel(outputDir, OutputDir(outputDir))
+	if err != nil {
+		return "", fmt.Errorf("charts under %s: %w", outputDir, err)
+	}
+	if rel == "." {
+		return siteURL, nil
+	}
+	return url.JoinPath(siteURL, filepath.ToSlash(rel))
+}
+
 // IndexDir is where a chart index sit under outputDir.
 var IndexDir = func(outputDir string) string {
 	return Dir(outputDir)
@@ -176,12 +195,14 @@ type IndexOptions struct {
 func IndexUpload(o IndexOptions) distribution.Upload {
 	h := o.Handler.At(DirName, "") // empty element to ensure trailing slash
 	h.CachePolicy = distribution.MutableCachePolicy
+	src := IndexFilePath(IndexDir(o.OutputDir))
 	return distribution.Upload{
 		Name:     IndexStep,
-		Source:   IndexFilePath(IndexDir(o.OutputDir)),
+		Source:   src,
 		Skip:     o.Skip,
 		Requires: []string{images.Step, github.ReleaseStep},
 		Handler:  h,
+		Verify:   func() error { return h.Uploaded(context.Background(), src) },
 	}
 }
 

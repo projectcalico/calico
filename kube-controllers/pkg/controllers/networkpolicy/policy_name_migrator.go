@@ -77,6 +77,10 @@ type policyMigrator struct {
 	bc                   bapi.Client
 	initialSyncCompleted bool
 
+	// rolloutCompleted is set once every calico-node pod runs a version that supports the new
+	// policy names. Migration waits for it.
+	rolloutCompleted bool
+
 	// State
 	kvps        map[model.ResourceKey]*model.KVPair
 	pendingWork set.Set[model.ResourceKey]
@@ -141,17 +145,28 @@ func (c *policyMigrator) Run(stop chan struct{}) {
 }
 
 // run is the main loop for the controller, processing updates and status changes and triggering work.
+// It starts receiving from the DataFeed straight away, because the feed calls every controller's
+// handlers in turn and a handler that blocks here would stall all of them.
 func (c *policyMigrator) run(stop chan struct{}) {
-	// Wait for calico-node rollout to complete before starting migration.
-	err := c.waitForCalicoNodeRollout()
-	if err != nil {
-		logrus.Errorf("Error waiting for calico-node rollout: %v", err)
-	}
+	// Wait for the calico-node rollout in the background, so the loop below keeps draining the feed.
+	// Migration itself is held back until the wait finishes.
+	rolloutDone := make(chan struct{})
+	go func() {
+		defer close(rolloutDone)
+		if err := c.waitForCalicoNodeRollout(); err != nil {
+			logrus.WithError(err).Error("Error waiting for calico-node rollout")
+		}
+	}()
 
 	for {
 		select {
 		case <-stop:
 			return
+		case <-rolloutDone:
+			// A nil channel is never ready, so this case fires only once.
+			c.rolloutCompleted = true
+			rolloutDone = nil
+			c.kick()
 		case status := <-c.statusUpdates:
 			if status == bapi.InSync && !c.initialSyncCompleted {
 				c.initialSyncCompleted = true
@@ -217,6 +232,12 @@ func (c *policyMigrator) processPendingWork() error {
 	// Wait for the initial sync to complete before doing any work.
 	if !c.initialSyncCompleted {
 		logrus.Debug("Initial sync not yet complete, waiting...")
+		return nil
+	}
+
+	// Don't rename policies until every calico-node pod runs a version that supports the new names.
+	if !c.rolloutCompleted {
+		logrus.Debug("calico-node rollout not yet complete, waiting...")
 		return nil
 	}
 

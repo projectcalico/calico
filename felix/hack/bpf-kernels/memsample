@@ -1,0 +1,27 @@
+#!/bin/bash
+# In the kernel VM, appends memory and BPF object counts to $1 every $2 seconds.
+out=$1 every=${2:-10}
+dir=$(dirname "$out")
+m() { awk -v k="$1:" '$1==k{print $2}' /proc/meminfo; }
+# Prints "count memlock_KiB" for `bpftool map|prog list` output.
+sum() { awk '/^[0-9]+:/{n++} {for(i=1;i<NF;i++) if($i=="memlock"){v=$(i+1); sub("B","",v); s+=v}} END{print n+0, int(s/1024)}'; }
+echo -e "t\tMemAvail\tSlab\tSUnreclaim\tPercpu\tVmallocUsed\tAnonPages\ttestRSS\tmaps\tmapMemlockK\tprogs\tprogMemlockK\tpinned\ttest" >"$out"
+start=$(date +%s)
+while :; do
+	rss=0 bins=
+	for p in /proc/[0-9]*; do
+		c=$(cat "$p/comm" 2>/dev/null)
+		case $c in *.test)
+			bins="$bins$c,"
+			r=$(awk '/^VmRSS/{print $2}' "$p/status" 2>/dev/null)
+			rss=$((rss + ${r:-0})) ;;
+		esac
+	done
+	bpftool map list >"$dir/maps.tmp" 2>&1 && mv "$dir/maps.tmp" "$dir/maps.last"
+	bpftool prog list >"$dir/progs.tmp" 2>&1 && mv "$dir/progs.tmp" "$dir/progs.last"
+	read -r maps mml <<<"$(sum <"$dir/maps.last")"
+	read -r progs pml <<<"$(sum <"$dir/progs.last")"
+	pinned=$(find /sys/fs/bpf -type f 2>/dev/null | wc -l)
+	echo -e "$(($(date +%s) - start))\t$(m MemAvailable)\t$(m Slab)\t$(m SUnreclaim)\t$(m Percpu)\t$(m VmallocUsed)\t$(m AnonPages)\t$rss\t$maps\t$mml\t$progs\t$pml\t$pinned\t$bins" >>"$out"
+	sleep "$every"
+done

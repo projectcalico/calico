@@ -16,7 +16,9 @@ set -eo pipefail
 
 : "${PACKAGE_NAME:?PACKAGE_NAME must be set}"
 
-REPO_ROOT="/go/src/${PACKAGE_NAME}"
+# API_ROOT for a run outside the go-build container, where the package is not
+# under /go/src.
+REPO_ROOT="${API_ROOT:-/go/src/${PACKAGE_NAME}}"
 HEADER="${REPO_ROOT}/hack/boilerplate/boilerplate.go.txt"
 
 ###############################################################################

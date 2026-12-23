@@ -25,11 +25,7 @@ import (
 
 // The name becomes the log directory, so it is qualified: a bare "publish"
 // would collide with another group's.
-const (
-	artifactsStep = "distribution-publish-artifacts"
-
-	HashreleasePublishStep = "hashrelease"
-)
+const artifactsStep = "distribution-publish-artifacts"
 
 type Handler interface {
 	Name() string
@@ -50,8 +46,8 @@ type Upload struct {
 	// Requires names steps whose output this upload reads.
 	Requires []string
 
-	// Done becomes the node's plan.Node.Done, so it must only read.
-	Done func() error
+	// Verify becomes the node's plan.Node.Verify, so it must only read.
+	Verify func() error
 }
 
 // A handler that finds its own content does not implement this.

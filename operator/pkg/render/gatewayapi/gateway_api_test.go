@@ -907,7 +907,34 @@ value:
 		for _, m := range dep.Container.VolumeMounts {
 			proxyMountPaths = append(proxyMountPaths, m.MountPath)
 		}
-		Expect(proxyMountPaths).To(ContainElement("/etc/pki/tls/certs"))
+		Expect(proxyMountPaths).To(ContainElements("/etc/pki/tls/certs", "/etc/pki/tls/cert.pem", "/etc/ssl/certs/ca-certificates.crt"))
+
+		// Envoy Gateway keeps one container mount per volume name, so every bundle mount
+		// needs its own volume, each backed by the bundle ConfigMap.
+		bundleVols := map[string]bool{}
+		for _, v := range dep.Pod.Volumes {
+			if v.ConfigMap != nil && v.ConfigMap.Name == certificatemanagement.TrustedCertConfigMapName {
+				bundleVols[v.Name] = true
+			}
+		}
+		seen := map[string]bool{}
+		for _, m := range dep.Container.VolumeMounts {
+			if !bundleVols[m.Name] {
+				continue
+			}
+			Expect(seen).NotTo(HaveKey(m.Name), "volume %s mounted twice", m.Name)
+			seen[m.Name] = true
+			if m.MountPath == "/etc/ssl/certs/ca-certificates.crt" {
+				Expect(m.SubPath).To(Equal(certificatemanagement.RHELRootCertificateBundleName))
+			}
+		}
+		Expect(seen).To(HaveLen(3))
+
+		// A bundle change must roll the proxy pods, since subPath mounts never refresh.
+		Expect(bundle.HashAnnotations()).NotTo(BeEmpty())
+		for k, v := range bundle.HashAnnotations() {
+			Expect(dep.Pod.Annotations).To(HaveKeyWithValue(k, v))
+		}
 	})
 
 	It("should not deploy waf-http-filter or l7-log-collector for open-source", func() {
@@ -945,7 +972,7 @@ value:
 		}
 		gatewayComp, gatewayCompErr := GatewayAPIImplementationComponent(&GatewayAPIImplementationConfig{
 			Scheme:            testScheme(),
-			Installation:      &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise},
+			Installation:      &operatorv1.InstallationSpec{},
 			GatewayAPI:        &operatorv1.GatewayAPI{Spec: operatorv1.GatewayAPISpec{GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}}}},
 			PullSecrets:       []*corev1.Secret{pullSecret},
 			GatewayNamespaces: []string{"tigera-gateway"},
@@ -969,7 +996,7 @@ value:
 	})
 
 	It("should deploy a single envoy-gateway controller in calico-system", func() {
-		installation := &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise}
+		installation := &operatorv1.InstallationSpec{}
 		gatewayAPI := &operatorv1.GatewayAPI{
 			Spec: operatorv1.GatewayAPISpec{
 				GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}},
@@ -1038,7 +1065,7 @@ value:
 	It("should not render any v3 NetworkPolicy when IncludeV3NetworkPolicy is false", func() {
 		gatewayComp, err := GatewayAPIImplementationComponent(&GatewayAPIImplementationConfig{
 			Scheme:       testScheme(),
-			Installation: &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise},
+			Installation: &operatorv1.InstallationSpec{},
 			GatewayAPI: &operatorv1.GatewayAPI{
 				Spec: operatorv1.GatewayAPISpec{
 					GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}},
@@ -1055,7 +1082,7 @@ value:
 	})
 
 	It("should queue the legacy tigera-gateway install for cleanup on every reconcile", func() {
-		installation := &operatorv1.InstallationSpec{Variant: operatorv1.CalicoEnterprise}
+		installation := &operatorv1.InstallationSpec{}
 		gatewayAPI := &operatorv1.GatewayAPI{
 			Spec: operatorv1.GatewayAPISpec{
 				GatewayClasses: []operatorv1.GatewayClassSpec{{Name: "tigera-gateway-class"}},

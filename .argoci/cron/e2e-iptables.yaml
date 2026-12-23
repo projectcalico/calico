@@ -332,6 +332,9 @@ steps:
         value: Calico
       - name: INSTALLER
         value: operator
+      # Despite the lane name, the migration swaps only the policy engine: the Azure
+      # CNI and IPAM stay, and the AKS network security group blocks cross-node NodePorts.
+      # AKS's own Calico brings calico-apiserver, so v3 stays aggregated.
       - name: E2E_TEST_CONFIG
         value: >-
           ci-base.yaml
@@ -340,12 +343,12 @@ steps:
           suite/network-policy.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
-          cluster/api/v3-crds.yaml
+          cluster/api/aggregated.yaml
           cluster/dataplane/iptables.yaml
           cluster/platform/aks.yaml
+          cluster/cni/provider.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/istio.yaml
-          cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
           cluster/capability/host-endpoint-cross-node.yaml
@@ -451,7 +454,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/host-ports.yaml
@@ -513,7 +515,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/host-ports.yaml
@@ -567,7 +568,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -604,7 +604,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -663,7 +662,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -707,7 +705,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -797,7 +794,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
@@ -856,11 +852,9 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/host-ports.yaml
-          cluster/capability/calico-mtu.yaml
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
@@ -903,12 +897,10 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/ipv6.yaml
           cluster/capability/host-ports.yaml
-          cluster/capability/calico-mtu.yaml
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
@@ -961,7 +953,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
@@ -1009,7 +1000,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
@@ -1404,7 +1394,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -1476,7 +1465,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -1548,7 +1536,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -1627,13 +1614,13 @@ steps:
         value: >-
           ci-base.yaml
           suite/kubevirt.yaml
+          quarantine/cal-500-kubevirt-ebgp-external-client.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
           cluster/api/aggregated.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml

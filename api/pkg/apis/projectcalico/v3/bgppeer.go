@@ -148,6 +148,8 @@ type BGPPeerSpec struct {
 	// ignoring received packets with a smaller than expected TTL value. The provided value is the number of hops
 	// (edges) between the peers.
 	// +optional
+	// +kubebuilder:validation:Minimum:=0
+	// +kubebuilder:validation:Maximum:=255
 	TTLSecurity *uint8 `json:"ttlSecurity,omitempty"`
 
 	// Add an exact, i.e. /32, static route toward peer IP in order to prevent route flapping.

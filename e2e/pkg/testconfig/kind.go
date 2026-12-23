@@ -54,13 +54,34 @@ var kindRules = map[Kind]kindRule{
 	KindPolicy:     {section: "", where: "outside suite/, cluster/ and quarantine/", keys: []string{"exclude"}},
 }
 
-// validateKind enforces the naming law on a file that declares a kind: the
-// file must sit in its kind's directory and carry only that kind's keys. The
-// keys are read from the YAML itself, because decoding into Config silently
-// drops a misspelled one.
+// removedKeys are keys older configs used, each with what replaced it, so a
+// config written before their removal fails with directions, not a bare
+// "not allowed".
+var removedKeys = map[string]string{
+	"extends": "a config no longer pulls in others; name every file in the lane's E2E_TEST_CONFIG list",
+	"enable":  "nothing is inherited to cancel; drop the exclusion or declare the capability under provides",
+}
+
+// validateKind enforces the naming law: every file declares a kind, sits in
+// that kind's directory and carries only that kind's keys. The keys are read
+// from the YAML itself, because decoding into Config silently drops a
+// misspelled one.
 func validateKind(cfg *Config, data []byte, path string) error {
+	keys, err := topLevelKeys(data, path)
+	if err != nil {
+		return err
+	}
+
+	// Removed keys are checked before kind, because the files most likely to
+	// carry one predate kind and would otherwise only hear that it's missing.
+	for _, key := range keys {
+		if replacement, ok := removedKeys[key.Value]; ok {
+			return fmt.Errorf("%s: %s (line %d) was removed: %s", path, key.Value, key.Line, replacement)
+		}
+	}
+
 	if cfg.Kind == "" {
-		return nil
+		return fmt.Errorf("%s: kind is missing; every config declares one of suite, cluster, quarantine or policy", path)
 	}
 	rule, ok := kindRules[cfg.Kind]
 	if !ok {
@@ -76,13 +97,7 @@ func validateKind(cfg *Config, data []byte, path string) error {
 		allowed = append(allowed, "upstream")
 	}
 
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return fmt.Errorf("parsing config %q: %w", path, err)
-	}
-	root := doc.Content[0]
-	for i := 0; i < len(root.Content); i += 2 {
-		key := root.Content[i]
+	for _, key := range keys {
 		if slices.Contains(allowed, key.Value) {
 			continue
 		}
@@ -100,6 +115,27 @@ func validateKind(cfg *Config, data []byte, path string) error {
 		return fmt.Errorf("%s: exclude.namePatterns[0]: the policy file excludes by label only, and a broken spec belongs in a quarantine file", path)
 	}
 	return nil
+}
+
+// topLevelKeys returns the key nodes of a config's top-level mapping, so
+// callers can report each key's line. A file with no mapping, such as an
+// empty or comment-only one, has no keys.
+func topLevelKeys(data []byte, path string) ([]*yaml.Node, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parsing config %q: %w", path, err)
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, nil
+	}
+
+	// A mapping's Content alternates key and value nodes.
+	root := doc.Content[0]
+	var keys []*yaml.Node
+	for i := 0; i < len(root.Content); i += 2 {
+		keys = append(keys, root.Content[i])
+	}
+	return keys, nil
 }
 
 // section is the tree a config file sits in: suite or quarantine when its

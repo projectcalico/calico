@@ -142,7 +142,7 @@ func Add(mgr manager.Manager, opts options.ControllerOptions) error {
 		return fmt.Errorf("failed to create tigera-installation-controller: %w", err)
 	}
 
-	// Established deferred watches against the v3 API that should succeed after the Enterprise API Server becomes available.
+	// Established deferred watches against the v3 API that should succeed after the API server becomes available.
 	// Watch for changes to Tier, as its status is used as input to determine whether network policy should be reconciled by this controller.
 	go utils.WaitToAddTierWatch(networkpolicy.CalicoTierName, c, opts.K8sClientset, log, ri.tierWatchReady)
 
@@ -646,6 +646,12 @@ func fillDefaults(instance *operatorv1.Installation, currentPools *v3.IPPoolList
 	}
 	if instance.Spec.CNI.InstallMode == nil {
 		mode := operatorv1.CNIInstallModeAll
+		if instance.Spec.KubernetesProvider == operatorv1.ProviderKind {
+			// Kind node images already ship the upstream CNI plugins, so skip
+			// the cni-plugins init container. Other providers default to All
+			// for backward compatibility.
+			mode = operatorv1.CNIInstallModeCalicoOnly
+		}
 		instance.Spec.CNI.InstallMode = &mode
 	}
 
@@ -750,7 +756,42 @@ func mergeProvider(cr *operatorv1.Installation, provider operatorv1.Provider) er
 	return nil
 }
 
+// Reconcile brings the cluster in line with the Installation, and keeps polling while the Installation is being deleted.
+// Teardown waits on things this controller doesn't watch, such as kube-controllers pods terminating, so without
+// the poll a deletion can stall until the periodic reconcile.
 func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
+	result, err := r.reconcileInstallation(ctx, request)
+	if err != nil {
+		// Errors already get retried with backoff, so there's nothing to add.
+		return result, err
+	}
+	return r.pollWhileTerminating(ctx, result)
+}
+
+// pollWhileTerminating shortens the requeue to FinalizerRemovalRetry while the Installation has a deletion timestamp.
+// It returns the result unchanged once the Installation is gone or isn't being deleted.
+func (r *ReconcileInstallation) pollWhileTerminating(ctx context.Context, result reconcile.Result) (reconcile.Result, error) {
+	instance := &operatorv1.Installation{}
+	if err := r.client.Get(ctx, utils.DefaultInstanceKey, instance); err != nil {
+		// A deleted Installation has nothing left to finalize.
+		if apierrors.IsNotFound(err) {
+			return result, nil
+		}
+		return result, err
+	}
+	if instance.DeletionTimestamp == nil {
+		return result, nil
+	}
+
+	// Keep an existing requeue if it's already sooner than the poll.
+	if result.RequeueAfter == 0 || result.RequeueAfter > utils.FinalizerRemovalRetry {
+		result.RequeueAfter = utils.FinalizerRemovalRetry
+	}
+	return result, nil
+}
+
+// reconcileInstallation runs one pass of the Installation reconcile, including teardown when the Installation is being deleted.
+func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	reqLogger := log.WithValues("Request.Namespace", request.Namespace, "Request.Name", request.Name)
 	reqLogger.V(2).Info("Reconciling Installation.operator.tigera.io")
 
@@ -1474,7 +1515,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		)
 	}
 
-	imageSet, err := imageset.GetImageSet(ctx, r.client, defaulted.Spec.Variant)
+	imageSet, err := imageset.GetImageSet(ctx, r.client)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error getting ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
@@ -1484,7 +1525,7 @@ func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile
 		// There is no imageSet for the configured variant, but check to see if there are any
 		// ImageSets with a different variant so we can give the user some kind of indication
 		// to why an existing ImageSet is being ignored.
-		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client, defaulted.Spec.Variant)
+		nvis, err := imageset.DoesNonVariantImageSetExist(ctx, r.client)
 		if err != nil {
 			r.status.SetDegraded(operatorv1.ResourceReadError, "Error checking for non-variant ImageSet", err, reqLogger)
 			return reconcile.Result{}, err

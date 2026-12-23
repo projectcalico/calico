@@ -23,8 +23,9 @@ import (
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
-	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/operator"
@@ -35,6 +36,8 @@ import (
 	"github.com/projectcalico/calico/release/pkg/manager/calico"
 	"github.com/projectcalico/calico/release/pkg/tasks"
 )
+
+const hashrelease = "hashrelease"
 
 // parts for generating the pinned version
 var (
@@ -67,14 +70,14 @@ var (
 
 func baseHashreleaseOutputDir(repoRootDir string) string {
 	baseOutputDir := filepath.Join(append([]string{repoRootDir}, releaseOutputPath...)...)
-	return filepath.Join(baseOutputDir, "hashrelease")
+	return filepath.Join(baseOutputDir, hashrelease)
 }
 
 // hashreleaseCommand is used to build and publish hashreleases,
 // as well as to interact with the hashrelease server.
 func hashreleaseCommand(cfg *Config) *cli.Command {
 	return &cli.Command{
-		Name:     "hashrelease",
+		Name:     hashrelease,
 		Aliases:  []string{"hr"},
 		Usage:    "Build and publish hashreleases.",
 		Flags:    hashreleaseServerFlags,
@@ -87,6 +90,7 @@ var hashreleaseSubCommands = func(cfg *Config) []*cli.Command {
 	return []*cli.Command{
 		hashreleaseBuildCommand(cfg),
 		hashreleasePublishCommand(cfg),
+		hashreleaseValidateCommand(cfg),
 	}
 }
 
@@ -147,7 +151,8 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithVersion(pin.ProductVersion),
 			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
 			calico.WithOperator(operator.Driver{
-				Do: operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
+				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
 			}),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
@@ -222,6 +227,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 		if err != nil {
 			return err
 		}
+		onlyLatestOfLongLivedStreams(hashrel)
 
 		// Check if the hashrelease has already been published.
 		serverCfg := hashreleaseServerConfig(c)
@@ -257,8 +263,9 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithOperator(operator.Driver{
-				Do:   operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
-				Done: operatorPublished(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
+				Preflight: operatorCanPublish(c, o),
+				Do:        operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
+				Verify:    operatorVerifyPublish(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			}),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
@@ -267,7 +274,8 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			}),
 		}
 		if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
-			opts = append(opts,
+			opts = append(
+				opts,
 				calico.WithImageRegistries(reg),
 				calico.WithImageScanning(false, imagescanner.Config{}), // Disable image scanning if using custom registries.
 			)
@@ -311,7 +319,19 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 				logrus.WithError(err).Warn("Failed to send hashrelease announcement to Slack")
 			}
 		}
+		if publishingHashrelease(c) && !c.Bool(localFlag.Name) {
+			logrus.Infof("Hashrelease %s published. Check it with: make -C release hashrelease-validate", hashrel.Name)
+		}
 		return nil
+	}
+}
+
+// onlyLatestOfLongLivedStreams still publishes a branch stream's hashrelease, but
+// never as latest: that would leave a latest pointer nothing removes.
+func onlyLatestOfLongLivedStreams(hashrel *hashreleaseserver.Hashrelease) {
+	if hashrel.Latest && !branch.IsLongLivedStream(hashrel.Stream) {
+		logrus.WithField("stream", hashrel.Stream).Info("Not setting the hashrelease as latest: its stream is its branch's own")
+		hashrel.Latest = false
 	}
 }
 
@@ -366,7 +386,8 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 // hashreleasePublishFlags returns the flags for the hashrelease publish command.
 var hashreleasePublishFlags = func() []cli.Flag {
 	f := append(slices.Clone(productFlags), publishStepFlags(true)...)
-	f = append(f,
+	f = append(
+		f,
 		registryFlag,
 		helmRegistryFlag,
 		archFlag,
@@ -392,6 +413,9 @@ var validateHashreleasePublishFlags = func(c *cli.Command) error {
 			return fmt.Errorf("missing hashrelease publishing configuration, ensure --%s is set",
 				hashreleaseServerBucketFlag.Name)
 		}
+		if err := checkImageScanning(c); err != nil {
+			return err
+		}
 		if c.Bool(latestFlag.Name) {
 			// If using a custom registry, do not allow setting the hashrelease as latest.
 			if len(c.StringSlice(registryFlag.Name)) > 0 {
@@ -416,17 +440,20 @@ func buildingCharts(c *cli.Command) bool {
 }
 
 func publishingHashrelease(c *cli.Command) bool {
-	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), distribution.HashreleasePublishStep)
+	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), hashreleaseserver.PublishStep)
 }
 
-// ciJobURL returns the URL to the CI job if the command is running on CI. An
-// unidentified job loses the link, not the announcement.
+// ciJobURL returns the URL to the CI job if the command is running on CI. A
+// missing URL loses the link, not the announcement.
 func ciJobURL(c *cli.Command) string {
-	orgURL, jobID := c.String(ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
-	if !c.Bool(ciFlag.Name) || orgURL == "" || jobID == "" {
+	base, jobID := cliext.URL(c, ciBaseURLFlag.Name), c.String(ciJobIDFlag.Name)
+	if !c.Bool(ciFlag.Name) || base == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s/jobs/%s", orgURL, jobID)
+	if jobID == "" {
+		return base.String()
+	}
+	return base.JoinPath("jobs", jobID).String()
 }
 
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
@@ -437,8 +464,71 @@ func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
 
 func imageScanningAPIConfig(c *cli.Command) *imagescanner.Config {
 	return &imagescanner.Config{
-		APIURL:  c.String(imageScannerAPIFlag.Name),
+		APIURL:  cliext.URL(c, imageScannerAPIFlag.Name),
 		Token:   c.String(imageScannerTokenFlag.Name),
 		Scanner: c.String(imageScannerSelectFlag.Name),
+	}
+}
+
+// hashreleaseValidateCommand checks the last published hashrelease from where it is served.
+// It reads the built pin from the tmp dir, so a later step must restore that file first.
+func hashreleaseValidateCommand(cfg *Config) *cli.Command {
+	return &cli.Command{
+		Name:   "validate",
+		Usage:  "Post-hashrelease validation",
+		Flags:  hashreleaseValidateFlags,
+		Action: hashreleaseValidateAction(cfg),
+	}
+}
+
+var hashreleaseValidateFlags = []cli.Flag{
+	orgFlag,
+	repoFlag,
+	repoRemoteFlag,
+	helmRegistryFlag,
+	helmChartsFlag(envPublishCharts, envReleaseCharts),
+	helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex),
+}
+
+var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli.Command) error {
+	return func(_ context.Context, c *cli.Command) error {
+		configureLogging("posthashrelease-validation.log")
+
+		pin, err := pinForPublish(cfg, c)
+		if err != nil {
+			return err
+		}
+		op := operator.Operator{
+			Version:    pin.Operator.Version,
+			Image:      pin.Operator.Image,
+			Registries: []string{pin.Operator.Registry},
+		}
+		site := hashreleaseserver.HashreleaseURL(pin.ReleaseName)
+		p := postreleaseChecks{
+			Action:           hashrelease,
+			ReleaseVersion:   pin.ProductVersion,
+			OperatorVersion:  pin.Operator.Version,
+			FlannelVersion:   pin.ComponentVersion(pinnedversion.FlannelComponentName),
+			ChartVersion:     pin.ProductVersion,
+			HelmRelease:      pin.ChartVersion,
+			Org:              c.String(orgFlag.Name),
+			Repo:             c.String(repoFlag.Name),
+			Remote:           c.String(repoRemoteFlag.Name),
+			Images:           imagesToCheck(pin.Images(), pin.ProductVersion, op),
+			Registries:       []string{pin.ProductRegistry},
+			OperatorRegistry: pin.Operator.Registry,
+			DownloadURL:      site,
+			SkipCharts:       !c.Bool(helmChartsFlagName),
+		}
+		if c.Bool(helmChartsFlagName) {
+			p.HelmRegistries = c.StringSlice(helmRegistryFlag.Name)
+			if len(p.HelmRegistries) == 0 {
+				p.HelmRegistries = registry.DefaultHelmRegistries
+			}
+		}
+		if c.Bool(helmChartsFlagName) && c.Bool(helmIndexFlagName) {
+			p.ChartIndexURL = hashreleaseserver.HashreleaseURL(pin.ReleaseName, charts.DirName)
+		}
+		return runPostreleaseChecks(cfg, p)
 	}
 }

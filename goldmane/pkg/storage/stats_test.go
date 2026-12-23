@@ -47,8 +47,7 @@ func TestStatisticsMatchReference(t *testing.T) {
 			NumConnectionsLive: int64(rng.IntN(5)),
 			StartTime:          int64(i),
 		})
-		cache.add(f)
-		bucket.AddFlow(f)
+		bucket.AddFlow(cache.add(f), f, 0)
 		referenceAddFlow(ref, f)
 	}
 

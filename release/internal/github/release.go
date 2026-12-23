@@ -20,10 +20,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/google/go-github/v53/github"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 // Indicates that GitHub did receive the whole file.
@@ -247,11 +250,7 @@ func (r *Releases) Publish(ctx context.Context, tag string, latest bool) error {
 	if !found {
 		return fmt.Errorf("no %s release %s to publish", r.repo, tag)
 	}
-
-	edit := &github.RepositoryRelease{Draft: github.Bool(false)}
-	if latest {
-		edit.MakeLatest = github.String("true")
-	}
+	edit := &github.RepositoryRelease{Draft: github.Bool(false), MakeLatest: github.String(strconv.FormatBool(latest))}
 	if _, _, err := r.svc.EditRelease(ctx, r.repo.Owner, r.repo.Name, rel.GetID(), edit); err != nil {
 		return fmt.Errorf("publishing %s release %s: %w", r.repo, tag, err)
 	}
@@ -271,3 +270,42 @@ func (r *Releases) LatestTag(ctx context.Context) (string, error) {
 }
 
 const pageSize = 100
+
+// MilestoneService lists a repository's milestones.
+type MilestoneService interface {
+	ListMilestones(ctx context.Context, owner, repo string, opts *github.MilestoneListOptions) ([]*github.Milestone, *github.Response, error)
+}
+
+type MilestoneState string
+
+const (
+	MilestoneOpen   MilestoneState = "open"
+	MilestoneClosed MilestoneState = "closed"
+	MilestoneAll    MilestoneState = "all"
+)
+
+type Milestone struct {
+	Title string
+	State MilestoneState
+}
+
+// GetMilestone returns ver's milestone, open or closed.
+func GetMilestone(ctx context.Context, svc MilestoneService, repo Repo, ver version.Version) (Milestone, error) {
+	title := ver.Milestone(defaults.ProductName)
+	opts := &github.MilestoneListOptions{State: string(MilestoneAll), PerPage: pageSize}
+	for {
+		page, resp, err := svc.ListMilestones(ctx, repo.Owner, repo.Name, opts)
+		if err != nil {
+			return Milestone{}, fmt.Errorf("list milestones in %s: %w", repo, err)
+		}
+		for _, m := range page {
+			if m.GetTitle() == title {
+				return Milestone{Title: title, State: MilestoneState(m.GetState())}, nil
+			}
+		}
+		if resp.NextPage == 0 {
+			return Milestone{}, fmt.Errorf("%s has no milestone %q", repo, title)
+		}
+		opts.Page = resp.NextPage
+	}
+}

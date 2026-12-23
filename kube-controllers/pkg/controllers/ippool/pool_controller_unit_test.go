@@ -596,7 +596,7 @@ func TestReconcileFinalizer_WaitsForTheLastBlock(t *testing.T) {
 	expectFinalizer(t, cli, "pool-1", false)
 }
 
-// The narrower pool wins the block's attribution, but the block still holds addresses from the deleting pool's CIDR.
+// A narrower pool also contains the block, but the block still holds addresses from the deleting pool's CIDR.
 func TestReconcile_ANarrowerPoolDoesNotFinalizeTheTerminatingPoolAroundIt(t *testing.T) {
 	wide := terminatingPool("wide", "192.168.0.0/16", time.Now())
 	narrow := testPool("narrow", "192.168.1.0/24")

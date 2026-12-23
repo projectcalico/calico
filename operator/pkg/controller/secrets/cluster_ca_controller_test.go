@@ -129,35 +129,4 @@ var _ = Describe("ClusterCA controller", func() {
 		Expect(cli.Get(ctx, types.NamespacedName{Name: certificatemanagement.CASecretName, Namespace: common.OperatorNamespace()}, caSecret)).ShouldNot(HaveOccurred())
 		Expect(caSecret.Data).Should(HaveKey("tls.crt"))
 	})
-
-	// The broken Calico ImageSet fails to load if the reconciler reads the spec
-	// instead of the status.
-	It("should Reconcile from the computed spec", func() {
-		install := operatorv1.Installation{}
-		Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, &install)).ShouldNot(HaveOccurred())
-		install.Status.Computed = install.Spec.DeepCopy()
-		install.Status.Computed.Variant = operatorv1.CalicoEnterprise
-		Expect(cli.Status().Update(ctx, &install)).ShouldNot(HaveOccurred())
-		Expect(cli.Create(ctx, &operatorv1.ImageSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "calico-brokenver",
-			},
-			Spec: operatorv1.ImageSetSpec{
-				Images: []operatorv1.Image{
-					{
-						Image:  fmt.Sprintf("%s%s", components.CalicoImagePath, components.ComponentCalico.Image),
-						Digest: "sha256:xxxxxxxxx",
-					},
-				},
-			},
-		})).ShouldNot(HaveOccurred())
-		// Run the reconciler.
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "default", Namespace: "tigera-operator"}})
-		Expect(err).ShouldNot(HaveOccurred())
-
-		// Query for the Cluster CA which should have been created.
-		caSecret := &corev1.Secret{}
-		Expect(cli.Get(ctx, types.NamespacedName{Name: certificatemanagement.CASecretName, Namespace: common.OperatorNamespace()}, caSecret)).ShouldNot(HaveOccurred())
-		Expect(caSecret.Data).Should(HaveKey("tls.crt"))
-	})
 })

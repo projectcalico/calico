@@ -45,8 +45,7 @@ type poolForCase struct {
 }
 
 func TestPoolForAttribution(t *testing.T) {
-	disabled := pool("disabled-inner", "10.0.0.0/24", 26)
-	disabled.Spec.Disabled = true
+	disabled := disabledPool(pool("disabled-inner", "10.0.0.0/24", 26))
 
 	notAllocatable := pool("not-allocatable-inner", "10.1.0.0/24", 26)
 	notAllocatable.Status = &v3.IPPoolStatus{Conditions: []metav1.Condition{
@@ -94,10 +93,34 @@ func TestPoolForAttribution(t *testing.T) {
 			want:  "",
 		},
 		{
-			name:  "narrower disabled pool keeps its blocks from an enabled one",
+			name:  "enabled pool keeps its blocks from a narrower disabled one",
 			pools: []*v3.IPPool{pool("active-outer", "10.0.0.0/16", 26), disabled},
 			block: "10.0.0.0/26",
-			want:  "disabled-inner",
+			want:  "active-outer",
+		},
+		{
+			name:  "enabled pool keeps its blocks from a newer, narrower disabled one",
+			pools: []*v3.IPPool{poolCreatedAt(pool("default", "192.168.0.0/16", 26), 0), poolCreatedAt(disabledPool(pool("shadow", "192.168.110.128/26", 26)), 10)},
+			block: "192.168.110.128/26",
+			want:  "default",
+		},
+		{
+			name:  "disabled pool keeps its blocks from a narrower overlap loser",
+			pools: []*v3.IPPool{disabledPool(pool("disabled-outer", "10.3.0.0/16", 26)), withAllocatableFalse(pool("loser-inner", "10.3.0.0/24", 26), v3.IPPoolReasonCIDROverlap)},
+			block: "10.3.0.0/26",
+			want:  "disabled-outer",
+		},
+		{
+			name:  "narrower pool beats an older, wider one",
+			pools: []*v3.IPPool{poolCreatedAt(pool("old-outer", "10.4.0.0/16", 26), 0), poolCreatedAt(pool("new-inner", "10.4.0.0/24", 26), 10)},
+			block: "10.4.0.0/26",
+			want:  "new-inner",
+		},
+		{
+			name:  "older disabled pool still loses to a newer enabled one",
+			pools: []*v3.IPPool{poolCreatedAt(disabledPool(pool("old-disabled", "10.5.0.0/16", 26)), 0), poolCreatedAt(pool("new-enabled", "10.5.0.0/24", 26), 10)},
+			block: "10.5.0.0/26",
+			want:  "new-enabled",
 		},
 		{
 			name:  "disabled pool keeps its blocks when nothing else contains them",

@@ -62,7 +62,7 @@ func TestCheckFamilies(t *testing.T) {
 			nodes:    []testNode{{name: "a", ips: []string{"10.0.0.1", "fd00::1"}}, {name: "b", ips: []string{"10.0.0.2"}}},
 			families: dual,
 			n:        2,
-			wantErr:  "node b has no IPv6 InternalIP (has [10.0.0.2]), but the cluster's IP pools include IPv6",
+			wantErr:  "node b has no IPv6 InternalIP (has [10.0.0.2]), but pods get IPv6 addresses",
 		},
 		{
 			name:     "an unused node missing a family",
@@ -75,7 +75,7 @@ func TestCheckFamilies(t *testing.T) {
 			nodes:    []testNode{{name: "a", ips: []string{"fd00::1"}}, {name: "b", ips: []string{"10.0.0.2"}}},
 			families: dual,
 			n:        2,
-			wantErr:  "node a has no IPv4 InternalIP (has [fd00::1]), but the cluster's IP pools include IPv4; node b has no IPv6",
+			wantErr:  "node a has no IPv4 InternalIP (has [fd00::1]), but pods get IPv4 addresses; node b has no IPv6",
 		},
 		{
 			name:     "fewer nodes than used",

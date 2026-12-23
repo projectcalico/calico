@@ -243,3 +243,37 @@ func TestBGPPeer_ASNumberBounds(t *testing.T) {
 		expectCreateSucceeds(t, newPeer(4200000001))
 	})
 }
+
+// TestBGPPeer_TTLSecurityBounds checks that ttlSecurity is limited to the range
+// of its uint8 Go type. A stored value outside it can't be decoded, which
+// breaks every reader of the BGPPeer list, not just the one bad peer.
+func TestBGPPeer_TTLSecurityBounds(t *testing.T) {
+	// Unstructured, because a uint8 field can't carry an out-of-range value.
+	newPeer := func(ttlSecurity int64) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]interface{}{
+				"apiVersion": "projectcalico.org/v3",
+				"kind":       "BGPPeer",
+				"metadata":   map[string]interface{}{"name": uniqueName("bgppeer")},
+				"spec": map[string]interface{}{
+					"peerIP":      "10.0.0.1",
+					"asNumber":    int64(64512),
+					"ttlSecurity": ttlSecurity,
+				},
+			},
+		}
+	}
+
+	t.Run("minimum", func(t *testing.T) {
+		expectCreateSucceeds(t, newPeer(0))
+	})
+	t.Run("maximum", func(t *testing.T) {
+		expectCreateSucceeds(t, newPeer(255))
+	})
+	t.Run("above maximum", func(t *testing.T) {
+		expectCreateFails(t, newPeer(256), "ttlSecurity")
+	})
+	t.Run("negative", func(t *testing.T) {
+		expectCreateFails(t, newPeer(-1), "ttlSecurity")
+	})
+}

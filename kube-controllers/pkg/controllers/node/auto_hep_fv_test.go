@@ -40,7 +40,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
-var _ = Describe("Auto Hostendpoint FV tests", Ordered, ContinueOnFailure, func() {
+var _ = Describe("Auto Hostendpoint FV tests", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd              *containers.Container
 		nodeController    *containers.Container

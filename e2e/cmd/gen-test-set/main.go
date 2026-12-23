@@ -18,11 +18,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -88,7 +91,30 @@ func run(repoRoot, binary, outDir string) error {
 		fmt.Fprintf(os.Stderr, "%5d  %s (%d dropped)\n", len(a.Runs), name, len(a.Drops))
 	}
 
-	return cilanes.Write(filepath.Join(repoRoot, outDir), lanes, byName)
+	return writeSets(filepath.Join(repoRoot, outDir), lanes, byName)
+}
+
+// writeSets writes the sets, drop lists and index, then the floors. Each floor
+// is raised to its lane's pre-quarantine count and never lowered, so a lane
+// that shrinks fails check-lanes until its floor is lowered by hand.
+func writeSets(dir string, lanes []cilanes.Lane, audits map[string]cilanes.Audit) error {
+	// The first generation has no floors file, so every lane starts at its count.
+	committed, err := cilanes.ReadFloors(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	if err := cilanes.Write(dir, lanes, audits); err != nil {
+		return err
+	}
+	floors := cilanes.RaiseFloors(committed, audits)
+	for _, name := range slices.Sorted(maps.Keys(floors)) {
+		// Say so when a lane that already had a floor outgrew it.
+		if was, ok := committed[name]; ok && floors[name] > was {
+			fmt.Fprintf(os.Stderr, "raised the floor of %s from %d to %d\n", name, was, floors[name])
+		}
+	}
+	return cilanes.WriteFloors(dir, floors)
 }
 
 // selectionKey identifies a lane's selection by its parsed config list, so two

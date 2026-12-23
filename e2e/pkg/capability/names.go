@@ -40,12 +40,10 @@ const (
 	// disabling the BGP mesh can't cut the Calico API off.
 	V3CRDs Capability = "V3CRDs"
 
-	// BGP means BIRD is running. BGPRouting adds that BGP programs the cluster's
-	// pod routes, not Felix. BGPMesh adds that the node-to-node mesh is the only
-	// path between nodes, so disabling it breaks connectivity.
-	BGP        Capability = "BGP"
-	BGPRouting Capability = "BGPRouting"
-	BGPMesh    Capability = "BGPMesh"
+	// BGP means BIRD is running and exchanging pod routes with its peers. Felix
+	// may still program those routes into the kernel, so specs check BIRD's
+	// routing table rather than whether traffic stops without BGP.
+	BGP Capability = "BGP"
 
 	// NoEncap means every IP pool has IPIP and VXLAN off.
 	NoEncap Capability = "NoEncap"
@@ -61,7 +59,7 @@ const (
 	PolicyTiers Capability = "PolicyTiers"
 	DoNotTrack  Capability = "DoNotTrack"
 
-	// WireGuard means Felix encrypts pod traffic with WireGuard.
+	// WireGuard means Felix encrypts IPv4 pod traffic with WireGuard.
 	WireGuard Capability = "WireGuard"
 
 	// HostPorts means the CNI configuration includes the portmap plugin.
@@ -85,7 +83,8 @@ const (
 	OpenShift Capability = "OpenShift"
 	RHEL      Capability = "RHEL"
 
-	// IPv4 and IPv6 mean every node has an address in that family.
+	// IPv4 and IPv6 mean every node has an address in that family, and
+	// Services get cluster IPs in it.
 	IPv4 Capability = "IPv4"
 	IPv6 Capability = "IPv6"
 
@@ -98,8 +97,8 @@ const (
 	// Istio means Istio is installed alongside Calico.
 	Istio Capability = "Istio"
 
-	// ExternalNode means the lane passes the address and SSH key of a host
-	// outside the cluster.
+	// ExternalNode means the lane passes the address, SSH key and SSH user of
+	// a host outside the cluster.
 	ExternalNode Capability = "ExternalNode"
 
 	// RoutableIPPools means pods can take addresses from an unencapsulated IP
@@ -144,8 +143,6 @@ var All = []Capability{
 	AggregatedAPI,
 	V3CRDs,
 	BGP,
-	BGPRouting,
-	BGPMesh,
 	NoEncap,
 	BPF,
 	BPFDSR,

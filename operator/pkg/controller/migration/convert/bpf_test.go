@@ -157,6 +157,54 @@ var _ = Describe("convert bpf config", func() {
 		Expect(data).To(BeNil())
 	})
 
+	// The migration reruns on every reconcile until it completes, so a later pass finds the copy in place.
+	It("succeeds on a later pass once the copy exists", func() {
+		bpfEnabled := true
+		f.Spec.BPFEnabled = &bpfEnabled
+		comps.client = ctrlrfake.DefaultFakeClientBuilder(scheme).WithObjects(endPointCM, f).Build()
+		Expect(handleBPF(&comps, &operatorv1.Installation{})).To(Succeed())
+
+		Expect(handleBPF(&comps, i)).To(Succeed())
+		Expect(*i.Spec.CalicoNetwork.LinuxDataplane).To(BeEquivalentTo(operatorv1.LinuxDataplaneBPF))
+		data, err := getEndPointCM(&comps, common.OperatorNamespace())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(data).To(Equal(cmData))
+	})
+
+	It("updates a copy whose values no longer match kube-system", func() {
+		bpfEnabled := true
+		f.Spec.BPFEnabled = &bpfEnabled
+		staleCopy := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: cmName, Namespace: common.OperatorNamespace()},
+			Data: map[string]string{
+				"KUBERNETES_SERVICE_HOST": "9.9.9.9",
+				"KUBERNETES_SERVICE_PORT": "9999",
+			},
+		}
+		comps.client = ctrlrfake.DefaultFakeClientBuilder(scheme).WithObjects(endPointCM, staleCopy, f).Build()
+
+		Expect(handleBPF(&comps, i)).To(Succeed())
+		data, err := getEndPointCM(&comps, common.OperatorNamespace())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(data).To(Equal(cmData))
+	})
+
+	// A conflict found after the copy, here nftables against BPF, must surface on every pass rather than
+	// only the first one.
+	It("reports a later handler's dataplane conflict on every pass", func() {
+		bpfEnabled := true
+		nftables := v3.NFTablesModeEnabled
+		f.Spec.BPFEnabled = &bpfEnabled
+		f.Spec.NFTablesMode = &nftables
+		comps.client = ctrlrfake.DefaultFakeClientBuilder(scheme).WithObjects(endPointCM, f).Build()
+
+		for pass := 1; pass <= 2; pass++ {
+			install := &operatorv1.Installation{}
+			Expect(handleBPF(&comps, install)).To(Succeed(), "pass %d", pass)
+			Expect(handleNftables(&comps, install)).To(MatchError(ContainSubstring("cannot enable nftables")), "pass %d", pass)
+		}
+	})
+
 	It("returns error when configmap is not present", func() {
 		bpfEnabled := true
 		f.Spec.BPFEnabled = &bpfEnabled

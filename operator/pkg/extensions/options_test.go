@@ -54,6 +54,10 @@ func (s startupStub) Images() components.Build {
 	return components.Build{}
 }
 
+func (s startupStub) SameVariant(a, b operatorv1.ProductVariant) bool {
+	return a == b
+}
+
 func optionsWith(controllers ...extensions.Controller) extensions.ControllerOptions {
 	return extensions.ControllerOptions{
 		Extensions: extensions.New(extensions.Set{Startup: startupStub{controllers: controllers}}),
@@ -80,10 +84,10 @@ var _ = Describe("AddControllers", func() {
 			got = o
 			return nil
 		}})
-		opts.Variant = operatorv1.CalicoEnterprise
+		opts.Variant = extendedVariant
 
 		Expect(opts.AddControllers(nil)).NotTo(HaveOccurred())
-		Expect(got.Variant).To(Equal(operatorv1.CalicoEnterprise))
+		Expect(got.Variant).To(Equal(extendedVariant))
 	})
 
 	It("names the controller that failed", func() {

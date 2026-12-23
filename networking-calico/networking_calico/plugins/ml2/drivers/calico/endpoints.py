@@ -1205,8 +1205,8 @@ class WorkloadEndpointSyncer(ResourceSyncer):
             LOG.exception("Failed to query Keystone DB")
 
 
-# This can be replaced by `s.removeprefix(prefix)` in Python 3.9+, but for OpenStack
-# Caracal the minimum Python version is 3.8, so we should remain compatible with that.
+# The same as `s.removeprefix(prefix)`, which Python 3.9 added.  We wrote this when we
+# still supported Python 3.8.
 def remove_prefix(s, prefix):
     return s[len(prefix) :] if s.startswith(prefix) else s
 

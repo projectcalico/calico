@@ -23,6 +23,7 @@ import (
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,8 +75,6 @@ var probes = map[Capability]probe{
 	AggregatedAPI: probeCalicoAPIService(true),
 	V3CRDs:        probeCalicoAPIService(false),
 	BGP:           fromInstallation(bgpEnabled),
-	BGPRouting:    probeBGPRouting,
-	BGPMesh:       probeBGPMesh,
 	NoEncap:       probeNoEncap,
 	BPF:           fromInstallation(dataplaneIn(operatorv1.LinuxDataplaneBPF)),
 	BPFDSR:        probeBPFDSR,
@@ -92,8 +91,8 @@ var probes = map[Capability]probe{
 	RKE2:          everyNode("runs an RKE2 kubelet", runsRKE2),
 	OpenShift:     probeOpenShift,
 	RHEL:          everyNode("runs RHEL", runsRHEL),
-	IPv4:          everyNode("has an IPv4 internal address", hasInternalIP(false)),
-	IPv6:          everyNode("has an IPv6 internal address", hasInternalIP(true)),
+	IPv4:          probeIPFamily(false),
+	IPv6:          probeIPFamily(true),
 	KubeVirt:      probeKubeVirt,
 	RealKubeVirt:  kubeVirtSimulated(false),
 	MockVirt:      kubeVirtSimulated(true),
@@ -192,13 +191,19 @@ func ipamIs(want operatorv1.IPAMPluginType) installationCheck {
 	}
 }
 
-// bgpEnabled passes when the computed Installation turns BGP on.
+// bgpEnabled passes when the computed Installation turns BGP on and BIRD runs.
 func bgpEnabled(inst *operatorv1.Installation) finding {
 	network := inst.Status.Computed.CalicoNetwork
-	if network != nil && network.BGP != nil && *network.BGP == operatorv1.BGPEnabled {
-		return present("Installation has BGP enabled")
+	if network == nil || network.BGP == nil || *network.BGP != operatorv1.BGPEnabled {
+		return absent("Installation has BGP disabled")
 	}
-	return absent("Installation has BGP disabled")
+
+	// VPP runs its own BGP daemon, so the operator turns BIRD off and nothing
+	// fills in the routes CalicoNodeStatus reports.
+	if dp := linuxDataplane(inst); dp == operatorv1.LinuxDataplaneVPP {
+		return absent("Installation has BGP enabled, but the %s dataplane replaces BIRD", dp)
+	}
+	return present("Installation has BGP enabled")
 }
 
 // dataplaneIn passes when the Linux dataplane is one of want. The operator
@@ -277,52 +282,6 @@ func probeCalicoAPIService(aggregated bool) probe {
 	}
 }
 
-// probeBGPRouting passes when BGP programs the cluster's pod routes. In Felix
-// routing mode BIRD still runs, but Felix programs the routes instead.
-func probeBGPRouting(ctx context.Context, c *Cluster) (finding, error) {
-	f, err := fromInstallation(bgpEnabled)(ctx, c)
-	if err != nil || !f.present {
-		return f, err
-	}
-	felixConfig, f, err := felixConfiguration(ctx, c)
-	if felixConfig == nil {
-		return f, err
-	}
-	if felixConfig.Spec.ProgramClusterRoutes != nil && *felixConfig.Spec.ProgramClusterRoutes == v3.Enabled {
-		return absent("Felix programs cluster routes"), nil
-	}
-	return present("BGP programs cluster routes"), nil
-}
-
-// probeBGPMesh passes when the node-to-node mesh is the only path between
-// nodes: BGP on, the mesh on, and no pool tunneling over VXLAN.
-func probeBGPMesh(ctx context.Context, c *Cluster) (finding, error) {
-	bgp, err := fromInstallation(bgpEnabled)(ctx, c)
-	if err != nil || !bgp.present {
-		return bgp, err
-	}
-
-	bgpConfig := &v3.BGPConfiguration{}
-	err = c.client.Get(ctx, ctrlclient.ObjectKey{Name: "default"}, bgpConfig)
-	if err != nil && !notServedOrNotFound(err) {
-		return finding{}, fmt.Errorf("read BGPConfiguration: %w", err)
-	}
-	if err == nil && bgpConfig.Spec.NodeToNodeMeshEnabled != nil && !*bgpConfig.Spec.NodeToNodeMeshEnabled {
-		return absent("the node-to-node mesh is disabled"), nil
-	}
-
-	pools, poolsFinding, err := enabledIPPools(ctx, c)
-	if pools == nil {
-		return poolsFinding, err
-	}
-	for _, p := range pools {
-		if p.Spec.VXLANMode != "" && p.Spec.VXLANMode != v3.VXLANModeNever {
-			return absent("IP pool %s uses VXLAN, a path besides the mesh", p.Name), nil
-		}
-	}
-	return present("BGP mesh is the only path between nodes"), nil
-}
-
 // probeNoEncap passes when no enabled IP pool encapsulates.
 func probeNoEncap(ctx context.Context, c *Cluster) (finding, error) {
 	pools, f, err := enabledIPPools(ctx, c)
@@ -376,17 +335,17 @@ func probeBPFDSR(ctx context.Context, c *Cluster) (finding, error) {
 	return absent("BPF external service mode is %q", felixConfig.Spec.BPFExternalServiceMode), nil
 }
 
-// probeWireGuard passes when Felix has WireGuard on for either IP family.
+// probeWireGuard passes when Felix has WireGuard on for IPv4. The WireGuard
+// spec checks that field alone, so IPv6-only WireGuard doesn't count.
 func probeWireGuard(ctx context.Context, c *Cluster) (finding, error) {
 	felixConfig, f, err := felixConfiguration(ctx, c)
 	if felixConfig == nil {
 		return f, err
 	}
-	spec := felixConfig.Spec
-	if (spec.WireguardEnabled != nil && *spec.WireguardEnabled) || (spec.WireguardEnabledV6 != nil && *spec.WireguardEnabledV6) {
-		return present("FelixConfiguration has WireGuard enabled"), nil
+	if wg := felixConfig.Spec.WireguardEnabled; wg != nil && *wg {
+		return present("FelixConfiguration has IPv4 WireGuard enabled"), nil
 	}
-	return absent("FelixConfiguration has WireGuard disabled"), nil
+	return absent("FelixConfiguration has IPv4 WireGuard disabled"), nil
 }
 
 // felixConfiguration reads the default FelixConfiguration. When it can't, it
@@ -403,21 +362,24 @@ func felixConfiguration(ctx context.Context, c *Cluster) (*v3.FelixConfiguration
 	return felixConfig, finding{}, nil
 }
 
-// probeGoldmane passes when the operator reports Goldmane available. The
-// Goldmane resource's own status is never written, so TigeraStatus is read.
+// probeGoldmane passes when the operator reports both Goldmane and Whisker
+// available, since the specs that need flows read them through Whisker. The
+// resources' own status is never written, so TigeraStatus is read.
 func probeGoldmane(ctx context.Context, c *Cluster) (finding, error) {
-	ts := &operatorv1.TigeraStatus{}
-	err := c.client.Get(ctx, ctrlclient.ObjectKey{Name: "goldmane"}, ts)
-	if notServedOrNotFound(err) {
-		return absent("no TigeraStatus named goldmane"), nil
+	for _, name := range []string{"goldmane", "whisker"} {
+		ts := &operatorv1.TigeraStatus{}
+		err := c.client.Get(ctx, ctrlclient.ObjectKey{Name: name}, ts)
+		if notServedOrNotFound(err) {
+			return absent("no TigeraStatus named %s", name), nil
+		}
+		if err != nil {
+			return finding{}, fmt.Errorf("read TigeraStatus %s: %w", name, err)
+		}
+		if !ts.Available() {
+			return absent("TigeraStatus %s isn't Available", name), nil
+		}
 	}
-	if err != nil {
-		return finding{}, fmt.Errorf("read TigeraStatus goldmane: %w", err)
-	}
-	if !ts.Available() {
-		return absent("TigeraStatus goldmane isn't Available"), nil
-	}
-	return present("TigeraStatus goldmane is Available"), nil
+	return present("TigeraStatus goldmane and whisker are Available"), nil
 }
 
 // nodeProviderIs passes when every node's provider ID has the cloud's scheme.
@@ -469,6 +431,49 @@ func runsRKE2(n corev1.Node) bool {
 
 func runsRHEL(n corev1.Node) bool {
 	return strings.HasPrefix(n.Status.NodeInfo.OSImage, "Red Hat Enterprise Linux")
+}
+
+// probeIPFamily passes when the cluster runs the IP family end to end: every
+// node has an address in it, and Services get cluster IPs from it. Specs in
+// one family reach Services by that family's cluster IP.
+func probeIPFamily(v6 bool) probe {
+	family := "IPv4"
+	if v6 {
+		family = "IPv6"
+	}
+	nodes := everyNode("has an "+family+" internal address", hasInternalIP(v6))
+	return func(ctx context.Context, c *Cluster) (finding, error) {
+		nodesFinding, err := nodes(ctx, c)
+		if err != nil || !nodesFinding.present {
+			return nodesFinding, err
+		}
+
+		// ServiceCIDR objects list the ranges Services draw cluster IPs from. A
+		// cluster that doesn't serve or populate them can't say, so the node check
+		// stands alone.
+		cidrs := &networkingv1.ServiceCIDRList{}
+		err = c.client.List(ctx, cidrs)
+		if notServedOrNotFound(err) {
+			return nodesFinding, nil
+		}
+		if err != nil {
+			return finding{}, fmt.Errorf("list ServiceCIDRs: %w", err)
+		}
+
+		// An empty list is the same as an unpopulated one, so the node check stands alone.
+		if len(cidrs.Items) == 0 {
+			return nodesFinding, nil
+		}
+		for _, sc := range cidrs.Items {
+			for _, cidr := range sc.Spec.CIDRs {
+				// A range in the wanted family means Services can get cluster IPs in it.
+				if ip, _, err := net.ParseCIDR(cidr); err == nil && (ip.To4() == nil) == v6 {
+					return present("every node has an %s address, and ServiceCIDR %s has %s", family, sc.Name, cidr), nil
+				}
+			}
+		}
+		return absent("no ServiceCIDR has an %s range, so Services get no %s cluster IP", family, family), nil
+	}
 }
 
 // hasInternalIP passes for a node with an internal address in the IPv6 family
@@ -553,12 +558,13 @@ func probeIstio(ctx context.Context, c *Cluster) (finding, error) {
 	})(ctx, c)
 }
 
-// probeExternalNode passes when the lane supplied the external node's address.
+// probeExternalNode passes when the lane supplied everything the specs need
+// to SSH to the external node: its address, key and user.
 func probeExternalNode(_ context.Context, c *Cluster) (finding, error) {
-	if c.extNodeIP == "" {
-		return absent("EXT_IP is unset"), nil
+	if unset := c.extNode.unset(); len(unset) > 0 {
+		return absent("%s unset", strings.Join(unset, ", ")), nil
 	}
-	return present("EXT_IP is %s", c.extNodeIP), nil
+	return present("EXT_IP is %s", c.extNode.IP), nil
 }
 
 // onTrust is the probe for a capability no API reports, which the check

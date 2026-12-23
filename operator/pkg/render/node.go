@@ -84,10 +84,6 @@ const (
 )
 
 var (
-	// NodeBGPReporterPort is the port used by calico/node to report Calico Enterprise BGP metrics.
-	// This is currently not intended to be user configurable.
-	NodeBGPReporterPort int32 = 9900
-
 	NodeTLSSecretName               = "node-certs"
 	NodeTLSSecretNameNonClusterHost = NodeTLSSecretName + TyphaNonClusterHostSuffix
 )
@@ -745,11 +741,23 @@ func (c *nodeComponent) cniPluginRole() *rbacv1.ClusterRole {
 					"ipamhandles",
 					"ipamconfigurations",
 					"ipamconfigs",
-					"clusterinformations",
 					"ippools",
 					"ipreservations",
 				},
 				Verbs: []string{"get", "list", "create", "update", "delete"},
+			},
+			{
+				// The CNI plugin only reads ClusterInformation, to check the datastore is ready. It must not
+				// write it, since flipping datastoreReady locks the whole cluster and this token sits on every node.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"clusterinformations"},
+				Verbs:     []string{"get"},
+			},
+			{
+				// The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"felixconfigurations"},
+				Verbs:     []string{"get"},
 			},
 			{
 				// The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
@@ -1135,8 +1143,6 @@ func (c *nodeComponent) nodeDaemonset(cniCfgMap *corev1.ConfigMap) *appsv1.Daemo
 		}
 	}
 
-	// Determine the name to use for the calico/node daemonset. For mixed-mode, we run the enterprise DaemonSet
-	// with its own name so as to not conflict.
 	ds := appsv1.DaemonSet{
 		TypeMeta: metav1.TypeMeta{Kind: "DaemonSet", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -1550,8 +1556,8 @@ func (c *nodeComponent) nodeVolumeMounts() []corev1.VolumeMount {
 	if c.vppDataplaneEnabled() {
 		nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/usr/local/bin/felix-plugins", Name: "felix-plugins", ReadOnly: true})
 	}
-	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory
-	// and, on the enterprise variant, Felix writes its flow/DNS logs here too.
+
+	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory.
 	nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/var/log/calico", Name: "var-log-calico"})
 
 	if c.cfg.Installation.CNI.Type == operatorv1.PluginCalico {

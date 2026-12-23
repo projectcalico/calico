@@ -374,8 +374,8 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 				FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
 			},
 			{
-				// This webhook blocks user writes to ClusterInformation, which is a read-only resource managed by
-				// Calico system components. This mirrors the write protection provided by the aggregated API server.
+				// This webhook blocks user writes to ClusterInformation, which Calico system components manage. Users
+				// may only flip spec.datastoreReady, which calicoctl uses to lock the datastore, subject to RBAC.
 				Name: "cluster-info.api.projectcalico.org",
 				Rules: []admissionregistrationv1.RuleWithOperations{
 					{
@@ -397,6 +397,37 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 						Namespace: common.CalicoNamespace,
 						Name:      WebhooksName,
 						Path:      ptr.To("/cluster-info"),
+					},
+					CABundle: c.cfg.KeyPair.GetCertificatePEM(),
+				},
+				AdmissionReviewVersions: []string{"v1"},
+				SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+				TimeoutSeconds:          ptr.To(int32(5)),
+				FailurePolicy:           ptr.To(admissionregistrationv1.Ignore),
+			},
+			{
+				// Runs Calico's API validator on IPPools and BGPPeers. It fails open because the default IPPool
+				// is created before this webhook's pod has networking, so Fail would deadlock a fresh install.
+				Name: "validation.api.projectcalico.org",
+				Rules: []admissionregistrationv1.RuleWithOperations{
+					{
+						Operations: []admissionregistrationv1.OperationType{
+							admissionregistrationv1.Create,
+							admissionregistrationv1.Update,
+						},
+						Rule: admissionregistrationv1.Rule{
+							APIGroups:   []string{"projectcalico.org"},
+							APIVersions: []string{"v3"},
+							Resources:   []string{"ippools", "bgppeers"},
+							Scope:       ptr.To(admissionregistrationv1.AllScopes),
+						},
+					},
+				},
+				ClientConfig: admissionregistrationv1.WebhookClientConfig{
+					Service: &admissionregistrationv1.ServiceReference{
+						Namespace: common.CalicoNamespace,
+						Name:      WebhooksName,
+						Path:      ptr.To("/validate"),
 					},
 					CABundle: c.cfg.KeyPair.GetCertificatePEM(),
 				},

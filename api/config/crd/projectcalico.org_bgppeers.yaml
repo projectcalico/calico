@@ -244,6 +244,8 @@ spec:
                     TTLSecurity enables the generalized TTL security mechanism (GTSM) which protects against spoofed packets by
                     ignoring received packets with a smaller than expected TTL value. The provided value is the number of hops
                     (edges) between the peers.
+                  maximum: 255
+                  minimum: 0
                   type: integer
               type: object
               x-kubernetes-validations:

@@ -52,13 +52,13 @@ func TestMetadataUpload(t *testing.T) {
 		dir := t.TempDir()
 		build := func() error { return BuildMetadata(&record{body: []byte("version: v3.30.0\n")}, dir) }
 		u := MetadataUpload(dir, build)
-		if err := u.Done(); err == nil {
+		if err := u.Verify(); err == nil {
 			t.Fatal("done before build ran")
 		}
 		if err := u.Handler.(distribution.Preparer).Action(); err != nil {
 			t.Fatalf("action: %v", err)
 		}
-		if err := u.Done(); err != nil {
+		if err := u.Verify(); err != nil {
 			t.Errorf("not done after build: %v", err)
 		}
 	})

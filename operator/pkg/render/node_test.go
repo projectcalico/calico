@@ -17,6 +17,7 @@ package render_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -231,6 +232,26 @@ var _ = Describe("Node rendering tests", func() {
 					APIGroups: []string{"projectcalico.org"},
 					Resources: []string{"cniannotations"},
 					Verbs:     []string{"write"},
+				}))
+
+				// The CNI plugin may read ClusterInformation but never write it, since flipping
+				// datastoreReady locks the cluster and the CNI token is on every node's disk.
+				Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+					Resources: []string{"clusterinformations"},
+					Verbs:     []string{"get"},
+				}))
+				for _, rule := range cniRole.Rules {
+					if slices.Contains(rule.Resources, "clusterinformations") {
+						Expect(rule.Verbs).To(ConsistOf("get"))
+					}
+				}
+
+				// The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+				Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+					Resources: []string{"felixconfigurations"},
+					Verbs:     []string{"get"},
 				}))
 
 				// The permission protect-cni-annotations.projectcalico.org checks for on the AWS VPC CNI's
@@ -1853,7 +1874,6 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			It("should not enable prometheus metrics if NodeMetricsPort is nil", func() {
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = nil
 
 				component := render.Node(&cfg)
@@ -1868,8 +1888,7 @@ var _ = Describe("Node rendering tests", func() {
 				ds := dsResource.(*appsv1.DaemonSet)
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(notExpectedEnvVar))
 
-				// The reporter port env is added by the enterprise node modifier, not the
-				// base render, so it should be absent here.
+				// The reporter port env is not part of the base render.
 				expected := corev1.EnvVar{Name: "FELIX_PROMETHEUSREPORTERPORT"}
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(expected))
 			})
@@ -2866,16 +2885,12 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			DescribeTable("test node probes",
-				func(isOpenshift, isEnterprise bool, bgpOption operatorv1.BGPOption) {
+				func(isOpenshift bool, bgpOption operatorv1.BGPOption) {
 					if isOpenshift {
 						defaultInstance.KubernetesProvider = operatorv1.ProviderOpenShift
 						defaultCNIConfDir, defaultCNIBinDir := render.DefaultCNIDirectories(defaultInstance.KubernetesProvider)
 						defaultInstance.CNI.ConfDir, defaultInstance.CNI.BinDir = &defaultCNIConfDir, &defaultCNIBinDir
 						cfg.FelixConfiguration = &v3.FelixConfiguration{Spec: v3.FelixConfigurationSpec{HealthPort: ptr.To(9199)}}
-					}
-
-					if isEnterprise {
-						defaultInstance.Variant = operatorv1.CalicoEnterprise
 					}
 
 					defaultInstance.CalicoNetwork.BGP = &bgpOption
@@ -2890,14 +2905,10 @@ var _ = Describe("Node rendering tests", func() {
 					verifyProbesAndLifecycle(ds, isOpenshift)
 				},
 
-				Entry("k8s Calico OS no BGP", false, false, operatorv1.BGPDisabled),
-				Entry("k8s Calico OS w/ BGP", false, false, operatorv1.BGPEnabled),
-				Entry("k8s Enterprise no BGP", false, true, operatorv1.BGPDisabled),
-				Entry("k8s Enterprise w/ BGP", false, true, operatorv1.BGPEnabled),
-				Entry("OCP Calico OS no BGP", true, false, operatorv1.BGPDisabled),
-				Entry("OCP Calico OSS w/ BGP", true, false, operatorv1.BGPEnabled),
-				Entry("OCP Enterprise no BGP", true, true, operatorv1.BGPDisabled),
-				Entry("OCP Enterprise w/ BGP", true, true, operatorv1.BGPEnabled),
+				Entry("k8s Calico OS no BGP", false, operatorv1.BGPDisabled),
+				Entry("k8s Calico OS w/ BGP", false, operatorv1.BGPEnabled),
+				Entry("OCP Calico OS no BGP", true, operatorv1.BGPDisabled),
+				Entry("OCP Calico OSS w/ BGP", true, operatorv1.BGPEnabled),
 			)
 
 			Context("With VPP dataplane", func() {
@@ -3260,9 +3271,7 @@ func verifyProbesAndLifecycle(ds *appsv1.DaemonSet, isOpenshift bool) {
 	}
 	ExpectWithOffset(1, found).To(BeTrue())
 
-	// The base render produces the same readiness command for all variants; the
-	// enterprise --bgp-metrics-ready check is added by the node modifier and is
-	// covered in the enterprise package tests.
+	// The base render produces the same readiness command for every configuration.
 	var expectedReadinessCmd []string
 	if bgp {
 		expectedReadinessCmd = []string{"/usr/bin/calico", "component", "node", "health", "--bird-ready", "--felix-ready"}
@@ -3382,11 +3391,6 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 					},
 				},
 			},
-		}
-		if instance.Variant.IsEnterprise() {
-			if instance.CalicoNetwork != nil && instance.CalicoNetwork.MultiInterfaceMode != nil {
-				expectedCNIEnv = append(expectedCNIEnv, corev1.EnvVar{Name: "MULTI_INTERFACE_MODE", Value: instance.CalicoNetwork.MultiInterfaceMode.Value()})
-			}
 		}
 		Expect(cniContainer.Env).To(ConsistOf(expectedCNIEnv))
 		expectedCNIVolumeMounts := []corev1.VolumeMount{

@@ -127,7 +127,6 @@ func newReconciler(
 		provider:      p,
 		status:        statusMgr,
 		clusterDomain: opts.ClusterDomain,
-		variant:       opts.Variant,
 		ext:           opts.Extensions.Goldmane(),
 	}
 	c.status.Run(opts.ShutdownContext)
@@ -144,7 +143,6 @@ type Reconciler struct {
 	provider      operatorv1.Provider
 	status        status.StatusManager
 	clusterDomain string
-	variant       operatorv1.ProductVariant
 	ext           extensions.GoldmaneExtension
 }
 
@@ -174,6 +172,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	// SetMetaData in the TigeraStatus such as observedGenerations.
 	defer r.status.SetMetaData(&goldmaneCR.ObjectMeta)
 
+	// Stop before rendering a metrics port Goldmane can't serve on. An edit to the CR triggers the next reconcile.
+	if err := validateMetricsPort(goldmaneCR.Spec); err != nil {
+		r.status.SetDegraded(operatorv1.InvalidConfigurationError, "Invalid Goldmane spec.metricsPort", err, reqLogger)
+		return reconcile.Result{}, nil
+	}
+
 	installationSpec, err := utils.GetComputedInstallationSpec(ctx, r.cli)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -181,7 +185,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		return reconcile.Result{}, nil
 	}
 
-	mgmtClusterConnectionCR, err := utils.GetIfExists[operatorv1.ManagementClusterConnection](ctx, utils.DefaultEnterpriseInstanceKey, r.cli)
+	mgmtClusterConnectionCR, err := utils.GetIfExists[operatorv1.ManagementClusterConnection](ctx, utils.TigeraSecureInstanceKey, r.cli)
 	if err != nil {
 		r.status.SetDegraded(operatorv1.ResourceReadError, "Error querying ManagementClusterConnection CR", err, reqLogger)
 		return reconcile.Result{}, err
@@ -277,7 +281,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	}
 
 	components := []render.Component{certComponent, goldmane.Goldmane(cfg)}
-	if err = imageset.ApplyImageSet(ctx, r.cli, r.variant, components...); err != nil {
+	if err = imageset.ApplyImageSet(ctx, r.cli, components...); err != nil {
 		r.status.SetDegraded(operatorv1.ResourceUpdateError, "Error with images from ImageSet", err, reqLogger)
 		return reconcile.Result{}, err
 	}
@@ -293,6 +297,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	r.status.ClearDegraded()
 
 	return reconcile.Result{}, nil
+}
+
+// validateMetricsPort checks spec.metricsPort before anything is rendered from it. The CRD bounds the range,
+// but an object stored before those bounds existed can hold any value. A port Goldmane already listens on
+// stops it from starting, so those are rejected too.
+func validateMetricsPort(spec operatorv1.GoldmaneSpec) error {
+	if spec.MetricsPort == nil {
+		return nil
+	}
+	port := *spec.MetricsPort
+	switch {
+	case port < 0 || port > 65535:
+		return fmt.Errorf("spec.metricsPort %d is outside the range 0-65535", port)
+	case port == goldmane.GoldmaneServicePort:
+		return fmt.Errorf("spec.metricsPort %d is already Goldmane's gRPC port", port)
+	case port == goldmane.GoldmaneHealthPort:
+		return fmt.Errorf("spec.metricsPort %d is already Goldmane's health port", port)
+	}
+	return nil
 }
 
 func (r *Reconciler) maintainFinalizer(ctx context.Context, goldmaneCr client.Object) (bool, error) {

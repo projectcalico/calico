@@ -77,7 +77,9 @@ disjoint VNIs. Sending is not filtered.
 - **Upgrade:** the flag can't be toggled on a live device, so
   `vxlanLinksIncompat` recreates `vxlan.calico` once.
 - **Reconcile:** `ensureVNIFilter` (`route_mgr.go`) sets the exact VNI
-  set on every sync pass, repairing VNIs that other programs remove.
+  set on every sync pass, repairing VNIs that other programs remove. A
+  VNI it can't hold (overlay VNI 0 or `0xca11c0`, or one another device
+  owns) makes Felix non-ready via the `VXLANVNIFilter` health reporter.
 - **Classic devices:** a fixed-VNI device can never share a port with a
   flow-based one; the kernel shares a socket only between devices with
   identical receive flags.
