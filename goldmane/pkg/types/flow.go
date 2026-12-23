@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,7 +18,9 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"sync"
 	"unique"
+	"unsafe"
 
 	"github.com/sirupsen/logrus"
 	goproto "google.golang.org/protobuf/proto"
@@ -146,6 +148,8 @@ type Flow struct {
 	EndTime                 int64
 	SourceLabels            unique.Handle[string]
 	DestLabels              unique.Handle[string]
+	SourceIps               []string
+	DestIps                 []string
 	PacketsIn               int64
 	PacketsOut              int64
 	BytesIn                 int64
@@ -201,6 +205,8 @@ func ProtoToFlow(p *proto.Flow) *Flow {
 		EndTime:                 p.EndTime,
 		SourceLabels:            toHandles(p.SourceLabels),
 		DestLabels:              toHandles(p.DestLabels),
+		SourceIps:               p.SourceIps,
+		DestIps:                 p.DestIps,
 		PacketsIn:               p.PacketsIn,
 		PacketsOut:              p.PacketsOut,
 		BytesIn:                 p.BytesIn,
@@ -240,42 +246,71 @@ func ProtoToFlowKey(p *proto.FlowKey) *FlowKey {
 	)
 }
 
+// traceBuffers holds marshal buffers for ProtoToFlowLogPolicy, which runs once per received flow
+// on every collector connection's goroutine.
+var traceBuffers = sync.Pool{New: func() any { return new([]byte) }}
+
+// ProtoToFlowLogPolicy returns the interned, marshaled form of a policy trace, which is how a
+// FlowKey stores it. The trace is marshaled into a pooled buffer, so a trace that is already
+// interned costs no allocation.
 func ProtoToFlowLogPolicy(p *proto.PolicyTrace) unique.Handle[string] {
-	b, err := goproto.Marshal(p)
+	// The pool only ever holds *[]byte, so a failed assertion is a bug; marshal into a new buffer.
+	buf, ok := traceBuffers.Get().(*[]byte)
+	if !ok {
+		logrus.Error("BUG: policy trace buffer pool returned an unexpected type")
+		buf = new([]byte)
+	}
+	defer traceBuffers.Put(buf)
+
+	b, err := goproto.MarshalOptions{}.MarshalAppend((*buf)[:0], p)
 	if err != nil {
 		logrus.WithError(err).Error("Failed to marshal policy trace")
 		return unique.Make("")
 	}
-	return unique.Make(string(b))
+	*buf = b
+
+	// unique.Make copies a string before interning it and only reads it to look it up, so it can
+	// be handed a view of the buffer instead of a copy.
+	return unique.Make(unsafe.String(unsafe.SliceData(b), len(b)))
 }
 
 // FlowIntoProto unpacks the memory optimized types.Flow object into the given proto.Flow object
 // for use on the wire. Callers can re-use the same memory for the proto.Flow object across
-// messages to reduce allocations.
+// messages to reduce allocations. pf.Key.Policies is shared with other callers, so it must
+// not be modified.
 func FlowIntoProto(f *Flow, pf *proto.Flow) {
+	flowIntoProto(f, pf, CachedPolicyTrace)
+}
+
+// FlowIntoProtoUncached is FlowIntoProto without the process-wide trace cache: it decodes the
+// policy trace afresh on every call. Processes other than Goldmane, such as Felix sending flows
+// to it, use this so they don't hold a cluster-sized cache.
+func FlowIntoProtoUncached(f *Flow, pf *proto.Flow) {
+	flowIntoProto(f, pf, FlowLogPolicyToProto)
+}
+
+func flowIntoProto(f *Flow, pf *proto.Flow, decode func(unique.Handle[string]) *proto.PolicyTrace) {
 	if pf == nil {
 		logrus.Panic("FlowIntoProto called with nil proto")
 	}
 
-	// Reset the destination proto.
+	// Reset so no field carries over from the previous flow, but keep the key and label buffers.
+	key, srcLabels, dstLabels := pf.Key, pf.SourceLabels[:0], pf.DestLabels[:0]
 	goproto.Reset(pf)
-
-	// Re-initialize any nil pointers after the reset call.
-	if pf.Key == nil {
-		pf.Key = &proto.FlowKey{}
+	if key == nil {
+		key = &proto.FlowKey{}
+	} else {
+		goproto.Reset(key)
 	}
-	if pf.Key.Policies == nil {
-		pf.Key.Policies = &proto.PolicyTrace{}
-	}
+	pf.Key = key
 
-	// Copy key fields.
-	flowKeyIntoProto(f.Key, pf.Key)
-
-	// Copy flow fields.
+	flowKeyIntoProto(f.Key, pf.Key, decode)
 	pf.StartTime = f.StartTime
 	pf.EndTime = f.EndTime
-	pf.SourceLabels = fromHandles(f.SourceLabels)
-	pf.DestLabels = fromHandles(f.DestLabels)
+	pf.SourceLabels = splitHandleInto(srcLabels, f.SourceLabels)
+	pf.DestLabels = splitHandleInto(dstLabels, f.DestLabels)
+	pf.SourceIps = f.SourceIps
+	pf.DestIps = f.DestIps
 	pf.PacketsIn = f.PacketsIn
 	pf.PacketsOut = f.PacketsOut
 	pf.BytesIn = f.BytesIn
@@ -285,7 +320,7 @@ func FlowIntoProto(f *Flow, pf *proto.Flow) {
 	pf.NumConnectionsLive = f.NumConnectionsLive
 }
 
-func flowKeyIntoProto(k *FlowKey, pfk *proto.FlowKey) {
+func flowKeyIntoProto(k *FlowKey, pfk *proto.FlowKey, decode func(unique.Handle[string]) *proto.PolicyTrace) {
 	if pfk == nil {
 		logrus.Panic("flowKeyIntoProto called with nil proto")
 	}
@@ -307,14 +342,23 @@ func flowKeyIntoProto(k *FlowKey, pfk *proto.FlowKey) {
 	pfk.Proto = meta.Proto
 	pfk.Reporter = meta.Reporter
 	pfk.Action = meta.Action
+	pfk.Policies = decode(k.Policies())
+}
 
-	policies := k.Policies().Value()
-	if err := goproto.Unmarshal([]byte(policies), pfk.Policies); err != nil {
-		logrus.WithError(err).Error("Failed to unmarshal policy trace")
+// splitHandleInto appends the comma-separated elements of h to dst. An empty h returns dst
+// unchanged, so a reused buffer survives flows without labels.
+func splitHandleInto(dst []string, h unique.Handle[string]) []string {
+	v := h.Value()
+	if v == "" {
+		return dst
 	}
-	if pfk.Policies != nil {
-		sortPolicyHits(pfk.Policies.EnforcedPolicies)
-		sortPolicyHits(pfk.Policies.PendingPolicies)
+	for {
+		i := strings.IndexByte(v, ',')
+		if i < 0 {
+			return append(dst, v)
+		}
+		dst = append(dst, v[:i])
+		v = v[i+1:]
 	}
 }
 
@@ -325,6 +369,8 @@ func FlowToProto(f *Flow) *proto.Flow {
 		EndTime:                 f.EndTime,
 		SourceLabels:            fromHandles(f.SourceLabels),
 		DestLabels:              fromHandles(f.DestLabels),
+		SourceIps:               f.SourceIps,
+		DestIps:                 f.DestIps,
 		PacketsIn:               f.PacketsIn,
 		PacketsOut:              f.PacketsOut,
 		BytesIn:                 f.BytesIn,

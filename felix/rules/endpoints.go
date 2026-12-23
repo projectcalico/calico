@@ -1,4 +1,4 @@
-// Copyright (c) 2016-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2016-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -227,7 +227,7 @@ func (r *DefaultRuleRenderer) HostEndpointToMangleEgressChains(
 		// Chain for output traffic _to_ the endpoint.  Note, we use RETURN here rather than
 		// ACCEPT because the mangle table is typically used, if at all, for packet
 		// manipulations that might need to apply to our allowed traffic.
-		r.endpointIptablesChain(
+		r.nonFilterTableRenderer.endpointIptablesChain(
 			tiers,
 			profileIDs,
 			ifaceName,
@@ -253,7 +253,7 @@ func (r *DefaultRuleRenderer) HostEndpointToRawEgressChain(
 	untrackedTiers []TierPolicyGroups,
 ) *generictables.Chain {
 	logrus.WithField("ifaceName", ifaceName).Debug("Rendering raw (untracked) host endpoint egress chain.")
-	return r.endpointIptablesChain(
+	return r.nonFilterTableRenderer.endpointIptablesChain(
 		untrackedTiers,
 		nil, // We don't render profiles into the raw table.
 		ifaceName,
@@ -282,7 +282,7 @@ func (r *DefaultRuleRenderer) HostEndpointToRawChains(
 		// Chain for traffic _to_ the endpoint.
 		r.HostEndpointToRawEgressChain(ifaceName, untrackedTiers),
 		// Chain for traffic _from_ the endpoint.
-		r.endpointIptablesChain(
+		r.nonFilterTableRenderer.endpointIptablesChain(
 			untrackedTiers,
 			nil, // We don't render profiles into the raw table.
 			ifaceName,
@@ -311,7 +311,7 @@ func (r *DefaultRuleRenderer) HostEndpointToMangleIngressChains(
 	return []*generictables.Chain{
 		// Chain for traffic _from_ the endpoint.  Pre-DNAT policy does not apply to
 		// outgoing traffic through a host endpoint.
-		r.endpointIptablesChain(
+		r.nonFilterTableRenderer.endpointIptablesChain(
 			preDNATTiers,
 			nil, // We don't render profiles into the raw table.
 			ifaceName,
@@ -539,7 +539,7 @@ func (r *DefaultRuleRenderer) endpointIptablesChain(
 	if chainType != chainTypeUntracked {
 		// Tracked chain: install conntrack rules, which implement our stateful connections.
 		// This allows return traffic associated with a previously-permitted request.
-		rules = r.appendConntrackRules(rules, allowAction)
+		rules = r.appendConntrackRules(rules, allowAction, chainType)
 	}
 
 	// Add QoS controls for number of connections if applicable
@@ -780,7 +780,18 @@ func (r *DefaultRuleRenderer) endpointIptablesChain(
 	}
 }
 
-func (r *DefaultRuleRenderer) appendConntrackRules(rules []generictables.Rule, allowAction generictables.Action) []generictables.Rule {
+func (r *DefaultRuleRenderer) appendConntrackRules(rules []generictables.Rule, allowAction generictables.Action, chainType endpointChainType) []generictables.Rule {
+	if r.LogConnectionTransitions && chainType != chainTypePreDNAT {
+		// The connection matched a Log rule and this is the first response packet seen;
+		// log the state transition (and clear the bit) before the conntrack rules below
+		// accept the packet.  The ctstate match is required: same-direction packets (e.g.
+		// a retransmitted SYN) still carry the connmark bit but are ctstate NEW, and must
+		// not be logged as a response.  Skipped for preDNAT chains: mangle cali-PREROUTING
+		// accepts RELATED,ESTABLISHED traffic before jumping to them, so the rule could
+		// never match there; responses to preDNAT-logged connections are logged from the
+		// filter table chains instead.
+		rules = append(rules, r.connStateLogRule())
+	}
 	// Allow return packets for established connections.
 	if allowAction != (r.Allow()) {
 		// If we've been asked to return instead of accept the packet immediately,

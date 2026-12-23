@@ -1,0 +1,53 @@
+#!/bin/bash
+# Writes JUnit per kernel and prints a summary. Exits 1 on any failure, 2 on infra errors only.
+# Usage: report REPORTS_DIR
+set -u
+reports=$1
+pkg=github.com/projectcalico/calico/felix
+declare -A pkgs=([bpf]=$pkg/bpf [ut]=$pkg/bpf/ut)
+failed=0 infra=0
+xml_esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' <<<"$1"; }
+
+printf '\n%-12s %-16s %6s %6s %7s  %s\n' KERNEL OUTCOME PASS FAIL WALL DETAIL
+for out in "$reports"/*/; do
+	out=${out%/}
+	name=$(basename "$out")
+	[ -f "$out/vm.env" ] || continue
+	outcome=$(cat "$out/outcome" 2>/dev/null || echo infra)
+	msg=$(cat "$out/outcome.msg" 2>/dev/null || echo "the runner left no outcome")
+	for raw in "$out"/*.raw; do
+		[ -f "$raw" ] || continue
+		b=$(basename "$raw" .raw)
+		gotestsum --format "${GOTESTSUM_FORMAT:-pkgname}" \
+			--junitfile "$out/felix_${b}_kernel-$name.xml" \
+			--jsonfile "$out/$b.json" \
+			--raw-command -- go tool test2json -t -p "kernel-$name/${pkgs[$b]}" <"$raw" >/dev/null 2>&1
+	done
+	pass=$(cat "$out"/*.json 2>/dev/null | grep -c '"Action":"pass","Package":[^,]*,"Test"')
+	fail=$(cat "$out"/*.json 2>/dev/null | grep -c '"Action":"fail","Package":[^,]*,"Test"')
+
+	# A pass with no tests run means the run regex or an exclude matched nothing.
+	if [[ $outcome == pass || $outcome == hang-after-pass ]] && [ "$pass" = 0 ]; then
+		outcome=fail msg="no tests ran"
+	fi
+	m=$(xml_esc "$msg")
+	case $outcome in
+	pass | hang-after-pass) tc="<system-out>$m</system-out>" ;;
+	infra) tc="<error message=\"$m\"/>" infra=1 ;;
+	*) tc="<failure message=\"$outcome: $m\"/>" failed=1 ;;
+	esac
+	cat >"$out/outcome_kernel-$name.xml" <<-EOF
+		<?xml version="1.0" encoding="UTF-8"?>
+		<testsuites><testsuite name="kernel-$name" tests="1">
+		<testcase classname="kernel-$name" name="vm ($outcome)" time="$(cat "$out/wall" 2>/dev/null || echo 0)">$tc</testcase>
+		</testsuite></testsuites>
+	EOF
+	printf '%-12s %-16s %6s %6s %6ss  %s\n' "$name" "$outcome" "$pass" "$fail" "$(cat "$out/wall" 2>/dev/null || echo ?)" "$msg"
+	[ "$fail" = 0 ] || grep -o '"Action":"fail","Package":[^,]*,"Test":"[^"]*"' "$out"/*.json |
+		sed 's/.*"Test":/    failed: /' | head -20
+done
+echo "JUnit and console logs: $reports/<kernel>/"
+
+[ $failed = 1 ] && exit 1
+[ $infra = 1 ] && exit 2
+exit 0

@@ -22,7 +22,7 @@ bin/flowgen: $(shell find . -name '*.go')
 
 # Update protobuf generation.
 protobuf proto/api.pb.go: proto/api.proto
-	$(DOCKER_RUN) -v $(CURDIR):/code $(CALICO_BUILD) sh -c 'protoc --proto_path=/code/proto --go_out=/code/proto --go-grpc_out=. --go_opt=paths=source_relative /code/proto/api.proto'
+	$(DOCKER_GO_BUILD) sh -c 'protoc --proto_path=proto --go_out=proto --go-grpc_out=. --go_opt=paths=source_relative api.proto'
 	$(MAKE) fix-changed
 
 ###############################################################################
@@ -38,6 +38,7 @@ benchmark:
 ###############################################################################
 GENERATED_FILES=proto/api.pb.go
 gen-files: $(GENERATED_FILES) gen-mocks
+	$(MAKE) fix-changed
 
 ###############################################################################
 # UTs
@@ -48,4 +49,4 @@ ut:
 	$(DOCKER_GO_BUILD) gotestsum --junitfile report/goldmane_ut.xml -- ./... -coverprofile coverage.profile -race -count 1
 
 gen-mocks:
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'mockery'
+	$(DOCKER_GO_BUILD) sh -c 'mockery'

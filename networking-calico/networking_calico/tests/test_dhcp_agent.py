@@ -1,5 +1,4 @@
-# Copyright 2016 Metaswitch Networks
-# Copyright 2018 Tigera, Inc. All rights reserved.
+# Copyright (c) 2016-2018 Tigera, Inc. All rights reserved.
 #
 #    Licensed under the Apache License, Version 2.0 (the "License"); you may
 #    not use this file except in compliance with the License. You may obtain
@@ -18,10 +17,11 @@ import logging
 import socket
 from collections import namedtuple
 
-import eventlet
-
 import mock
 
+from neutron.agent.dhcp import agent as dhcp_agent_module
+from neutron.agent.dhcp.agent import DhcpAgent
+from neutron.agent.dhcp.agent import NetworkCache
 from neutron.agent.dhcp_agent import register_options
 from neutron.agent.linux import dhcp
 from neutron.tests import base
@@ -32,6 +32,7 @@ from oslo_config import cfg
 
 from networking_calico import datamodel_v1
 from networking_calico import datamodel_v2
+from networking_calico import datamodel_v3
 from networking_calico.agent.dhcp_agent import CalicoDhcpAgent
 from networking_calico.agent.dhcp_agent import FakePlugin
 from networking_calico.agent.linux.dhcp import DnsmasqRouted
@@ -43,8 +44,8 @@ LOG = logging.getLogger(__name__)
 EtcdResponse = namedtuple("EtcdResponse", ["value"])
 
 
-def make_endpoint_name(endpoint_id):
-    parts = [socket.gethostname(), "openstack", "workload-ignored", endpoint_id]
+def make_endpoint_name(endpoint_id, workload_id="workload-ignored"):
+    parts = [socket.gethostname(), "openstack", workload_id, endpoint_id]
     return "-".join([p.replace("-", "--") for p in parts])
 
 
@@ -74,7 +75,7 @@ class TestImportIsolation(base.BaseTestCase):
     must not call ``eventlet.monkey_patch()``.
 
     Module-level ``monkey_patch()`` was the cause of an indefinite hang
-    in ``tox -e py38`` -- subunit's runner ended up parked in
+    in the unit-test tox run -- subunit's runner ended up parked in
     epoll_wait() on an empty FD set because every test process inherited
     the patched interpreter via this module's import.  The patch is now
     confined to the production wrapper at
@@ -109,6 +110,15 @@ class TestDhcpAgent(base.BaseTestCase):
         self.hostname = socket.gethostname()
         cfg.CONF.host = self.hostname
 
+        # Neutron's NetworkCache starts a looping call to clean up deleted ports.  From
+        # Neutron 2026.1 that runs in a real, non-daemon thread, which nothing here
+        # stops, and which would then keep the test process from exiting.
+        looping_call_p = mock.patch.object(
+            dhcp_agent_module.loopingcall, "FixedIntervalLoopingCall"
+        )
+        looping_call_p.start()
+        self.addCleanup(looping_call_p.stop)
+
     def test_mainline(self):
         # Create the DHCP agent.
         agent = CalicoDhcpAgent()
@@ -126,8 +136,8 @@ class TestDhcpAgent(base.BaseTestCase):
             etcdobj.start.assert_called_with()
 
         # Notify initial snapshot (empty).
-        snapshot_data = agent.etcd._pre_snapshot_hook()
-        agent.etcd._post_snapshot_hook(snapshot_data)
+        agent.etcd._pre_snapshot_hook()
+        agent.etcd._post_snapshot_hook()
         agent.etcd.dnsmasq_updater.update_network.assert_not_called()
 
         # Notify subnets.
@@ -242,6 +252,126 @@ class TestDhcpAgent(base.BaseTestCase):
         agent.etcd.dnsmasq_updater.update_network.assert_called()
         agent.etcd.dnsmasq_updater.update_network.reset_mock()
 
+    def _make_agent_with_subnet(self):
+        agent = CalicoDhcpAgent()
+        agent.etcd.mtu_watcher = mock.Mock()
+        agent.etcd.mtu_watcher.get_mtu.return_value = 1500
+        agent.etcd.dnsmasq_updater = mock.Mock()
+        agent.etcd.subnet_watcher.on_subnet_set(
+            EtcdResponse(
+                value=json.dumps({"cidr": "10.28.0.0/24", "gateway_ip": "10.28.0.1"})
+            ),
+            "v4subnet-1",
+        )
+        return agent
+
+    ENDPOINT = EtcdResponse(
+        value=json.dumps(
+            {
+                "spec": {
+                    "interfaceName": "tap1234",
+                    "mac": "fe:16:65:12:33:44",
+                    "ipNetworks": ["10.28.0.2/32"],
+                    "ipv4Gateway": "10.28.0.1",
+                }
+            }
+        )
+    )
+
+    @staticmethod
+    def _endpoint_with_fqdn(fqdn):
+        return EtcdResponse(
+            value=json.dumps(
+                {
+                    "metadata": {
+                        "annotations": {datamodel_v3.ANN_KEY_FQDN: fqdn},
+                    },
+                    "spec": {
+                        "interfaceName": "tap1234",
+                        "mac": "fe:16:65:12:33:44",
+                        "ipNetworks": ["10.28.0.2/32"],
+                        "ipv4Gateway": "10.28.0.1",
+                    },
+                }
+            )
+        )
+
+    def test_stale_name_deletion_restores_current_data(self):
+        """Deleting a stale name puts the remaining name's data back in the cache.
+
+        Here the stale name's refresh lands last, so the cache holds the old VM's
+        data -- its hostname, for one -- until the stale name is deleted.
+        """
+        agent = self._make_agent_with_subnet()
+        old_name = make_endpoint_name("endpoint-1", "vm-1")
+        new_name = make_endpoint_name("endpoint-1", "vm-2")
+        agent.etcd.on_endpoint_set(self._endpoint_with_fqdn("vm-1.example"), old_name)
+        agent.etcd.on_endpoint_set(self._endpoint_with_fqdn("vm-2.example"), new_name)
+        agent.etcd.on_endpoint_set(self._endpoint_with_fqdn("vm-1.example"), old_name)
+        agent.etcd.dnsmasq_updater.update_network.reset_mock()
+
+        agent.etcd.on_endpoint_delete(None, old_name)
+
+        port = agent.cache.get_port_by_id("endpoint-1")
+        self.assertEqual("vm-2", port.dns_assignment[0]["hostname"])
+        agent.etcd.dnsmasq_updater.update_network.assert_called()
+
+    def test_stale_name_deletion_keeps_mtu_change(self):
+        """Restoring the remaining name's data keeps an MTU change made since."""
+        agent = self._make_agent_with_subnet()
+        old_name = make_endpoint_name("endpoint-1", "vm-1")
+        new_name = make_endpoint_name("endpoint-1", "vm-2")
+        agent.etcd.on_endpoint_set(self.ENDPOINT, old_name)
+        agent.etcd.on_endpoint_set(self.ENDPOINT, new_name)
+        agent.etcd.on_mtu_change("endpoint-1", 9000)
+
+        agent.etcd.on_endpoint_delete(None, old_name)
+
+        port = agent.cache.get_port_by_id("endpoint-1")
+        self.assertEqual("9000", port.extra_dhcp_opts[0].opt_value)
+
+    def test_stale_name_deletion_keeps_port(self):
+        """Deleting one WEP name for a port doesn't remove it while another exists.
+
+        When a port moves to another VM, its WEP is recreated under a name with the new
+        VM's ID, so briefly there is a WEP under each name.  Their sets and deletions
+        can arrive in any order: here a refresh of the old name lands after the new
+        one's creation, and the old name's deletion after that.
+        """
+        agent = self._make_agent_with_subnet()
+        old_name = make_endpoint_name("endpoint-1", "vm-1")
+        new_name = make_endpoint_name("endpoint-1", "vm-2")
+        agent.etcd.on_endpoint_set(self.ENDPOINT, old_name)
+        agent.etcd.on_endpoint_set(self.ENDPOINT, new_name)
+        agent.etcd.on_endpoint_set(self.ENDPOINT, old_name)
+        agent.etcd.dnsmasq_updater.update_network.reset_mock()
+
+        agent.etcd.on_endpoint_delete(None, old_name)
+
+        self.assertIsNotNone(agent.cache.get_port_by_id("endpoint-1"))
+
+        agent.etcd.on_endpoint_delete(None, new_name)
+
+        self.assertIsNone(agent.cache.get_port_by_id("endpoint-1"))
+        agent.etcd.dnsmasq_updater.update_network.assert_called()
+
+    def test_snapshot_forgets_names_deleted_while_disconnected(self):
+        """A name missing from a new snapshot no longer keeps its port alive."""
+        agent = self._make_agent_with_subnet()
+        old_name = make_endpoint_name("endpoint-1", "vm-1")
+        new_name = make_endpoint_name("endpoint-1", "vm-2")
+        agent.etcd.on_endpoint_set(self.ENDPOINT, old_name)
+
+        # The old name was deleted while the watcher was disconnected, so the new
+        # snapshot has only the new one.
+        agent.etcd._pre_snapshot_hook()
+        agent.etcd.on_endpoint_set(self.ENDPOINT, new_name)
+        agent.etcd._post_snapshot_hook()
+
+        agent.etcd.on_endpoint_delete(None, new_name)
+
+        self.assertIsNone(agent.cache.get_port_by_id("endpoint-1"))
+
     def test_initial_snapshot(self):
         # Create the DHCP agent.
         agent = CalicoDhcpAgent()
@@ -253,7 +383,7 @@ class TestDhcpAgent(base.BaseTestCase):
 
         with mock.patch.object(agent, "call_driver") as call_driver:
             # Notify a non-empty initial snapshot.
-            snapshot_data = agent.etcd._pre_snapshot_hook()
+            agent.etcd._pre_snapshot_hook()
             agent.etcd.on_endpoint_set(
                 EtcdResponse(
                     value=json.dumps(
@@ -270,7 +400,7 @@ class TestDhcpAgent(base.BaseTestCase):
                 ),
                 make_endpoint_name("endpoint-4"),
             )
-            agent.etcd._post_snapshot_hook(snapshot_data)
+            agent.etcd._post_snapshot_hook()
 
             # Check DHCP driver was not troubled - because the subnet data was
             # missing and so the port could not be processed further.
@@ -283,11 +413,13 @@ class TestDhcpAgent(base.BaseTestCase):
         # EtcdWatcher.start throw an exception.
         loop_fn.side_effect = Exception("from test_kill_agent")
 
-        # Create the DHCP agent and allow it to start the SubnetWatcher loop.
+        # Create the DHCP agent and run the SubnetWatcher loop, which should re-raise
+        # the exception.
         agent = CalicoDhcpAgent()
         agent.etcd._stopped = False
-        eventlet.spawn(agent.etcd.subnet_watcher.start)
-        eventlet.sleep(0.2)
+        self.assertRaisesRegex(
+            Exception, "from test_kill_agent", agent.etcd.subnet_watcher.start
+        )
 
         # Check that exception handling caused the endpoint watcher to be
         # marked as stopped.
@@ -379,6 +511,34 @@ class TestDhcpAgent(base.BaseTestCase):
                 make_endpoint_name("endpoint-1"),
             )
             call_driver.assert_not_called()
+
+    def test_creates_cache_when_base_init_does_not(self):
+        # From Neutron 2026.1, DhcpAgent.__init__ leaves the network cache, process
+        # monitor and DHCP version to init_host().  Simulate that with earlier Neutron.
+        real_init = DhcpAgent.__init__
+
+        def init_without_cache(agent, *args, **kwargs):
+            real_init(agent, *args, **kwargs)
+            for name in ["cache", "_process_monitor", "dhcp_version"]:
+                agent.__dict__.pop(name, None)
+
+            # Earlier Neutron's __init__ also populates the cache; forget that, so we
+            # can check that CalicoDhcpAgent does it.
+            CalicoDhcpAgent._populate_networks_cache.reset_mock()
+
+        with mock.patch.object(
+            DhcpAgent, "__init__", init_without_cache
+        ), mock.patch.object(
+            DnsmasqRouted, "check_version", return_value="2.90"
+        ), mock.patch.object(
+            CalicoDhcpAgent, "_populate_networks_cache"
+        ) as m_populate:
+            agent = CalicoDhcpAgent()
+
+        self.assertIsInstance(agent.cache, NetworkCache)
+        self.assertIsNotNone(agent._process_monitor)
+        self.assertEqual(agent.dhcp_version, "2.90")
+        m_populate.assert_called_once_with()
 
     def test_invalid_subnet_data(self):
         # Create the DHCP agent.

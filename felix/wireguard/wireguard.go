@@ -31,13 +31,12 @@ import (
 	"github.com/projectcalico/calico/felix/environment"
 	"github.com/projectcalico/calico/felix/ifacemonitor"
 	"github.com/projectcalico/calico/felix/ip"
-	"github.com/projectcalico/calico/felix/logutils"
 	"github.com/projectcalico/calico/felix/netlinkshim"
 	"github.com/projectcalico/calico/felix/routerule"
 	"github.com/projectcalico/calico/felix/routetable"
 	"github.com/projectcalico/calico/felix/routetable/ownershippol"
 	"github.com/projectcalico/calico/felix/timeshim"
-	lclogutils "github.com/projectcalico/calico/libcalico-go/lib/logutils"
+	"github.com/projectcalico/calico/lib/logrusr"
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
 
@@ -124,11 +123,15 @@ type Wireguard struct {
 	time                                 timeshim.Interface
 
 	// State information.
-	inSyncWireguard                    bool
-	inSyncLink                         bool
-	inSyncInterfaceAddr                bool
-	inSyncNAPI                         bool
-	ifaceUp                            bool
+	inSyncWireguard     bool
+	inSyncLink          bool
+	inSyncInterfaceAddr bool
+	inSyncNAPI          bool
+	ifaceUp             bool
+	// ifindex is the device's ifindex as last reported, 0 before that.
+	ifindex int
+	// onIfindex, if set, is called whenever the device's ifindex changes, so a replacement gets repointed.
+	onIfindex                          func(device string, ifindex int)
 	wireguardNotSupported              bool
 	ourPublicKey                       *wgtypes.Key
 	ourInterfaceAddr                   ip.Addr
@@ -161,13 +164,13 @@ type Wireguard struct {
 
 	// Callback function used to notify of public key updates for the local nodeData
 	statusCallback func(publicKey wgtypes.Key) error
-	opRecorder     logutils.OpRecorder
+	opRecorder     logrusr.OpRecorder
 
 	// The write proc sys function.
 	writeProcSys func(path, value string) error
 
 	logCtx            *log.Entry
-	rateLimitedLogger *lclogutils.RateLimitedLogger
+	rateLimitedLogger *logrusr.RateLimitedLogger
 }
 
 func New(
@@ -177,7 +180,7 @@ func New(
 	netlinkTimeout time.Duration,
 	deviceRouteProtocol netlink.RouteProtocol,
 	statusCallback func(publicKey wgtypes.Key) error,
-	opRecorder logutils.OpRecorder,
+	opRecorder logrusr.OpRecorder,
 	featureDetector environment.FeatureDetectorIface,
 ) *Wireguard {
 	return NewWithShims(
@@ -212,7 +215,7 @@ func NewWithShims(
 	deviceRouteProtocol netlink.RouteProtocol,
 	statusCallback func(publicKey wgtypes.Key) error,
 	writeProcSys func(path, value string) error,
-	opRecorder logutils.OpRecorder,
+	opRecorder logrusr.OpRecorder,
 	featureDetector environment.FeatureDetectorIface,
 ) *Wireguard {
 	logCtx := log.WithField("ipVersion", ipVersion)
@@ -299,8 +302,13 @@ func NewWithShims(
 		writeProcSys:         writeProcSys,
 		opRecorder:           opRecorder,
 		logCtx:               logCtx,
-		rateLimitedLogger:    lclogutils.NewRateLimitedLogger(lclogutils.OptInterval(4 * time.Hour)).WithFields(logCtx.Data),
+		rateLimitedLogger:    logrusr.NewRateLimitedLogger(logrusr.OptInterval(4 * time.Hour)).WithFields(logCtx.Data),
 	}
+}
+
+// SetOnIfindex sets the callback for the device's ifindex; call it before the first Apply.
+func (w *Wireguard) SetOnIfindex(cb func(device string, ifindex int)) {
+	w.onIfindex = cb
 }
 
 func (w *Wireguard) OnIfaceStateChanged(ifaceName string, ifIndex int, state ifacemonitor.State) {
@@ -316,7 +324,12 @@ func (w *Wireguard) OnIfaceStateChanged(ifaceName string, ifIndex int, state ifa
 			w.ifaceUp = true
 			w.inSyncWireguard = false
 		}
-	default: /* StateDown or StateNotPresent */
+	case ifacemonitor.StateNotPresent:
+		// A recreated device needs everything configured again; waiting for the next resync leaves it missing.
+		logCtx.Info("Interface deleted, marking for recreate")
+		w.ifaceUp = false
+		w.setAllInSync(false)
+	default: /* StateDown */
 		logCtx.Debug("Interface down")
 		w.ifaceUp = false
 	}
@@ -1457,6 +1470,7 @@ func (w *Wireguard) ensureLink(netlinkClient netlinkshim.Interface) error {
 		logCtx.WithField("type", link.Type()).Error("interface is not of type wireguard")
 		return errWrongInterfaceType
 	}
+	w.reportIfindex(link.Attrs().Index)
 
 	// If necessary, update the MTU and admin status of the device.
 	logCtx.Debug("Wireguard device exists, checking settings")
@@ -1496,6 +1510,16 @@ func (w *Wireguard) ensureLink(netlinkClient netlinkshim.Interface) error {
 	}
 
 	return nil
+}
+
+func (w *Wireguard) reportIfindex(ifindex int) {
+	if ifindex == w.ifindex {
+		return
+	}
+	w.ifindex = ifindex
+	if w.onIfindex != nil {
+		w.onIfindex(w.interfaceName, ifindex)
+	}
 }
 
 func (w *Wireguard) maybeUpdateNAPIThreading() {

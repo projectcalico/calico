@@ -569,11 +569,6 @@ func describeBPFDualStackProxyHealthTests() bool {
 			k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 		})
 
-		AfterEach(func() {
-			tc.Stop()
-			infra.Stop()
-		})
-
 		It("should have kube-proxy health check working over both IPv4 and IPv6", func() {
 			felix := tc.Felixes[0]
 
@@ -664,11 +659,6 @@ func describeBPFProxyHealthDisabledTests() bool {
 			opts.BPFProxyHealthzPort = 0
 
 			tc, _ = infrastructure.StartNNodeTopology(1, opts, infra)
-		})
-
-		AfterEach(func() {
-			tc.Stop()
-			infra.Stop()
 		})
 
 		It("should not listen on the kube-proxy health check port", func() {
@@ -786,7 +776,7 @@ func k8sServiceForDualStack(name string, clusterIPs []string, w *workload.Worklo
 					Port:       int32(port),
 					NodePort:   nodePort,
 					Name:       fmt.Sprintf("port-%d", tgtPort),
-					TargetPort: intstr.FromInt(tgtPort),
+					TargetPort: intstr.FromInt32(int32(tgtPort)),
 				},
 			},
 		},

@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,14 +15,27 @@
 package calico
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/projectcalico/calico/release/internal/branch"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
+	"github.com/projectcalico/calico/release/internal/operator"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 type Option func(*CalicoManager) error
+
+func WithReleaseNotes(enabled bool) Option {
+	return func(r *CalicoManager) error {
+		r.releaseNotes = enabled
+		return nil
+	}
+}
 
 func WithRepoRoot(root string) Option {
 	return func(r *CalicoManager) error {
@@ -34,6 +47,9 @@ func WithRepoRoot(root string) Option {
 func IsHashRelease() Option {
 	return func(r *CalicoManager) error {
 		r.isHashRelease = true
+		r.githubRelease = false
+		r.gitRef = false
+		r.releaseNotes = true
 		return nil
 	}
 }
@@ -52,14 +68,27 @@ func WithReleaseBranchValidation(validate bool) Option {
 	}
 }
 
-func WithVersion(version string) Option {
+func WithVersion(ver string) Option {
 	return func(r *CalicoManager) error {
-		r.calicoVersion = version
+		v, err := version.New(ver)
+		if err != nil {
+			return err
+		}
+		r.calicoVersion = v
 		return nil
 	}
 }
 
-func WithOperator(registry, image, version string) Option {
+// WithOperator builds or publishes the operator in the step after the plan's
+// checks. A nil Do leaves the operator off.
+func WithOperator(o operator.Driver) Option {
+	return func(r *CalicoManager) error {
+		r.operator = o
+		return nil
+	}
+}
+
+func WithOperatorImage(registry, image, version string) Option {
 	return func(r *CalicoManager) error {
 		if image == "" {
 			return fmt.Errorf("operator image cannot be blank")
@@ -74,15 +103,6 @@ func WithOperator(registry, image, version string) Option {
 	}
 }
 
-func WithOperatorGit(org, repo, branch string) Option {
-	return func(r *CalicoManager) error {
-		r.operatorGithubOrg = org
-		r.operatorRepo = repo
-		r.operatorBranch = branch
-		return nil
-	}
-}
-
 func WithOperatorVersion(version string) Option {
 	return func(r *CalicoManager) error {
 		r.operatorVersion = version
@@ -93,6 +113,13 @@ func WithOperatorVersion(version string) Option {
 func WithOutputDir(outputDir string) Option {
 	return func(r *CalicoManager) error {
 		r.outputDir = outputDir
+		return nil
+	}
+}
+
+func WithRecordsDir(dir string) Option {
+	return func(r *CalicoManager) error {
+		r.recordsDir = dir
 		return nil
 	}
 }
@@ -135,6 +162,14 @@ func WithGitRef(enabled bool) Option {
 func WithGithubRelease(enabled bool) Option {
 	return func(r *CalicoManager) error {
 		r.githubRelease = enabled
+		return nil
+	}
+}
+
+// WithDraftRelease determines whether the GitHub release is published in draft mode.
+func WithDraftRelease(draft bool) Option {
+	return func(r *CalicoManager) error {
+		r.draftRelease = draft
 		return nil
 	}
 }
@@ -195,23 +230,9 @@ func WithArchitectures(architectures []string) Option {
 	}
 }
 
-func WithGithubOrg(org string) Option {
+func WithRepo(org, name, remote string) Option {
 	return func(r *CalicoManager) error {
-		r.githubOrg = org
-		return nil
-	}
-}
-
-func WithRepoRemote(remote string) Option {
-	return func(o *CalicoManager) error {
-		o.remote = remote
-		return nil
-	}
-}
-
-func WithRepoName(name string) Option {
-	return func(o *CalicoManager) error {
-		o.repo = name
+		r.repo = github.Repo{Owner: org, Name: name, Remote: remote}
 		return nil
 	}
 }
@@ -256,16 +277,16 @@ func WithImageScanning(scanning bool, cfg imagescanner.Config) Option {
 	}
 }
 
-func WithComponents(components map[string]registry.Component) Option {
+func WithReleaseImages(list func() ([]string, error)) Option {
 	return func(r *CalicoManager) error {
-		r.imageComponents = components
+		r.releaseImages = list
 		return nil
 	}
 }
 
-func WithGithubToken(token string) Option {
+func WithComponents(components map[string]registry.Component) Option {
 	return func(r *CalicoManager) error {
-		r.githubToken = token
+		r.components = components
 		return nil
 	}
 }
@@ -277,9 +298,23 @@ func WithArchiveImages(archive bool) Option {
 	}
 }
 
-func WithOperatorBranch(branch string) Option {
+func WithCI(ci bool) Option {
 	return func(r *CalicoManager) error {
-		r.operatorBranch = branch
+		r.ci = ci
+		return nil
+	}
+}
+
+func WithMainBranch(branch string) Option {
+	return func(r *CalicoManager) error {
+		r.mainBranch = branch
+		return nil
+	}
+}
+
+func WithDevTagIdentifier(devTag string) Option {
+	return func(r *CalicoManager) error {
+		r.devTagIdentifier = devTag
 		return nil
 	}
 }
@@ -308,6 +343,49 @@ func WithOCPBundle(enabled bool) Option {
 func WithTarball(enabled bool) Option {
 	return func(r *CalicoManager) error {
 		r.tarball = enabled
+		return nil
+	}
+}
+
+// WithBranchCutOptions sets the CLI-supplied inputs for a branch cut, read by
+// CutBranch.
+func WithBranchCutOptions(opts branch.CutOptions) Option {
+	return func(r *CalicoManager) error {
+		r.cutOptions = opts
+		return nil
+	}
+}
+
+// WithImageReleaseDirs limits image building and publishing to dirs.
+func WithImageReleaseDirs(dirs []string) Option {
+	return func(r *CalicoManager) error {
+		r.imageReleaseDirs = dirs
+		return nil
+	}
+}
+
+func WithRetagImages(fromRegistry, fromTag string) Option {
+	return func(r *CalicoManager) error {
+		var err error
+		if fromRegistry == "" {
+			err = errors.Join(err, fmt.Errorf("fromRegistry cannot be blank"))
+		}
+		if fromTag == "" {
+			err = errors.Join(err, fmt.Errorf("fromTag cannot be blank"))
+		}
+		if err != nil {
+			return err
+		}
+		r.retagImages = true
+		r.fromRegistry = fromRegistry
+		r.fromTag = fromTag
+		return err
+	}
+}
+
+func WithPlanOptions(opts plan.Options) Option {
+	return func(r *CalicoManager) error {
+		r.planOptions = opts
 		return nil
 	}
 }

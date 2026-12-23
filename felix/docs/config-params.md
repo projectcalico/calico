@@ -391,6 +391,8 @@ subcomponents, see Felix's logs.
 
 Sets the rate of hitting a Log action. The value must be in the format "N/unit",
 where N is a number and unit is one of: second, minute, hour, or day. For example: "10/second" or "100/hour".
+When LogConnectionTransitions is enabled, this also bounds the follow-up logs: a connection whose
+initial log was suppressed by this rate limit gets no follow-up log either.
 
 | Detail |   |
 | --- | --- |
@@ -408,11 +410,53 @@ Sets the rate limit burst of hitting a Log action when LogActionRateLimit is ena
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_LogActionRateLimitBurst` |
-| Encoding (env var/config file) | Integer: [0,2<sup>63</sup>-1], [9999,2<sup>63</sup>-1] |
+| Encoding (env var/config file) | Integer: [0,9999] |
 | Default value (above encoding) | `5` |
 | `FelixConfiguration` field | `logActionRateLimitBurst` (YAML) `LogActionRateLimitBurst` (Go API) |
-| `FelixConfiguration` schema | Integer: [0,2<sup>63</sup>-1], [9999,2<sup>63</sup>-1] |
+| `FelixConfiguration` schema | Integer: [0,9999] |
 | Default value (YAML) | `5` |
+
+### `LogConnectionTransitions` (config file) / `logConnectionTransitions` (YAML)
+
+Controls whether Felix emits an additional kernel log recording the
+first observed response for each connection that matched a policy rule with a Log action.
+When set to FirstResponseAfterLog, each connection whose initial log was emitted gets one
+follow-up log, prefixed with LogConnectionTransitionsPrefix plus a suffix identifying the
+transition: "-est" when the first reply packet is seen, "-rst" when the response is a TCP
+RST (connection refused), or "-icmp-err" when the response is a related ICMP error (e.g.
+port unreachable). The log body is the standard kernel packet log of the response packet.
+For "-est" and "-rst" its 5-tuple is the original policy Log line's with source and
+destination swapped; for "-icmp-err" the bracketed inner header carries the original
+5-tuple unswapped. A logged connection with no follow-up log never received a response.
+Connections whose initial log was suppressed by LogActionRateLimit get no follow-up log
+either, so every follow-up log pairs with an initial one. Enabling this consumes one bit
+from the Iptables/NftablesMarkMask space. Not supported in eBPF mode.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_LogConnectionTransitions` |
+| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>FirstResponseAfterLog</code> |
+| Default value (above encoding) | `Disabled` |
+| `FelixConfiguration` field | `logConnectionTransitions` (YAML) `LogConnectionTransitions` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"FirstResponseAfterLog"</code>. |
+| Default value (YAML) | `Disabled` |
+
+### `LogConnectionTransitionsPrefix` (config file) / `logConnectionTransitionsPrefix` (YAML)
+
+The log prefix used for the logs emitted when
+LogConnectionTransitions is enabled; the transition suffix ("-est", "-rst" or "-icmp-err")
+is appended to it. Unlike LogPrefix, it does not support %-specifiers (such as %p): the
+rules that emit these logs are shared by all policies, so per-policy values cannot be
+substituted and any %-specifiers are rendered literally.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_LogConnectionTransitionsPrefix` |
+| Encoding (env var/config file) | String matching regex <code>^[a-zA-Z0-9%: /_-]*$</code> |
+| Default value (above encoding) | `calico-response` |
+| `FelixConfiguration` field | `logConnectionTransitionsPrefix` (YAML) `LogConnectionTransitionsPrefix` (Go API) |
+| `FelixConfiguration` schema | String matching the regular expression <code>^([a-zA-Z0-9%: /_-])*$</code>. |
+| Default value (YAML) | `calico-response` |
 
 ### `LogDebugFilenameRegex` (config file) / `logDebugFilenameRegex` (YAML)
 
@@ -557,7 +601,7 @@ This determines how the server validates client certificates. Default is "NoClie
 | Encoding (env var/config file) | One of: <code>NoClientCert</code>, <code>RequireAndVerifyClientCert</code>, <code>RequireAnyClientCert</code>, <code>VerifyClientCertIfGiven</code> |
 | Default value (above encoding) | `NoClientCert` |
 | `FelixConfiguration` field | `prometheusMetricsClientAuth` (YAML) `PrometheusMetricsClientAuth` (Go API) |
-| `FelixConfiguration` schema | `string` |
+| `FelixConfiguration` schema | One of: <code>"NoClientCert"</code>, <code>"RequireAndVerifyClientCert"</code>, <code>"RequireAnyClientCert"</code>, <code>"VerifyClientCertIfGiven"</code>. |
 | Default value (YAML) | `NoClientCert` |
 
 ### `PrometheusMetricsEnabled` (config file) / `prometheusMetricsEnabled` (YAML)
@@ -758,10 +802,10 @@ used to identify the owner of the route.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DeviceRouteProtocol` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,255] |
 | Default value (above encoding) | `3` |
 | `FelixConfiguration` field | `deviceRouteProtocol` (YAML) `DeviceRouteProtocol` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,255] |
 | Default value (YAML) | `3` |
 
 ### `DeviceRouteSourceAddress` (config file) / `deviceRouteSourceAddress` (YAML)
@@ -826,6 +870,7 @@ Chosen directory should match the directory used by the CNI plugin for PodStartu
 
 A list of CIDR's of external, non-Calico nodes from which VXLAN/IPIP overlay traffic
 will be allowed. By default, external tunneled traffic is blocked to reduce attack surface.
+Entries must be IPv4 CIDRs or IPv4 addresses.
 
 | Detail |   |
 | --- | --- |
@@ -839,7 +884,7 @@ will be allowed. By default, external tunneled traffic is blocked to reduce atta
 
 ### `FailsafeInboundHostPorts` (config file) / `failsafeInboundHostPorts` (YAML)
 
-A list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+A list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
 allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
 cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
 it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
@@ -857,7 +902,7 @@ use the value "[]". The default value allows ssh access, DHCP, BGP, etcd and the
 
 ### `FailsafeOutboundHostPorts` (config file) / `failsafeOutboundHostPorts` (YAML)
 
-A list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+A list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
 will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
 cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
 to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
@@ -1004,7 +1049,7 @@ The rescan can be disabled by setting the interval to 0.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_InterfaceRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `interfaceRefreshInterval` (YAML) `InterfaceRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1095,7 +1140,7 @@ IP is added.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_LocalSubnetL2ReachabilityRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `120` (2m0s) |
 | `FelixConfiguration` field | `localSubnetL2ReachabilityRefreshInterval` (YAML) `LocalSubnetL2ReachabilityRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1161,9 +1206,43 @@ network stack is used.
 | `FelixConfiguration` schema | Port range: either an integer in [0,65535] or a string, representing a range, in format <code>n:m</code> |
 | Default value (YAML) | `0` |
 
+### `NFTablesFlowTableDataIfacePattern` (config file) / `nftablesFlowTableDataIfacePattern` (YAML)
+
+A regular expression that controls which host
+interfaces are added to the nftables flowtable, so that traffic forwarded between those
+interfaces and local workloads is offloaded to the flowtable fast path. Leave empty to
+offload only workload-to-workload traffic. Only takes effect when NFTablesFlowTableOffload
+is not Disabled.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_NFTablesFlowTableDataIfacePattern` |
+| Encoding (env var/config file) | Regular expression |
+| Default value (above encoding) | none |
+| `FelixConfiguration` field | `nftablesFlowTableDataIfacePattern` (YAML) `NFTablesFlowTableDataIfacePattern` (Go API) |
+| `FelixConfiguration` schema | String. |
+| Default value (YAML) | none |
+
+### `NFTablesFlowTableOffload` (config file) / `nftablesFlowTableOffload` (YAML)
+
+Controls which traffic nftables flowtable offload is enabled for,
+for improved forwarding performance. When set to "All", established connections accepted by
+Calico policy are offloaded to the kernel's flowtable fast path. Only applies when
+nftables mode is active.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_NFTablesFlowTableOffload` |
+| Encoding (env var/config file) | One of: <code>All</code>, <code>Disabled</code> |
+| Default value (above encoding) | `Disabled` |
+| `FelixConfiguration` field | `nftablesFlowTableOffload` (YAML) `NFTablesFlowTableOffload` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"All"</code>, <code>"Disabled"</code>. |
+| Default value (YAML) | `Disabled` |
+
 ### `NFTablesMode` (config file) / `nftablesMode` (YAML)
 
-Configures nftables support in Felix.
+Configures nftables support in Felix. In Auto mode, Felix uses the
+nftables dataplane if kube-proxy is detected to be running in nftables mode.
 
 | Detail |   |
 | --- | --- |
@@ -1182,7 +1261,7 @@ routes, rules, and other kernel objects.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NetlinkTimeoutSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s |
 | Default value (above encoding) | `10` (10s) |
 | `FelixConfiguration` field | `netlinkTimeout` (YAML) `NetlinkTimeout` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1204,19 +1283,35 @@ like Application layer policy.
 
 ### `ProgramClusterRoutes` (config file) / `programClusterRoutes` (YAML)
 
-Controls how a cluster node gets a route to a workload on another node,
-when that workload's IP comes from an IP Pool with vxlanMode: Never. When ProgramClusterRoutes is Disabled,
-it is expected that confd and BIRD will program that route. When ProgramClusterRoutes is Enabled, Felix program that route.
-Felix always programs such routes for IP Pools with vxlanMode: Always or vxlanMode: CrossSubnet.
+Controls which "cluster routes" Felix programs, i.e. the routes that
+a node needs in order to reach workloads on other nodes. It only applies to IP Pools
+with vxlanMode: Never; Felix always programs the cluster routes for IP Pools with
+vxlanMode: Always or vxlanMode: CrossSubnet. The routes that Felix does not program here
+are expected to be programmed by Calico's BGP stack instead. Below, an IPIP IP Pool is
+one with ipipMode: Always or CrossSubnet, and an unencapsulated one has ipipMode and
+vxlanMode both Never.
+
+- Disabled: Felix programs no cluster routes.
+- EnabledIPIPOnly: Felix programs them for IPIP IP Pools.
+- EnabledNoEncapOnly: Felix programs them for unencapsulated IP Pools.
+- Enabled: Felix programs them for both.
+
+This field must be kept consistent with BGPConfiguration.ProgramClusterRoutes, which
+makes the same choice from BIRD's side. If both Felix and BIRD are enabled for the same
+kind of IP Pool they will fight over the routes; if neither is, there will be no cluster
+routes at all.
+
+Note: leaving the IPIP cluster routes to BGP, which the Disabled and EnabledNoEncapOnly
+values do, is deprecated as of v3.33 and will be removed in v3.35.
 
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_ProgramClusterRoutes` |
-| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>Enabled</code> |
-| Default value (above encoding) | `Disabled` |
+| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>EnabledIPIPOnly</code>, <code>EnabledNoEncapOnly</code>, <code>Enabled</code> |
+| Default value (above encoding) | `EnabledIPIPOnly` |
 | `FelixConfiguration` field | `programClusterRoutes` (YAML) `ProgramClusterRoutes` (Go API) |
-| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>. |
-| Default value (YAML) | `Disabled` |
+| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>, <code>"EnabledIPIPOnly"</code>, <code>"EnabledNoEncapOnly"</code>. |
+| Default value (YAML) | `EnabledIPIPOnly` |
 
 ### `RemoveExternalRoutes` (config file) / `removeExternalRoutes` (YAML)
 
@@ -1256,7 +1351,7 @@ Set to 0 to disable route refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_RouteRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `routeRefreshInterval` (YAML) `RouteRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1311,7 +1406,8 @@ RouteTableRange specifies the indices of the route tables that Calico should use
 
 Calico programs additional Linux route tables for various purposes.
 RouteTableRanges specifies a set of table index ranges that Calico should use.
-Deprecates`RouteTableRange`, overrides `RouteTableRange`.
+Deprecates`RouteTableRange`, overrides `RouteTableRange`. The ranges may cover at most 65535
+tables in total.
 
 | Detail |   |
 | --- | --- |
@@ -1389,7 +1485,7 @@ Set to 0 to disable the periodic refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IpsetsRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `ipsetsRefreshInterval` (YAML) `IpsetsRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1431,6 +1527,7 @@ iptables filter table (which is used for "normal" policy). The default will imme
 
 Controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
 with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
 
 | Detail |   |
 | --- | --- |
@@ -1480,7 +1577,7 @@ number with at least 8 bits set, none of which clash with any other mark bits in
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IptablesMarkMask` |
-| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 2 bits set, example: <code>0xffff0000</code> |
+| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 5 bits set, example: <code>0xffff0000</code> |
 | Default value (above encoding) | `0xffff0000` |
 | `FelixConfiguration` field | `iptablesMarkMask` (YAML) `IptablesMarkMask` (Go API) |
 | `FelixConfiguration` schema | `integer` |
@@ -1533,7 +1630,7 @@ to reduce Felix CPU usage.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IptablesRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `180` (3m0s) |
 | `FelixConfiguration` field | `iptablesRefreshInterval` (YAML) `IptablesRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1561,10 +1658,10 @@ if using the nftables backend.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_MaxIpsetSize` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `1048576` |
 | `FelixConfiguration` field | `maxIpsetSize` (YAML) `MaxIpsetSize` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `1048576` |
 | Notes | Required. | 
 
@@ -1590,6 +1687,7 @@ in the filter table. The default is to `ACCEPT` the traffic, which is a terminal
 
 Controls what happens to traffic that is denied by network policy. By default, Calico
 blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
 
 | Detail |   |
 | --- | --- |
@@ -1625,7 +1723,7 @@ number with at least 8 bits set, none of which clash with any other mark bits in
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NftablesMarkMask` |
-| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 2 bits set, example: <code>0xffff0000</code> |
+| Encoding (env var/config file) | 32-bit bitmask (hex or deccimal allowed) with at least 5 bits set, example: <code>0xffff0000</code> |
 | Default value (above encoding) | `0xffff0000` |
 | `FelixConfiguration` field | `nftablesMarkMask` (YAML) `NftablesMarkMask` (Go API) |
 | `FelixConfiguration` schema | `integer` |
@@ -1639,7 +1737,7 @@ Controls the interval at which Felix periodically refreshes the nftables rules.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_NftablesRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `180` (3m0s) |
 | `FelixConfiguration` field | `nftablesRefreshInterval` (YAML) `NftablesRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -1650,17 +1748,22 @@ Controls the interval at which Felix periodically refreshes the nftables rules.
 ### `BPFAttachType` (config file) / `bpfAttachType` (YAML)
 
 Controls how are the BPF programs at the network interfaces attached.
-By default `TCX` is used where available to enable easier coexistence with 3rd party programs.
-`TC` can force the legacy method of attaching via a qdisc. `TCX` falls back to `TC` if `TCX` is not available.
+By default `Netkit` is used, which attaches via the netkit API on workload interfaces that are
+netkit devices and via `TCX` on every other interface. `TCX` is used where available to enable
+easier coexistence with 3rd party programs. `TC` can force the legacy method of attaching via a
+qdisc. `TCX` falls back to `TC` if `TCX` is not available.
+Setting this to `TCX` or `TC` also makes Felix drive existing netkit devices with that mechanism
+instead of the netkit API, which is required before downgrading to a release without netkit
+support.
 
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFAttachType` |
-| Encoding (env var/config file) | One of: <code>TCX</code>, <code>TC</code> |
-| Default value (above encoding) | `TCX` |
+| Encoding (env var/config file) | One of: <code>Netkit</code>, <code>TCX</code>, <code>TC</code> |
+| Default value (above encoding) | `Netkit` |
 | `FelixConfiguration` field | `bpfAttachType` (YAML) `BPFAttachType` (Go API) |
-| `FelixConfiguration` schema | One of: <code>"TC"</code>, <code>"TCX"</code>. |
-| Default value (YAML) | `TCX` |
+| `FelixConfiguration` schema | One of: <code>"Netkit"</code>, <code>"TC"</code>, <code>"TCX"</code>. |
+| Default value (YAML) | `Netkit` |
 | Notes | Required. | 
 
 ### `BPFCTLBLogFilter` (config file) / `bpfCTLBLogFilter` (YAML)
@@ -1881,10 +1984,10 @@ In BPF mode, controls the buffer size used for sending BPF events to felix.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFExportBufferSizeMB` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,2<sup>63</sup>-1] |
 | Default value (above encoding) | `1` |
 | `FelixConfiguration` field | `bpfExportBufferSizeMB` (YAML) `BPFExportBufferSizeMB` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,2<sup>63</sup>-1] |
 | Default value (YAML) | `1` |
 | Notes | Required. | 
 
@@ -2013,7 +2116,7 @@ Felix will not modify the JIT hardening setting.
 | Encoding (env var/config file) | One of: <code>Auto</code>, <code>Strict</code> |
 | Default value (above encoding) | `Auto` |
 | `FelixConfiguration` field | `bpfJITHardening` (YAML) `BPFJITHardening` (Go API) |
-| `FelixConfiguration` schema | `string` |
+| `FelixConfiguration` schema | One of: <code>"Auto"</code>, <code>"Strict"</code>. |
 | Default value (YAML) | `Auto` |
 | Notes | Required. | 
 
@@ -2055,7 +2158,7 @@ batching up more work.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFKubeProxyMinSyncPeriod` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at most 1h0m0s |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `bpfKubeProxyMinSyncPeriod` (YAML) `BPFKubeProxyMinSyncPeriod` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2150,10 +2253,10 @@ an entry for each active connection. Warning: changing the size of the conntrack
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeConntrack` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `512000` |
 | `FelixConfiguration` field | `bpfMapSizeConntrack` (YAML) `BPFMapSizeConntrack` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `512000` |
 | Notes | Required. | 
 
@@ -2165,18 +2268,18 @@ for cleanup. This should be big enough to hold all the NAT entries that expire w
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeConntrackCleanupQueue` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `100000` |
 | `FelixConfiguration` field | `bpfMapSizeConntrackCleanupQueue` (YAML) `BPFMapSizeConntrackCleanupQueue` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `100000` |
 | Notes | Required. | 
 
 ### `BPFMapSizeConntrackScaling` (config file) / `bpfMapSizeConntrackScaling` (YAML)
 
 Controls whether and how we scale the conntrack map size depending
-on its usage. 'Disabled' make the size stay at the default or whatever is set by
-BPFMapSizeConntrack*. 'DoubleIfFull' doubles the size when the map is pretty much full even
+on its usage. 'Disabled' stops the map from growing; a map that already grew keeps its size.
+'DoubleIfFull' doubles the size of an IP family's map when it is more than 80% full
 after cleanups.
 
 | Detail |   |
@@ -2198,10 +2301,10 @@ such as "all()" can result in large numbers of entries (one entry per endpoint i
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeIPSets` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `1048576` |
 | `FelixConfiguration` field | `bpfMapSizeIPSets` (YAML) `BPFMapSizeIPSets` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `1048576` |
 | Notes | Required. | 
 
@@ -2213,10 +2316,10 @@ for each device (host + workloads) on a host.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeIfState` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [128,4294967295]; values 1 to 127 are raised to 128 |
 | Default value (above encoding) | `1000` |
 | `FelixConfiguration` field | `bpfMapSizeIfState` (YAML) `BPFMapSizeIfState` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [128,4294967295]; values 1 to 127 are raised to 128 |
 | Default value (YAML) | `1000` |
 | Notes | Required. | 
 
@@ -2228,10 +2331,10 @@ enable that feature.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATAffinity` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `65536` |
 | `FelixConfiguration` field | `bpfMapSizeNATAffinity` (YAML) `BPFMapSizeNATAffinity` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `65536` |
 | Notes | Required. | 
 
@@ -2244,10 +2347,10 @@ more than the size of the number of services.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATBackend` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `262144` |
 | `FelixConfiguration` field | `bpfMapSizeNATBackend` (YAML) `BPFMapSizeNATBackend` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `262144` |
 | Notes | Required. | 
 
@@ -2260,10 +2363,10 @@ external IP and each port in each service.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeNATFrontend` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `65536` |
 | `FelixConfiguration` field | `bpfMapSizeNATFrontend` (YAML) `BPFMapSizeNATFrontend` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `65536` |
 | Notes | Required. | 
 
@@ -2277,10 +2380,10 @@ conntrack map can cause disruption.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizePerCPUConntrack` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `bpfMapSizePerCpuConntrack` (YAML) `BPFMapSizePerCPUConntrack` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `0` |
 
 ### `BPFMapSizeRoute` (config file) / `bpfMapSizeRoute` (YAML)
@@ -2292,11 +2395,30 @@ tunnel IPs).
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_BPFMapSizeRoute` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (above encoding) | `262144` |
 | `FelixConfiguration` field | `bpfMapSizeRoute` (YAML) `BPFMapSizeRoute` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1024,4294967295]; values 1 to 1023 are raised to 1024 |
 | Default value (YAML) | `262144` |
+| Notes | Required. | 
+
+### `BPFOverlayHostSourceIP` (config file) / `bpfOverlayHostSourceIP` (YAML)
+
+Controls the source IP that Felix uses in BPF mode for host-networked
+(node-originated) traffic egressing over an IPIP/VXLAN overlay tunnel. "TunnelAddress" (the default)
+assigns an IP address to the overlay tunnel device and uses it as the source, preserving the behaviour
+of clusters upgraded from earlier releases. "HostAddress" uses the node's own IP directly and does not
+assign a tunnel device IP. This option has no effect on WireGuard tunnels, which always use a tunnel
+device IP.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_BPFOverlayHostSourceIP` |
+| Encoding (env var/config file) | One of: <code>HostAddress</code>, <code>TunnelAddress</code> |
+| Default value (above encoding) | `TunnelAddress` |
+| `FelixConfiguration` field | `bpfOverlayHostSourceIP` (YAML) `BPFOverlayHostSourceIP` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"HostAddress"</code>, <code>"TunnelAddress"</code>. |
+| Default value (YAML) | `TunnelAddress` |
 | Notes | Required. | 
 
 ### `BPFPSNATPorts` (config file) / `bpfPSNATPorts` (YAML)
@@ -2389,7 +2511,7 @@ by the OpenStack integration.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_EndpointReportingDelaySecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), clamped to the range 100ms to 1h0m0s |
 | Default value (above encoding) | `1` (1s) |
 | `FelixConfiguration` field | `endpointReportingDelay` (YAML) `EndpointReportingDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2447,7 +2569,8 @@ In most cases this should not need to be changed .
 The name of the region that a particular Felix belongs to. In a multi-region
 Calico/OpenStack deployment, this must be configured somehow for each Felix (here in the datamodel,
 or in felix.cfg or the environment on each compute node), and must match the [calico]
-openstack_region value configured in neutron.conf on each node.
+openstack_region value configured in neutron.conf on each node. The region is used in a
+namespace name, so it must be a DNS label of at most 46 characters.
 
 | Detail |   |
 | --- | --- |
@@ -2455,7 +2578,7 @@ openstack_region value configured in neutron.conf on each node.
 | Encoding (env var/config file) | OpenStack region name (must be a valid DNS label) |
 | Default value (above encoding) | none |
 | `FelixConfiguration` field | `openstackRegion` (YAML) `OpenstackRegion` (Go API) |
-| `FelixConfiguration` schema | String. |
+| `FelixConfiguration` schema | String matching the regular expression <code>^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$</code>. |
 | Default value (YAML) | none |
 | Notes | Felix will exit if the value is invalid. | 
 
@@ -2467,7 +2590,7 @@ Must be non-zero in OpenStack deployments.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_ReportingIntervalSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `30` (30s) |
 | `FelixConfiguration` field | `reportingInterval` (YAML) `ReportingInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2525,7 +2648,7 @@ disable XDP refresh.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_XDPRefreshInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s; 0 disables |
 | Default value (above encoding) | `90` (1m30s) |
 | `FelixConfiguration` field | `xdpRefreshInterval` (YAML) `XDPRefreshInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2555,10 +2678,10 @@ MTU of the host's interfaces.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANMTU` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [68,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `vxlanMTU` (YAML) `VXLANMTU` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [68,65535] |
 | Default value (YAML) | `0` |
 
 ### `VXLANMTUV6` (config file) / `vxlanMTUV6` (YAML)
@@ -2569,10 +2692,10 @@ MTU of the host's interfaces.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANMTUV6` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [1280,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `vxlanMTUV6` (YAML) `VXLANMTUV6` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [1280,65535] |
 | Default value (YAML) | `0` |
 
 ### `VXLANPort` (config file) / `vxlanPort` (YAML)
@@ -2582,24 +2705,55 @@ The UDP port number to use for VXLAN traffic.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANPort` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,65535] |
 | Default value (above encoding) | `4789` |
 | `FelixConfiguration` field | `vxlanPort` (YAML) `VXLANPort` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,65535] |
 | Default value (YAML) | `4789` |
+
+### `VXLANSrcPortMax` (config file) / `vxlanSrcPortMax` (YAML)
+
+The upper bound (inclusive) of the UDP source port range used by Felix for outgoing
+VXLAN-encapsulated traffic. See VXLANSrcPortMin.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_VXLANSrcPortMax` |
+| Encoding (env var/config file) | Integer: [0,65535] |
+| Default value (above encoding) | `0` |
+| `FelixConfiguration` field | `vxlanSrcPortMax` (YAML) `VXLANSrcPortMax` (Go API) |
+| `FelixConfiguration` schema | Integer: [0,65535] |
+| Default value (YAML) | `0` |
+
+### `VXLANSrcPortMin` (config file) / `vxlanSrcPortMin` (YAML)
+
+The lower bound (inclusive) of the UDP source port range used by Felix for outgoing
+VXLAN-encapsulated traffic. If both VXLANSrcPortMin and VXLANSrcPortMax are set, the kernel VXLAN tunnel
+device and the eBPF dataplane's VXLAN encap will pick source ports within [VXLANSrcPortMin, VXLANSrcPortMax].
+VXLANSrcPortMin must be strictly less than VXLANSrcPortMax.
+If unset (or zero), the kernel/dataplane default is used.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_VXLANSrcPortMin` |
+| Encoding (env var/config file) | Integer: [0,65535] |
+| Default value (above encoding) | `0` |
+| `FelixConfiguration` field | `vxlanSrcPortMin` (YAML) `VXLANSrcPortMin` (Go API) |
+| `FelixConfiguration` schema | Integer: [0,65535] |
+| Default value (YAML) | `0` |
 
 ### `VXLANVNI` (config file) / `vxlanVNI` (YAML)
 
 The VXLAN VNI to use for VXLAN traffic. You may need to change this if the default value is
-in use on your system.
+in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding.
 
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_VXLANVNI` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,16777215] |
 | Default value (above encoding) | `4096` |
 | `FelixConfiguration` field | `vxlanVNI` (YAML) `VXLANVNI` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,16777215] |
 | Default value (YAML) | `4096` |
 
 ## <a id="overlay-ip-in-ip">Overlay: IP-in-IP
@@ -2626,10 +2780,10 @@ MTU of the host's interfaces.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_IpInIpMtu` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [68,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `ipipMTU` (YAML) `IPIPMTU` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [68,65535] |
 | Default value (YAML) | `0` |
 
 ## <a id="overlay-wireguard">Overlay: Wireguard
@@ -2708,10 +2862,10 @@ Controls the listening port used by IPv4 Wireguard.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardListeningPort` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,65535] |
 | Default value (above encoding) | `51820` |
 | `FelixConfiguration` field | `wireguardListeningPort` (YAML) `WireguardListeningPort` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,65535] |
 | Default value (YAML) | `51820` |
 
 ### `WireguardListeningPortV6` (config file) / `wireguardListeningPortV6` (YAML)
@@ -2721,10 +2875,10 @@ Controls the listening port used by IPv6 Wireguard.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardListeningPortV6` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,65535] |
 | Default value (above encoding) | `51821` |
 | `FelixConfiguration` field | `wireguardListeningPortV6` (YAML) `WireguardListeningPortV6` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,65535] |
 | Default value (YAML) | `51821` |
 
 ### `WireguardMTU` (config file) / `wireguardMTU` (YAML)
@@ -2734,10 +2888,10 @@ Controls the MTU on the IPv4 Wireguard interface. See Configuring MTU.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardMTU` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [68,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `wireguardMTU` (YAML) `WireguardMTU` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [68,65535] |
 | Default value (YAML) | `0` |
 
 ### `WireguardMTUV6` (config file) / `wireguardMTUV6` (YAML)
@@ -2747,10 +2901,10 @@ Controls the MTU on the IPv6 Wireguard interface. See Configuring MTU.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardMTUV6` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [0,0], [1280,65535] |
 | Default value (above encoding) | `0` |
 | `FelixConfiguration` field | `wireguardMTUV6` (YAML) `WireguardMTUV6` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [0,0], [1280,65535] |
 | Default value (YAML) | `0` |
 
 ### `WireguardPersistentKeepAlive` (config file) / `wireguardKeepAlive` (YAML)
@@ -2760,7 +2914,7 @@ Controls Wireguard PersistentKeepalive option. Set 0 to disable.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardPersistentKeepAlive` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at most 18h12m15s |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `wireguardKeepAlive` (YAML) `WireguardPersistentKeepAlive` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -2773,10 +2927,10 @@ Controls the priority value to use for the Wireguard routing rule.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_WireguardRoutingRulePriority` |
-| Encoding (env var/config file) | Integer |
+| Encoding (env var/config file) | Integer: [1,32765] |
 | Default value (above encoding) | `99` |
 | `FelixConfiguration` field | `wireguardRoutingRulePriority` (YAML) `WireguardRoutingRulePriority` (Go API) |
-| `FelixConfiguration` schema | Integer |
+| `FelixConfiguration` schema | Integer: [1,32765] |
 | Default value (YAML) | `99` |
 
 ### `WireguardThreadingEnabled` (config file) / `wireguardThreadingEnabled` (YAML)
@@ -2820,11 +2974,25 @@ Configures the interval at which Felix exports flow logs.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_FlowLogsFlushInterval` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1s |
 | Default value (above encoding) | `300` (5m0s) |
 | `FelixConfiguration` field | `flowLogsFlushInterval` (YAML) `FlowLogsFlushInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
 | Default value (YAML) | `5m0s` |
+
+### `FlowLogsGoldmaneIncludeIPs` (config file) / `flowLogsGoldmaneIncludeIPs` (YAML)
+
+Controls whether flow data sent to Goldmane (and the local flow
+reporter) includes the source and destination IP addresses of the aggregated connections.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_FlowLogsGoldmaneIncludeIPs` |
+| Encoding (env var/config file) | One of: <code>Disabled</code>, <code>Enabled</code> |
+| Default value (above encoding) | `Enabled` |
+| `FelixConfiguration` field | `flowLogsGoldmaneIncludeIPs` (YAML) `FlowLogsGoldmaneIncludeIPs` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"Disabled"</code>, <code>"Enabled"</code>. |
+| Default value (YAML) | `Enabled` |
 
 ### `FlowLogsGoldmaneServer` (config file) / `flowLogsGoldmaneServer` (YAML)
 
@@ -2959,7 +3127,7 @@ Unsupported diagnostic setting, used when testing Felix.  Not exposed in `FelixC
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugPanicAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 
 ### `DebugPort` (config file) / `debugPort` (YAML)
@@ -2984,7 +3152,7 @@ This is useful in tests of the watchdog system only!
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateCalcGraphHangAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateCalcGraphHangAfter` (YAML) `DebugSimulateCalcGraphHangAfter` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3008,7 +3176,7 @@ simulating a heavily loaded system for test purposes only.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateDataplaneApplyDelay` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateDataplaneApplyDelay` (YAML) `DebugSimulateDataplaneApplyDelay` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3022,7 +3190,7 @@ This is useful in tests of the watchdog system only!
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_DebugSimulateDataplaneHangAfter` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point); 0 disables |
 | Default value (above encoding) | `0` (0s) |
 | `FelixConfiguration` field | `debugSimulateDataplaneHangAfter` (YAML) `DebugSimulateDataplaneHangAfter` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |
@@ -3064,7 +3232,7 @@ Controls the interval at which Felix makes reports.
 | Detail |   |
 | --- | --- |
 | Environment variable | `FELIX_UsageReportingIntervalSecs` |
-| Encoding (env var/config file) | Seconds (floating point) |
+| Encoding (env var/config file) | Seconds (floating point), at least 1h0m0s |
 | Default value (above encoding) | `86400` (24h0m0s) |
 | `FelixConfiguration` field | `usageReportingInterval` (YAML) `UsageReportingInterval` (Go API) |
 | `FelixConfiguration` schema | Duration string, for example <code>1m30s123ms</code> or <code>1h5m</code>. |

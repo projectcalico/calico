@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# No lane has both real KubeVirt and an external node to act as the eBGP TOR,
+# so this spec has never run in CI. CAL-500.
+
+kind: quarantine
+
+exclude:
+  namePatterns:
+    - pattern: 'eBGP external client .*should maintain TCP connection from eBGP external client'
+      reason: "no lane provides real KubeVirt and an external node"
+      ticket: https://tigera.atlassian.net/browse/CAL-500
+      quarantined: "2026-12-11"

@@ -82,6 +82,7 @@ type BGPPeerSpec struct {
 	// with ListenPort set in BGPConfiguration, then we use that port to peer.
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:XValidation:rule="self == '' || isIP(self) || (self.startsWith('[') && self.matches('[]]:[0-9]{1,5}$') && isIP(self.substring(1, self.lastIndexOf(']:'))) && int(self.substring(self.lastIndexOf(']:') + 2)) >= 1 && int(self.substring(self.lastIndexOf(']:') + 2)) <= 65535) || (self.matches('^[0-9.]+:[0-9]{1,5}$') && isIP(self.substring(0, self.lastIndexOf(':'))) && int(self.substring(self.lastIndexOf(':') + 1)) >= 1 && int(self.substring(self.lastIndexOf(':') + 1)) <= 65535)",message="peerIP must be an IP address, optionally with a port as <IPv4>:<port> or [<IPv6>]:<port>",reason=FieldValueInvalid
 	PeerIP string `json:"peerIP,omitempty" validate:"omitempty,IP:port"`
 
 	// The AS Number of the peer.
@@ -147,6 +148,8 @@ type BGPPeerSpec struct {
 	// ignoring received packets with a smaller than expected TTL value. The provided value is the number of hops
 	// (edges) between the peers.
 	// +optional
+	// +kubebuilder:validation:Minimum:=0
+	// +kubebuilder:validation:Maximum:=255
 	TTLSecurity *uint8 `json:"ttlSecurity,omitempty"`
 
 	// Add an exact, i.e. /32, static route toward peer IP in order to prevent route flapping.

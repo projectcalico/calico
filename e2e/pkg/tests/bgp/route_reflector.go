@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -25,11 +25,12 @@ import (
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
-	v1 "github.com/tigera/operator/api/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -39,8 +40,10 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("BGPPeer"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.BGPPeer),
+	describe.Requires(capability.BGP),
+	describe.Requires(capability.Operator),
+	describe.Requires(capability.V3CRDs),
 	describe.WithDisruptive(),
 	describe.WithSerial(),
 	"Route reflectors",
@@ -53,6 +56,28 @@ var _ = describe.CalicoDescribe(
 		var client1 conncheck.Client
 		var client2 conncheck.Client
 		var restoreBGPConfig func()
+		var bgpStatus *BGPStatusMonitor
+
+		// The clients' nodes and the server's addresses. Each phase checks whether BIRD on the
+		// clients' nodes has learned a route to the server.
+		var clientNodes []string
+		var serverIPs []string
+
+		// expectLearnedRoutes waits until both clients' nodes learn the server's route from a
+		// peer of the given kind.
+		expectLearnedRoutes := func(source v3.CalicoNodeRouteSourceType) {
+			for _, node := range clientNodes {
+				bgpStatus.WaitForLearnedRoutes(node, serverIPs, source)
+			}
+		}
+
+		// expectNoLearnedRoutes waits until neither client's node has a learned route to the
+		// server. Felix may still program a kernel route, so traffic isn't a reliable signal.
+		expectNoLearnedRoutes := func() {
+			for _, node := range clientNodes {
+				bgpStatus.WaitForNoLearnedRoutes(node, serverIPs)
+			}
+		}
 
 		// Create a new framework for the tests.
 		f := utils.NewDefaultFramework("route-reflection")
@@ -67,17 +92,13 @@ var _ = describe.CalicoDescribe(
 			// We need a minimum of two nodes for BGP peering tests.
 			utils.RequireNodeCount(f, 3)
 
-			// Make sure the cluster is in BGP mode by querying the Installation resource. The tests in this file
-			// all require BGP, and all require Calico be installed by the operator.
-			installation := &v1.Installation{}
-			err = cli.Get(context.Background(), ctrlclient.ObjectKey{Name: "default"}, installation)
-			Expect(err).NotTo(HaveOccurred(), "Error querying Installation resource")
-			Expect(installation.Spec.CalicoNetwork).NotTo(BeNil(), "CalicoNetwork is not configured in the Installation")
-			Expect(installation.Spec.CalicoNetwork.BGP).NotTo(BeNil(), "BGP is not enabled in the cluster")
-			Expect(*installation.Spec.CalicoNetwork.BGP).To(Equal(v1.BGPEnabled), "BGP is not enabled in the cluster")
+			utils.RequireBGPEnabled(cli)
 
 			// Ensure full mesh BGP is functioning before each test.
 			restoreBGPConfig = ensureInitialBGPConfig(cli)
+
+			// Set up CalicoNodeStatus resources for BGP diagnostics and route checks.
+			bgpStatus = NewBGPStatusMonitor(cli)
 
 			// Before each test, perform the following steps:
 			// - Create a server pod and corresponding service in the main namespace for the test.
@@ -109,6 +130,11 @@ var _ = describe.CalicoDescribe(
 			checker.ExpectSuccess(client1, server1.ClusterIPs()...)
 			checker.ExpectSuccess(client2, server1.ClusterIPs()...)
 			checker.Execute()
+
+			// The mesh is the starting point, so both clients' nodes learn the server's block from it.
+			clientNodes = []string{client1.Pod().Spec.NodeName, client2.Pod().Spec.NodeName}
+			serverIPs = podIPs(server1.Pod())
+			expectLearnedRoutes(v3.RouteSourceTypeNodeMesh)
 		})
 
 		ginkgo.AfterEach(func() {
@@ -126,11 +152,8 @@ var _ = describe.CalicoDescribe(
 			Expect(err).NotTo(HaveOccurred(), "Error converting AS number from string")
 			setASNumber(cli, asn)
 
-			// Verify connectivity is lost because the full mesh is disabled.
-			checker.ResetExpectations()
-			checker.ExpectFailure(client1, server1.ClusterIPs()...)
-			checker.ExpectFailure(client2, server1.ClusterIPs()...)
-			checker.Execute()
+			// With the full mesh disabled, the clients' nodes withdraw the server's route.
+			expectNoLearnedRoutes()
 
 			// Select a node to act as a route reflector. Give it a RR cluster ID, as well
 			// as a label identifying it as a route reflector.
@@ -156,7 +179,8 @@ var _ = describe.CalicoDescribe(
 				Expect(err).NotTo(HaveOccurred(), "Error deleting BGPPeer resource during cleanup")
 			})
 
-			// Verify connectivity is restored.
+			// The route reflector carries the server's route, and traffic still flows.
+			expectLearnedRoutes(v3.RouteSourceTypeBGPPeer)
 			checker.ResetExpectations()
 			checker.ExpectSuccess(client1, server1.ClusterIPs()...)
 			checker.ExpectSuccess(client2, server1.ClusterIPs()...)
@@ -171,11 +195,8 @@ var _ = describe.CalicoDescribe(
 			// coverage of changing the AS number, but it is not strictly required for this test.
 			setASNumber(cli, 64514)
 
-			// Verify connectivity is lost.
-			checker.ResetExpectations()
-			checker.ExpectFailure(client1, server1.ClusterIPs()...)
-			checker.ExpectFailure(client2, server1.ClusterIPs()...)
-			checker.Execute()
+			// With the full mesh disabled, the clients' nodes withdraw the server's route.
+			expectNoLearnedRoutes()
 
 			// Select two nodes to act as route reflectors. Give them RR cluster IDs, as well
 			// as a label identifying them as route reflectors.
@@ -202,9 +223,10 @@ var _ = describe.CalicoDescribe(
 			})
 
 			// Wait for BGP to converge.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
-			// Verify connectivity is restored.
+			// The route reflectors carry the server's route, and traffic still flows.
+			expectLearnedRoutes(v3.RouteSourceTypeBGPPeer)
 			checker.ResetExpectations()
 			checker.ExpectSuccess(client1, server1.ClusterIPs()...)
 			checker.ExpectSuccess(client2, server1.ClusterIPs()...)
@@ -221,14 +243,14 @@ var _ = describe.CalicoDescribe(
 			checker.Execute()
 
 			// Wait for BGP to converge again after the node restarts.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// Now, remove one of the RRs and verify connectivity is maintained.
 			ginkgo.By("Removing one of the route reflectors")
 			setNodeAsNotRouteReflector(cli, &nodes.Items[1])
 
 			// Wait for BGP to converge.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// Verify connectivity is maintained.
 			checker.ResetExpectations()
@@ -236,15 +258,10 @@ var _ = describe.CalicoDescribe(
 			checker.ExpectSuccess(client2, server1.ClusterIPs()...)
 			checker.Execute()
 
-			// Finally, remove the last RR and verify connectivity is lost.
+			// Finally, remove the last RR, which leaves no peers to carry the server's route.
 			ginkgo.By("Removing the last route reflector")
 			setNodeAsNotRouteReflector(cli, &nodes.Items[0])
-
-			// Verify connectivity is lost.
-			checker.ResetExpectations()
-			checker.ExpectFailure(client1, server1.ClusterIPs()...)
-			checker.ExpectFailure(client2, server1.ClusterIPs()...)
-			checker.Execute()
+			expectNoLearnedRoutes()
 		})
 
 		ginkgo.It("should support graceful transition to route reflectors", func() {
@@ -278,7 +295,7 @@ var _ = describe.CalicoDescribe(
 			})
 
 			// Wait until BGP has converged.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 
 			// At this point, both full mesh and route reflection are enabled, so connectivity
 			// should be fine.
@@ -288,14 +305,16 @@ var _ = describe.CalicoDescribe(
 			disableFullMesh(cli)
 
 			// Wait until BGP has converged again, plus a little extra time to ensure stability.
-			waitForBGPEstablished(cli, nodes.Items...)
+			bgpStatus.WaitForEstablished()
 			time.Sleep(5 * time.Second)
 
 			checkpoint.ExpectSuccess("after disabling full mesh")
 
-			// Deleting the route reflector role should cause connectivity to be lost.
-			setNodeAsNotRouteReflector(cli, &nodes.Items[0])
+			// With the mesh off, the route reflector is what carries the server's route.
+			expectLearnedRoutes(v3.RouteSourceTypeBGPPeer)
 
-			checkpoint.ExpectFailure("after removing route reflector role")
+			// Deleting the route reflector role leaves no peers, so the route is withdrawn.
+			setNodeAsNotRouteReflector(cli, &nodes.Items[0])
+			expectNoLearnedRoutes()
 		})
 	})

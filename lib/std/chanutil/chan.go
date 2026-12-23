@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -39,6 +39,18 @@ func Read[E any](ctx context.Context, ch <-chan E) (E, error) {
 			err = ErrChannelClosed
 		}
 		return v, err
+	}
+}
+
+// ReadError is Read specialised to error channels. It returns the error read off the channel, or the context error if
+// the context is done. Unlike Read, a closed channel is not an error: a nil error and a close both mean success, so
+// senders may signal success either way.
+func ReadError(ctx context.Context, errCh <-chan error) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-errCh:
+		return err
 	}
 }
 
@@ -120,6 +132,14 @@ func WriteNonBlocking[E any](ch chan<- E, v E) bool {
 // The same thing could be done with Write using context.Deadline but it requires managing more contexts and cancel functions,
 // which can be tedious when managing multiple channels in this manner.
 func WriteWithDeadline[E any](ctx context.Context, ch chan E, v E, duration time.Duration) error {
+	// Try without a timer first, since time.After allocates one even when the channel has room.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if WriteNonBlocking(ch, v) {
+		return nil
+	}
+
 	select {
 	case <-ctx.Done():
 		return ctx.Err()

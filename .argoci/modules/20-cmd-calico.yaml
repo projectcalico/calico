@@ -1,0 +1,17 @@
+# Unit tests for the combined calico binary.
+version: condensed-module
+
+defaults:
+  timeout: 1h
+  # In the build image directly, saving a nested container and a second pull.
+  useGoBuild: true
+
+steps:
+  - name: cmd-calico-ut
+    depends: [check-go]
+    requests: {cpu: 7250m, memory: 3.5Gi}
+    goCache: read
+    commands: |
+      cd cmd/calico
+      # Empty wrappers run each recipe here rather than in a nested container.
+      make ut DOCKER_GO_BUILD= DOCKER_RUN= CALICO_BUILD=

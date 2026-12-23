@@ -16,33 +16,39 @@ package vmipam
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 
 	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
-	"github.com/projectcalico/calico/libcalico-go/lib/hash"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
 )
 
 // Error types for EnsureActiveVMOwnerAttrs
 var (
-	// ErrAlternateOwnerEmpty is returned when AlternateOwnerAttrs is empty,
-	// indicating the target pod was deleted before the promotion could complete.
-	ErrAlternateOwnerEmpty = errors.New("AlternateOwnerAttrs is empty")
-
 	// ErrAlternateOwnerMismatch is returned when AlternateOwnerAttrs doesn't match
 	// the expected target owner, indicating an unexpected state.
 	ErrAlternateOwnerMismatch = errors.New("AlternateOwnerAttrs doesn't match expected target owner")
 )
 
+// VMHandleInfix separates a VM handle's network name from its namespace and VM name.
+const VMHandleInfix = ".vmi."
+
+// maxVMHandleLength is the longest handle ID that keeps its namespace and VM name readable.
+const maxVMHandleLength = 128
+
 // CreateVMHandleID generates a consistent handle ID for a KubeVirt VM allocation.
 // This ensures both CNI plugin and Felix use the same handle format.
 //
-// The handle ID is constructed with a prefix and suffix, and is length-limited to 128
-// characters. If the full ID would exceed this limit, the suffix is hashed and truncated.
+// The handle ID is constructed with a prefix and suffix. If the full ID would exceed 128
+// characters, the suffix is replaced with its hex-encoded SHA-256 hash, which keeps the
+// ID a valid IPAMHandle CRD name on the Kubernetes datastore.
 //
 // Parameters:
 //   - networkName: The Calico network name (from annotation "projectcalico.org/network").
@@ -51,12 +57,13 @@ var (
 //   - vmName: The name of the VirtualMachine (VM and VMI share the same name).
 //
 // Returns:
-//   - Handle ID in format: "{networkName}.vmi.{namespace}.{vmName}" (length-limited to 128 chars)
+//   - Handle ID in format: "{networkName}.vmi.{namespace}.{vmName}", or
+//     "{networkName}.vmi.{sha256 hex}" when that would exceed 128 chars
 //
 // Examples:
 //   - CreateVMHandleID("", "default", "vm1") -> "k8s-pod-network.vmi.default.vm1"
 //   - CreateVMHandleID("multus-net1", "default", "vm1") -> "multus-net1.vmi.default.vm1"
-//   - CreateVMHandleID("net", "ns", "very-long-name...") -> "net.vmi._<hash>" (if exceeds 128 chars)
+//   - CreateVMHandleID("net", "ns", "very-long-name...") -> "net.vmi.<64 hex chars>"
 func CreateVMHandleID(networkName, namespace, vmName string) string {
 	if networkName == "" {
 		networkName = "k8s-pod-network"
@@ -71,15 +78,38 @@ func CreateVMHandleID(networkName, namespace, vmName string) string {
 	suffix := fmt.Sprintf("%s.%s", namespace, vmName)
 
 	// Build prefix: networkName.vmi.
-	prefix := fmt.Sprintf("%s.vmi.", networkName)
+	prefix := networkName + VMHandleInfix
 
-	// Use GetLengthLimitedID with max length 128
-	// This will keep the suffix unhashed if it fits, otherwise hash and truncate
-	return hash.GetLengthLimitedID(prefix, suffix, 128)
+	if len(prefix)+len(suffix) <= maxVMHandleLength {
+		return prefix + suffix
+	}
+
+	// Lowercase hex survives the CRD name's ToLower and has no '.', so it can't collide
+	// with an unhashed suffix, which always contains the namespace/name '.'.
+	sum := sha256.Sum256([]byte(suffix))
+	return prefix + hex.EncodeToString(sum[:])
 }
 
-// EnsureActiveVMOwnerAttrs atomically verifies the target pod is in AlternateOwnerAttrs
-// and promotes it to ActiveOwnerAttrs for all IPs allocated to a migrated VMI.
+// VMHandleNetworks yields each network name CreateVMHandleID could have built the handle from. A network name
+// may itself contain VMHandleInfix, so this is the text before every occurrence of the infix, shortest first.
+// A handle without the infix yields nothing.
+func VMHandleNetworks(handle string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := 0; ; i++ {
+			j := strings.Index(handle[i:], VMHandleInfix)
+			if j < 0 {
+				return
+			}
+			i += j
+			if !yield(handle[:i]) {
+				return
+			}
+		}
+	}
+}
+
+// For each of the given IPs, EnsureActiveVMOwnerAttrs atomically verifies the target pod
+// is in AlternateOwnerAttrs and promotes it to ActiveOwnerAttrs.
 //
 // This is called by Felix when KubeVirt live migration completes to transfer
 // IP ownership to the target pod. Unlike a strict swap, this function only verifies
@@ -90,22 +120,24 @@ func CreateVMHandleID(networkName, namespace, vmName string) string {
 // as the active owner, it will be skipped (success). This handles partial success scenarios
 // where some IPs were swapped successfully before an error occurred.
 //
-// The function operates on all IPs allocated to the VMI handle, ensuring consistent
-// ownership transfer across all IP addresses (IPv4 and IPv6) associated with the VMI.
+// The IPs are the workload endpoint's addresses as Felix knows them. Each allocation is
+// verified to be the VMI's by the vmi-name and namespace the CNI plugin writes into its
+// owner attributes. An IP with no Calico IPAM allocation (e.g. an ipAddrsNoIpam
+// interface) or that is not the VMI's is skipped, so an empty list or one where every
+// IP is skipped returns nil.
 //
 // Parameters:
 //   - ctx: Context for the operation
 //   - ipamClient: IPAM client interface for performing the operations
-//   - networkName: The Calico network name (empty string defaults to "k8s-pod-network")
+//   - ips: The workload endpoint's IP addresses (IPv4 and/or IPv6)
 //   - namespace: The Kubernetes namespace of the VMI
 //   - vmiName: The name of the VirtualMachineInstance
 //   - targetPodName: The name of the target pod (for verification)
 //
 // Returns:
 //   - nil: Success, target is active owner for all IPs (already was or just swapped)
-//   - ErrAlternateOwnerEmpty: AlternateOwnerAttrs is empty and target is not active (target pod deleted)
 //   - ErrAlternateOwnerMismatch: AlternateOwnerAttrs contains a different pod than expected
-//   - other error: Transient failure (network, CAS conflict, no IPs found, etc.) - caller should retry
+//   - other error: Transient failure (network, CAS conflict, etc.) - caller should retry
 //
 // After a successful operation, the L3 route resolver will automatically update
 // IPIP/VXLAN routes based on the new ActiveOwnerAttrs, directing traffic to the
@@ -113,25 +145,11 @@ func CreateVMHandleID(networkName, namespace, vmName string) string {
 func EnsureActiveVMOwnerAttrs(
 	ctx context.Context,
 	ipamClient ipam.Interface,
-	networkName string,
+	ips []cnet.IP,
 	namespace string,
 	vmiName string,
 	targetPodName string,
 ) error {
-	// Step 1: Generate handleID using the same logic as CNI plugin
-	handleID := CreateVMHandleID(networkName, namespace, vmiName)
-
-	// Step 2: Get all IPs allocated to this handle
-	ips, err := ipamClient.IPsByHandle(ctx, handleID)
-	if err != nil {
-		return fmt.Errorf("failed to get IPs for handle %s: %w", handleID, err)
-	}
-
-	if len(ips) == 0 {
-		return fmt.Errorf("no IPs found for handle %s", handleID)
-	}
-
-	// Step 3: Build expected target owner
 	expectedTargetOwner := &ipam.AttributeOwner{
 		Namespace: namespace,
 		Name:      targetPodName,
@@ -139,12 +157,12 @@ func EnsureActiveVMOwnerAttrs(
 
 	var lastErr error
 	for _, ip := range ips {
-		if err := verifyAndSwapSingleIP(ctx, ipamClient, ip, handleID, expectedTargetOwner); err != nil {
+		if err := verifyAndSwapSingleIP(ctx, ipamClient, ip, namespace, vmiName, expectedTargetOwner); err != nil {
 			lastErr = err
 			log.WithError(err).WithField("ip", ip).Warning("Failed to swap owner for IP")
 
 			// If this is a non-retryable error, return immediately
-			if errors.Is(err, ErrAlternateOwnerEmpty) || errors.Is(err, ErrAlternateOwnerMismatch) {
+			if errors.Is(err, ErrAlternateOwnerMismatch) {
 				return err
 			}
 			// For transient errors, continue to try other IPs
@@ -158,8 +176,9 @@ func EnsureActiveVMOwnerAttrs(
 
 const swapRetries = 5
 
-// verifyAndSwapSingleIP reads the current owner attributes, verifies the target is
-// in AlternateOwnerAttrs, and atomically promotes it to ActiveOwnerAttrs.
+// verifyAndSwapSingleIP reads the current owner attributes, verifies the allocation
+// is the VMI's and the target is in AlternateOwnerAttrs, and atomically
+// promotes it to ActiveOwnerAttrs.
 //
 // Both active and alternate owners are verified as preconditions to prevent
 // resurrecting a deleted owner due to races (e.g., source pod deleted between
@@ -169,22 +188,27 @@ func verifyAndSwapSingleIP(
 	ctx context.Context,
 	ipamClient ipam.Interface,
 	ip cnet.IP,
-	handleID string,
+	namespace string,
+	vmiName string,
 	expectedTargetOwner *ipam.AttributeOwner,
 ) error {
 	for attempt := 0; attempt < swapRetries; attempt++ {
 		allocAttr, err := ipamClient.GetAssignmentAttributes(ctx, ip)
 		if err != nil {
+			if errors.As(err, new(cerrors.ErrorResourceDoesNotExist)) {
+				log.WithField("ip", ip).Info("Skipping owner swap: IP is not assigned")
+				return nil
+			}
+			if errors.As(err, new(cerrors.ErrorIPInCooldown)) {
+				log.WithField("ip", ip).Info("Skipping owner swap: IP is released")
+				return nil
+			}
 			return fmt.Errorf("failed to get assignment attributes for IP %s: %w", ip, err)
 		}
-		if allocAttr == nil {
-			return fmt.Errorf("IP %s is not assigned", ip)
-		}
 
-		// Verify handle ID matches
-		if allocAttr.HandleID == nil || *allocAttr.HandleID != handleID {
-			return fmt.Errorf("IP %s is not assigned to handle %s (current handle: %v)",
-				ip, handleID, allocAttr.HandleID)
+		var handleID string
+		if allocAttr.HandleID != nil {
+			handleID = *allocAttr.HandleID
 		}
 
 		// IDEMPOTENCY: If target is already the active owner, nothing to do
@@ -192,9 +216,11 @@ func verifyAndSwapSingleIP(
 			return nil
 		}
 
-		// Check if AlternateOwnerAttrs is empty
-		if len(allocAttr.AlternateOwnerAttrs) == 0 {
-			return fmt.Errorf("%w for IP %s", ErrAlternateOwnerEmpty, ip)
+		alt := allocAttr.AlternateOwnerAttrs
+		if alt[ipam.AttributeVMIName] != vmiName || alt[ipam.AttributeNamespace] != namespace {
+			log.WithFields(log.Fields{"ip": ip, "handle": handleID, "namespace": namespace, "vmi": vmiName}).Info(
+				"Skipping owner swap: no pending owner from this VMI")
+			return nil
 		}
 
 		// Verify AlternateOwnerAttrs matches expected target owner

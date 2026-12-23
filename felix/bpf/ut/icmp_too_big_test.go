@@ -147,6 +147,9 @@ func TestICMPTooBigNATNodePort(t *testing.T) {
 	origIPHeader := *ipv4
 	origIPHeader.IHL = 5 /* no options */
 	origIPHeader.Options = nil
+	// The decoder keeps the bytes that pad the options, and the serializer
+	// writes them back as header bytes.
+	origIPHeader.Padding = nil
 
 	udp := l4.(*layers.UDP)
 	natMap := nat.FrontendMap()
@@ -156,6 +159,9 @@ func TestICMPTooBigNATNodePort(t *testing.T) {
 	natBEMap := nat.BackendMap()
 	err = natBEMap.EnsureExists()
 	Expect(err).NotTo(HaveOccurred())
+
+	defer resetMap(natMap)
+	defer resetMap(natBEMap)
 
 	err = natMap.Update(
 		nat.NewNATKey(node1ip, uint16(udp.DstPort), uint8(ipv4.Protocol)).AsBytes(),

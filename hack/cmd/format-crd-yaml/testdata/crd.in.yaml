@@ -1,0 +1,58 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: examples.crd.projectcalico.org
+spec:
+  names:
+    shortNames:
+    - ex
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        properties:
+          spec:
+            description: Spec holds the values of the example, wrapped by the generator
+              onto a second line.
+            properties:
+              asNumber:
+                description: 'ASNumber is the default AS number used by a node. [Default:
+                  64512]'
+                type: integer
+              bindMode:
+                description: |-
+                  BindMode chooses where to listen.
+
+                  Default behaviour is to listen on all addresses.
+                enum:
+                - None
+                - NodeIP
+                type: string
+              selector:
+                default: all()
+                description: 'A quote ''inside'' single quotes, and a "double" one.'
+                type: string
+              items:
+                items:
+                  x-kubernetes-validations:
+                  - message: standard community values must be 16-bit numbers
+                      and large community values 32-bit numbers
+                    rule: 'self.split('':'').all(p, p.matches(''^[0-9]{1,10}$'')
+                      && int(p) <= 65535)'
+                type: array
+              nestedwithaverylongnamethatpushestheheaderpastthewidth:
+                properties:
+                  anotherdeeplynestedpropertywithalongname:
+                    properties:
+                      yetanotherlevel:
+                        description: |-
+                          Pushed past 80 columns, so the header moves.
+                        type: string
+                    type: object
+                type: object
+              empty:
+                default: {}
+                type: object
+        type: object
+    served: true
+    storage: true

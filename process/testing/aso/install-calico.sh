@@ -80,7 +80,7 @@ LOCAL_MANIFESTS_DIR="${SCRIPT_CURRENT_DIR}/../../../manifests"
 # Makefile; recompute it the same way as a fallback so the chart filename matches
 # bin/tigera-operator-${GIT_VERSION}.tgz (built at the repo root by 'make chart').
 : "${REPO_ROOT:=$( cd "${SCRIPT_CURRENT_DIR}/../../.." >/dev/null 2>&1 && pwd -P )}"
-: "${GIT_VERSION:=$(git -C "${REPO_ROOT}" describe --tags --dirty --long --always --abbrev=12)}"
+: "${GIT_VERSION:=$(git -C "${REPO_ROOT}" describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --dirty --long --always --abbrev=12)}"
 
 if [ ${PRODUCT} == 'calient' ]; then
     RELEASE_BASE_URL="https://downloads.tigera.io/ee/${RELEASE_STREAM}"
@@ -94,11 +94,11 @@ if [[ ${HASH_RELEASE} == 'true' && ${RELEASE_STREAM} != 'local' && ${RELEASE_STR
 	    exit 1
     fi
     if [ ${PRODUCT} == 'calient' ]; then
-      URL_HASH="https://latest-cnx.docs.eng.tigera.net/${RELEASE_STREAM}.txt"
+      URL_HASH="https://latest-cnx.hashrelease.tools.tigera.net/${RELEASE_STREAM}.txt"
     else
-      URL_HASH="https://latest-os.docs.eng.tigera.net/${RELEASE_STREAM}.txt"
+      URL_HASH="https://latest-os.hashrelease.tools.tigera.net/${RELEASE_STREAM}.txt"
     fi
-    RELEASE_BASE_URL=$(curl -sS ${URL_HASH})
+    RELEASE_BASE_URL=$(curl -fsS ${URL_HASH})
 fi
 
 if [[ ${RELEASE_STREAM} != 'local' && ${RELEASE_STREAM} != 'local-build' ]]; then

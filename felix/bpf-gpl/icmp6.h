@@ -5,6 +5,21 @@
 #ifndef __CALI_ICMP6_H__
 #define __CALI_ICMP6_H__
 
+#include <linux/icmpv6.h>
+#include <linux/if_ether.h>
+#include <linux/in.h>
+#include <linux/ipv6.h>
+
+#include "cali_bpf.h"
+#include "counters.h"
+#include "globals.h"
+#include "ip_addr.h"
+#include "log.h"
+#include "reasons.h"
+#include "routes.h"
+#include "skb.h"
+#include "types.h"
+
 static CALI_BPF_INLINE int icmp_v6_reply(struct cali_tc_ctx *ctx,
 					__u8 type, __u8 code, __be32 un)
 {
@@ -34,7 +49,7 @@ static CALI_BPF_INLINE int icmp_v6_reply(struct cali_tc_ctx *ctx,
 	}
 
 	__u32 max = 1280 - sizeof(struct ipv6hdr) - sizeof(struct icmp6hdr);
-	if (! CALI_F_L3_DEV) {
+	if (! CALI_F_L3) {
 		max += ETH_SIZE;
 	}
 
@@ -105,12 +120,12 @@ static CALI_BPF_INLINE int icmp_v6_reply(struct cali_tc_ctx *ctx,
 	__u32 off = (CALI_F_L3 ? 0 : ETH_SIZE) + IP_SIZE;
 
 	for (i = 0; i < 10 && off < len; i++) {
-		int sz = 128;
-		if (off + sz >= len) {
-			sz = len - off;
+		/* 64-bit, so 6.1 verifiers link clang's copies of sz; the barrier keeps the bound checks. */
+		__s64 sz = (__s64)len - off;
+		barrier_var(sz);
+		if (sz <= 128) {
 			__builtin_memset(data, 0, sizeof(data));
-		}
-		if (sz > 128) {
+		} else {
 			sz = 128;
 		}
 		if (sz <= 0) {

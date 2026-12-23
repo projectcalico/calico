@@ -1,5 +1,5 @@
 /*
-Copyright (c) 2025 Tigera, Inc. All rights reserved.
+Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -36,6 +36,8 @@ import (
 	k8snet "k8s.io/utils/net"
 	"k8s.io/utils/ptr"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
@@ -56,12 +58,12 @@ func init() {
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Maglev"),
-	describe.WithCategory(describe.Networking),
-	describe.WithExternalNode(),
-	describe.WithDataplane(describe.BPF),
+	describe.Covers(area.Maglev),
+	describe.Requires(capability.BPFDSR),
+	describe.Requires(capability.ExternalNode),
+	describe.Requires(capability.BPF),
 	describe.WithSerial(),
-	describe.RequiresAWS(),
+	describe.Requires(capability.AWS),
 	"Maglev load balancing tests",
 	func() {
 		var (
@@ -73,10 +75,7 @@ var _ = describe.CalicoDescribe(
 
 		BeforeEach(func() {
 			// Initialize external node for testing
-			extNode = externalnode.NewClient()
-			if extNode == nil {
-				Skip("External node not available - required for Maglev testing")
-			}
+			extNode = externalnode.MustNewClient()
 
 			// Get available nodes for pod distribution
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -89,8 +88,8 @@ var _ = describe.CalicoDescribe(
 
 			nodesInfo := utils.GetNodesInfo(f, nodes, false)
 			nodeNames = nodesInfo.GetNames()
-			nodeIPv4s := nodesInfo.GetIPv4s()
-			nodeIPv6s := nodesInfo.GetIPv6s()
+			nodeIPv4s := nodesInfo.GetIPs(utils.IPv4)
+			nodeIPv6s := nodesInfo.GetIPs(utils.IPv6)
 			Expect(len(nodeNames)).Should(BeNumerically(">", 0), "Expected at least one schedulable node")
 			framework.Logf("Found %d nodes for testing: %v", len(nodeNames), nodeNames)
 
@@ -119,7 +118,6 @@ var _ = describe.CalicoDescribe(
 				ipVer = "IPv6"
 			}
 			return func() {
-				maglevTests.SkipUnsupportedIPVersion(isIPv6)
 				// Ensure we have at least 3 nodes for the test
 				Expect(len(nodeNames)).Should(BeNumerically(">=", 3), "Need at least 3 nodes for this test")
 
@@ -184,9 +182,8 @@ var _ = describe.CalicoDescribe(
 			}
 		}
 
-		It("test service ip load balancing behavior before and after maglev annotation (IPv4)", makeMaglevTest(false))
-		It("test service ip load balancing behavior before and after maglev annotation (IPv6)", makeMaglevTest(true))
-
+		framework.It("test service ip load balancing behavior before and after maglev annotation (IPv4)", describe.Requires(capability.IPv4), makeMaglevTest(false))
+		framework.It("test service ip load balancing behavior before and after maglev annotation (IPv6)", describe.Requires(capability.IPv6), makeMaglevTest(true))
 	})
 
 type MaglevTests struct {
@@ -260,18 +257,6 @@ func (m *MaglevTests) parseBackendResponse(output string) (string, error) {
 	}
 
 	return backendName, nil
-}
-
-func (m *MaglevTests) SkipUnsupportedIPVersion(isIPv6 bool) {
-	if isIPv6 {
-		if len(m.nodeNameToIPv6) == 0 {
-			Skip("IPv6 is not configured, skipping")
-		}
-	} else {
-		if len(m.nodeNameToIPv4) == 0 {
-			Skip("IPv4 is not configured, skipping")
-		}
-	}
 }
 
 func (m *MaglevTests) DeployBackendPods(numPods int, nodes []string) map[string]string {
@@ -588,12 +573,16 @@ func (m *MaglevTests) sendRequestsAndGatherStats(extNode *externalnode.Client, u
 	uniqueBackends := make(map[string]int)
 	totalRequests := m.maglevConfig.NumberOfRequests
 
+	// The external node runs this image via plain `docker run`, so docker pulls it
+	// unless load_images.sh already loaded it there.
+	rapidClient := images.RapidClient
+
 	for i := range totalRequests {
 		// Use external node to run rapidclient with netexec endpoint to get hostname
 		// Use configured source port for consistent testing
 		ep := net.JoinHostPort(clusterIP, fmt.Sprint(m.maglevConfig.ServicePort))
 		cmd := fmt.Sprintf("sudo docker run --rm --net=host %s -url http://%s/shell?cmd=hostname -port %d",
-			images.RapidClient, ep, m.maglevConfig.SourcePort)
+			rapidClient, ep, m.maglevConfig.SourcePort)
 		output, err := extNode.Exec("sh", "-c", cmd)
 		Expect(err).NotTo(HaveOccurred(), "Request %d (%s) to %s failed", i+1, ipVersion, ep)
 

@@ -17,12 +17,12 @@ package kubecontrollers
 import (
 	"context"
 
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
-	"github.com/projectcalico/calico/kube-controllers/pkg/status"
 	"github.com/projectcalico/calico/pkg/cmdwrapper"
 	"github.com/projectcalico/calico/typha/pkg/config"
-	"github.com/projectcalico/calico/typha/pkg/logutils"
+	"github.com/projectcalico/calico/typha/pkg/logging"
 )
 
 // innerEnvVar marks the inner (controller-running) process when the command
@@ -43,8 +43,8 @@ func NewCommand() *cobra.Command {
 		Run: func(cmd *cobra.Command, args []string) {
 			// Configure logging for the outer (restart-wrapper) process.
 			// The inner process reconfigures logging for itself in Run.
-			logutils.ConfigureEarlyLogging()
-			logutils.ConfigureLogging(&config.Config{
+			logging.ConfigureEarlyLogging()
+			logging.ConfigureLogging(&config.Config{
 				LogSeverityScreen:       "info",
 				DebugDisableLogDropping: true,
 			})
@@ -54,8 +54,15 @@ func NewCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&cfg.StatusFile, "status-file", status.DefaultStatusFile, "File to write status information to")
 	cmd.Flags().IntVar(&cfg.HealthPort, "health-port", 0, "Port to serve HTTP health checks on (0 to disable)")
+
+	// --status-file is accepted and ignored, so manifests that pass it keep
+	// starting. Probes use the health port instead of a status file.
+	var ignoredStatusFile string
+	cmd.Flags().StringVar(&ignoredStatusFile, "status-file", "", "Ignored; kube-controllers no longer writes a status file")
+	if err := cmd.Flags().MarkDeprecated("status-file", "kube-controllers no longer writes a status file; use --health-port instead"); err != nil {
+		logrus.WithError(err).Warn("Failed to mark --status-file deprecated")
+	}
 
 	return cmd
 }

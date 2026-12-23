@@ -7,6 +7,10 @@ metadata:
     {{- include "tigera-operator.labels" (dict "context" .) | nindent 4 }}
 spec:
   replicas: 1
+  {{- with .Values.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       name: tigera-operator
@@ -57,12 +61,18 @@ spec:
         - name: tigera-operator
           image: {{ template "tigera-operator.image" .Values.tigeraOperator}}
           imagePullPolicy: {{ .Values.tigeraOperator.imagePullPolicy | default "IfNotPresent" }}
+          {{- with .Values.containerSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           command:
             - operator
           args:
             # Configure tigera-operator to manage installation of the necessary CRDs.
             - -manage-crds={{ .Values.manageCRDs }}
-            - -zap-devel={{ .Values.zapDevel }}
+            # Default to false: helm upgrade --reuse-values from a release older than zapDevel leaves
+            # it unset, and the operator rejects an empty -zap-devel flag.
+            - -zap-devel={{ .Values.zapDevel | default false }}
           volumeMounts:
             - name: var-lib-calico
               readOnly: true
@@ -106,6 +116,10 @@ spec:
         # Install CRDs first, so that APIs exist for calicoctl to use.
         - name: bootstrap-crds
           image: {{ template "tigera-operator.image" .Values.tigeraOperator}}
+          {{- with .Values.containerSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           command:
             - operator
           args:
@@ -117,6 +131,10 @@ spec:
         # Install any v3 API resources provided in the calico-resources ConfigMap.
         - name: create-initial-resources
           image: {{.Values.calicoctl.image}}:{{.Values.calicoctl.tag}}
+          {{- with .Values.containerSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           env:
             - name: DATASTORE_TYPE
               value: kubernetes

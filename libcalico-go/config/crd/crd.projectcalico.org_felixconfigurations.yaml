@@ -62,12 +62,18 @@ spec:
                 bpfAttachType:
                   description: |-
                     BPFAttachType controls how are the BPF programs at the network interfaces attached.
-                    By default `TCX` is used where available to enable easier coexistence with 3rd party programs.
-                    `TC` can force the legacy method of attaching via a qdisc. `TCX` falls back to `TC` if `TCX` is not available.
-                    [Default: TCX]
+                    By default `Netkit` is used, which attaches via the netkit API on workload interfaces that are
+                    netkit devices and via `TCX` on every other interface. `TCX` is used where available to enable
+                    easier coexistence with 3rd party programs. `TC` can force the legacy method of attaching via a
+                    qdisc. `TCX` falls back to `TC` if `TCX` is not available.
+                    Setting this to `TCX` or `TC` also makes Felix drive existing netkit devices with that mechanism
+                    instead of the netkit API, which is required before downgrading to a release without netkit
+                    support.
+                    [Default: Netkit]
                   enum:
                     - TC
                     - TCX
+                    - Netkit
                   type: string
                 bpfCTLBLogFilter:
                   description: |-
@@ -77,6 +83,7 @@ spec:
                     [Default: unset - means logs are emitted when BPFLogLevel id debug and BPFLogFilters not set.]
                   type: string
                 bpfConnectTimeLoadBalancing:
+                  default: TCP
                   description: |-
                     BPFConnectTimeLoadBalancing when in BPF mode, controls whether Felix installs the connect-time load
                     balancer. The connect-time load balancer is required for the host to be able to reach Kubernetes services
@@ -136,7 +143,7 @@ spec:
                       description: |-
                         CreationGracePeriod gives a generic grace period to new connections
                         before they are considered for cleanup [Default: 10s].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     genericTimeout:
                       description: |-
@@ -144,7 +151,7 @@ spec:
                         entry for cleanup after the connection became idle. If set to 'Auto', the
                         value from nf_conntrack_generic_timeout is used. If nil, Calico uses its
                         own default value. [Default: 10m].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     icmpTimeout:
                       description: |-
@@ -152,7 +159,7 @@ spec:
                         entry for cleanup after the connection became idle. If set to 'Auto', the
                         value from nf_conntrack_icmp_timeout is used. If nil, Calico uses its
                         own default value. [Default: 5s].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     tcpEstablished:
                       description: |-
@@ -160,7 +167,7 @@ spec:
                         cleanup after the connection became idle. If set to 'Auto', the
                         value from nf_conntrack_tcp_timeout_established is used. If nil, Calico uses
                         its own default value. [Default: 1h].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     tcpFinsSeen:
                       description: |-
@@ -168,14 +175,14 @@ spec:
                         cleanup after the connection was closed gracefully. If set to 'Auto', the
                         value from nf_conntrack_tcp_timeout_time_wait is used. If nil, Calico uses
                         its own default value. [Default: Auto].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     tcpResetSeen:
                       description: |-
                         TCPResetSeen controls how long it takes before considering this entry for
                         cleanup after the connection was aborted. If nil, Calico uses its own
                         default value. [Default: 40s].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     tcpSynSent:
                       description: |-
@@ -183,14 +190,14 @@ spec:
                         cleanup after the last SYN without a response. If set to 'Auto', the
                         value from nf_conntrack_tcp_timeout_syn_sent is used. If nil, Calico uses
                         its own default value. [Default: 20s].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                     udpTimeout:
                       description: |-
                         UDPTimeout controls how long it takes before considering this entry for
                         cleanup after the connection became idle. If nil, Calico uses its own
                         default value. [Default: 60s].
-                      pattern: ^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$
+                      pattern: ^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$
                       type: string
                   type: object
                 bpfDSROptoutCIDRs:
@@ -208,12 +215,22 @@ spec:
                     flows over as well as any interfaces that handle incoming traffic to nodeports and services from outside the
                     cluster.  It should not match the workload interfaces (usually named cali...) or any other special device managed
                     by Calico itself (e.g., tunnels).
+                  maxLength: 1024
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a valid regular expression
+                      reason: FieldValueInvalid
+                      rule: type('x'.matches(self)) == bool
                 bpfDisableGROForIfaces:
                   description: |-
                     BPFDisableGROForIfaces is a regular expression that controls which interfaces Felix should disable the
                     Generic Receive Offload [GRO] option.  It should not match the workload interfaces (usually named cali...).
+                  maxLength: 1024
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a valid regular expression
+                      reason: FieldValueInvalid
+                      rule: type('x'.matches(self)) == bool
                 bpfDisableUnprivileged:
                   description: |-
                     BPFDisableUnprivileged, if enabled, Felix sets the kernel.unprivileged_bpf_disabled sysctl to disable
@@ -244,12 +261,15 @@ spec:
                   description: |-
                     BPFExportBufferSizeMB in BPF mode, controls the buffer size used for sending BPF events to felix.
                     [Default: 1]
+                  minimum: 1
                   type: integer
                 bpfExtToServiceConnmark:
                   description: |-
                     BPFExtToServiceConnmark in BPF mode, controls a 32bit mark that is set on connections from an
                     external client to a local service. This mark allows us to control how packets of that
                     connection are routed within the host and how is routing interpreted by RPF check. [Default: 0]
+                  maximum: 4294967295
+                  minimum: 0
                   type: integer
                 bpfExternalServiceMode:
                   description: |-
@@ -276,6 +296,7 @@ spec:
                     workloads and services. [Default: true - bypass Linux conntrack]
                   type: boolean
                 bpfHostNetworkedNATWithoutCTLB:
+                  default: Enabled
                   description: |-
                     BPFHostNetworkedNATWithoutCTLB when in BPF mode, controls whether Felix does a NAT without CTLB. This along with BPFConnectTimeLoadBalancing
                     determines the CTLB behavior. [Default: Enabled]
@@ -291,8 +312,11 @@ spec:
                     is read from the Linux kernel sysctl net.ipv4.ipfrag_time (which defaults to 30
                     seconds).
                     [Default: unset - read from net.ipv4.ipfrag_time]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 bpfIPFragmentReassemblyEnabled:
                   description: |-
                     BPFIPFragmentReassemblyEnabled controls whether Felix loads the BPF program that
@@ -302,23 +326,21 @@ spec:
                     packets from external sources are dropped. [Default: true]
                   type: boolean
                 bpfJITHardening:
-                  allOf:
-                    - enum:
-                        - Auto
-                        - Strict
-                    - enum:
-                        - Auto
-                        - Strict
                   description: |-
                     BPFJITHardening controls BPF JIT hardening. When set to "Auto", Felix will set JIT hardening to 1
                     if it detects the current value is 2 (strict mode that hurts performance). When set to "Strict",
                     Felix will not modify the JIT hardening setting. [Default: Auto]
+                  enum:
+                    - Auto
+                    - Strict
                   type: string
                 bpfKubeProxyHealthzPort:
                   description: |-
                     BPFKubeProxyHealthzPort, in BPF mode, controls the port that Felix's embedded kube-proxy health check server binds to.
                     The health check server is used by external load balancers to determine if this node should receive traffic.
                     Set to 0 to disable the health check server.  [Default: 10256]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 bpfKubeProxyIptablesCleanupEnabled:
                   description: |-
@@ -330,14 +352,22 @@ spec:
                     BPFKubeProxyMinSyncPeriod, in BPF mode, controls the minimum time between updates to the dataplane for Felix's
                     embedded kube-proxy.  Lower values give reduced set-up latency.  Higher values reduce Felix CPU usage by
                     batching up more work.  [Default: 1s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a duration between 0s and 1h, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s') && duration(self) <= duration('1h')
                 bpfL3IfacePattern:
                   description: |-
                     BPFL3IfacePattern is a regular expression that allows to list tunnel devices like wireguard or vxlan (i.e., L3 devices)
                     in addition to BPFDataIfacePattern. That is, tunnel interfaces not created by Calico, that Calico workload traffic flows
                     over as well as any interfaces that handle incoming traffic to nodeports and services from outside the cluster.
+                  maxLength: 1024
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a valid regular expression
+                      reason: FieldValueInvalid
+                      rule: type('x'.matches(self)) == bool
                 bpfLogFilters:
                   additionalProperties:
                     type: string
@@ -367,6 +397,8 @@ spec:
                     and thus the amount of memory reserved.
 
                     [Default: 100]
+                  maximum: 3000
+                  minimum: 1
                   type: integer
                 bpfMaglevMaxServices:
                   description: |-
@@ -374,23 +406,28 @@ spec:
                     services that Felix will allocate lookup-tables for.
 
                     [Default: 100]
+                  maximum: 3000
+                  minimum: 1
                   type: integer
                 bpfMapSizeConntrack:
                   description: |-
                     BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
                     an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 bpfMapSizeConntrackCleanupQueue:
                   description: |-
                     BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
                     for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
-                  minimum: 1
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 bpfMapSizeConntrackScaling:
                   description: |-
                     BPFMapSizeConntrackScaling controls whether and how we scale the conntrack map size depending
-                    on its usage. 'Disabled' make the size stay at the default or whatever is set by
-                    BPFMapSizeConntrack*. 'DoubleIfFull' doubles the size when the map is pretty much full even
+                    on its usage. 'Disabled' stops the map from growing; a map that already grew keeps its size.
+                    'DoubleIfFull' doubles the size of an IP family's map when it is more than 80% full
                     after cleanups. [Default: DoubleIfFull]
                   pattern: ^(?i)(Disabled|DoubleIfFull)?$
                   type: string
@@ -399,28 +436,38 @@ spec:
                     BPFMapSizeIPSets sets the size for ipsets map.  The IP sets map must be large enough to hold an entry
                     for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
                     such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 bpfMapSizeIfState:
                   description: |-
                     BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
                     for each device (host + workloads) on a host.
+                  maximum: 4294967295
+                  minimum: 128
                   type: integer
                 bpfMapSizeNATAffinity:
                   description: |-
                     BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
                     enable that feature.
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 bpfMapSizeNATBackend:
                   description: |-
                     BPFMapSizeNATBackend sets the size for NAT back end map.
                     This is the total number of endpoints. This is mostly
                     more than the size of the number of services.
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 bpfMapSizeNATFrontend:
                   description: |-
                     BPFMapSizeNATFrontend sets the size for NAT front end map.
                     FrontendMap should be large enough to hold an entry for each nodeport,
                     external IP and each port in each service.
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 bpfMapSizePerCpuConntrack:
                   description: |-
@@ -428,13 +475,33 @@ spec:
                     non-zero value, overrides BPFMapSizeConntrack with `BPFMapSizePerCPUConntrack * (Number of CPUs)`.
                     This map must be large enough to hold an entry for each active connection.  Warning: changing the size of the
                     conntrack map can cause disruption.
+                  maximum: 4294967295
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (disabled) or at least 1024
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1024
                 bpfMapSizeRoute:
                   description: |-
                     BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
                     to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
                     tunnel IPs).
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
+                bpfOverlayHostSourceIP:
+                  description: |-
+                    BPFOverlayHostSourceIP controls the source IP that Felix uses in BPF mode for host-networked
+                    (node-originated) traffic egressing over an IPIP/VXLAN overlay tunnel.  "TunnelAddress" (the default)
+                    assigns an IP address to the overlay tunnel device and uses it as the source, preserving the behaviour
+                    of clusters upgraded from earlier releases.  "HostAddress" uses the node's own IP directly and does not
+                    assign a tunnel device IP.  This option has no effect on WireGuard tunnels, which always use a tunnel
+                    device IP.  [Default: TunnelAddress]
+                  enum:
+                    - TunnelAddress
+                    - HostAddress
+                  type: string
                 bpfPSNATPorts:
                   anyOf:
                     - type: integer
@@ -496,6 +563,10 @@ spec:
                     DataplaneWatchdogTimeout is the readiness/liveness timeout used for Felix's (internal) dataplane driver.
                     Deprecated: replaced by the generic HealthTimeoutOverrides.
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 debugDisableLogDropping:
                   description: |-
                     DebugDisableLogDropping disables the dropping of log messages when the log buffer is full.  This can
@@ -515,25 +586,36 @@ spec:
                   description: |-
                     DebugPort if set, enables Felix's debug HTTP port, which allows memory and CPU profiles
                     to be retrieved.  The debug port is not secure, it should not be exposed to the internet.
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 debugSimulateCalcGraphHangAfter:
                   description: |-
                     DebugSimulateCalcGraphHangAfter is used to simulate a hang in the calculation graph after the specified duration.
                     This is useful in tests of the watchdog system only!
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 debugSimulateDataplaneApplyDelay:
                   description: |-
                     DebugSimulateDataplaneApplyDelay adds an artificial delay to every dataplane operation.  This is useful for
                     simulating a heavily loaded system for test purposes only.
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 debugSimulateDataplaneHangAfter:
                   description: |-
                     DebugSimulateDataplaneHangAfter is used to simulate a hang in the dataplane after the specified duration.
                     This is useful in tests of the watchdog system only!
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 defaultEndpointToHostAction:
                   description: |-
                     DefaultEndpointToHostAction controls what happens to traffic that goes from a workload endpoint to the host
@@ -549,6 +631,8 @@ spec:
                   description: |-
                     DeviceRouteProtocol controls the protocol to set on routes programmed by Felix. The protocol is an 8-bit label
                     used to identify the owner of the route.
+                  maximum: 255
+                  minimum: 0
                   type: integer
                 deviceRouteSourceAddress:
                   description: |-
@@ -571,8 +655,11 @@ spec:
                   description: |-
                     EndpointReportingDelay is the delay before Felix reports endpoint status to the datastore. This is only used
                     by the OpenStack integration. [Default: 1s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 endpointReportingEnabled:
                   description: |-
                     EndpointReportingEnabled controls whether Felix reports endpoint status to the datastore. This is only used
@@ -590,12 +677,21 @@ spec:
                   description: |-
                     ExternalNodesCIDRList is a list of CIDR's of external, non-Calico nodes from which VXLAN/IPIP overlay traffic
                     will be allowed.  By default, external tunneled traffic is blocked to reduce attack surface.
+                    Entries must be IPv4 CIDRs or IPv4 addresses.
                   items:
+                    maxLength: 49
                     type: string
+                  maxItems: 10000
                   type: array
+                  x-kubernetes-validations:
+                    - message: externalNodesList entries must be IPv4 CIDRs or IPv4 addresses
+                      reason: FieldValueInvalid
+                      rule:
+                        "self.all(c, isCIDR(c) ? cidr(c).ip().family() == 4 : (isIP(c)
+                        && ip(c).family() == 4))"
                 failsafeInboundHostPorts:
                   description: |-
-                    FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+                    FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
                     allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
                     cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
                     it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
@@ -604,21 +700,37 @@ spec:
                   items:
                     description:
                       ProtoPort is combination of protocol, port, and CIDR.
-                      Protocol and port must be specified.
+                      Port must be specified.
                     properties:
                       net:
+                        maxLength: 49
                         type: string
+                        x-kubernetes-validations:
+                          - message: net must be an IP address or CIDR
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || isCIDR(self) || isIP(self)
                       port:
+                        maximum: 65535
+                        minimum: 1
                         type: integer
                       protocol:
+                        description:
+                          Protocol is TCP or UDP, matched case-insensitively.
+                          Defaults to TCP if not specified.
+                        maxLength: 16
                         type: string
+                        x-kubernetes-validations:
+                          - message: protocol must be TCP or UDP
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']
                     required:
                       - port
                     type: object
+                  maxItems: 1000
                   type: array
                 failsafeOutboundHostPorts:
                   description: |-
-                    FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+                    FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
                     will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
                     cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
                     to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
@@ -628,17 +740,33 @@ spec:
                   items:
                     description:
                       ProtoPort is combination of protocol, port, and CIDR.
-                      Protocol and port must be specified.
+                      Port must be specified.
                     properties:
                       net:
+                        maxLength: 49
                         type: string
+                        x-kubernetes-validations:
+                          - message: net must be an IP address or CIDR
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || isCIDR(self) || isIP(self)
                       port:
+                        maximum: 65535
+                        minimum: 1
                         type: integer
                       protocol:
+                        description:
+                          Protocol is TCP or UDP, matched case-insensitively.
+                          Defaults to TCP if not specified.
+                        maxLength: 16
                         type: string
+                        x-kubernetes-validations:
+                          - message: protocol must be TCP or UDP
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']
                     required:
                       - port
                     type: object
+                  maxItems: 1000
                   type: array
                 featureDetectOverride:
                   description: |-
@@ -657,6 +785,7 @@ spec:
                   pattern: ^([a-zA-Z0-9-_]+=([^=]+),)*([a-zA-Z0-9-_]+=([^=]+))?$
                   type: string
                 floatingIPs:
+                  default: Disabled
                   description: |-
                     FloatingIPs configures whether or not Felix will program non-OpenStack floating IP addresses.  (OpenStack-derived
                     floating IPs are always programmed, regardless of this setting.)
@@ -673,7 +802,19 @@ spec:
                   description:
                     FlowLogsFlushInterval configures the interval at which
                     Felix exports flow logs.
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
+                  type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
+                flowLogsGoldmaneIncludeIPs:
+                  description: |-
+                    FlowLogsGoldmaneIncludeIPs controls whether flow data sent to Goldmane (and the local flow
+                    reporter) includes the source and destination IP addresses of the aggregated connections.
+                    [Default: Enabled]
+                  enum:
+                    - Enabled
+                    - Disabled
                   type: string
                 flowLogsGoldmaneServer:
                   description:
@@ -752,6 +893,8 @@ spec:
                   description:
                     "HealthPort is the TCP port that the health server should
                     bind to. [Default: 9099]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 healthTimeoutOverrides:
                   description: |-
@@ -765,6 +908,10 @@ spec:
                         type: string
                       timeout:
                         type: string
+                        x-kubernetes-validations:
+                          - message: must be a non-negative duration, such as 90s or 1m30s
+                            reason: FieldValueInvalid
+                            rule: duration(self) >= duration('0s')
                     required:
                       - name
                       - timeout
@@ -790,8 +937,11 @@ spec:
                   description: |-
                     InterfaceRefreshInterval is the period at which Felix rescans local interfaces to verify their state.
                     The rescan can be disabled by setting the interval to 0.
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 ipForwarding:
                   description: |-
                     IPForwarding controls whether Felix sets the host sysctls to enable IP forwarding.  IP forwarding is required
@@ -811,13 +961,22 @@ spec:
                   description: |-
                     IPIPMTU controls the MTU to set on the IPIP tunnel device.  Optional as Felix auto-detects the MTU based on the
                     MTU of the host's interfaces. [Default: 0 (auto-detect)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 68
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 68
                 ipsetsRefreshInterval:
                   description: |-
                     IpsetsRefreshInterval controls the period at which Felix re-checks all IP sets to look for discrepancies.
                     Set to 0 to disable the periodic refresh. [Default: 90s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 iptablesBackend:
                   description: |-
                     IptablesBackend controls which backend of iptables will be used. The default is `Auto`.
@@ -841,14 +1000,18 @@ spec:
                   description: |-
                     IptablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
                     with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+                    REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
                   pattern: ^(?i)(Drop|Reject)?$
                   type: string
                 iptablesLockProbeInterval:
                   description: |-
                     IptablesLockProbeInterval configures the interval between attempts to claim
                     the xtables lock.  Shorter intervals are more responsive but use more CPU.  [Default: 50ms]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 iptablesMangleAllowAction:
                   description: |-
                     IptablesMangleAllowAction controls what happens to traffic that is accepted by a Felix policy chain in the
@@ -865,6 +1028,12 @@ spec:
                   maximum: 4294967295
                   minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must have at least 5 bits set
+                      reason: FieldValueInvalid
+                      rule:
+                        "[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648].filter(b,
+                        (self / b) % 2 == 1).size() >= 5"
                 iptablesNATOutgoingInterfaceFilter:
                   description: |-
                     This parameter can be used to limit the host interfaces on which Calico will apply SNAT to traffic leaving a
@@ -880,8 +1049,11 @@ spec:
                     to the dataplane that it schedules an extra read back in order to check the write was not
                     clobbered by another process. This should only occur if another application on the system
                     doesn't respect the iptables lock. [Default: 1s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 iptablesRefreshInterval:
                   description: |-
                     IptablesRefreshInterval is the period at which Felix re-checks the IP sets
@@ -890,19 +1062,26 @@ spec:
                     other refresh intervals as a workaround for a Linux kernel bug that was fixed in kernel
                     version 4.11. If you are using v4.11 or greater you may want to set this to, a higher value
                     to reduce Felix CPU usage. [Default: 10s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 ipv4ElevatedRoutePriority:
                   description: |-
                     Route Priority value for an elevated priority Calico-programmed IPv4 route.  Note, higher
                     values mean lower priority.  Elevated priority is used during VM live migration, and for
                     optimal behaviour IPv4ElevatedRoutePriority must be less than IPv4NormalRoutePriority
                     [Default: 512]
+                  maximum: 2147483646
+                  minimum: 1
                   type: integer
                 ipv4NormalRoutePriority:
                   description: |-
                     Route Priority value for a normal priority Calico-programmed IPv4 route.  Note, higher
                     values mean lower priority. [Default: 1024]
+                  maximum: 2147483646
+                  minimum: 1
                   type: integer
                 ipv6ElevatedRoutePriority:
                   description: |-
@@ -910,11 +1089,15 @@ spec:
                     values mean lower priority.  Elevated priority is used during VM live migration, and for
                     optimal behaviour IPv6ElevatedRoutePriority must be less than IPv6NormalRoutePriority
                     [Default: 512]
+                  maximum: 2147483646
+                  minimum: 1
                   type: integer
                 ipv6NormalRoutePriority:
                   description: |-
                     Route Priority value for a normal priority Calico-programmed IPv6 route.  Note, higher
                     values mean lower priority. [Default: 1024]
+                  maximum: 2147483646
+                  minimum: 1
                   type: integer
                 ipv6Support:
                   description:
@@ -947,17 +1130,31 @@ spec:
                     anyOf:
                       - type: integer
                       - type: string
+                    maxLength: 11
                     pattern: ^.*
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                      - message: port ranges must be written low:high
+                        reason: FieldValueInvalid
+                        rule:
+                          type(self) != string || !self.contains(':') || int(self.split(':')[0])
+                          <= int(self.split(':')[1])
                   maxItems: 7
                   type: array
+                  x-kubernetes-validations:
+                    - message: kubeNodePortRanges must not contain named ports
+                      reason: FieldValueInvalid
+                      rule: self.all(p, type(p) == int || p.matches('^[0-9:]+$'))
                 liveMigrationRouteConvergenceTime:
                   description: |-
                     LiveMigrationRouteConvergenceTime is the time to keep elevated route priority after a
                     VM live migration completes.  This allows routes to converge across the cluster before
                     reverting to normal priority. [Default: 30s]
-                  pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 localSubnetL2Reachability:
                   description: |-
                     LocalSubnetL2Reachability controls whether Felix automatically responds to
@@ -978,10 +1175,16 @@ spec:
                     to disable periodic re-announcement, leaving only the one-shot announce when an
                     IP is added. [Default: 120s]
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 logActionRateLimit:
                   description: |-
                     LogActionRateLimit sets the rate of hitting a Log action. The value must be in the format "N/unit",
                     where N is a number and unit is one of: second, minute, hour, or day. For example: "10/second" or "100/hour".
+                    When LogConnectionTransitions is enabled, this also bounds the follow-up logs: a connection whose
+                    initial log was suppressed by this rate limit gets no follow-up log either.
                   pattern: ^[1-9]\d{0,3}/(?:second|minute|hour|day)$
                   type: string
                 logActionRateLimitBurst:
@@ -991,12 +1194,46 @@ spec:
                   maximum: 9999
                   minimum: 0
                   type: integer
+                logConnectionTransitions:
+                  description: |-
+                    LogConnectionTransitions controls whether Felix emits an additional kernel log recording the
+                    first observed response for each connection that matched a policy rule with a Log action.
+                    When set to FirstResponseAfterLog, each connection whose initial log was emitted gets one
+                    follow-up log, prefixed with LogConnectionTransitionsPrefix plus a suffix identifying the
+                    transition: "-est" when the first reply packet is seen, "-rst" when the response is a TCP
+                    RST (connection refused), or "-icmp-err" when the response is a related ICMP error (e.g.
+                    port unreachable). The log body is the standard kernel packet log of the response packet.
+                    For "-est" and "-rst" its 5-tuple is the original policy Log line's with source and
+                    destination swapped; for "-icmp-err" the bracketed inner header carries the original
+                    5-tuple unswapped. A logged connection with no follow-up log never received a response.
+                    Connections whose initial log was suppressed by LogActionRateLimit get no follow-up log
+                    either, so every follow-up log pairs with an initial one. Enabling this consumes one bit
+                    from the Iptables/NftablesMarkMask space. Not supported in eBPF mode.
+                    [Default: Disabled]
+                  enum:
+                    - Disabled
+                    - FirstResponseAfterLog
+                  type: string
+                logConnectionTransitionsPrefix:
+                  description: |-
+                    LogConnectionTransitionsPrefix is the log prefix used for the logs emitted when
+                    LogConnectionTransitions is enabled; the transition suffix ("-est", "-rst" or "-icmp-err")
+                    is appended to it. Unlike LogPrefix, it does not support %-specifiers (such as %p): the
+                    rules that emit these logs are shared by all policies, so per-policy values cannot be
+                    substituted and any %-specifiers are rendered literally. [Default: calico-response]
+                  pattern: "^([a-zA-Z0-9%: /_-])*$"
+                  type: string
                 logDebugFilenameRegex:
                   description: |-
                     LogDebugFilenameRegex controls which source code files have their Debug log output included in the logs.
                     Only logs from files with names that match the given regular expression are included.  The filter only applies
                     to Debug level logs.
+                  maxLength: 1024
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a valid regular expression
+                      reason: FieldValueInvalid
+                      rule: type('x'.matches(self)) == bool
                 logFilePath:
                   description:
                     "LogFilePath is the full path to the Felix log. Set to
@@ -1037,6 +1274,8 @@ spec:
                   description: |-
                     MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
                     if using the nftables backend.
+                  maximum: 4294967295
+                  minimum: 1024
                   type: integer
                 metadataAddr:
                   description: |-
@@ -1050,13 +1289,20 @@ spec:
                     MetadataPort is the port of the metadata server. This, combined with global.MetadataAddr (if
                     not 'None'), is used to set up a NAT rule, from 169.254.169.254:80 to MetadataAddr:MetadataPort.
                     In most cases this should not need to be changed [Default: 8775].
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 mtuIfacePattern:
                   description: |-
                     MTUIfacePattern is a regular expression that controls which interfaces Felix should scan in order
                     to calculate the host's MTU.
                     This should not match workload interfaces (usually named cali...).
+                  maxLength: 1024
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a valid regular expression
+                      reason: FieldValueInvalid
+                      rule: type('x'.matches(self)) == bool
                 natOutgoingAddress:
                   description: |-
                     NATOutgoingAddress specifies an address to use when performing source NAT for traffic in a natOutgoing pool that
@@ -1088,8 +1334,11 @@ spec:
                   description: |-
                     NetlinkTimeout is the timeout when talking to the kernel over the netlink protocol, used for programming
                     routes, rules, and other kernel objects. [Default: 10s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 nftablesFilterAllowAction:
                   description: |-
                     NftablesFilterAllowAction controls the nftables action that Felix uses to represent the "allow" policy verdict
@@ -1101,7 +1350,32 @@ spec:
                   description: |-
                     NftablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default, Calico
                     blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+                    Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
                   pattern: ^(?i)(Drop|Reject)?$
+                  type: string
+                nftablesFlowTableDataIfacePattern:
+                  description: |-
+                    NFTablesFlowTableDataIfacePattern is a regular expression that controls which host
+                    interfaces are added to the nftables flowtable, so that traffic forwarded between those
+                    interfaces and local workloads is offloaded to the flowtable fast path. Leave empty to
+                    offload only workload-to-workload traffic. Only takes effect when NFTablesFlowTableOffload
+                    is not Disabled. [Default: ""]
+                  maxLength: 1024
+                  type: string
+                  x-kubernetes-validations:
+                    - message: must be a valid regular expression
+                      reason: FieldValueInvalid
+                      rule: type('x'.matches(self)) == bool
+                nftablesFlowTableOffload:
+                  default: Disabled
+                  description: |-
+                    NFTablesFlowTableOffload controls which traffic nftables flowtable offload is enabled for,
+                    for improved forwarding performance. When set to "All", established connections accepted by
+                    Calico policy are offloaded to the kernel's flowtable fast path. Only applies when
+                    nftables mode is active. [Default: Disabled]
+                  enum:
+                    - All
+                    - Disabled
                   type: string
                 nftablesMangleAllowAction:
                   description: |-
@@ -1119,11 +1393,18 @@ spec:
                   maximum: 4294967295
                   minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must have at least 5 bits set
+                      reason: FieldValueInvalid
+                      rule:
+                        "[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648].filter(b,
+                        (self / b) % 2 == 1).size() >= 5"
                 nftablesMode:
                   default: Auto
-                  description:
-                    "NFTablesMode configures nftables support in Felix. [Default:
-                    Auto]"
+                  description: |-
+                    NFTablesMode configures nftables support in Felix. In Auto mode, Felix uses the
+                    nftables dataplane if kube-proxy is detected to be running in nftables mode.
+                    [Default: Auto]
                   enum:
                     - Disabled
                     - Enabled
@@ -1134,6 +1415,10 @@ spec:
                     "NftablesRefreshInterval controls the interval at which
                     Felix periodically refreshes the nftables rules. [Default: 90s]"
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 nodeSelector:
                   description: |-
                     NodeSelector is an optional label selector that restricts this FelixConfiguration
@@ -1155,7 +1440,10 @@ spec:
                     OpenstackRegion is the name of the region that a particular Felix belongs to. In a multi-region
                     Calico/OpenStack deployment, this must be configured somehow for each Felix (here in the datamodel,
                     or in felix.cfg or the environment on each compute node), and must match the [calico]
-                    openstack_region value configured in neutron.conf on each node. [Default: Empty]
+                    openstack_region value configured in neutron.conf on each node. The region is used in a
+                    namespace name, so it must be a DNS label of at most 46 characters. [Default: Empty]
+                  maxLength: 46
+                  pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
                   type: string
                 policySyncPathPrefix:
                   description: |-
@@ -1163,14 +1451,35 @@ spec:
                     like Application layer policy. [Default: Empty]
                   type: string
                 programClusterRoutes:
+                  default: EnabledIPIPOnly
                   description: |-
-                    ProgramClusterRoutes controls how a cluster node gets a route to a workload on another node,
-                    when that workload's IP comes from an IP Pool with vxlanMode: Never. When ProgramClusterRoutes is Disabled,
-                    it is expected that confd and BIRD will program that route. When ProgramClusterRoutes is Enabled, Felix program that route.
-                    Felix always programs such routes for IP Pools with vxlanMode: Always or vxlanMode: CrossSubnet. [Default: Disabled]
+                    ProgramClusterRoutes controls which "cluster routes" Felix programs, i.e. the routes that
+                    a node needs in order to reach workloads on other nodes.  It only applies to IP Pools
+                    with vxlanMode: Never; Felix always programs the cluster routes for IP Pools with
+                    vxlanMode: Always or vxlanMode: CrossSubnet.  The routes that Felix does not program here
+                    are expected to be programmed by Calico's BGP stack instead.  Below, an IPIP IP Pool is
+                    one with ipipMode: Always or CrossSubnet, and an unencapsulated one has ipipMode and
+                    vxlanMode both Never.
+
+                    - Disabled: Felix programs no cluster routes.
+                    - EnabledIPIPOnly: Felix programs them for IPIP IP Pools.
+                    - EnabledNoEncapOnly: Felix programs them for unencapsulated IP Pools.
+                    - Enabled: Felix programs them for both.
+
+                    This field must be kept consistent with BGPConfiguration.ProgramClusterRoutes, which
+                    makes the same choice from BIRD's side.  If both Felix and BIRD are enabled for the same
+                    kind of IP Pool they will fight over the routes; if neither is, there will be no cluster
+                    routes at all.
+
+                    Note: leaving the IPIP cluster routes to BGP, which the Disabled and EnabledNoEncapOnly
+                    values do, is deprecated as of v3.33 and will be removed in v3.35.
+
+                    [Default: EnabledIPIPOnly]
                   enum:
                     - Enabled
                     - Disabled
+                    - EnabledIPIPOnly
+                    - EnabledNoEncapOnly
                   type: string
                 prometheusGoMetricsEnabled:
                   description: |-
@@ -1191,6 +1500,11 @@ spec:
                   description: |-
                     PrometheusMetricsClientAuth specifies the client authentication type for the /metrics endpoint.
                     This determines how the server validates client certificates. Default is "NoClientCert".
+                  enum:
+                    - RequireAndVerifyClientCert
+                    - RequireAnyClientCert
+                    - VerifyClientCertIfGiven
+                    - NoClientCert
                   type: string
                 prometheusMetricsEnabled:
                   description:
@@ -1211,6 +1525,8 @@ spec:
                   description:
                     "PrometheusMetricsPort is the TCP port that the Prometheus
                     metrics server should bind to. [Default: 9091]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 prometheusProcessMetricsEnabled:
                   description: |-
@@ -1232,14 +1548,20 @@ spec:
                   description: |-
                     ReportingInterval is the interval at which Felix reports its status into the datastore or 0 to disable.
                     Must be non-zero in OpenStack deployments. [Default: 30s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 reportingTTL:
                   description:
                     "ReportingTTL is the time-to-live setting for process-wide
                     status reports. [Default: 90s]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 requireMTUFile:
                   description: |-
                     RequireMTUFile specifies whether mtu file is required to start the felix.
@@ -1250,8 +1572,11 @@ spec:
                     RouteRefreshInterval is the period at which Felix re-checks the routes
                     in the dataplane to ensure that no other process has accidentally broken Calico's rules.
                     Set to 0 to disable route refresh. [Default: 90s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 routeSource:
                   description: |-
                     RouteSource configures where Felix gets its routing information.
@@ -1286,7 +1611,8 @@ spec:
                   description: |-
                     Calico programs additional Linux route tables for various purposes.
                     RouteTableRanges specifies a set of table index ranges that Calico should use.
-                    Deprecates`RouteTableRange`, overrides `RouteTableRange`.
+                    Deprecates`RouteTableRange`, overrides `RouteTableRange`. The ranges may cover at most 65535
+                    tables in total.
                   items:
                     properties:
                       max:
@@ -1304,7 +1630,15 @@ spec:
                       - message: min must not be greater than max
                         reason: FieldValueInvalid
                         rule: self.min <= self.max
+                      - message: max must be <= 4294967295
+                        reason: FieldValueInvalid
+                        rule: self.max <= 4294967295
+                  maxItems: 100
                   type: array
+                  x-kubernetes-validations:
+                    - message: routeTableRanges must cover at most 65535 tables in total
+                      reason: FieldValueInvalid
+                      rule: self.map(r, r.max - r.min + 1).sum() <= 65535
                 serviceLoopPrevention:
                   description: |-
                     When service IP advertisement is enabled, prevent routing loops to service IPs that are
@@ -1327,14 +1661,20 @@ spec:
                   description:
                     "UsageReportingInitialDelay controls the minimum delay
                     before Felix makes a report. [Default: 300s]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 usageReportingInterval:
                   description:
                     "UsageReportingInterval controls the interval at which
                     Felix makes reports. [Default: 86400s]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a positive duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) > duration('0s')
                 useInternalDataplaneDriver:
                   description: |-
                     UseInternalDataplaneDriver, if true, Felix will use its internal dataplane programming logic.  If false, it
@@ -1349,21 +1689,54 @@ spec:
                   description: |-
                     VXLANMTU is the MTU to set on the IPv4 VXLAN tunnel device.  Optional as Felix auto-detects the MTU based on the
                     MTU of the host's interfaces. [Default: 0 (auto-detect)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 68
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 68
                 vxlanMTUV6:
                   description: |-
                     VXLANMTUV6 is the MTU to set on the IPv6 VXLAN tunnel device. Optional as Felix auto-detects the MTU based on the
                     MTU of the host's interfaces. [Default: 0 (auto-detect)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 1280
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1280
                 vxlanPort:
                   description:
                     "VXLANPort is the UDP port number to use for VXLAN traffic.
                     [Default: 4789]"
+                  maximum: 65535
+                  minimum: 1
+                  type: integer
+                vxlanSrcPortMax:
+                  description: |-
+                    VXLANSrcPortMax is the upper bound (inclusive) of the UDP source port range used by Felix for outgoing
+                    VXLAN-encapsulated traffic. See VXLANSrcPortMin. [Default: 0 (unset)]
+                  maximum: 65535
+                  minimum: 0
+                  type: integer
+                vxlanSrcPortMin:
+                  description: |-
+                    VXLANSrcPortMin is the lower bound (inclusive) of the UDP source port range used by Felix for outgoing
+                    VXLAN-encapsulated traffic. If both VXLANSrcPortMin and VXLANSrcPortMax are set, the kernel VXLAN tunnel
+                    device and the eBPF dataplane's VXLAN encap will pick source ports within [VXLANSrcPortMin, VXLANSrcPortMax].
+                    VXLANSrcPortMin must be strictly less than VXLANSrcPortMax.
+                    If unset (or zero), the kernel/dataplane default is used. [Default: 0 (unset)]
+                  maximum: 65535
+                  minimum: 0
                   type: integer
                 vxlanVNI:
                   description: |-
                     VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-                    in use on your system. [Default: 4096]
+                    in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
+                  maximum: 16777215
+                  minimum: 1
                   type: integer
                 windowsManageFirewallRules:
                   description:
@@ -1405,32 +1778,53 @@ spec:
                   description:
                     "WireguardPersistentKeepAlive controls Wireguard PersistentKeepalive
                     option. Set 0 to disable. [Default: 0]"
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
                 wireguardListeningPort:
                   description:
                     "WireguardListeningPort controls the listening port used
                     by IPv4 Wireguard. [Default: 51820]"
+                  maximum: 65535
+                  minimum: 1
                   type: integer
                 wireguardListeningPortV6:
                   description:
                     "WireguardListeningPortV6 controls the listening port
                     used by IPv6 Wireguard. [Default: 51821]"
+                  maximum: 65535
+                  minimum: 1
                   type: integer
                 wireguardMTU:
                   description:
                     "WireguardMTU controls the MTU on the IPv4 Wireguard
                     interface. See Configuring MTU [Default: 1440]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 68
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 68
                 wireguardMTUV6:
                   description:
                     "WireguardMTUV6 controls the MTU on the IPv6 Wireguard
                     interface. See Configuring MTU [Default: 1420]"
+                  maximum: 65535
+                  minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (auto-detect) or at least 1280
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1280
                 wireguardRoutingRulePriority:
                   description:
                     "WireguardRoutingRulePriority controls the priority value
                     to use for the Wireguard routing rule. [Default: 99]"
+                  maximum: 32765
+                  minimum: 1
                   type: integer
                 wireguardThreadingEnabled:
                   description: |-
@@ -1457,10 +1851,32 @@ spec:
                     XDPRefreshInterval is the period at which Felix re-checks all XDP state to ensure that no
                     other process has accidentally broken Calico's BPF maps or attached programs. Set to 0 to
                     disable XDP refresh. [Default: 90s]
-                  pattern: ^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$
                   type: string
+                  x-kubernetes-validations:
+                    - message: must be a non-negative duration, such as 90s or 1m30s
+                      reason: FieldValueInvalid
+                      rule: duration(self) >= duration('0s')
               type: object
               x-kubernetes-validations:
+                - message:
+                    vxlanSrcPortMin and vxlanSrcPortMax must both be set or both
+                    be unset
+                  optionalOldSelf: true
+                  reason: FieldValueInvalid
+                  rule:
+                    (oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0)
+                    == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0)
+                    == self.?vxlanSrcPortMax.orValue(0)) || ((self.?vxlanSrcPortMin.orValue(0)
+                    == 0) == (self.?vxlanSrcPortMax.orValue(0) == 0))
+                - message: vxlanSrcPortMin must be less than vxlanSrcPortMax
+                  optionalOldSelf: true
+                  reason: FieldValueInvalid
+                  rule:
+                    (oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0)
+                    == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0)
+                    == self.?vxlanSrcPortMax.orValue(0)) || self.?vxlanSrcPortMin.orValue(0)
+                    == 0 || self.?vxlanSrcPortMax.orValue(0) == 0 || self.vxlanSrcPortMin
+                    < self.vxlanSrcPortMax
                 - message: routeTableRange and routeTableRanges cannot both be set
                   reason: FieldValueForbidden
                   rule: "!has(self.routeTableRange) || !has(self.routeTableRanges)"

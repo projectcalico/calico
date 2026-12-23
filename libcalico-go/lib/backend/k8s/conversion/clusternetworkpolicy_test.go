@@ -21,7 +21,7 @@ import (
 	"github.com/projectcalico/api/pkg/lib/numorstring"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	clusternetpol "sigs.k8s.io/network-policy-api/apis/v1alpha2"
+	clusternetpol "sigs.k8s.io/network-policy-api/apis/v1beta1"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
@@ -573,6 +573,30 @@ var _ = Describe("Test ClusterNetworkPolicy conversion - Admin tier", func() {
 
 		// There should be no Egress rules
 		Expect(gnp.Spec.Egress).To(HaveLen(0))
+	})
+
+	// Policy views read a policy's last-updated time from its managed fields.
+	It("should keep the managed fields of a ClusterNetworkPolicy", func() {
+		updated := metav1.NewTime(metav1.Now().Rfc3339Copy().Time)
+		managedFields := []metav1.ManagedFieldsEntry{{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationUpdate, Time: &updated}}
+		cnp := clusternetpol.ClusterNetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:          "test.policy",
+				UID:           types.UID("30316465-6365-4463-ad63-3564622d3638"),
+				ManagedFields: managedFields,
+			},
+			Spec: clusternetpol.ClusterNetworkPolicySpec{
+				Priority: 500,
+				Tier:     clusternetpol.AdminTier,
+				Subject: clusternetpol.ClusterNetworkPolicySubject{
+					Namespaces: &metav1.LabelSelector{},
+				},
+			},
+		}
+
+		gnp := convertToGNP(&cnp, nil)
+
+		Expect(gnp.ManagedFields).To(Equal(managedFields))
 	})
 
 	It("should parse an ClusterNetworkPolicy with Namespaces subject and multiple peers", func() {
@@ -2333,6 +2357,51 @@ var _ = Describe("Test ClusterNetworkPolicy conversion - malformed policies", fu
 		}))
 		Expect(kvp.Revision).To(Equal("5678"))
 	})
+
+	// An empty protocol entry is what remains of a rule after the API server prunes
+	// a field missing from the installed CRD, such as destinationNamedPort.
+	DescribeTable("should fail closed on an empty protocol entry",
+		func(action clusternetpol.ClusterNetworkPolicyRuleAction, expectedEgress []apiv3.Rule) {
+			rule := clusternetpol.ClusterNetworkPolicyEgressRule{
+				Name:   "pruned-named-port",
+				Action: action,
+				Protocols: []clusternetpol.ClusterNetworkPolicyProtocol{
+					{TCP: &clusternetpol.ClusterNetworkPolicyProtocolTCP{
+						DestinationPort: &clusternetpol.Port{Number: 443},
+					}},
+					{},
+				},
+				To: []clusternetpol.ClusterNetworkPolicyEgressPeer{
+					{Namespaces: &metav1.LabelSelector{}},
+				},
+			}
+			cnp := clusternetpol.ClusterNetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "test.policy"},
+				Spec: clusternetpol.ClusterNetworkPolicySpec{
+					Tier:     clusternetpol.AdminTier,
+					Priority: 100,
+					Subject: clusternetpol.ClusterNetworkPolicySubject{
+						Namespaces: &metav1.LabelSelector{},
+					},
+					Egress: []clusternetpol.ClusterNetworkPolicyEgressRule{rule},
+				},
+			}
+			expectedErr := cerrors.ErrorClusterNetworkPolicyConversion{
+				PolicyName: "test.policy",
+				Rules: []cerrors.ErrorClusterNetworkPolicyConversionRule{{
+					EgressRule: &rule,
+					Reason:     "k8s rule couldn't be converted: protocol entry has no supported fields set",
+				}},
+			}
+
+			gnp := convertToGNP(&cnp, &expectedErr)
+
+			Expect(gnp.Spec.Egress).To(Equal(expectedEgress))
+		},
+		Entry("Accept rule is dropped", clusternetpol.ClusterNetworkPolicyRuleActionAccept, []apiv3.Rule(nil)),
+		Entry("Deny rule becomes deny-all", clusternetpol.ClusterNetworkPolicyRuleActionDeny, []apiv3.Rule{{Action: apiv3.Deny}}),
+		Entry("Pass rule becomes deny-all", clusternetpol.ClusterNetworkPolicyRuleActionPass, []apiv3.Rule{{Action: apiv3.Deny}}),
+	)
 })
 
 func convertToGNP(

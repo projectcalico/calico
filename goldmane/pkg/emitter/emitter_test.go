@@ -1,4 +1,4 @@
-// Copyright (c) 2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -37,8 +37,8 @@ import (
 	"github.com/projectcalico/calico/goldmane/pkg/storage"
 	"github.com/projectcalico/calico/goldmane/pkg/types"
 	"github.com/projectcalico/calico/goldmane/proto"
+	"github.com/projectcalico/calico/lib/logrusr"
 	"github.com/projectcalico/calico/lib/std/time"
-	"github.com/projectcalico/calico/libcalico-go/lib/logutils"
 )
 
 var emt *emitter.Emitter
@@ -48,7 +48,7 @@ var configMapKey = ktypes.NamespacedName{Name: "flow-emitter-state", Namespace: 
 func setupTest(t *testing.T, opts ...emitter.Option) func() {
 	// Hook logrus into testing.T
 	utils.ConfigureLogging("DEBUG")
-	logCancel := logutils.RedirectLogrusToTestingT(t)
+	logCancel := logrusr.RedirectLogrusToTestingT(t)
 
 	// Run the emitter.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -442,8 +442,12 @@ func TestStaleBuckets(t *testing.T) {
 		return numBucketsEmitted == 1
 	}, 5*time.Second, 500*time.Millisecond)
 
-	// The timestamp should be updated.
-	err = kcli.Get(context.Background(), configMapKey, cm)
-	require.NoError(t, err)
-	require.Equal(t, "70", cm.Data["latestTimestamp"])
+	// The timestamp should be updated. The emitter saves it only after the POST above returns, and
+	// the server counts the bucket before replying, so poll rather than reading once.
+	require.Eventually(t, func() bool {
+		if err := kcli.Get(context.Background(), configMapKey, cm); err != nil {
+			return false
+		}
+		return cm.Data["latestTimestamp"] == "70"
+	}, 5*time.Second, 100*time.Millisecond)
 }

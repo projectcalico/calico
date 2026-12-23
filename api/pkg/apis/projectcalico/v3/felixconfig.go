@@ -70,6 +70,18 @@ const (
 	NFTablesModeAuto     NFTablesMode = "Auto"
 )
 
+// NFTablesFlowTableOffload controls which traffic nftables flowtable offload is enabled for. When
+// set to "All", established connections that have been accepted by Calico policy are offloaded to
+// the kernel's flowtable fast path, bypassing most of the networking stack for improved throughput.
+// +enum
+// +kubebuilder:validation:Enum=All;Disabled
+type NFTablesFlowTableOffload string
+
+const (
+	NFTablesFlowTableOffloadAll      NFTablesFlowTableOffload = "All"
+	NFTablesFlowTableOffloadDisabled NFTablesFlowTableOffload = "Disabled"
+)
+
 // +kubebuilder:validation:Enum=DoNothing;Enable;Disable
 type AWSSrcDstCheckOption string
 
@@ -79,12 +91,13 @@ const (
 	AWSSrcDstCheckOptionDisable   AWSSrcDstCheckOption = "Disable"
 )
 
-// +kubebuilder:validation:Enum=TC;TCX
+// +kubebuilder:validation:Enum=TC;TCX;Netkit
 type BPFAttachOption string
 
 const (
-	BPFAttachOptionTC  BPFAttachOption = "TC"
-	BPFAttachOptionTCX BPFAttachOption = "TCX"
+	BPFAttachOptionTC     BPFAttachOption = "TC"
+	BPFAttachOptionTCX    BPFAttachOption = "TCX"
+	BPFAttachOptionNetkit BPFAttachOption = "Netkit"
 )
 
 // +kubebuilder:validation:Enum=Enabled;Disabled
@@ -118,6 +131,14 @@ const (
 	BPFConnectTimeLBTCP      BPFConnectTimeLBType = "TCP"
 	BPFConnectTimeLBEnabled  BPFConnectTimeLBType = "Enabled"
 	BPFConnectTimeLBDisabled BPFConnectTimeLBType = "Disabled"
+)
+
+// +kubebuilder:validation:Enum=TunnelAddress;HostAddress
+type BPFOverlayHostSourceIPType string
+
+const (
+	BPFOverlayHostSourceIPTunnelAddress BPFOverlayHostSourceIPType = "TunnelAddress"
+	BPFOverlayHostSourceIPHostAddress   BPFOverlayHostSourceIPType = "HostAddress"
 )
 
 // +kubebuilder:validation:Enum=Auto;Userspace;BPFProgram
@@ -161,7 +182,15 @@ const (
 	NATOutgoingExclusionsIPPoolsAndHostIPs NATOutgoingExclusionsType = "IPPoolsAndHostIPs"
 )
 
-// +kubebuilder:validation:enum=RequireAndVerifyClientCert;RequireAnyClientCert;VerifyClientCertIfGiven;NoClientCert
+// +kubebuilder:validation:Enum=Disabled;FirstResponseAfterLog
+type LogConnectionTransitionsMode string
+
+const (
+	LogConnectionTransitionsDisabled              LogConnectionTransitionsMode = "Disabled"
+	LogConnectionTransitionsFirstResponseAfterLog LogConnectionTransitionsMode = "FirstResponseAfterLog"
+)
+
+// +kubebuilder:validation:Enum=RequireAndVerifyClientCert;RequireAnyClientCert;VerifyClientCertIfGiven;NoClientCert
 type PrometheusMetricsClientAuthType string
 
 const (
@@ -172,6 +201,8 @@ const (
 )
 
 // FelixConfigurationSpec contains the values of the Felix configuration.
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0) == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0) == self.?vxlanSrcPortMax.orValue(0)) || ((self.?vxlanSrcPortMin.orValue(0) == 0) == (self.?vxlanSrcPortMax.orValue(0) == 0))",message="vxlanSrcPortMin and vxlanSrcPortMax must both be set or both be unset",reason=FieldValueInvalid,optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="(oldSelf.hasValue() && oldSelf.value().?vxlanSrcPortMin.orValue(0) == self.?vxlanSrcPortMin.orValue(0) && oldSelf.value().?vxlanSrcPortMax.orValue(0) == self.?vxlanSrcPortMax.orValue(0)) || self.?vxlanSrcPortMin.orValue(0) == 0 || self.?vxlanSrcPortMax.orValue(0) == 0 || self.vxlanSrcPortMin < self.vxlanSrcPortMax",message="vxlanSrcPortMin must be less than vxlanSrcPortMax",reason=FieldValueInvalid,optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.routeTableRange) || !has(self.routeTableRanges)",message="routeTableRange and routeTableRanges cannot both be set",reason=FieldValueForbidden
 // +kubebuilder:validation:XValidation:rule="!has(self.natOutgoingAddress) || size(self.natOutgoingAddress) == 0 || (isIP(self.natOutgoingAddress) && ip(self.natOutgoingAddress).family() == 4)",message="natOutgoingAddress must be a valid IPv4 address",reason=FieldValueInvalid
 // +kubebuilder:validation:XValidation:rule="!has(self.deviceRouteSourceAddress) || size(self.deviceRouteSourceAddress) == 0 || (isIP(self.deviceRouteSourceAddress) && ip(self.deviceRouteSourceAddress).family() == 4)",message="deviceRouteSourceAddress must be a valid IPv4 address",reason=FieldValueInvalid
@@ -191,7 +222,7 @@ type FelixConfigurationSpec struct {
 	// configuration.
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
-	NodeSelector *string `json:"nodeSelector,omitempty" confignamev1:"-"`
+	NodeSelector *string `json:"nodeSelector,omitempty" validate:"omitempty,selector" confignamev1:"-"`
 
 	// UseInternalDataplaneDriver, if true, Felix will use its internal dataplane programming logic.  If false, it
 	// will launch an external dataplane driver and communicate with it over protobuf.
@@ -203,6 +234,8 @@ type FelixConfigurationSpec struct {
 
 	// DataplaneWatchdogTimeout is the readiness/liveness timeout used for Felix's (internal) dataplane driver.
 	// Deprecated: replaced by the generic HealthTimeoutOverrides.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DataplaneWatchdogTimeout *metav1.Duration `json:"dataplaneWatchdogTimeout,omitempty" configv1timescale:"seconds"`
 
 	// IPv6Support controls whether Felix enables support for IPv6 (if supported by the in-use dataplane).
@@ -212,13 +245,13 @@ type FelixConfigurationSpec struct {
 	// in the dataplane to ensure that no other process has accidentally broken Calico's rules.
 	// Set to 0 to disable route refresh. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	RouteRefreshInterval *metav1.Duration `json:"routeRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// InterfaceRefreshInterval is the period at which Felix rescans local interfaces to verify their state.
 	// The rescan can be disabled by setting the interval to 0.
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	InterfaceRefreshInterval *metav1.Duration `json:"interfaceRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// IptablesRefreshInterval is the period at which Felix re-checks the IP sets
@@ -228,7 +261,7 @@ type FelixConfigurationSpec struct {
 	// version 4.11. If you are using v4.11 or greater you may want to set this to, a higher value
 	// to reduce Felix CPU usage. [Default: 10s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IptablesRefreshInterval *metav1.Duration `json:"iptablesRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// IptablesPostWriteCheckInterval is the period after Felix has done a write
@@ -236,13 +269,13 @@ type FelixConfigurationSpec struct {
 	// clobbered by another process. This should only occur if another application on the system
 	// doesn't respect the iptables lock. [Default: 1s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IptablesPostWriteCheckInterval *metav1.Duration `json:"iptablesPostWriteCheckInterval,omitempty" configv1timescale:"seconds" confignamev1:"IptablesPostWriteCheckIntervalSecs"`
 
 	// IptablesLockProbeInterval configures the interval between attempts to claim
 	// the xtables lock.  Shorter intervals are more responsive but use more CPU.  [Default: 50ms]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IptablesLockProbeInterval *metav1.Duration `json:"iptablesLockProbeInterval,omitempty" configv1timescale:"milliseconds" confignamev1:"IptablesLockProbeIntervalMillis"`
 
 	// FeatureDetectOverride is used to override feature detection based on auto-detected platform
@@ -262,11 +295,13 @@ type FelixConfigurationSpec struct {
 	// IpsetsRefreshInterval controls the period at which Felix re-checks all IP sets to look for discrepancies.
 	// Set to 0 to disable the periodic refresh. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	IpsetsRefreshInterval *metav1.Duration `json:"ipsetsRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
 	// if using the nftables backend.
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	MaxIpsetSize *int `json:"maxIpsetSize,omitempty"`
 
 	// IptablesBackend controls which backend of iptables will be used. The default is `Auto`.
@@ -281,13 +316,13 @@ type FelixConfigurationSpec struct {
 	// other process has accidentally broken Calico's BPF maps or attached programs. Set to 0 to
 	// disable XDP refresh. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	XDPRefreshInterval *metav1.Duration `json:"xdpRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// NetlinkTimeout is the timeout when talking to the kernel over the netlink protocol, used for programming
 	// routes, rules, and other kernel objects. [Default: 10s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	NetlinkTimeout *metav1.Duration `json:"netlinkTimeout,omitempty" configv1timescale:"seconds" confignamev1:"NetlinkTimeoutSecs"`
 
 	// MetadataAddr is the IP address or domain name of the server that can answer VM queries for
@@ -299,12 +334,17 @@ type FelixConfigurationSpec struct {
 	// MetadataPort is the port of the metadata server. This, combined with global.MetadataAddr (if
 	// not 'None'), is used to set up a NAT rule, from 169.254.169.254:80 to MetadataAddr:MetadataPort.
 	// In most cases this should not need to be changed [Default: 8775].
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	MetadataPort *int `json:"metadataPort,omitempty"`
 
 	// OpenstackRegion is the name of the region that a particular Felix belongs to. In a multi-region
 	// Calico/OpenStack deployment, this must be configured somehow for each Felix (here in the datamodel,
 	// or in felix.cfg or the environment on each compute node), and must match the [calico]
-	// openstack_region value configured in neutron.conf on each node. [Default: Empty]
+	// openstack_region value configured in neutron.conf on each node. The region is used in a
+	// namespace name, so it must be a DNS label of at most 46 characters. [Default: Empty]
+	// +kubebuilder:validation:MaxLength=46
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$`
 	OpenstackRegion string `json:"openstackRegion,omitempty"`
 
 	// InterfacePrefix is the interface name prefix that identifies workload endpoints and so distinguishes
@@ -352,6 +392,7 @@ type FelixConfigurationSpec struct {
 
 	// IptablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default Calico blocks traffic
 	// with an iptables "DROP" action. If you want to use "REJECT" action instead you can configure it in here.
+	// REJECT only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses DROP.
 	// +kubebuilder:validation:Pattern=`^(?i)(Drop|Reject)?$`
 	IptablesFilterDenyAction string `json:"iptablesFilterDenyAction,omitempty"`
 
@@ -369,6 +410,8 @@ type FelixConfigurationSpec struct {
 
 	// LogActionRateLimit sets the rate of hitting a Log action. The value must be in the format "N/unit",
 	// where N is a number and unit is one of: second, minute, hour, or day. For example: "10/second" or "100/hour".
+	// When LogConnectionTransitions is enabled, this also bounds the follow-up logs: a connection whose
+	// initial log was suppressed by this rate limit gets no follow-up log either.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[1-9]\d{0,3}/(?:second|minute|hour|day)$`
 	LogActionRateLimit *string `json:"logActionRateLimit,omitempty"`
@@ -378,6 +421,32 @@ type FelixConfigurationSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=9999
 	LogActionRateLimitBurst *int `json:"logActionRateLimitBurst,omitempty"`
+
+	// LogConnectionTransitions controls whether Felix emits an additional kernel log recording the
+	// first observed response for each connection that matched a policy rule with a Log action.
+	// When set to FirstResponseAfterLog, each connection whose initial log was emitted gets one
+	// follow-up log, prefixed with LogConnectionTransitionsPrefix plus a suffix identifying the
+	// transition: "-est" when the first reply packet is seen, "-rst" when the response is a TCP
+	// RST (connection refused), or "-icmp-err" when the response is a related ICMP error (e.g.
+	// port unreachable). The log body is the standard kernel packet log of the response packet.
+	// For "-est" and "-rst" its 5-tuple is the original policy Log line's with source and
+	// destination swapped; for "-icmp-err" the bracketed inner header carries the original
+	// 5-tuple unswapped. A logged connection with no follow-up log never received a response.
+	// Connections whose initial log was suppressed by LogActionRateLimit get no follow-up log
+	// either, so every follow-up log pairs with an initial one. Enabling this consumes one bit
+	// from the Iptables/NftablesMarkMask space. Not supported in eBPF mode.
+	// [Default: Disabled]
+	// +optional
+	LogConnectionTransitions *LogConnectionTransitionsMode `json:"logConnectionTransitions,omitempty" validate:"omitempty,oneof=Disabled FirstResponseAfterLog"`
+
+	// LogConnectionTransitionsPrefix is the log prefix used for the logs emitted when
+	// LogConnectionTransitions is enabled; the transition suffix ("-est", "-rst" or "-icmp-err")
+	// is appended to it. Unlike LogPrefix, it does not support %-specifiers (such as %p): the
+	// rules that emit these logs are shared by all policies, so per-policy values cannot be
+	// substituted and any %-specifiers are rendered literally. [Default: calico-response]
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9%: /_-])*$`
+	LogConnectionTransitionsPrefix string `json:"logConnectionTransitionsPrefix,omitempty"`
 
 	// LogFilePath is the full path to the Felix log. Set to none to disable file logging. [Default: /var/log/calico/felix.log]
 	LogFilePath string `json:"logFilePath,omitempty"`
@@ -398,6 +467,8 @@ type FelixConfigurationSpec struct {
 	// LogDebugFilenameRegex controls which source code files have their Debug log output included in the logs.
 	// Only logs from files with names that match the given regular expression are included.  The filter only applies
 	// to Debug level logs.
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="type('x'.matches(self)) == bool",message="must be a valid regular expression",reason=FieldValueInvalid
 	LogDebugFilenameRegex string `json:"logDebugFilenameRegex,omitempty" validate:"omitempty,regexp"`
 
 	// IPIPEnabled overrides whether Felix should configure an IPIP interface on the host. Optional as Felix
@@ -406,6 +477,9 @@ type FelixConfigurationSpec struct {
 
 	// IPIPMTU controls the MTU to set on the IPIP tunnel device.  Optional as Felix auto-detects the MTU based on the
 	// MTU of the host's interfaces. [Default: 0 (auto-detect)]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 68",message="must be 0 (auto-detect) or at least 68",reason=FieldValueInvalid
 	IPIPMTU *int `json:"ipipMTU,omitempty" confignamev1:"IpInIpMtu"`
 
 	// VXLANEnabled overrides whether Felix should create the VXLAN tunnel device for IPv4 VXLAN networking.
@@ -414,17 +488,44 @@ type FelixConfigurationSpec struct {
 
 	// VXLANMTU is the MTU to set on the IPv4 VXLAN tunnel device.  Optional as Felix auto-detects the MTU based on the
 	// MTU of the host's interfaces. [Default: 0 (auto-detect)]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 68",message="must be 0 (auto-detect) or at least 68",reason=FieldValueInvalid
 	VXLANMTU *int `json:"vxlanMTU,omitempty"`
 
 	// VXLANMTUV6 is the MTU to set on the IPv6 VXLAN tunnel device. Optional as Felix auto-detects the MTU based on the
 	// MTU of the host's interfaces. [Default: 0 (auto-detect)]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 1280",message="must be 0 (auto-detect) or at least 1280",reason=FieldValueInvalid
 	VXLANMTUV6 *int `json:"vxlanMTUV6,omitempty"`
 
 	// VXLANPort is the UDP port number to use for VXLAN traffic. [Default: 4789]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	VXLANPort *int `json:"vxlanPort,omitempty"`
 
+	// VXLANSrcPortMin is the lower bound (inclusive) of the UDP source port range used by Felix for outgoing
+	// VXLAN-encapsulated traffic. If both VXLANSrcPortMin and VXLANSrcPortMax are set, the kernel VXLAN tunnel
+	// device and the eBPF dataplane's VXLAN encap will pick source ports within [VXLANSrcPortMin, VXLANSrcPortMax].
+	// VXLANSrcPortMin must be strictly less than VXLANSrcPortMax.
+	// If unset (or zero), the kernel/dataplane default is used. [Default: 0 (unset)]
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	VXLANSrcPortMin *int `json:"vxlanSrcPortMin,omitempty"`
+
+	// VXLANSrcPortMax is the upper bound (inclusive) of the UDP source port range used by Felix for outgoing
+	// VXLAN-encapsulated traffic. See VXLANSrcPortMin. [Default: 0 (unset)]
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	VXLANSrcPortMax *int `json:"vxlanSrcPortMax,omitempty"`
+
 	// VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-	// in use on your system. [Default: 4096]
+	// in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=16777215
 	VXLANVNI *int `json:"vxlanVNI,omitempty"`
 
 	// AllowVXLANPacketsFromWorkloads controls whether Felix will add a rule to drop VXLAN encapsulated traffic
@@ -440,12 +541,12 @@ type FelixConfigurationSpec struct {
 	// ReportingInterval is the interval at which Felix reports its status into the datastore or 0 to disable.
 	// Must be non-zero in OpenStack deployments. [Default: 30s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	ReportingInterval *metav1.Duration `json:"reportingInterval,omitempty" configv1timescale:"seconds" confignamev1:"ReportingIntervalSecs"`
 
 	// ReportingTTL is the time-to-live setting for process-wide status reports. [Default: 90s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	ReportingTTL *metav1.Duration `json:"reportingTTL,omitempty" configv1timescale:"seconds" confignamev1:"ReportingTTLSecs"`
 
 	// EndpointReportingEnabled controls whether Felix reports endpoint status to the datastore. This is only used
@@ -455,7 +556,7 @@ type FelixConfigurationSpec struct {
 	// EndpointReportingDelay is the delay before Felix reports endpoint status to the datastore. This is only used
 	// by the OpenStack integration. [Default: 1s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	EndpointReportingDelay *metav1.Duration `json:"endpointReportingDelay,omitempty" configv1timescale:"seconds" confignamev1:"EndpointReportingDelaySecs"`
 
 	// EndpointStatusPathPrefix is the path to the directory where endpoint status will be written. Endpoint status
@@ -470,6 +571,7 @@ type FelixConfigurationSpec struct {
 	// [Default: 0xffff0000]
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=4294967295
+	// +kubebuilder:validation:XValidation:rule="[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648].filter(b, (self / b) % 2 == 1).size() >= 5",message="must have at least 5 bits set",reason=FieldValueInvalid
 	IptablesMarkMask *int64 `json:"iptablesMarkMask,omitempty"`
 
 	// DisableConntrackInvalidCheck disables the check for invalid connections in conntrack. While the conntrack
@@ -482,6 +584,8 @@ type FelixConfigurationSpec struct {
 	// HealthHost is the host that the health server should bind to. [Default: localhost]
 	HealthHost *string `json:"healthHost,omitempty"`
 	// HealthPort is the TCP port that the health server should bind to. [Default: 9099]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	HealthPort *int `json:"healthPort,omitempty"`
 
 	// HealthTimeoutOverrides allows the internal watchdog timeouts of individual subcomponents to be
@@ -498,6 +602,8 @@ type FelixConfigurationSpec struct {
 	PrometheusMetricsHost string `json:"prometheusMetricsHost,omitempty" validate:"omitempty,prometheusHost"`
 
 	// PrometheusMetricsPort is the TCP port that the Prometheus metrics server should bind to. [Default: 9091]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	PrometheusMetricsPort *int `json:"prometheusMetricsPort,omitempty"`
 
 	// PrometheusGoMetricsEnabled disables Go runtime metrics collection, which the Prometheus client does by default, when
@@ -528,26 +634,32 @@ type FelixConfigurationSpec struct {
 	// This determines how the server validates client certificates. Default is "NoClientCert".
 	PrometheusMetricsClientAuth *PrometheusMetricsClientAuthType `json:"prometheusMetricsClientAuth,omitempty" validate:"omitempty,oneof=RequireAndVerifyClientCert RequireAnyClientCert VerifyClientCertIfGiven NoClientCert"`
 
-	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+	// FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
 	// allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
 	// it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
 	// use the value "[]". The default value allows ssh access, DHCP, BGP, etcd and the Kubernetes API.
 	// [Default: tcp:22, udp:68, tcp:179, tcp:2379, tcp:2380, tcp:5473, tcp:6443, tcp:6666, tcp:6667 ]
+	// +kubebuilder:validation:MaxItems=1000
 	FailsafeInboundHostPorts *[]ProtoPort `json:"failsafeInboundHostPorts,omitempty"`
 
-	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+	// FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
 	// will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
 	// cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
 	// to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
 	// use the value "[]". The default value opens etcd's standard ports to ensure that Felix does not get cut off from etcd
 	// as well as allowing DHCP, DNS, BGP and the Kubernetes API.
 	// [Default: udp:53, udp:67, tcp:179, tcp:2379, tcp:2380, tcp:5473, tcp:6443, tcp:6666, tcp:6667 ]
+	// +kubebuilder:validation:MaxItems=1000
 	FailsafeOutboundHostPorts *[]ProtoPort `json:"failsafeOutboundHostPorts,omitempty"`
 
 	// KubeNodePortRanges holds list of port ranges used for service node ports. Only used if felix detects kube-proxy running in ipvs mode.
 	// Felix uses these ranges to separate host and workload traffic. [Default: 30000:32767].
 	// +kubebuilder:validation:MaxItems=7
+	// +kubebuilder:validation:items:XIntOrString
+	// +kubebuilder:validation:items:MaxLength=11
+	// +kubebuilder:validation:items:XValidation:rule="type(self) != string || !self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1])",message="port ranges must be written low:high",reason=FieldValueInvalid
+	// +kubebuilder:validation:XValidation:rule="self.all(p, type(p) == int || p.matches('^[0-9:]+$'))",message="kubeNodePortRanges must not contain named ports",reason=FieldValueInvalid
 	KubeNodePortRanges *[]numorstring.Port `json:"kubeNodePortRanges,omitempty" validate:"omitempty,dive"`
 
 	// PolicySyncPathPrefix is used to by Felix to communicate policy changes to external services,
@@ -560,12 +672,12 @@ type FelixConfigurationSpec struct {
 
 	// UsageReportingInitialDelay controls the minimum delay before Felix makes a report. [Default: 300s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	UsageReportingInitialDelay *metav1.Duration `json:"usageReportingInitialDelay,omitempty" configv1timescale:"seconds" confignamev1:"UsageReportingInitialDelaySecs"`
 
 	// UsageReportingInterval controls the interval at which Felix makes reports. [Default: 86400s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	UsageReportingInterval *metav1.Duration `json:"usageReportingInterval,omitempty" configv1timescale:"seconds" confignamev1:"UsageReportingIntervalSecs"`
 
 	// NATPortRange specifies the range of ports that is used for port mapping when doing outgoing NAT. When unset the default behavior of the
@@ -597,6 +709,8 @@ type FelixConfigurationSpec struct {
 
 	// DeviceRouteProtocol controls the protocol to set on routes programmed by Felix. The protocol is an 8-bit label
 	// used to identify the owner of the route.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=255
 	DeviceRouteProtocol *int `json:"deviceRouteProtocol,omitempty"`
 
 	// RemoveExternalRoutes Controls whether Felix will remove unexpected routes to workload interfaces. Felix will
@@ -604,11 +718,30 @@ type FelixConfigurationSpec struct {
 	// use a distinct protocol (in addition to setting this field to false).
 	RemoveExternalRoutes *bool `json:"removeExternalRoutes,omitempty"`
 
-	// ProgramClusterRoutes controls how a cluster node gets a route to a workload on another node,
-	// when that workload's IP comes from an IP Pool with vxlanMode: Never. When ProgramClusterRoutes is Disabled,
-	// it is expected that confd and BIRD will program that route. When ProgramClusterRoutes is Enabled, Felix program that route.
-	// Felix always programs such routes for IP Pools with vxlanMode: Always or vxlanMode: CrossSubnet. [Default: Disabled]
-	// +kubebuilder:validation:Enum=Enabled;Disabled
+	// ProgramClusterRoutes controls which "cluster routes" Felix programs, i.e. the routes that
+	// a node needs in order to reach workloads on other nodes.  It only applies to IP Pools
+	// with vxlanMode: Never; Felix always programs the cluster routes for IP Pools with
+	// vxlanMode: Always or vxlanMode: CrossSubnet.  The routes that Felix does not program here
+	// are expected to be programmed by Calico's BGP stack instead.  Below, an IPIP IP Pool is
+	// one with ipipMode: Always or CrossSubnet, and an unencapsulated one has ipipMode and
+	// vxlanMode both Never.
+	//
+	// - Disabled: Felix programs no cluster routes.
+	// - EnabledIPIPOnly: Felix programs them for IPIP IP Pools.
+	// - EnabledNoEncapOnly: Felix programs them for unencapsulated IP Pools.
+	// - Enabled: Felix programs them for both.
+	//
+	// This field must be kept consistent with BGPConfiguration.ProgramClusterRoutes, which
+	// makes the same choice from BIRD's side.  If both Felix and BIRD are enabled for the same
+	// kind of IP Pool they will fight over the routes; if neither is, there will be no cluster
+	// routes at all.
+	//
+	// Note: leaving the IPIP cluster routes to BGP, which the Disabled and EnabledNoEncapOnly
+	// values do, is deprecated as of v3.33 and will be removed in v3.35.
+	//
+	// [Default: EnabledIPIPOnly]
+	// +kubebuilder:validation:Enum=Enabled;Disabled;EnabledIPIPOnly;EnabledNoEncapOnly
+	// +kubebuilder:default=EnabledIPIPOnly
 	ProgramClusterRoutes *string `json:"programClusterRoutes,omitempty"`
 
 	// IPForwarding controls whether Felix sets the host sysctls to enable IP forwarding.  IP forwarding is required
@@ -620,6 +753,10 @@ type FelixConfigurationSpec struct {
 
 	// ExternalNodesCIDRList is a list of CIDR's of external, non-Calico nodes from which VXLAN/IPIP overlay traffic
 	// will be allowed.  By default, external tunneled traffic is blocked to reduce attack surface.
+	// Entries must be IPv4 CIDRs or IPv4 addresses.
+	// +kubebuilder:validation:MaxItems=10000
+	// +kubebuilder:validation:items:MaxLength=49
+	// +kubebuilder:validation:XValidation:rule="self.all(c, isCIDR(c) ? cidr(c).ip().family() == 4 : (isIP(c) && ip(c).family() == 4))",message="externalNodesList entries must be IPv4 CIDRs or IPv4 addresses",reason=FieldValueInvalid
 	ExternalNodesCIDRList *[]string `json:"externalNodesList,omitempty"`
 
 	// DebugMemoryProfilePath is the path to write the memory profile to when triggered by signal.
@@ -632,19 +769,19 @@ type FelixConfigurationSpec struct {
 	// DebugSimulateCalcGraphHangAfter is used to simulate a hang in the calculation graph after the specified duration.
 	// This is useful in tests of the watchdog system only!
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DebugSimulateCalcGraphHangAfter *metav1.Duration `json:"debugSimulateCalcGraphHangAfter,omitempty" configv1timescale:"seconds"`
 
 	// DebugSimulateDataplaneHangAfter is used to simulate a hang in the dataplane after the specified duration.
 	// This is useful in tests of the watchdog system only!
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DebugSimulateDataplaneHangAfter *metav1.Duration `json:"debugSimulateDataplaneHangAfter,omitempty" configv1timescale:"seconds"`
 
 	// DebugSimulateDataplaneApplyDelay adds an artificial delay to every dataplane operation.  This is useful for
 	// simulating a heavily loaded system for test purposes only.
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	DebugSimulateDataplaneApplyDelay *metav1.Duration `json:"debugSimulateDataplaneApplyDelay,omitempty" configv1timescale:"seconds"`
 
 	// DebugHost is the host IP or hostname to bind the debug port to.  Only used
@@ -653,6 +790,8 @@ type FelixConfigurationSpec struct {
 
 	// DebugPort if set, enables Felix's debug HTTP port, which allows memory and CPU profiles
 	// to be retrieved.  The debug port is not secure, it should not be exposed to the internet.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	DebugPort *int `json:"debugPort,omitempty" validate:"omitempty,gte=0,lte=65535"`
 
 	// This parameter can be used to limit the host interfaces on which Calico will apply SNAT to traffic leaving a
@@ -674,11 +813,31 @@ type FelixConfigurationSpec struct {
 	// iptables. [Default: false]
 	GenericXDPEnabled *bool `json:"genericXDPEnabled,omitempty" confignamev1:"GenericXDPEnabled"`
 
-	// NFTablesMode configures nftables support in Felix. [Default: Auto]
+	// NFTablesMode configures nftables support in Felix. In Auto mode, Felix uses the
+	// nftables dataplane if kube-proxy is detected to be running in nftables mode.
+	// [Default: Auto]
 	// +kubebuilder:default=Auto
 	NFTablesMode *NFTablesMode `json:"nftablesMode,omitempty"`
 
+	// NFTablesFlowTableOffload controls which traffic nftables flowtable offload is enabled for,
+	// for improved forwarding performance. When set to "All", established connections accepted by
+	// Calico policy are offloaded to the kernel's flowtable fast path. Only applies when
+	// nftables mode is active. [Default: Disabled]
+	// +kubebuilder:default=Disabled
+	NFTablesFlowTableOffload *NFTablesFlowTableOffload `json:"nftablesFlowTableOffload,omitempty"`
+
+	// NFTablesFlowTableDataIfacePattern is a regular expression that controls which host
+	// interfaces are added to the nftables flowtable, so that traffic forwarded between those
+	// interfaces and local workloads is offloaded to the flowtable fast path. Leave empty to
+	// offload only workload-to-workload traffic. Only takes effect when NFTablesFlowTableOffload
+	// is not Disabled. [Default: ""]
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="type('x'.matches(self)) == bool",message="must be a valid regular expression",reason=FieldValueInvalid
+	NFTablesFlowTableDataIfacePattern string `json:"nftablesFlowTableDataIfacePattern,omitempty" validate:"omitempty,regexp"`
+
 	// NftablesRefreshInterval controls the interval at which Felix periodically refreshes the nftables rules. [Default: 90s]
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	NftablesRefreshInterval *metav1.Duration `json:"nftablesRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// NftablesFilterAllowAction controls the nftables action that Felix uses to represent the "allow" policy verdict
@@ -695,6 +854,7 @@ type FelixConfigurationSpec struct {
 
 	// NftablesFilterDenyAction controls what happens to traffic that is denied by network policy. By default, Calico
 	// blocks traffic with a "drop" action. If you want to use a "reject" action instead you can configure it here.
+	// Reject only applies in the filter table; anything Felix programs into the raw and mangle tables, such as untracked and pre-DNAT policy and the RPF check, always uses drop.
 	// +kubebuilder:validation:Pattern=`^(?i)(Drop|Reject)?$`
 	NftablesFilterDenyAction string `json:"nftablesFilterDenyAction,omitempty"`
 
@@ -703,10 +863,19 @@ type FelixConfigurationSpec struct {
 	// [Default: 0xffff0000]
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=4294967295
+	// +kubebuilder:validation:XValidation:rule="[1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576,2097152,4194304,8388608,16777216,33554432,67108864,134217728,268435456,536870912,1073741824,2147483648].filter(b, (self / b) % 2 == 1).size() >= 5",message="must have at least 5 bits set",reason=FieldValueInvalid
 	NftablesMarkMask *int64 `json:"nftablesMarkMask,omitempty"`
 
 	// BPFEnabled, if enabled Felix will use the BPF dataplane. [Default: false]
 	BPFEnabled *bool `json:"bpfEnabled,omitempty" validate:"omitempty"`
+
+	// BPFOverlayHostSourceIP controls the source IP that Felix uses in BPF mode for host-networked
+	// (node-originated) traffic egressing over an IPIP/VXLAN overlay tunnel.  "TunnelAddress" (the default)
+	// assigns an IP address to the overlay tunnel device and uses it as the source, preserving the behaviour
+	// of clusters upgraded from earlier releases.  "HostAddress" uses the node's own IP directly and does not
+	// assign a tunnel device IP.  This option has no effect on WireGuard tunnels, which always use a tunnel
+	// device IP.  [Default: TunnelAddress]
+	BPFOverlayHostSourceIP *BPFOverlayHostSourceIPType `json:"bpfOverlayHostSourceIP,omitempty" validate:"omitempty,oneof=TunnelAddress HostAddress"`
 
 	// BPFDisableUnprivileged, if enabled, Felix sets the kernel.unprivileged_bpf_disabled sysctl to disable
 	// unprivileged use of BPF.  This ensures that unprivileged users cannot access Calico's BPF maps and
@@ -716,7 +885,6 @@ type FelixConfigurationSpec struct {
 	// BPFJITHardening controls BPF JIT hardening. When set to "Auto", Felix will set JIT hardening to 1
 	// if it detects the current value is 2 (strict mode that hurts performance). When set to "Strict",
 	// Felix will not modify the JIT hardening setting. [Default: Auto]
-	// +kubebuilder:validation:Enum=Auto;Strict
 	BPFJITHardening *BPFJITHardeningType `json:"bpfJITHardening,omitempty" validate:"omitempty,oneof=Auto Strict"`
 
 	// BPFLogLevel controls the log level of the BPF programs when in BPF dataplane mode.  One of "Off", "Info", or
@@ -724,7 +892,7 @@ type FelixConfigurationSpec struct {
 	// [Default: Off].
 	// +optional
 	// +kubebuilder:validation:Pattern=`^(?i)(Off|Info|Debug)?$`
-	BPFLogLevel string `json:"bpfLogLevel"`
+	BPFLogLevel string `json:"bpfLogLevel,omitempty"`
 
 	// BPFConntrackLogLevel controls the log level of the BPF conntrack cleanup program, which runs periodically
 	// to clean up expired BPF conntrack entries.
@@ -762,7 +930,7 @@ type FelixConfigurationSpec struct {
 	// seconds).
 	// [Default: unset - read from net.ipv4.ipfrag_time]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	BPFIPFragTimeout *metav1.Duration `json:"bpfIPFragTimeout,omitempty" configv1timescale:"seconds"`
 
 	// BPFLogFilters is a map of key=values where the value is
@@ -788,11 +956,15 @@ type FelixConfigurationSpec struct {
 	// flows over as well as any interfaces that handle incoming traffic to nodeports and services from outside the
 	// cluster.  It should not match the workload interfaces (usually named cali...) or any other special device managed
 	// by Calico itself (e.g., tunnels).
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="type('x'.matches(self)) == bool",message="must be a valid regular expression",reason=FieldValueInvalid
 	BPFDataIfacePattern string `json:"bpfDataIfacePattern,omitempty" validate:"omitempty,regexp"`
 
 	// BPFL3IfacePattern is a regular expression that allows to list tunnel devices like wireguard or vxlan (i.e., L3 devices)
 	// in addition to BPFDataIfacePattern. That is, tunnel interfaces not created by Calico, that Calico workload traffic flows
 	// over as well as any interfaces that handle incoming traffic to nodeports and services from outside the cluster.
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="type('x'.matches(self)) == bool",message="must be a valid regular expression",reason=FieldValueInvalid
 	BPFL3IfacePattern string `json:"bpfL3IfacePattern,omitempty" validate:"omitempty,regexp"`
 
 	// BPFConnectTimeLoadBalancingEnabled when in BPF mode, controls whether Felix installs the connection-time load
@@ -807,10 +979,12 @@ type FelixConfigurationSpec struct {
 	// balancer. The connect-time load balancer is required for the host to be able to reach Kubernetes services
 	// and it improves the performance of pod-to-service connections.When set to TCP, connect time load balancing
 	// is available only for services with TCP ports. [Default: TCP]
+	// +kubebuilder:default=TCP
 	BPFConnectTimeLoadBalancing *BPFConnectTimeLBType `json:"bpfConnectTimeLoadBalancing,omitempty" validate:"omitempty,oneof=TCP Enabled Disabled"`
 
 	// BPFHostNetworkedNATWithoutCTLB when in BPF mode, controls whether Felix does a NAT without CTLB. This along with BPFConnectTimeLoadBalancing
 	// determines the CTLB behavior. [Default: Enabled]
+	// +kubebuilder:default=Enabled
 	BPFHostNetworkedNATWithoutCTLB *BPFHostNetworkedNATType `json:"bpfHostNetworkedNATWithoutCTLB,omitempty" validate:"omitempty,oneof=Enabled Disabled"`
 
 	// BPFExternalServiceMode in BPF mode, controls how connections from outside the cluster to services (node ports
@@ -829,6 +1003,8 @@ type FelixConfigurationSpec struct {
 	// BPFExtToServiceConnmark in BPF mode, controls a 32bit mark that is set on connections from an
 	// external client to a local service. This mark allows us to control how packets of that
 	// connection are routed within the host and how is routing interpreted by RPF check. [Default: 0]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFExtToServiceConnmark *int `json:"bpfExtToServiceConnmark,omitempty" validate:"omitempty,gte=0,lte=4294967295"`
 
 	// BPFKubeProxyIptablesCleanupEnabled, if enabled in BPF mode, Felix will proactively clean up the upstream
@@ -839,12 +1015,14 @@ type FelixConfigurationSpec struct {
 	// embedded kube-proxy.  Lower values give reduced set-up latency.  Higher values reduce Felix CPU usage by
 	// batching up more work.  [Default: 1s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('1h')",message="must be a duration between 0s and 1h, such as 90s or 1m30s",reason=FieldValueInvalid
 	BPFKubeProxyMinSyncPeriod *metav1.Duration `json:"bpfKubeProxyMinSyncPeriod,omitempty" validate:"omitempty" configv1timescale:"seconds"`
 
 	// BPFKubeProxyHealthzPort, in BPF mode, controls the port that Felix's embedded kube-proxy health check server binds to.
 	// The health check server is used by external load balancers to determine if this node should receive traffic.
 	// Set to 0 to disable the health check server.  [Default: 10256]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
 	BPFKubeProxyHealthzPort *int `json:"bpfKubeProxyHealthzPort,omitempty" validate:"omitempty,gte=0,lte=65535" confignamev1:"BPFKubeProxyHealthzPort"`
 
 	// BPFPSNATPorts sets the range from which we randomly pick a port if there is a source port
@@ -858,51 +1036,69 @@ type FelixConfigurationSpec struct {
 	// BPFMapSizeNATFrontend sets the size for NAT front end map.
 	// FrontendMap should be large enough to hold an entry for each nodeport,
 	// external IP and each port in each service.
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATFrontend *int `json:"bpfMapSizeNATFrontend,omitempty"`
 
 	// BPFMapSizeNATBackend sets the size for NAT back end map.
 	// This is the total number of endpoints. This is mostly
 	// more than the size of the number of services.
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATBackend *int `json:"bpfMapSizeNATBackend,omitempty"`
 
 	// BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
 	// enable that feature.
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeNATAffinity *int `json:"bpfMapSizeNATAffinity,omitempty"`
 
 	// BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
 	// to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
 	// tunnel IPs).
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeRoute *int `json:"bpfMapSizeRoute,omitempty"`
 
 	// BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
 	// an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeConntrack *int `json:"bpfMapSizeConntrack,omitempty"`
 
 	// BPFMapSizePerCPUConntrack determines the size of conntrack map based on the number of CPUs. If set to a
 	// non-zero value, overrides BPFMapSizeConntrack with `BPFMapSizePerCPUConntrack * (Number of CPUs)`.
 	// This map must be large enough to hold an entry for each active connection.  Warning: changing the size of the
 	// conntrack map can cause disruption.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4294967295
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 1024",message="must be 0 (disabled) or at least 1024",reason=FieldValueInvalid
 	BPFMapSizePerCPUConntrack *int `json:"bpfMapSizePerCpuConntrack,omitempty"`
 
 	// BPFMapSizeConntrackScaling controls whether and how we scale the conntrack map size depending
-	// on its usage. 'Disabled' make the size stay at the default or whatever is set by
-	// BPFMapSizeConntrack*. 'DoubleIfFull' doubles the size when the map is pretty much full even
+	// on its usage. 'Disabled' stops the map from growing; a map that already grew keeps its size.
+	// 'DoubleIfFull' doubles the size of an IP family's map when it is more than 80% full
 	// after cleanups. [Default: DoubleIfFull]
 	// +kubebuilder:validation:Pattern=`^(?i)(Disabled|DoubleIfFull)?$`
 	BPFMapSizeConntrackScaling string `json:"bpfMapSizeConntrackScaling,omitempty"`
 
 	// BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
 	// for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeConntrackCleanupQueue *int `json:"bpfMapSizeConntrackCleanupQueue,omitempty"  validate:"omitempty,gte=1"`
 
 	// BPFMapSizeIPSets sets the size for ipsets map.  The IP sets map must be large enough to hold an entry
 	// for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
 	// such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeIPSets *int `json:"bpfMapSizeIPSets,omitempty"`
 
 	// BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
 	// for each device (host + workloads) on a host.
+	// +kubebuilder:validation:Minimum=128
+	// +kubebuilder:validation:Maximum=4294967295
 	BPFMapSizeIfState *int `json:"bpfMapSizeIfState,omitempty"`
 
 	// BPFHostConntrackBypass Controls whether to bypass Linux conntrack in BPF mode for
@@ -935,6 +1131,8 @@ type FelixConfigurationSpec struct {
 
 	// BPFDisableGROForIfaces is a regular expression that controls which interfaces Felix should disable the
 	// Generic Receive Offload [GRO] option.  It should not match the workload interfaces (usually named cali...).
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="type('x'.matches(self)) == bool",message="must be a valid regular expression",reason=FieldValueInvalid
 	BPFDisableGROForIfaces string `json:"bpfDisableGROForIfaces,omitempty" validate:"omitempty,regexp"`
 
 	// BPFExcludeCIDRsFromNAT is a list of CIDRs that are to be excluded from NAT
@@ -944,6 +1142,7 @@ type FelixConfigurationSpec struct {
 
 	// BPFExportBufferSizeMB in BPF mode, controls the buffer size used for sending BPF events to felix.
 	// [Default: 1]
+	// +kubebuilder:validation:Minimum=1
 	BPFExportBufferSizeMB *int `json:"bpfExportBufferSizeMB,omitempty" validate:"omitempty"`
 
 	// IstioAmbientMode configures Felix to work together with Tigera's Istio distribution.
@@ -976,14 +1175,19 @@ type FelixConfigurationSpec struct {
 	BPFRedirectToPeer string `json:"bpfRedirectToPeer,omitempty"`
 
 	// BPFAttachType controls how are the BPF programs at the network interfaces attached.
-	// By default `TCX` is used where available to enable easier coexistence with 3rd party programs.
-	// `TC` can force the legacy method of attaching via a qdisc. `TCX` falls back to `TC` if `TCX` is not available.
-	// [Default: TCX]
-	BPFAttachType *BPFAttachOption `json:"bpfAttachType,omitempty" validate:"omitempty,oneof=TC TCX"`
+	// By default `Netkit` is used, which attaches via the netkit API on workload interfaces that are
+	// netkit devices and via `TCX` on every other interface. `TCX` is used where available to enable
+	// easier coexistence with 3rd party programs. `TC` can force the legacy method of attaching via a
+	// qdisc. `TCX` falls back to `TC` if `TCX` is not available.
+	// Setting this to `TCX` or `TC` also makes Felix drive existing netkit devices with that mechanism
+	// instead of the netkit API, which is required before downgrading to a release without netkit
+	// support.
+	// [Default: Netkit]
+	BPFAttachType *BPFAttachOption `json:"bpfAttachType,omitempty" validate:"omitempty,oneof=TC TCX Netkit"`
 
 	// FlowLogsFlushInterval configures the interval at which Felix exports flow logs.
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	FlowLogsFlushInterval *metav1.Duration `json:"flowLogsFlushInterval,omitempty" configv1timescale:"seconds"`
 
 	// When FlowLogsCollectorDebugTrace is set to true, enables the logs in the collector to be
@@ -992,6 +1196,12 @@ type FelixConfigurationSpec struct {
 
 	// FlowLogGoldmaneServer is the flow server endpoint to which flow data should be published.
 	FlowLogsGoldmaneServer *string `json:"flowLogsGoldmaneServer,omitempty"`
+
+	// FlowLogsGoldmaneIncludeIPs controls whether flow data sent to Goldmane (and the local flow
+	// reporter) includes the source and destination IP addresses of the aggregated connections.
+	// [Default: Enabled]
+	// +kubebuilder:validation:Enum=Enabled;Disabled
+	FlowLogsGoldmaneIncludeIPs *string `json:"flowLogsGoldmaneIncludeIPs,omitempty"`
 
 	// FlowLogsLocalReporter configures local unix socket for reporting flow data from each node. [Default: Disabled]
 	// +kubebuilder:validation:Enum=Disabled;Enabled
@@ -1010,7 +1220,8 @@ type FelixConfigurationSpec struct {
 
 	// Calico programs additional Linux route tables for various purposes.
 	// RouteTableRanges specifies a set of table index ranges that Calico should use.
-	// Deprecates`RouteTableRange`, overrides `RouteTableRange`.
+	// Deprecates`RouteTableRange`, overrides `RouteTableRange`. The ranges may cover at most 65535
+	// tables in total.
 	RouteTableRanges *RouteTableRanges `json:"routeTableRanges,omitempty" validate:"omitempty,dive"`
 
 	// Deprecated in favor of RouteTableRanges.
@@ -1024,25 +1235,33 @@ type FelixConfigurationSpec struct {
 
 	// Route Priority value for a normal priority Calico-programmed IPv4 route.  Note, higher
 	// values mean lower priority. [Default: 1024]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483646
 	IPv4NormalRoutePriority *int `json:"ipv4NormalRoutePriority,omitempty" validate:"omitempty,gte=1,lte=2147483646"`
 	// Route Priority value for an elevated priority Calico-programmed IPv4 route.  Note, higher
 	// values mean lower priority.  Elevated priority is used during VM live migration, and for
 	// optimal behaviour IPv4ElevatedRoutePriority must be less than IPv4NormalRoutePriority
 	// [Default: 512]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483646
 	IPv4ElevatedRoutePriority *int `json:"ipv4ElevatedRoutePriority,omitempty" validate:"omitempty,gte=1,lte=2147483646"`
 	// Route Priority value for a normal priority Calico-programmed IPv6 route.  Note, higher
 	// values mean lower priority. [Default: 1024]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483646
 	IPv6NormalRoutePriority *int `json:"ipv6NormalRoutePriority,omitempty" validate:"omitempty,gte=1,lte=2147483646"`
 	// Route Priority value for an elevated priority Calico-programmed IPv6 route.  Note, higher
 	// values mean lower priority.  Elevated priority is used during VM live migration, and for
 	// optimal behaviour IPv6ElevatedRoutePriority must be less than IPv6NormalRoutePriority
 	// [Default: 512]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483646
 	IPv6ElevatedRoutePriority *int `json:"ipv6ElevatedRoutePriority,omitempty" validate:"omitempty,gte=1,lte=2147483646"`
 	// LiveMigrationRouteConvergenceTime is the time to keep elevated route priority after a
 	// VM live migration completes.  This allows routes to converge across the cluster before
 	// reverting to normal priority. [Default: 30s]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	LiveMigrationRouteConvergenceTime *metav1.Duration `json:"liveMigrationRouteConvergenceTime,omitempty" configv1timescale:"seconds"`
 
 	// WireguardEnabled controls whether Wireguard is enabled for IPv4 (encapsulating IPv4 traffic over an IPv4 underlay network). [Default: false]
@@ -1058,12 +1277,18 @@ type FelixConfigurationSpec struct {
 	// Workaround: Make sure your Linux kernel [includes this patch](https://github.com/torvalds/linux/commit/56364c910691f6d10ba88c964c9041b9ab777bd6) to unwedge NAPI.
 	WireguardThreadingEnabled *bool `json:"wireguardThreadingEnabled,omitempty"`
 	// WireguardListeningPort controls the listening port used by IPv4 Wireguard. [Default: 51820]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	WireguardListeningPort *int `json:"wireguardListeningPort,omitempty" validate:"omitempty,gt=0,lte=65535"`
 
 	// WireguardListeningPortV6 controls the listening port used by IPv6 Wireguard. [Default: 51821]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	WireguardListeningPortV6 *int `json:"wireguardListeningPortV6,omitempty" validate:"omitempty,gt=0,lte=65535"`
 
 	// WireguardRoutingRulePriority controls the priority value to use for the Wireguard routing rule. [Default: 99]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=32765
 	WireguardRoutingRulePriority *int `json:"wireguardRoutingRulePriority,omitempty" validate:"omitempty,gt=0,lt=32766"`
 
 	// WireguardInterfaceName specifies the name to use for the IPv4 Wireguard interface. [Default: wireguard.cali]
@@ -1073,9 +1298,15 @@ type FelixConfigurationSpec struct {
 	WireguardInterfaceNameV6 string `json:"wireguardInterfaceNameV6,omitempty" validate:"omitempty,interface"`
 
 	// WireguardMTU controls the MTU on the IPv4 Wireguard interface. See Configuring MTU [Default: 1440]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 68",message="must be 0 (auto-detect) or at least 68",reason=FieldValueInvalid
 	WireguardMTU *int `json:"wireguardMTU,omitempty"`
 
 	// WireguardMTUV6 controls the MTU on the IPv6 Wireguard interface. See Configuring MTU [Default: 1420]
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 1280",message="must be 0 (auto-detect) or at least 1280",reason=FieldValueInvalid
 	WireguardMTUV6 *int `json:"wireguardMTUV6,omitempty"`
 
 	// WireguardHostEncryptionEnabled controls whether Wireguard host-to-host encryption is enabled. [Default: false]
@@ -1083,7 +1314,7 @@ type FelixConfigurationSpec struct {
 
 	// WireguardPersistentKeepAlive controls Wireguard PersistentKeepalive option. Set 0 to disable. [Default: 0]
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:Pattern=`^([0-9]+(\\.[0-9]+)?(ms|s|m|h))*$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	WireguardPersistentKeepAlive *metav1.Duration `json:"wireguardKeepAlive,omitempty"`
 
 	// AWSSrcDstCheck controls whether Felix will try to change the "source/dest check" setting on the EC2 instance
@@ -1097,23 +1328,26 @@ type FelixConfigurationSpec struct {
 	// Unless set to "Disabled", in which case such routing loops continue to be allowed.
 	// [Default: Drop]
 	// +kubebuilder:validation:Pattern=`^(?i)(Drop|Reject|Disabled)?$`
-	ServiceLoopPrevention string `json:"serviceLoopPrevention,omitempty" validate:"omitempty,oneof=Drop Reject Disabled"`
+	ServiceLoopPrevention string `json:"serviceLoopPrevention,omitempty" validate:"omitempty,oneofci=Drop Reject Disabled"`
 
 	// WorkloadSourceSpoofing controls whether pods can use the allowedSourcePrefixes annotation to send traffic with a source IP
 	// address that is not theirs. This is disabled by default. When set to "Any", pods can request any prefix.
 	// +kubebuilder:validation:Pattern=`^(?i)(Disabled|Any)?$`
-	WorkloadSourceSpoofing string `json:"workloadSourceSpoofing,omitempty" validate:"omitempty,oneof=Disabled Any"`
+	WorkloadSourceSpoofing string `json:"workloadSourceSpoofing,omitempty" validate:"omitempty,oneofci=Disabled Any"`
 
 	// MTUIfacePattern is a regular expression that controls which interfaces Felix should scan in order
 	// to calculate the host's MTU.
 	// This should not match workload interfaces (usually named cali...).
 	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:XValidation:rule="type('x'.matches(self)) == bool",message="must be a valid regular expression",reason=FieldValueInvalid
 	MTUIfacePattern string `json:"mtuIfacePattern,omitempty" validate:"omitempty,regexp"`
 
 	// FloatingIPs configures whether or not Felix will program non-OpenStack floating IP addresses.  (OpenStack-derived
 	// floating IPs are always programmed, regardless of this setting.)
 	//
 	// +optional
+	// +kubebuilder:default=Disabled
 	FloatingIPs *FloatingIPType `json:"floatingIPs,omitempty" validate:"omitempty"`
 
 	// LocalSubnetL2Reachability controls whether Felix automatically responds to
@@ -1131,6 +1365,8 @@ type FelixConfigurationSpec struct {
 	// to disable periodic re-announcement, leaving only the one-shot announce when an
 	// IP is added. [Default: 120s]
 	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	LocalSubnetL2ReachabilityRefreshInterval *metav1.Duration `json:"localSubnetL2ReachabilityRefreshInterval,omitempty" configv1timescale:"seconds"`
 
 	// WindowsManageFirewallRules configures whether or not Felix will program Windows Firewall rules (to allow inbound access to its own metrics ports). [Default: Disabled]
@@ -1182,6 +1418,8 @@ type FelixConfigurationSpec struct {
 	//
 	// [Default: 100]
 	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3000
 	BPFMaglevMaxEndpointsPerService *int `json:"bpfMaglevMaxEndpointsPerService,omitempty" validate:"omitempty,gt=0,lte=3000"`
 
 	// BPFMaglevMaxServices is the maximum number of expected Maglev-enabled
@@ -1189,11 +1427,15 @@ type FelixConfigurationSpec struct {
 	//
 	// [Default: 100]
 	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3000
 	BPFMaglevMaxServices *int `json:"bpfMaglevMaxServices,omitempty" validate:"omitempty,gt=0,lte=3000"`
 }
 
 type HealthTimeoutOverride struct {
-	Name    string          `json:"name"`
+	Name string `json:"name"`
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a non-negative duration, such as 90s or 1m30s",reason=FieldValueInvalid
 	Timeout metav1.Duration `json:"timeout"`
 }
 
@@ -1205,11 +1447,14 @@ type RouteTableRange struct {
 
 // +kubebuilder:validation:XValidation:rule="self.min >= 1",message="min must be >= 1",reason=FieldValueInvalid
 // +kubebuilder:validation:XValidation:rule="self.min <= self.max",message="min must not be greater than max",reason=FieldValueInvalid
+// +kubebuilder:validation:XValidation:rule="self.max <= 4294967295",message="max must be <= 4294967295",reason=FieldValueInvalid
 type RouteTableIDRange struct {
 	Min int `json:"min"`
 	Max int `json:"max"`
 }
 
+// +kubebuilder:validation:MaxItems=100
+// +kubebuilder:validation:XValidation:rule="self.map(r, r.max - r.min + 1).sum() <= 65535",message="routeTableRanges must cover at most 65535 tables in total",reason=FieldValueInvalid
 type RouteTableRanges []RouteTableIDRange
 
 func (r RouteTableRanges) NumDesignatedTables() int {
@@ -1221,15 +1466,26 @@ func (r RouteTableRanges) NumDesignatedTables() int {
 	return len
 }
 
-// ProtoPort is combination of protocol, port, and CIDR. Protocol and port must be specified.
+// ProtoPort is combination of protocol, port, and CIDR. Port must be specified.
 type ProtoPort struct {
+	// MaxLength only bounds the CEL rule's cost.  It is longer than any valid
+	// value so that an invalid protocol such as "SCTP" gets the rule's message
+	// rather than "Too long", which would also skip the rule.
+
+	// Protocol is TCP or UDP, matched case-insensitively. Defaults to TCP if not specified.
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']",message="protocol must be TCP or UDP",reason=FieldValueInvalid
 	Protocol string `json:"protocol,omitempty"`
-	Port     uint16 `json:"port"`
+	// +kubebuilder:validation:Minimum:=1
+	// +kubebuilder:validation:Maximum:=65535
+	Port uint16 `json:"port"`
 	// +optional
-	Net string `json:"net,omitempty"`
+	// +kubebuilder:validation:MaxLength=49
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || isCIDR(self) || isIP(self)",message="net must be an IP address or CIDR",reason=FieldValueInvalid
+	Net string `json:"net,omitempty" validate:"omitempty,cidr"`
 }
 
-// +kubebuilder:validation:Pattern=`^(([0-9]*(\.[0-9]*)?(ms|s|h|m|us)+)+|Auto)$`
+// +kubebuilder:validation:Pattern=`^((([0-9]+(\.[0-9]*)?|\.[0-9]+)(ms|s|h|m|us))+|Auto)$`
 type BPFConntrackTimeout string
 
 type BPFConntrackTimeouts struct {

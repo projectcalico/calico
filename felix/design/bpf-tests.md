@@ -71,6 +71,10 @@ differences — a change can pass `make build-bpf` (compilation)
 and still fail the verifier on a variant the developer didn't
 exercise. This test is the verifier gate every BPF PR has to pass.
 
+The verifier differs by kernel. `make ut-bpf-kernels` runs the BPF unit
+tests in QEMU VMs, one per pinned kernel in `hack/bpf-kernels/kernels.list`,
+so the gate covers supported kernels, not only the host's.
+
 ### Review notes for this section
 
 - A bug in BPF C is testable in the harness: the program is
@@ -97,6 +101,25 @@ BPF functional tests live alongside the rest of Felix FV in
   exercise Calico's general behaviour (policy enforcement,
   network-policy semantics) and are largely the same regardless
   of dataplane. The prefix marks them as runnable under BPF mode.
+
+### The two name markers and how CI selects on them
+
+CI selects the BPF runs by test *name*, using two markers:
+
+- `_BPF-SAFE_` — "run this test in BPF mode". Required on shared
+  FV tests; the BPF jobs' Ginkgo focus is built from it.
+- `_BPF_` — "this test targets the BPF dataplane". The BPF lanes
+  split on it: the `_BPF_` lanes focus on it (netkit runs every such
+  spec, veth a slice), and the generic lanes, iptables among them, skip
+  it. A `_BPF_` test therefore never runs with the iptables backend.
+
+`_BPF_` **implies** `_BPF-SAFE_`: the full BPF job's focus is
+`BPF-SAFE|_BPF_` (`felix/.semaphore/fv-prologue`).
+
+Ginkgo matches the focus against a spec's full text — every
+enclosing `Describe`/`Context` heading concatenated — so a marker
+on any ancestor container covers the specs beneath it. Convention
+for a BPF-specific test is to carry both, `_BPF_ _BPF-SAFE_`.
 
 A test in `fv/bpf_*_test.go` carries a **matrix prefix**
 identifying the dataplane parameter combination it represents:
@@ -161,19 +184,11 @@ needs an external client to exercise that path must restrict to
 
 ---
 
-## Keep this doc in sync with the code
+## Cross-cutting rules
 
-A change to how the BPF dataplane is tested in the area this file
-covers must update the relevant section in the same PR — new
-harness pattern, new matrix axis, new UT category, new
-verifier-time gate. Exemptions: (a) bug fix restoring documented
-behaviour, (b) mechanical refactor with no observable change,
-(c) comment / log-message edits, (d) dependency bumps. If in
-doubt, update.
-
-Cross-cutting rules that apply to **every** BPF change (map
-versioning, mark discipline, sub-program registration, kernel-
-version sensitivity) live in
+Rules that apply to **every** BPF change (map versioning, mark
+discipline, sub-program registration, kernel-version sensitivity)
+live in
 [`bpf-overview.md` → Cross-cutting review notes](./bpf-overview.md).
 Felix-wide test discipline lives in
 [`.claude/CLAUDE.md` → Tests required for code changes](../../.claude/CLAUDE.md).

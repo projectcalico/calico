@@ -26,6 +26,9 @@ type GinkgoFlags struct {
 
 	// SkipPatterns is the list of regex patterns for --ginkgo.skip.
 	SkipPatterns []string
+
+	// FocusPatterns is the list of regex patterns for --ginkgo.focus.
+	FocusPatterns []string
 }
 
 // SkipString returns the combined skip patterns as a single regex string
@@ -35,6 +38,15 @@ func (f *GinkgoFlags) SkipString() string {
 		return ""
 	}
 	return "(" + strings.Join(f.SkipPatterns, "|") + ")"
+}
+
+// FocusString returns the combined focus patterns as a single regex string
+// suitable for --ginkgo.focus, or empty string if there are no patterns.
+func (f *GinkgoFlags) FocusString() string {
+	if len(f.FocusPatterns) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(f.FocusPatterns, "|") + ")"
 }
 
 // ToFlags converts a resolved Config into GinkgoFlags.
@@ -50,6 +62,13 @@ func ToFlags(cfg *Config) (*GinkgoFlags, error) {
 	for _, entry := range cfg.Exclude.NamePatterns {
 		flags.SkipPatterns = append(flags.SkipPatterns, entry.AllPatterns()...)
 	}
+	for _, entry := range cfg.Upstream {
+		flags.SkipPatterns = append(flags.SkipPatterns, entry.AllPatterns()...)
+	}
+
+	for _, entry := range cfg.Include.NamePatterns {
+		flags.FocusPatterns = append(flags.FocusPatterns, entry.AllPatterns()...)
+	}
 
 	return flags, nil
 }
@@ -57,7 +76,8 @@ func ToFlags(cfg *Config) (*GinkgoFlags, error) {
 // buildLabelFilter constructs the --ginkgo.label-filter expression from the
 // config's include and exclude labels.
 func buildLabelFilter(cfg *Config) (string, error) {
-	if len(cfg.Include) == 0 && len(cfg.Exclude.Labels) == 0 {
+	requires := requiresClause(cfg)
+	if len(cfg.Include.Labels) == 0 && len(cfg.Exclude.Labels) == 0 && requires == "" {
 		return "", nil
 	}
 
@@ -66,14 +86,14 @@ func buildLabelFilter(cfg *Config) (string, error) {
 	// Build the include expression: (expr1 || expr2 || ...)
 	// Each entry is wrapped in parens to preserve precedence when entries
 	// contain && or || operators internally.
-	if len(cfg.Include) > 0 {
+	if len(cfg.Include.Labels) > 0 {
 		var includeExprs []string
-		for _, entry := range cfg.Include {
+		for _, entry := range cfg.Include.Labels {
 			includeExprs = append(includeExprs, "("+entry.Label+")")
 		}
 
 		includeStr := strings.Join(includeExprs, " || ")
-		if len(includeExprs) > 1 && len(cfg.Exclude.Labels) > 0 {
+		if len(includeExprs) > 1 && (len(cfg.Exclude.Labels) > 0 || requires != "") {
 			includeStr = "(" + includeStr + ")"
 		}
 		parts = append(parts, includeStr)
@@ -88,5 +108,27 @@ func buildLabelFilter(cfg *Config) (string, error) {
 		parts = append(parts, "!"+label)
 	}
 
+	if requires != "" {
+		parts = append(parts, requires)
+	}
+
 	return strings.Join(parts, " && "), nil
+}
+
+// requiresKey is the label set key specs declare preconditions under, as in
+// Requires:BGP.
+const requiresKey = "Requires"
+
+// requiresClause returns the label filter term that drops every spec needing
+// a capability the lane doesn't provide, or "" when no config declared
+// provides. Ginkgo's isSubsetOf passes a spec with no Requires: labels at all,
+// and rejects an empty set, so a lane declaring no capabilities uses isEmpty.
+func requiresClause(cfg *Config) string {
+	if cfg.Provides == nil {
+		return ""
+	}
+	if len(cfg.Provides) == 0 {
+		return requiresKey + ": isEmpty"
+	}
+	return requiresKey + ": isSubsetOf {" + strings.Join(cfg.Provides, ", ") + "}"
 }

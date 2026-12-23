@@ -2,27 +2,30 @@
 // Copyright (c) 2020-2025 Tigera, Inc. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
 
-#ifndef __CALI_BPF_TYPES_H__
-#define __CALI_BPF_TYPES_H__
+#ifndef __CALI_TYPES_H__
+#define __CALI_TYPES_H__
 
-#include <linux/types.h>
 #include <linux/bpf.h>
-#include <linux/pkt_cls.h>
-#ifdef IPVER6
-#include <linux/ipv6.h>
-#include <linux/icmpv6.h>
-#else
-#include <linux/ip.h>
-#include <linux/icmp.h>
-#endif
-#include <linux/tcp.h>
+#include <linux/if_ether.h>
 #include <linux/in.h>
+#include <linux/pkt_cls.h>
+#include <linux/tcp.h>
+#include <linux/types.h>
 #include <linux/udp.h>
-#include "bpf.h"
-#include "arp.h"
+#ifdef IPVER6
+#include <linux/icmpv6.h>
+#include <linux/ipv6.h>
+#else
+#include <linux/icmp.h>
+#include <linux/ip.h>
+#endif
+
+#include "cali_bpf.h"
 #include "conntrack_types.h"
-#include "nat_types.h"
 #include "events_type.h"
+#include "globals.h"
+#include "ip_addr.h"
+#include "nat_types.h"
 #include "reasons.h"
 
 #define IPV4_UDP_SIZE		(sizeof(struct iphdr) + sizeof(struct udphdr))
@@ -77,7 +80,8 @@ struct cali_tc_state {
 		__u32 icmp_un;
 	};
 	__u16 ihl;
-	__u16 unused;
+	/* Pre-NAT source port; set when the L4 header is parsed. */
+	__u16 pre_nat_sport;
 	/* Return code from the policy program CALI_POL_DENY/ALLOW etc. */
 	__s32 pol_rc;
 	/* Source port of the packet; updated on the CALI_CT_ESTABLISHED_SNAT path or when doing encap.
@@ -118,11 +122,8 @@ struct cali_tc_state {
 	/* Result of the NAT calculation.  Zeroed if there is no DNAT. */
 	struct calico_nat_dest nat_dest; /* 8 bytes */
 	__u64 prog_start_time;
-	/* Temporary store for the MASQ source when policing
-	 * pod->service->self. We use it to restore ip_src to create
-	 * appropriate conntrack entry.
-	 */
-	DECLARE_IP_ADDR(ip_src_masq);
+	/* Source IP from the IP header, before NAT or MASQ-to-self policing rewrites ip_src. */
+	DECLARE_IP_ADDR(pre_nat_ip_src);
 
 	__u32 nat_svc_id;
 
@@ -171,8 +172,18 @@ enum cali_state_flags {
 	CALI_ST_SET_DSCP   = 0x2000,
 	/* CALI_ST_FIRST_FRAG is set if this packet is the first fragment of a fragmented IP packet */
 	CALI_ST_FIRST_FRAG        = 0x4000,
-	/* CALI_ST_NO_L4_NAT is set to skip L4 NAT even if there is a NAT - typically IP fragment */
-	CALI_ST_NO_L4_NAT	  = 0x8000,
+	/* CALI_ST_NO_L4_HDR is set when the packet has no L4 header (non-first IP fragment),
+	 * so nothing may read one, NAT included. */
+	CALI_ST_NO_L4_HDR	  = 0x8000,
+	/* CALI_ST_RST_NO_CT is set when the RST rejects a flow that has no CT
+	 * entry (the egress reject), so the destination must not police it. */
+	CALI_ST_RST_NO_CT	  = 0x10000,
+	/* CALI_ST_HOST_ORIGIN is set when a to-workload packet came from the
+	 * host namespace. */
+	CALI_ST_HOST_ORIGIN	  = 0x20000,
+	/* CALI_ST_CTLB_REVERTED is set when pre_nat_ip_dst/dport hold the CTLB'd
+	 * service, not the header's destination. */
+	CALI_ST_CTLB_REVERTED	  = 0x40000,
 };
 
 struct cali_tc_ctx {
@@ -324,4 +335,4 @@ static CALI_BPF_INLINE int l4_hdr_len(struct cali_tc_ctx *ctx)
 #define IP_SET(var, val) ((var) = (val))
 
 
-#endif /* __CALI_BPF_TYPES_H__ */
+#endif /* __CALI_TYPES_H__ */

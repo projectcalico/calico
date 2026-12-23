@@ -593,8 +593,10 @@ func (f *Felix) ProgramNftablesDNAT(serviceIP, targetIP string, chain string, ip
 	var prio string
 	switch chain {
 	case "OUTPUT":
+		// Match kube-proxy's nat-output priority (dstnat), so that the DNAT has
+		// happened by the time Felix's filter-OUTPUT chain runs.
 		hook = "output"
-		prio = "100"
+		prio = "-100"
 	case "PREROUTING":
 		hook = "prerouting"
 		prio = "-100"

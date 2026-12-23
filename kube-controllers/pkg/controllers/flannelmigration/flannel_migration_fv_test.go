@@ -53,7 +53,7 @@ const (
 
 var emptyLabel = map[string]string{}
 
-var _ = Describe("flannel-migration-controller FV test", Ordered, ContinueOnFailure, func() {
+var _ = Describe("flannel-migration-controller FV test", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd                *containers.Container
 		migrationController *containers.Container
@@ -110,11 +110,8 @@ var _ = Describe("flannel-migration-controller FV test", Ordered, ContinueOnFail
 		testutils.ApplyCRDs(apiserver)
 
 		// Make a Calico client and backend client.
-		type accessor interface {
-			Backend() backend.Client
-		}
 		calicoClient = testutils.GetCalicoClient(apiconfig.Kubernetes, "", kconfigfile)
-		bc = calicoClient.(accessor).Backend()
+		bc = calicoClient.(backend.BackendAccessor).Backend()
 
 		// Run controller manager.
 		controllerManager = testutils.RunK8sControllerManager(apiserver.IP)

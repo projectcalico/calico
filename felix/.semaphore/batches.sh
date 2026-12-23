@@ -114,6 +114,7 @@ run_batch() {
           FV_EXTRA_REPORT_SUFFIX="$FV_EXTRA_REPORT_SUFFIX"
           FELIX_FV_BPFATTACHTYPE="$FELIX_FV_BPFATTACHTYPE"
           GINKGO_FOCUS="${FV_FOCUS}"
+          GINKGO_SKIP="${FV_SKIP:-}"
           FV_NUM_BATCHES="$num_fv_batches"
           FV_BATCHES_TO_RUN="$batch"
           check-wireguard
@@ -133,6 +134,13 @@ run_batch() {
   done
 
   echo "RUNNER: Starting batch '$batch' on VM '$vm_name'" >> "$log_file"
+  # A batch that ran with the objects in place could pass on a stale cache
+  # entry, so it must not run at all.
+  if [ "${FV_STRIP_BPF_GPL:-}" = true ] &&
+    ! VM_NAME="$vm_name" ${remote_exec} "$CALICO_DIR_NAME/felix/.semaphore/strip-bpf-gpl-objects" >> "$log_file" 2>&1; then
+    echo "RUNNER: Failed to strip the bpf-gpl objects on VM '$vm_name'; failing batch '$batch'." >> "$log_file"
+    return 1
+  fi
   echo "RUNNER: Command: $cmd_quot" >> "$log_file"
 
   # We used to have occasional problems with ssh sessions dropping while tests

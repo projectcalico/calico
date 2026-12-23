@@ -34,7 +34,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/projectcalico/calico/confd/pkg/backends"
-	logutils "github.com/projectcalico/calico/confd/pkg/log"
+	"github.com/projectcalico/calico/confd/pkg/config"
 	"github.com/projectcalico/calico/confd/pkg/resource/template"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	"github.com/projectcalico/calico/libcalico-go/lib/apis/internalapi"
@@ -75,11 +75,6 @@ var (
 	largeCommunity          = regexp.MustCompile(`^(\d+):(\d+):(\d+)$`)
 )
 
-// backendClientAccessor is an interface to access the backend client from the main v2 client.
-type backendClientAccessor interface {
-	Backend() api.Client
-}
-
 func NewRouteIndex() *RouteIndex {
 	return &RouteIndex{
 		programmedRoutes:       make(map[string]bool),
@@ -114,7 +109,7 @@ func NewCalicoClient(cc clientv3.Interface, k8sClient kubernetes.Interface, data
 	}
 
 	// Extract the backend client from the v3 client.
-	bc := cc.(backendClientAccessor).Backend()
+	bc := cc.(api.BackendAccessor).Backend()
 
 	// The node label manager tracks node labels for components to use when calculating
 	// node selectors, etc.
@@ -409,9 +404,9 @@ func (c *client) SetPrefixes(keys []string) error {
 }
 
 // OnStatusUpdated is called from the BGP syncer to indicate that the sync status is updated.
-// This client handles InSync and WaitForDatastore statuses. When we receive InSync, we unblock GetValues calls.
-// When we receive WaitForDatastore and are already InSync, we reset the client's syncer status which blocks
-// GetValues calls.
+// When we receive InSync, we unblock GetValues calls.
+// When we receive WaitForDatastore or ResyncInProgress, we reset the client's syncer status which blocks
+// GetValues calls until the syncer is back in sync.
 func (c *client) OnStatusUpdated(status api.SyncStatus) {
 	select {
 	case c.syncerC <- status:
@@ -424,7 +419,7 @@ func (c *client) onStatusUpdated(status api.SyncStatus) {
 	switch status {
 	case api.InSync:
 		c.OnSyncChange(SourceSyncer, true)
-	case api.WaitForDatastore:
+	case api.WaitForDatastore, api.ResyncInProgress:
 		c.OnSyncChange(SourceSyncer, false)
 	}
 }
@@ -1350,9 +1345,22 @@ func (c *client) getListenPortKVPair(v3res *apiv3.BGPConfiguration, key any, upd
 
 func (c *client) getASNumberKVPair(v3res *apiv3.BGPConfiguration, key any, updatePeersV1 *bool, updateReasons *[]string) {
 	asNumberKey := getBGPConfigKey("as_num", key)
-	if v3res != nil && v3res.Spec.ASNumber != nil {
+	var asNumber *numorstring.ASNumber
+	if v3res != nil {
+		asNumber = v3res.Spec.ASNumber
+	}
+
+	// The CRD rejects AS 0, but an object stored before that rule existed can still hold
+	// it, so treat it as unset rather than render an AS that BIRD refuses.
+	if asNumber != nil && *asNumber == 0 {
+		log.WithField("name", v3res.Name).Warn(
+			"Ignoring BGP AS number 0 in BGPConfiguration, which is reserved; using the default instead")
+		asNumber = nil
+	}
+
+	if asNumber != nil {
 		*updateReasons = append(*updateReasons, "AS number updated.")
-		c.updateCache(api.UpdateTypeKVUpdated, getKVPair(asNumberKey, v3res.Spec.ASNumber.String()))
+		c.updateCache(api.UpdateTypeKVUpdated, getKVPair(asNumberKey, asNumber.String()))
 	} else {
 		*updateReasons = append(*updateReasons, "AS number deleted.")
 		c.updateCache(api.UpdateTypeKVDeleted, getKVPair(asNumberKey))
@@ -1890,13 +1898,13 @@ func (c *client) keyUpdated(key string) {
 
 func (c *client) updateLogLevel() {
 	if envLevel := os.Getenv("BGP_LOGSEVERITYSCREEN"); envLevel != "" {
-		logutils.SetLevel(envLevel)
+		config.SetLogLevel(envLevel)
 	} else if nodeLevel := c.cache[c.nodeLogKey]; nodeLevel != "" {
-		logutils.SetLevel(nodeLevel)
+		config.SetLogLevel(nodeLevel)
 	} else if globalLogLevel := c.cache[globalLogging]; globalLogLevel != "" {
-		logutils.SetLevel(globalLogLevel)
+		config.SetLogLevel(globalLogLevel)
 	} else {
-		logutils.SetLevel("info")
+		config.SetLogLevel("info")
 	}
 }
 

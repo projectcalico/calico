@@ -16,6 +16,8 @@ package kubevirt
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -31,12 +33,14 @@ import (
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/kubernetes/test/e2e/framework"
+	e2ekubectl "k8s.io/kubernetes/test/e2e/framework/kubectl"
 	"k8s.io/utils/ptr"
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -48,6 +52,7 @@ import (
 	"github.com/projectcalico/calico/e2e/pkg/utils/externalnode"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
+	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
 	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
@@ -291,6 +296,52 @@ func (v *kubeVirtVM) FindVirtLauncherPod(ctx context.Context, f *framework.Frame
 		}
 	}
 	return nil, fmt.Errorf("no running virt-launcher pod found for VM %s (total pods: %d)", v.name, len(pods.Items))
+}
+
+// launcherPodMAC returns the eth0 MAC of the VM's virt-launcher pod on node.
+// With bridge binding KubeVirt moves the CNI-configured MAC off the original
+// eth0 and leaves it on a dummy eth0, so this is still the MAC the CNI set.
+// Matching on node, not phase, picks the target while the source is still up.
+func (v *kubeVirtVM) launcherPodMAC(ctx context.Context, f *framework.Framework, node string) string {
+	GinkgoHelper()
+	var podName string
+	Eventually(func() error {
+		pods, err := f.ClientSet.CoreV1().Pods(v.namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: fmt.Sprintf("kubevirt.io=virt-launcher,vm.kubevirt.io/name=%s", v.name),
+		})
+		if err != nil {
+			return err
+		}
+		var names []string
+		for _, pod := range pods.Items {
+			if pod.Spec.NodeName == node && pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
+				names = append(names, pod.Name)
+			}
+		}
+		if len(names) != 1 {
+			return fmt.Errorf("want one running virt-launcher pod for VM %s on node %s, got %v", v.name, node, names)
+		}
+		podName = names[0]
+		return nil
+	}, 1*time.Minute, 2*time.Second).Should(Succeed())
+
+	out, err := e2ekubectl.NewKubectlCommand(v.namespace,
+		"exec", podName, "-n", v.namespace, "-c", "compute", "--", "cat", "/sys/class/net/eth0/address").
+		WithTimeout(time.After(30 * time.Second)).
+		Exec()
+	Expect(err).NotTo(HaveOccurred(), "reading eth0's MAC in virt-launcher pod %s", podName)
+	return strings.ToLower(strings.TrimSpace(out))
+}
+
+// randomLocalMAC returns a random unicast, locally-administered MAC, so it
+// can't collide with a vendor-assigned address.
+func randomLocalMAC() string {
+	GinkgoHelper()
+	mac := make(net.HardwareAddr, 6)
+	_, err := rand.Read(mac)
+	Expect(err).NotTo(HaveOccurred())
+	mac[0] = (mac[0] | 0x02) &^ 0x01
+	return mac.String()
 }
 
 // setupAntiAffinityPod creates a long-running pod scheduled away from the
@@ -831,24 +882,39 @@ func pickThirdWorkerNode(ctx context.Context, f *framework.Framework, node1, nod
 	return ""
 }
 
-// isMockVirtDeployed returns true if the cluster is running MockVirt (simulated
-// KubeVirt). Detection checks the KubeVirt CR's simulationMode field, which the
-// MockVirt deploy script patches to true.
+var kubeVirtResource = schema.GroupVersionResource{
+	Group:    "kubevirt.io",
+	Version:  "v1",
+	Resource: "kubevirts",
+}
+
+// isMockVirtDeployed reports whether the cluster runs MockVirt, which the deploy
+// script marks by patching simulationMode on the KubeVirt CR.
 func isMockVirtDeployed(f *framework.Framework) bool {
 	GinkgoHelper()
 	dynClient, err := dynamic.NewForConfig(f.ClientConfig())
 	Expect(err).NotTo(HaveOccurred(), "failed to create dynamic client")
-	kvResource := schema.GroupVersionResource{
-		Group:    "kubevirt.io",
-		Version:  "v1",
-		Resource: "kubevirts",
+	deployed, err := mockVirtDeployed(dynClient)
+	Expect(err).NotTo(HaveOccurred(), "failed to read KubeVirt CR kubevirt/kubevirt")
+	return deployed
+}
+
+// mockVirtDeployed reads simulationMode from the KubeVirt CR. A missing CR, or no
+// KubeVirt CRD at all, reports false rather than an error.
+func mockVirtDeployed(dynClient dynamic.Interface) (bool, error) {
+	obj, err := dynClient.Resource(kubeVirtResource).Namespace("kubevirt").Get(context.Background(), "kubevirt", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return false, nil
 	}
-	obj, err := dynClient.Resource(kvResource).Namespace("kubevirt").Get(context.Background(), "kubevirt", metav1.GetOptions{})
-	Expect(err).NotTo(HaveOccurred(), "failed to get KubeVirt CR kubevirt/kubevirt")
+	if err != nil {
+		return false, err
+	}
 	simMode, found, err := unstructured.NestedBool(obj.Object,
 		"spec", "configuration", "developerConfiguration", "simulationMode")
-	Expect(err).NotTo(HaveOccurred(), "failed to read simulationMode from KubeVirt CR")
-	return found && simMode
+	if err != nil {
+		return false, err
+	}
+	return found && simMode, nil
 }
 
 // setupMockVirtEBGPPeering configures eBGP peering between a BIRD container on
@@ -856,6 +922,117 @@ func isMockVirtDeployed(f *framework.Framework) bool {
 func setupMockVirtEBGPPeering(f *framework.Framework, bird *bgp.ContainerBIRDPeer) {
 	GinkgoHelper()
 	setupEBGPPeeringCommon(f, bird, "kubevirt-mockvirt-lm-", "mockvirt-ebgp-peer-")
+}
+
+// recursiveRoutePrefix is the prefix an external peer advertises with a VM's IP as NEXT_HOP, to
+// stand in for a Service VIP or pod CIDR inside a nested cluster running in that VM.
+//
+// It only has to be routable in BIRD's tables, never actually reached, so nothing needs to answer
+// at it.  It must sit outside every IPPool in the cluster (checked at setup) so it cannot collide
+// with an IPAM allocation, and outside the node subnet so it cannot shadow real infrastructure.
+const recursiveRoutePrefix = "10.99.0.1/32"
+
+// setupRecursiveRoutePeering peers an external BIRD speaker with every node in the cluster and
+// has it advertise recursiveRoutePrefix with vmIP as the NEXT_HOP.  Returns the prefix.
+//
+// Unlike setupEBGPPeeringCommon this peers all nodes rather than just the control plane, because
+// the route has to reach the migration target with its third-party next hop intact.  Going via
+// the control plane instead would mean relying on it to re-export a prefix it cannot itself
+// resolve, through Calico's export filters — a lot of incidental machinery for the assertion at
+// hand.
+func setupRecursiveRoutePeering(f *framework.Framework, peer bgp.BIRDPeer, vmIP string) string {
+	GinkgoHelper()
+	By("Setting up eBGP peering for the nested-cluster prefix")
+
+	lcgc := newLibcalicoClient(f)
+	ctx := context.Background()
+
+	// The prefix must not overlap any IPPool, or Calico's own route programming for the pool
+	// would race with the advertisement.
+	pools, err := lcgc.IPPools().List(ctx, options.ListOptions{})
+	Expect(err).NotTo(HaveOccurred(), "failed to list IPPools")
+	recursiveIP, _, err := net.ParseCIDR(recursiveRoutePrefix)
+	Expect(err).NotTo(HaveOccurred(), "failed to parse %s", recursiveRoutePrefix)
+	for _, p := range pools.Items {
+		_, poolNet, err := net.ParseCIDR(p.Spec.CIDR)
+		if err != nil {
+			continue
+		}
+		Expect(poolNet.Contains(recursiveIP)).To(BeFalse(),
+			"recursiveRoutePrefix %s overlaps IPPool %s (%s); pick a prefix outside every pool",
+			recursiveRoutePrefix, p.Name, p.Spec.CIDR)
+	}
+
+	nodeList, err := f.ClientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	Expect(err).NotTo(HaveOccurred(), "failed to list nodes")
+	var nodeIPs []string
+	for _, node := range nodeList.Items {
+		addr := node.Annotations["projectcalico.org/IPv4Address"]
+		if addr == "" {
+			continue
+		}
+		ip, _, err := net.ParseCIDR(addr)
+		Expect(err).NotTo(HaveOccurred(), "failed to parse BGP address %q of node %s", addr, node.Name)
+		nodeIPs = append(nodeIPs, ip.String())
+	}
+	Expect(nodeIPs).NotTo(BeEmpty(), "no node found with a projectcalico.org/IPv4Address annotation")
+	logrus.Infof("Peering external BIRD with %d nodes, advertising %s via %s",
+		len(nodeIPs), recursiveRoutePrefix, vmIP)
+
+	podCIDR := discoverPodCIDR(ctx, lcgc)
+	peersConf := bgp.GenerateBIRDPeersConfWithRecursiveRoute(podCIDR, nodeIPs,
+		bgp.RecursiveRoute{Prefix: recursiveRoutePrefix, NextHop: strings.Split(vmIP, "/")[0]})
+	logrus.Infof("Generated BIRD peers config:\n%s", peersConf)
+	peer.ConfigureBIRD(peersConf)
+
+	// Sweep leftovers from runs whose DeferCleanup didn't fire; a BGPPeer pointing at a stale
+	// container IP would otherwise linger on a shared cluster forever. Only old ones, so a
+	// concurrent run of this suite isn't nuked mid-flight (same rule as setupEBGPPeeringCommon).
+	const peerPrefix = "mockvirt-recursive-peer-"
+	staleBefore := time.Now().Add(-30 * time.Minute)
+	if peers, err := lcgc.BGPPeers().List(ctx, options.ListOptions{}); err == nil {
+		for _, bp := range peers.Items {
+			if strings.HasPrefix(bp.Name, peerPrefix) && bp.CreationTimestamp.Time.Before(staleBefore) {
+				_, _ = lcgc.BGPPeers().Delete(ctx, bp.Name, options.DeleteOptions{})
+			}
+		}
+	}
+
+	// No BGPFilter: the peer needs no route from the cluster, and with no import rules confd
+	// renders "import all" so the nodes accept the advertised prefix.
+	peerName := utils.GenerateRandomName(peerPrefix)
+	By("Creating BGPPeer " + peerName + " (all nodes)")
+	bgpPeer := &v3.BGPPeer{
+		ObjectMeta: metav1.ObjectMeta{Name: peerName},
+		Spec: v3.BGPPeerSpec{
+			NodeSelector: "all()",
+			PeerIP:       peer.PeerIP(),
+			ASNumber:     numorstring.ASNumber(65001),
+		},
+	}
+	_, err = lcgc.BGPPeers().Create(ctx, bgpPeer, options.SetOptions{})
+	Expect(err).NotTo(HaveOccurred(), "failed to create BGPPeer")
+	DeferCleanup(func() {
+		By("Deleting BGPPeer " + peerName)
+		if _, err := lcgc.BGPPeers().Delete(context.Background(), peerName, options.DeleteOptions{}); err != nil {
+			logrus.WithError(err).Warnf("Failed to delete BGPPeer %s", peerName)
+		}
+	})
+
+	By("Waiting for the eBGP sessions to establish")
+	Eventually(func() error {
+		out, err := peer.CheckBGPSession()
+		if err != nil {
+			return fmt.Errorf("birdcl show protocols: %w", err)
+		}
+		if got := strings.Count(out, "Established"); got < len(nodeIPs) {
+			return fmt.Errorf("%d/%d sessions established:\n%s", got, len(nodeIPs), out)
+		}
+		return nil
+	}, 2*time.Minute, 5*time.Second).Should(Succeed(), "eBGP sessions not established")
+	logrus.Info("eBGP peering established for the nested-cluster prefix")
+
+	return recursiveRoutePrefix
 }
 
 // expectMigrationFailed polls the VMIM until it reaches MigrationFailed
@@ -877,4 +1054,92 @@ func expectMigrationFailed(ctx context.Context, cli ctrlclient.Client, vmim *kub
 		}
 		return nil
 	}, 5*time.Minute, 1*time.Second).Should(Succeed())
+}
+
+// kernelRoutes returns the kernel's routes for the VM's /32 on a node, one per
+// line, read from the node's calico-node pod.
+func kernelRoutes(f *framework.Framework, nodeName, vmIP string) ([]string, error) {
+	ip := strings.Split(vmIP, "/")[0]
+	pod := utils.GetCalicoNodePodOnNode(f.ClientSet, nodeName)
+	if pod == nil {
+		return nil, fmt.Errorf("no calico-node pod on %s", nodeName)
+	}
+	out, err := utils.ExecInCalicoNode(pod, fmt.Sprintf("ip route show %s/32", ip))
+	if err != nil {
+		return nil, fmt.Errorf("ip route show on %s: %w", nodeName, err)
+	}
+	var routes []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			routes = append(routes, l)
+		}
+	}
+	return routes, nil
+}
+
+// localRoutes filters to routes out of a workload veth. A /32 learned over BGP
+// from the node now hosting the VM is expected anywhere else and is excluded.
+func localRoutes(routes []string) []string {
+	var local []string
+	for _, r := range routes {
+		if strings.Contains(r, " dev cali") {
+			local = append(local, r)
+		}
+	}
+	return local
+}
+
+// errOwnership marks a sample that broke the ownership invariant, as opposed
+// to one that couldn't be read.
+var errOwnership = errors.New("IPAM ownership violated")
+
+// sampleIPAMOwner returns the pod named by the active owner attributes of the
+// VM's address. The VM's handle must hold that address and no other of its
+// family, and some pod must own it.
+func sampleIPAMOwner(ctx context.Context, lcgc clientv3.Interface, handleID, vmIP string) (string, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ips, err := lcgc.IPAM().IPsByHandle(queryCtx, handleID)
+	if err != nil {
+		return "", fmt.Errorf("IPAM lookup of handle %s: %w", handleID, goneIsOwnership(err))
+	}
+	want := net.ParseIP(strings.Split(vmIP, "/")[0])
+	found, sameFamily := false, 0
+	for _, ip := range ips {
+		if (ip.To4() == nil) == (want.To4() == nil) {
+			sameFamily++
+		}
+		found = found || ip.Equal(want)
+	}
+	attrs, err := lcgc.IPAM().GetAssignmentAttributes(queryCtx, cnet.IP{IP: want})
+	if err != nil {
+		return "", fmt.Errorf("IPAM attributes of %s: %w", want, goneIsOwnership(err))
+	}
+	if attrs.HandleID == nil || *attrs.HandleID != handleID {
+		return "", fmt.Errorf("%w: %s is assigned to handle %v, not %s", errOwnership, want, attrs.HandleID, handleID)
+	}
+	// IPsByHandle skips blocks it fails to read, so a missing address the block
+	// still assigns to this handle is a read blip, not a broken invariant.
+	if !found {
+		return "", fmt.Errorf("handle %s listed %v without %s, which is still assigned to it", handleID, ips, want)
+	}
+	if sameFamily != 1 {
+		return "", fmt.Errorf("%w: handle %s should hold only %s of its family, holds %v", errOwnership, handleID, want, ips)
+	}
+	owner := attrs.ActiveOwnerAttrs[model.IPAMBlockAttributePod]
+	if owner == "" {
+		return "", fmt.Errorf("%w: %s has no active owner pod (attrs %v)", errOwnership, want, attrs.ActiveOwnerAttrs)
+	}
+	return owner, nil
+}
+
+// goneIsOwnership tags a lookup that found the VM's handle or address
+// released: while the VM is live that breaks ownership, it isn't a read blip.
+func goneIsOwnership(err error) error {
+	var gone cerrors.ErrorResourceDoesNotExist
+	var cooldown cerrors.ErrorIPInCooldown
+	if errors.As(err, &gone) || errors.As(err, &cooldown) {
+		return fmt.Errorf("%w: %w", errOwnership, err)
+	}
+	return err
 }

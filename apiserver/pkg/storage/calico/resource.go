@@ -1,10 +1,11 @@
-// Copyright (c) 2017-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Tigera, Inc. All rights reserved.
 
 package calico
 
 import (
 	"bytes"
 	"context"
+	goerrors "errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -22,6 +23,7 @@ import (
 	k8swatch "k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
 
+	"github.com/projectcalico/calico/apiserver/pkg/registry/projectcalico/util"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
 	"github.com/projectcalico/calico/libcalico-go/lib/errors"
@@ -109,7 +111,22 @@ func (rs *resourceStore) CompactRevision() int64 {
 	return 0
 }
 
-var _ storage.Interface = (*resourceStore)(nil)
+// DeleteOnce and UpdateOnce are retry steps that only the etcd3 store and the
+// watch cache call on their own backends; this store is never wrapped by either.
+func (rs *resourceStore) DeleteOnce(_ context.Context, _ string, _ *storage.ObjState, _ runtime.Object) error {
+	logrus.Error("STUB: DeleteOnce() not supported by Calico client.")
+	return fmt.Errorf("DeleteOnce() not supported by Calico client")
+}
+
+func (rs *resourceStore) UpdateOnce(_ context.Context, _ string, _ *storage.ObjState, _ runtime.Object, _ uint64, _ runtime.Object, _ bool) (*storage.ObjState, error) {
+	logrus.Error("STUB: UpdateOnce() not supported by Calico client.")
+	return nil, fmt.Errorf("UpdateOnce() not supported by Calico client")
+}
+
+var (
+	_ storage.Interface = (*resourceStore)(nil)
+	_ util.DryRunWriter = (*resourceStore)(nil)
+)
 
 func CreateClientFromConfig() clientv3.Interface {
 	// TODO(doublek): nicer errors returned
@@ -179,6 +196,51 @@ func (rs *resourceStore) Create(ctx context.Context, key string, obj, out runtim
 		}
 	}
 	rs.converter.convertToAAPI(createdObj, out)
+	return nil
+}
+
+// DryRunCreate sends obj to the Calico datastore as a dry-run create. It gets every
+// check a real create gets, including the backing CRD's schema, CEL rules and
+// admission, and nothing is persisted. The caller must pass an object it owns, since
+// the Calico client modifies it.
+func (rs *resourceStore) DryRunCreate(ctx context.Context, key string, obj runtime.Object) error {
+	res, ok := obj.(resourceObject)
+	if !ok {
+		return fmt.Errorf("dry-run create of %s: unexpected type %T", key, obj)
+	}
+	_, err := rs.create(ctx, rs.client, rs.converter.convertToLibcalico(res), options.SetOptions{DryRun: true})
+	return dryRunError(err, key, res)
+}
+
+// DryRunUpdate is DryRunCreate for an update from old to obj. An unconditional
+// update carries no resource version, so it takes old's, as GuaranteedUpdate does
+// for a real one.
+func (rs *resourceStore) DryRunUpdate(ctx context.Context, key string, obj, old runtime.Object) error {
+	res, ok := obj.(resourceObject)
+	if !ok {
+		return fmt.Errorf("dry-run update of %s: unexpected type %T", key, obj)
+	}
+	oldRes, ok := old.(resourceObject)
+	if !ok {
+		return fmt.Errorf("dry-run update of %s: unexpected type %T", key, old)
+	}
+	if res.GetObjectMeta().GetResourceVersion() == "" {
+		res.GetObjectMeta().SetResourceVersion(oldRes.GetObjectMeta().GetResourceVersion())
+	}
+	_, err := rs.update(ctx, rs.client, rs.converter.convertToLibcalico(res), options.SetOptions{DryRun: true})
+	return dryRunError(err, key, res)
+}
+
+// dryRunError maps the error from a dry-run write the same way Create maps one from
+// a real write.
+func dryRunError(err error, key string, res resourceObject) error {
+	var verr errors.ErrorValidation
+	if goerrors.As(err, &verr) {
+		return validationError(verr, res.GetObjectKind().GroupVersionKind().GroupKind(), res.GetObjectMeta().GetName())
+	}
+	if err != nil {
+		return aapiError(err, key)
+	}
 	return nil
 }
 
@@ -252,6 +314,12 @@ func (rs *resourceStore) Watch(ctx context.Context, key string, opts storage.Lis
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInitialEvents(opts); err != nil {
+		return nil, err
+	}
+	if isStreamingList(opts) {
+		return rs.watchStreamingList(ctx, key, opts.Predicate, name, ns)
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
 }
 
@@ -268,7 +336,41 @@ func (rs *resourceStore) WatchList(ctx context.Context, key string, opts storage
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInitialEvents(opts); err != nil {
+		return nil, err
+	}
+	if isStreamingList(opts) {
+		return rs.watchStreamingList(ctx, key, opts.Predicate, name, ns)
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
+}
+
+// validateInitialEvents refuses the initial-events requests the watcher cannot honor. It starts from the
+// resource version alone, so it cannot send or skip the initial state on request for a given version.
+func validateInitialEvents(opts storage.ListOptions) error {
+	if opts.SendInitialEvents == nil {
+		return nil
+	}
+	// The server turns initial events on for every watch with no resource version or resource version 0, and
+	// the current state is what such a watch gets anyway.
+	if *opts.SendInitialEvents && hasNoResourceVersion(opts) {
+		return nil
+	}
+	listOptionsKind := schema.GroupKind{Group: metav1.GroupName, Kind: "ListOptions"}
+	return aapierrors.NewInvalid(listOptionsKind, "", field.ErrorList{
+		field.Forbidden(field.NewPath("sendInitialEvents"), "is only supported for a watch with no resource version"),
+	})
+}
+
+// isStreamingList reports whether the client waits for a bookmark that marks the end of the initial state.
+// Initial events alone do not say so, since the server defaults them on; allowing bookmarks as well does.
+func isStreamingList(opts storage.ListOptions) bool {
+	return opts.SendInitialEvents != nil && *opts.SendInitialEvents &&
+		hasNoResourceVersion(opts) && opts.Predicate.AllowWatchBookmarks
+}
+
+func hasNoResourceVersion(opts storage.ListOptions) bool {
+	return opts.ResourceVersion == "" || opts.ResourceVersion == "0"
 }
 
 // Get unmarshals json found at key into objPtr. On a not found error, will either

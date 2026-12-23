@@ -15,7 +15,6 @@ LOCAL_CHECKS     = lint-cache-dir check-copyright
 BINDIR ?= bin
 BUILD_DIR ?= build
 TOP_SRC_DIRS = pkg
-KIND_CONFIG = $(KIND_DIR)/kind-single.config
 
 ##############################################################################
 # Download and include ../lib.Makefile before anything else
@@ -37,7 +36,7 @@ endif
 
 # Override DOCKER_RUN from lib.Makefile. We need to trick this particular directory to think
 # that its package is github.com/projectcalico/api for easier mirroring.
-DOCKER_RUN := mkdir -p ../.go-pkg-cache bin $(GOMOD_CACHE) && \
+DOCKER_RUN := mkdir -p $(LOCAL_GO_PKG_CACHE) bin $(GOMOD_CACHE) && \
 	docker run --rm \
 		--net=host \
 		--init \
@@ -51,7 +50,7 @@ DOCKER_RUN := mkdir -p ../.go-pkg-cache bin $(GOMOD_CACHE) && \
 		-e GOOS=$(BUILDOS) \
 		-e "GOFLAGS=$(GOFLAGS)" \
 		-v $(CURDIR):/go/src/$(PACKAGE_NAME):rw \
-		-v $(CURDIR)/../.go-pkg-cache:/go-cache:rw \
+		-v $(LOCAL_GO_PKG_CACHE):/go-cache:rw \
 		-w /go/src/$(PACKAGE_NAME)
 
 build: gen-files examples
@@ -62,13 +61,14 @@ build: gen-files examples
 # Regenerate all files if the gen exes changed or any "types.go" files changed
 .PHONY: gen-files
 gen-files .generate_files: lint-cache-dir clean-generated
+	# Prune stale CRDs, keeping embed.go, which lives with the CRDs it embeds.
+	rm -f config/crd/*.yaml
 	# Generate CRDs using the in-repo Calico-patched controller-gen.
 	$(MAKE) -C $(REPO_ROOT) $(CALICO_CONTROLLER_GEN_BIN)
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) $(CALICO_CONTROLLER_GEN) crd:allowDangerousTypes=true,crdVersions=v1 paths=./pkg/apis/... output:crd:dir=config/crd/'
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c '$(GIT_CONFIG_SSH) $(CALICO_CONTROLLER_GEN) crd:allowDangerousTypes=true,crdVersions=v1 paths=./pkg/apis/... output:crd:dir=config/crd/'
 	# Remove the first yaml separator line.
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
-	# Run prettier to fix indentation
-	docker run --rm --user $(id -u):$(id -g) -v $(CURDIR)/config/crd/:/work/config/crd/ tmknom/prettier --write --parser=yaml /work
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
+	$(call format_crd_yaml,config/crd)
 	# Remove the profiles CRD. Profiles are backed by Namespaces in Kubernetes and the CRD is not needed.
 	rm -f config/crd/*.orig config/crd/projectcalico.org_profiles.yaml
 
@@ -77,7 +77,7 @@ gen-files .generate_files: lint-cache-dir clean-generated
 	# can be shared with the standalone projectcalico/api and tigera/api repos,
 	# which mirror build/ but keep their own Makefile. CRD generation stays above
 	# because it uses the monorepo-only Calico-patched controller-gen.
-	$(DOCKER_RUN) -e PACKAGE_NAME=$(PACKAGE_NAME) $(CALICO_BUILD) sh -c '$(GIT_CONFIG_SSH) $(BUILD_DIR)/codegen.sh'
+	$(DOCKER_GO_BUILD_RECURSIVE) env PACKAGE_NAME=$(PACKAGE_NAME) $(if $(filter true,$(NATIVE_GO_BUILD)),API_ROOT=$(CURDIR)) sh -c '$(GIT_CONFIG_SSH) $(BUILD_DIR)/codegen.sh'
 
 	touch .generate_files
 	$(MAKE) fix
@@ -86,7 +86,7 @@ gen-files .generate_files: lint-cache-dir clean-generated
 # once the API package is exported to its own repo, the monorepo's scripts are
 # not available.
 fix:
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'find . -iname "*.go" ! -wholename "./vendor/*" | xargs goimports -w -local github.com/projectcalico/calico/'
+	$(DOCKER_GO_BUILD_RECURSIVE) sh -c 'find . -iname "*.go" ! -wholename "./vendor/*" | xargs goimports -w -local github.com/projectcalico/calico/'
 
 
 .PHONY: lint-cache-dir
@@ -123,28 +123,20 @@ WHAT?=.
 GINKGO_FOCUS?=.*
 
 .PHONY:ut
-ut: kind-cluster-create
+ut:
 	mkdir -p report
-	$(DOCKER_RUN) \
-		--privileged \
-		-e KUBECONFIG=/kubeconfig.yaml \
-		-v $(KIND_KUBECONFIG):/kubeconfig.yaml \
-		$(CALICO_BUILD) \
-		sh -c 'cd /go/src/$(PACKAGE_NAME) && ginkgo -r --junit-report=api_ut.xml --output-dir=report/ -focus="$(GINKGO_FOCUS)" $(WHAT)'
+	$(DOCKER_GO_BUILD) sh -c 'cd $(BUILD_REPO_ROOT)/api && ginkgo -r --junit-report=api_ut.xml --output-dir=report/ -focus="$(GINKGO_FOCUS)" $(WHAT)'
 
 ## Run CRD validation tests using envtest (no kind cluster required)
 .PHONY: ut-validation
 ut-validation: setup-envtest
-	$(DOCKER_RUN) \
-		-v $$(ls -d $(ENVTEST_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1):/envtest:ro \
-		-e KUBEBUILDER_ASSETS=/envtest \
-		$(CALICO_BUILD) \
-		sh -c 'go test -count=1 ./...'
+	$(DOCKER_GO_BUILD) sh -c 'cd $(BUILD_REPO_ROOT)/api && KUBEBUILDER_ASSETS=$$(ls -d $(ENVTEST_CONTAINER_DIR)/k8s/*-$(BUILDOS)-$(BUILDARCH) | tail -1) \
+		go test -count=1 ./...'
 
 ## Check if generated files are out of date
 .PHONY: check-generated-files
 check-generated-files: .generate_files
-	if (git describe --tags --dirty | grep -c dirty >/dev/null); then \
+	if ! git diff --quiet HEAD; then \
 	  echo "Generated files are out of date."; \
 	  false; \
 	else \

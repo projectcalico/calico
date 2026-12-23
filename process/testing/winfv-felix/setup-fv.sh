@@ -54,17 +54,36 @@ function start_test_infra(){
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" create ns demo
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" apply -f "${SCRIPT_DIR}/infra/"
 
-  #Wait for porter pod to be running on windows node
+  # Wait for porter pod to be running on windows node.  The long timeout
+  # covers the image pull (a ~2GB image that takes several minutes); repeated
+  # sandbox failures mean the CNI is broken, which no amount of waiting fixes.
+  local sandbox_failures
   for i in $(seq 1 40); do
     if [[ $(${KUBECTL} --kubeconfig="${KUBECONFIG}" -n demo get pods porter --no-headers -o custom-columns=NAMESPACE:metadata.namespace,POD:metadata.name,PodIP:status.podIP,READY-true:status.containerStatuses[*].ready | awk -v OFS='\t\t' '{print $4}') = "true" ]] ; then
       echo "Porter is ready after $i tries"
       return
+    fi
+    sandbox_failures=$(count_porter_sandbox_failures)
+    if (( sandbox_failures >= 5 )); then
+      echo "Porter windows failed to create its pod sandbox ${sandbox_failures} times; giving up. Latest error:"
+      ${KUBECTL} --kubeconfig="${KUBECONFIG}" -n demo get events \
+        --field-selector involvedObject.name=porter,reason=FailedCreatePodSandBox \
+        --sort-by=.lastTimestamp -o jsonpath='{.items[-1:].message}{"\n"}' || true
+      exit 1
     fi
     echo "Waiting for porter to be ready"
     sleep 30
   done
   echo "Porter windows did not start after $i tries"
   exit 1
+}
+
+function count_porter_sandbox_failures() {
+  # Kubelet aggregates repeats into one event with a count, so sum the counts.
+  ${KUBECTL} --kubeconfig="${KUBECONFIG}" -n demo get events \
+    --field-selector involvedObject.name=porter,reason=FailedCreatePodSandBox \
+    -o jsonpath='{range .items[*]}{.count}{"\n"}{end}' 2>/dev/null |
+    awk '{ total += $1 } END { print total + 0 }'
 }
 
 function run_windows_fv(){
@@ -85,6 +104,7 @@ function get_logs(){
     "kubectl describe ds -n calico-system calico-node-windows"
     "kubectl describe pods -n calico-system -l k8s-app=calico-node-windows"
     "kubectl get events -n calico-system --sort-by=.lastTimestamp"
+    "kubectl get events -n demo --sort-by=.lastTimestamp"
   )
   for cmd in "${sections[@]}"; do
     echo "================ ${cmd} ================"
@@ -103,6 +123,24 @@ function get_logs(){
   ${KUBECTL} --kubeconfig="${KUBECONFIG}" logs -n calico-system -l k8s-app=calico-node -c calico-node > ./pod-logs/linux-calico-node.log 2>&1 || echo "Failed to get logs for linux-calico-node"
   echo "================ calico-node (linux) ================"
   cat ./pod-logs/linux-calico-node.log || true
+
+  # kube-proxy takes the CNI's host endpoint IP as its source VIP and creates its
+  # own HNS endpoint for it if that endpoint is missing.
+  ${KUBECTL} --kubeconfig="${KUBECONFIG}" logs -n kube-system ds/kube-proxy-windows --all-containers > ./pod-logs/win-kube-proxy.log 2>&1 || echo "Failed to get logs for win-kube-proxy"
+  echo "================ kube-proxy-windows ================"
+  tail -n 100 ./pod-logs/win-kube-proxy.log || true
+
+  # The CNI plugin runs under kubelet, so its log only exists on the node.
+  ${WINDOWS_CONNECT_COMMAND} 'Get-Content c:\var\log\calico\cni\cni.log -ErrorAction SilentlyContinue' > ./pod-logs/win-cni.log 2>&1 || echo "Failed to fetch Windows CNI log"
+  echo "================ Windows CNI log (tail) ================"
+  tail -n 200 ./pod-logs/win-cni.log | tr -d '\r' || true
+
+  # HNS state: which networks exist, their management IPs, and every endpoint
+  # with its IP, so an "address invalid or reserved" error can be matched to
+  # whatever holds the address.
+  ${WINDOWS_CONNECT_COMMAND} 'Write-Host "== hnsdiag =="; hnsdiag list all -d; Write-Host "== ipconfig =="; ipconfig /all' > ./pod-logs/win-hns-state.log 2>&1 || echo "Failed to fetch Windows HNS state"
+  echo "================ Windows HNS state ================"
+  tr -d '\r' < ./pod-logs/win-hns-state.log || true
 
   # Pull Windows-side service logs from the VM. When calico.exe crashes
   # before Kubernetes can capture container logs (e.g., bad argv parsing), the

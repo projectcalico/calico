@@ -6,7 +6,7 @@ LOCAL_CHECKS = check-gen-files
 
 KIND_CONFIG = $(KIND_DIR)/kind-single.config
 
-NETPOL_CNP_VER = v0.2.0
+NETPOL_CNP_VER = v0.3.1
 NETPOL_CNP_CRD_URL = https://raw.githubusercontent.com/kubernetes-sigs/network-policy-api/refs/tags/$(NETPOL_CNP_VER)/config/crd/standard
 NETPOL_CNP_CRD = policy.networking.k8s.io_clusternetworkpolicies.yaml
 
@@ -48,7 +48,8 @@ gen-files: gen-crds
 
 ## Force a rebuild of custom resource definition yamls
 gen-crds:
-	rm -rf config/crd
+	# Keep embed.go, which lives with the CRDs it embeds.
+	rm -f config/crd/*.yaml
 	# Generate CRDs using the in-repo Calico-patched controller-gen.
 	$(MAKE) -C $(REPO_ROOT) $(CALICO_CONTROLLER_GEN_BIN)
 	$(DOCKER_GO_BUILD) sh -c '$(GIT_CONFIG_SSH) $(CALICO_CONTROLLER_GEN) crd:allowDangerousTypes=true,crdVersions=v1 paths=./lib/apis/... output:crd:dir=config/crd/'
@@ -57,9 +58,8 @@ gen-crds:
 	# Remove the first yaml separator line.
 	$(DOCKER_GO_BUILD) sh -c 'find ./config/crd -name "*.yaml" | xargs sed -i 1d'
 	# Add K8S ClusterNetworkPolicy CRD
-	curl -sSfL --retry 3 $(NETPOL_CNP_CRD_URL)/$(NETPOL_CNP_CRD) -o ./config/crd/$(NETPOL_CNP_CRD)
-	# Run prettier to fix indentation
-	docker run --rm --user $(id -u):$(id -g) -v $(CURDIR)/config/crd/:/work/config/crd/ tmknom/prettier --write --parser=yaml /work
+	$(call fetch_file,$(NETPOL_CNP_CRD_URL)/$(NETPOL_CNP_CRD),./config/crd/$(NETPOL_CNP_CRD))
+	$(call format_crd_yaml,config/crd)
 
 ./lib/apis/internalapi/zz_generated.deepcopy.go: $(APIS_SRCS)
 	$(DOCKER_GO_BUILD) sh -c 'deepcopy-gen \
@@ -103,11 +103,16 @@ gen-crds:
 # TODO: re-enable all linters
 LINT_ARGS += --disable unused,errcheck,ineffassign,staticcheck
 
-.PHONY: check-gen-files
-check-gen-files: $(GENERATED_FILES) fix-changed gen-crds
-	git diff --exit-code -- $(GENERATED_FILES) || (echo "The generated targets changed, please 'make gen-files' and commit the results"; exit 1)
+.PHONY: check-gen-files check-gen-go-files
+check-gen-files: check-gen-go-files gen-crds
 	@if [ "$$(git status --porcelain config/crd)" != "" ]; then \
 	echo "The following CRD file updates to be added"; git status --porcelain config/crd; exit 1; fi
+
+# Regenerated from scratch: a fresh checkout's timestamps can't say which are stale.
+check-gen-go-files:
+	rm -f $(GENERATED_FILES)
+	$(MAKE) $(GENERATED_FILES) fix-changed
+	git diff --exit-code -- $(GENERATED_FILES) || (echo "The generated targets changed, please 'make gen-files' and commit the results"; exit 1)
 
 .PHONY: check-format
 check-format:
@@ -134,8 +139,19 @@ GINKGO_SKIP?=
 ## Run the fast set of unit tests in a container.
 ut:
 	mkdir -p report
-	$(DOCKER_RUN) --privileged $(CALICO_BUILD) \
-		sh -c 'cd /go/src/$(PACKAGE_NAME) && ginkgo -r --junit-report=libcalico_go_ut.xml --output-dir=report/ -skip "\[Datastore\]" -focus="$(GINKGO_FOCUS)" $(WHAT)'
+	$(DOCKER_GO_BUILD) \
+		sh -c 'CALICO_API_GROUP=$(CALICO_API_GROUP) ginkgo -r --junit-report=libcalico_go_ut.xml --output-dir=report/ --skip "\[Datastore\]" --focus="$(GINKGO_FOCUS)" $(GINKGO_ARGS) $(WHAT)'
+
+BENCH?=.
+BENCHTIME?=1s
+BENCHCOUNT?=1
+BENCHARGS?=
+
+.PHONY:benchmark
+## Run Go benchmarks in a container, e.g. make benchmark WHAT=./lib/ipam/accounting/ BENCHCOUNT=10. BENCHARGS passes extra go test flags, such as -memprofile.
+benchmark:
+	$(DOCKER_RUN) $(CALICO_BUILD) \
+		sh -c 'cd /go/src/$(PACKAGE_NAME) && go test -run=^$$ -bench="$(BENCH)" -benchmem -benchtime=$(BENCHTIME) -count=$(BENCHCOUNT) $(BENCHARGS) $(WHAT)'
 
 .PHONY:fv
 ## Run functional tests against a real datastore in a container.
@@ -210,6 +226,9 @@ st:
 ###############################################################################
 # CI
 ###############################################################################
-.PHONY: ci
+.PHONY: ci ci-ut
 ## Run what CI runs
 ci: clean static-checks test
+
+# The part of ci that needs no docker daemon; check-manifests checks the CRDs.
+ci-ut: check-gen-go-files golangci-lint ut

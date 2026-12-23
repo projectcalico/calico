@@ -19,9 +19,25 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
       tolerations:
-        - effect: NoExecute
+        - key: CriticalAddonsOnly
           operator: Exists
         - effect: NoSchedule
+          key: node-role.kubernetes.io/master
+          operator: Exists
+        - effect: NoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
+        - effect: NoSchedule
+          key: node.kubernetes.io/not-ready
+          operator: Exists
+        - effect: NoSchedule
+          key: node.kubernetes.io/network-unavailable
+          operator: Exists
+        - effect: NoSchedule
+          key: node.cloudprovider.kubernetes.io/uninitialized
+          operator: Exists
+        - effect: NoSchedule
+          key: kubernetes.io/arch
           operator: Exists
       serviceAccountName: tigera-operator
       # Set the termination grace period to match how long the operator will wait for
@@ -32,13 +48,15 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: tigera-operator
-          image: quay.io/tigera/operator:master
+          image: quay.io/calico/operator:master
           imagePullPolicy: IfNotPresent
           command:
             - operator
           args:
             # Configure tigera-operator to manage installation of the necessary CRDs.
             - -manage-crds=true
+            # Default to false: helm upgrade --reuse-values from a release older than zapDevel leaves
+            # it unset, and the operator rejects an empty -zap-devel flag.
             - -zap-devel=false
           volumeMounts:
             - name: var-lib-calico
@@ -74,7 +92,7 @@ spec:
       initContainers:
         # Install CRDs first, so that APIs exist for calicoctl to use.
         - name: bootstrap-crds
-          image: quay.io/tigera/operator:master
+          image: quay.io/calico/operator:master
           command:
             - operator
           args:

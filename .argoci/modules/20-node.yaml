@@ -1,0 +1,48 @@
+# node checks and UTs, plus its non-amd64 and Windows builds.
+version: condensed-module
+
+defaults:
+  timeout: 1h
+
+steps:
+  - name: node-static-checks
+    depends: [check-go]
+    requests: {cpu: 6000m, memory: 3.75Gi}
+    useGoBuild: true
+    goCache: read
+    commands: |
+      make -C node static-checks DOCKER_GO_BUILD= DOCKER_RUN= CALICO_BUILD=
+
+  - name: node-ut
+    env:
+      # etcd and kube-apiserver run as processes in the pod.
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    depends: [check-go]
+    requests: {cpu: 4250m, memory: 6Gi}
+    useGoBuild: true
+    goCache: read
+    commands: |
+      cd node
+      make ut
+    reports: [node/report:test-results]
+
+  # Emulated, so each of these is closer to twenty minutes than two.
+  - name: node-build
+    depends: [build-nft-rpms, check-go]
+    requests: {cpu: 2000m, memory: 4Gi}
+    services:
+      - docker
+    matrix:
+      - name: arm64
+        env: [{name: ARCH, value: arm64}]
+      - name: ppc64le
+        env: [{name: ARCH, value: ppc64le}]
+      - name: s390x
+        env: [{name: ARCH, value: s390x}]
+    commands: |
+      # Resolves the Dockerfile's nft-rpms build context locally, so BuildKit
+      # does not go back to the registry for it.
+      .argoci/scripts/load-nft-rpms.sh "${ARCH}"
+      cd node
+      make image ARCH=$ARCH

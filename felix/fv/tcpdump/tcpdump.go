@@ -55,6 +55,10 @@ func Attach(containerName, netns, iface string) *TCPDump {
 }
 
 // AttachUnavailable use if tcpdump is not available in the container
+//
+// It runs tcpdump in a sidecar sharing the container's network namespace. The
+// sidecar uses the Felix test image, which ships tcpdump and is already loaded
+// on every FV host, so a capture never has to pull an image mid-test.
 func AttachUnavailable(containerID, iface string) *TCPDump {
 	containerName := "tcpdump-" + containerID + "-" + iface
 	t := Attach(containerName, "", iface)
@@ -63,7 +67,7 @@ func AttachUnavailable(containerID, iface string) *TCPDump {
 		"--rm",
 		"--name", containerName,
 		fmt.Sprintf("--network=container:%s", containerID),
-		"corfr/tcpdump", "-nli", iface}
+		utils.Config.FelixImage, "tcpdump", "-nli", iface}
 
 	return t
 }

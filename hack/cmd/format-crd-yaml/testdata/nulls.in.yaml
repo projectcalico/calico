@@ -1,0 +1,9 @@
+a:
+  b:
+  c: d
+list:
+-
+- x
+- y:
+  z: w
+last:

@@ -31,7 +31,7 @@ import (
 	"go.etcd.io/etcd/client/pkg/v3/srv"
 	"go.etcd.io/etcd/client/pkg/v3/transport"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	apiextclient "k8s.io/apiextensions-api/pkg/client/clientset/clientset"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/storage/etcd3"
 	"k8s.io/client-go/dynamic"
@@ -44,6 +44,7 @@ import (
 	rtclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/projectcalico/calico/crypto/pkg/tls"
+	migrationv1 "github.com/projectcalico/calico/kube-controllers/pkg/apis/migration/v1"
 	"github.com/projectcalico/calico/kube-controllers/pkg/config"
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/controller"
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/flannelmigration"
@@ -58,7 +59,7 @@ import (
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/tier"
 	"github.com/projectcalico/calico/kube-controllers/pkg/controllers/utils"
 	"github.com/projectcalico/calico/kube-controllers/pkg/converter"
-	"github.com/projectcalico/calico/kube-controllers/pkg/status"
+	"github.com/projectcalico/calico/lib/logrusr"
 	"github.com/projectcalico/calico/libcalico-go/lib/apiconfig"
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/k8s"
@@ -66,14 +67,12 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/debugserver"
 	"github.com/projectcalico/calico/libcalico-go/lib/health"
 	"github.com/projectcalico/calico/libcalico-go/lib/kubevirt"
-	"github.com/projectcalico/calico/libcalico-go/lib/logutils"
 	"github.com/projectcalico/calico/libcalico-go/lib/winutils"
 	"github.com/projectcalico/calico/pkg/cmdwrapper"
 )
 
 // Config holds the CLI-provided configuration for kube-controllers.
 type Config struct {
-	StatusFile string
 	HealthPort int
 }
 
@@ -94,7 +93,7 @@ func initKlog() {
 }
 
 func run(parentCtx context.Context, cliCfg Config) {
-	logutils.ConfigureFormatter("kube-controllers")
+	logrusr.ConfigureFormatter("kube-controllers")
 
 	cfg := new(config.Config)
 	if err := cfg.Parse(); err != nil {
@@ -117,9 +116,7 @@ func run(parentCtx context.Context, cliCfg Config) {
 	stop := make(chan struct{})
 	ctx, cancel := context.WithCancel(parentCtx)
 
-	s := status.New(cliCfg.StatusFile)
-
-	// Start the HTTP health aggregator alongside the file-based status.
+	// Start the HTTP health aggregator, which backs the readiness and liveness probes.
 	healthAggregator := health.NewHealthAggregator()
 	healthAggregator.RegisterReporter("Startup", &health.HealthReport{Live: true, Ready: true}, 0)
 	healthAggregator.RegisterReporter("CalicoDatastore", &health.HealthReport{Live: true, Ready: true}, 0)
@@ -132,13 +129,11 @@ func run(parentCtx context.Context, cliCfg Config) {
 	}
 
 	logrus.Info("Ensuring Calico datastore is initialized")
-	s.SetReady("Startup", false, "initialized to false")
 	initCtx, cancelInit := context.WithTimeout(ctx, 60*time.Second)
 	for {
 		err := libcalicoClient.EnsureInitialized(initCtx, "", "k8s")
 		if err != nil {
 			logrus.WithError(err).Info("Failed to initialize datastore")
-			s.SetReady("Startup", false, fmt.Sprintf("Error initializing datastore: %v", err))
 		} else {
 			break
 		}
@@ -150,7 +145,6 @@ func run(parentCtx context.Context, cliCfg Config) {
 		}
 	}
 	logrus.Info("Calico datastore is initialized")
-	s.SetReady("Startup", true, "")
 	healthAggregator.Report("Startup", &health.HealthReport{Live: true, Ready: true})
 	cancelInit()
 
@@ -198,7 +192,7 @@ func run(parentCtx context.Context, cliCfg Config) {
 
 	if runCfg.HealthEnabled {
 		logrus.Info("Starting status report routine")
-		go runHealthChecks(ctx, s, healthAggregator, k8sClientset, libcalicoClient)
+		go runHealthChecks(ctx, healthAggregator, k8sClientset, libcalicoClient)
 	}
 
 	logrus.SetLevel(runCfg.LogLevelScreen)
@@ -215,7 +209,7 @@ func run(parentCtx context.Context, cliCfg Config) {
 	}
 
 	if runCfg.DebugProfilePort != 0 {
-		debugserver.StartDebugPprofServer("localhost", int(runCfg.DebugProfilePort))
+		debugserver.StartDebugPprofServer(runCfg.DebugProfileHost, int(runCfg.DebugProfilePort))
 	}
 
 	controllerCtrl.runControllers(dataFeed, runCfg)
@@ -225,10 +219,11 @@ func run(parentCtx context.Context, cliCfg Config) {
 	os.Exit(cmdwrapper.RestartReturnCode)
 }
 
-func runHealthChecks(ctx context.Context, s *status.Status, ha *health.HealthAggregator, k8sClientset *kubernetes.Clientset, calicoClient client.Interface) {
-	s.SetReady("CalicoDatastore", false, "initialized to false")
-	s.SetReady("KubeAPIServer", false, "initialized to false")
-
+// runHealthChecks polls the Calico datastore and the Kubernetes API server and
+// reports each one's readiness to the health aggregator, which serves the
+// readiness probe. It polls every 10 seconds while both are healthy, and
+// retries faster with a growing timeout while either is not.
+func runHealthChecks(ctx context.Context, ha *health.HealthAggregator, k8sClientset *kubernetes.Clientset, calicoClient client.Interface) {
 	defaultTimeout := 4 * time.Second
 	maxTimeout := 16 * time.Second
 	timeout := defaultTimeout
@@ -240,32 +235,32 @@ func runHealthChecks(ctx context.Context, s *status.Status, ha *health.HealthAgg
 		default:
 		}
 
+		// Check that the Calico datastore is reachable and initialized.
 		healthCtx, cancel := context.WithTimeout(ctx, timeout)
-		err := calicoClient.EnsureInitialized(healthCtx, "", "k8s")
-		if err != nil {
-			logrus.WithError(err).Errorf("Failed to verify datastore")
-			s.SetReady("CalicoDatastore", false, fmt.Sprintf("Error verifying datastore: %v", err))
-			ha.Report("CalicoDatastore", &health.HealthReport{Live: true, Ready: false, Detail: err.Error()})
+		datastoreErr := calicoClient.EnsureInitialized(healthCtx, "", "k8s")
+		cancel()
+		if datastoreErr != nil {
+			logrus.WithError(datastoreErr).Errorf("Failed to verify datastore")
+			ha.Report("CalicoDatastore", &health.HealthReport{Live: true, Ready: false, Detail: datastoreErr.Error()})
 		} else {
-			s.SetReady("CalicoDatastore", true, "")
 			ha.Report("CalicoDatastore", &health.HealthReport{Live: true, Ready: true})
 		}
-		cancel()
 
+		// Check that the Kubernetes API server answers /healthz with a 200.
 		healthCtx, cancel = context.WithTimeout(ctx, timeout)
 		healthStatus := 0
 		result := k8sClientset.Discovery().RESTClient().Get().AbsPath("/healthz").Do(healthCtx).StatusCode(&healthStatus)
 		cancel()
-		if healthStatus != http.StatusOK {
+		apiServerOK := healthStatus == http.StatusOK
+		if !apiServerOK {
 			logrus.WithError(result.Error()).WithField("status", healthStatus).Errorf("Received bad status code from apiserver")
-			s.SetReady("KubeAPIServer", false, fmt.Sprintf("Error reaching apiserver: %v with http status code: %d", result.Error(), healthStatus))
 			ha.Report("KubeAPIServer", &health.HealthReport{Live: true, Ready: false, Detail: fmt.Sprintf("status %d", healthStatus)})
 		} else {
-			s.SetReady("KubeAPIServer", true, "")
 			ha.Report("KubeAPIServer", &health.HealthReport{Live: true, Ready: true})
 		}
 
-		if !s.GetReadiness() {
+		// While either check fails, retry after 2 seconds with a doubled timeout.
+		if datastoreErr != nil || !apiServerOK {
 			timeout = min(2*timeout, maxTimeout)
 			logrus.Infof("Health check is not ready, retrying in 2 seconds with new timeout: %s", timeout)
 			time.Sleep(2 * time.Second)
@@ -423,18 +418,27 @@ func (cc *controllerControl) initControllers(
 	serviceInformer := factory.Core().V1().Services().Informer()
 	namespaceInformer := factory.Core().V1().Namespaces().Informer()
 
+	// One tracker for every controller that reads IPAM state, built on first use.
+	var ipamFeed *utils.IPAMFeed
+	sharedIPAMFeed := func() *utils.IPAMFeed {
+		if ipamFeed == nil {
+			ipamFeed = utils.NewIPAMFeed(dataFeed)
+		}
+		return ipamFeed
+	}
+
 	if v3c != nil {
+		// The resync period doubles as the recovery path for controllers that drop work after max retries.
 		calicoFactory := externalversions.NewSharedInformerFactory(v3c, 5*time.Minute)
 		poolInformer := calicoFactory.Projectcalico().V3().IPPools().Informer()
-		blockInformer := calicoFactory.Projectcalico().V3().IPAMBlocks().Informer()
 
 		apiCfg, _ := apiconfig.LoadClientConfigFromEnvironment()
 		v3CRDs := k8s.UsingV3CRDs(&apiCfg.Spec)
 
 		if v3CRDs {
-			poolController := ippool.NewController(ctx, v3c, poolInformer, blockInformer, calicoClient.IPAM())
+			poolController := ippool.NewController(ctx, v3c, poolInformer, dataFeed, sharedIPAMFeed().Tracker(), calicoClient.IPAM())
 			cc.controllers["IPPool"] = poolController
-			cc.registerInformers(poolInformer, blockInformer)
+			cc.registerInformers(poolInformer)
 
 			tierInformer := calicoFactory.Projectcalico().V3().Tiers().Informer()
 			gnpInformer := calicoFactory.Projectcalico().V3().GlobalNetworkPolicies().Informer()
@@ -463,7 +467,17 @@ func (cc *controllerControl) initControllers(
 	}
 	if cfg.Controllers.Node != nil {
 		deferredInformers := kubevirt.NewDeferredInformers(kubevirt.NewIndexerFunc(k8sconfig, 5*time.Minute), 30*time.Second, cc.stop)
-		nodeController := node.NewNodeController(ctx, k8sClientset, calicoClient, *cfg.Controllers.Node, nodeInformer, podInformer, dataFeed, deferredInformers)
+		nodeController := node.NewNodeController(
+			ctx,
+			k8sClientset,
+			calicoClient,
+			*cfg.Controllers.Node,
+			nodeInformer,
+			podInformer,
+			dataFeed,
+			sharedIPAMFeed().Tracker(),
+			deferredInformers,
+		)
 		cc.controllers["Node"] = nodeController
 		cc.registerInformers(podInformer, nodeInformer)
 	}
@@ -497,14 +511,20 @@ func (cc *controllerControl) initControllers(
 			logrus.WithError(err).Fatal("Failed to create apiregistration client for migration controller")
 		}
 
-		migrationScheme := k8sruntime.NewScheme()
-		if err := apiv3.AddToScheme(migrationScheme); err != nil {
-			logrus.WithError(err).Fatal("Failed to add Calico v3 types to scheme for migration controller")
+		// The migration CRD serves both v1 and v1beta1; the controller resolves
+		// which one from discovery.
+		rtClientForVersion := func(version string) (rtclient.WithWatch, error) {
+			migrationScheme := k8sruntime.NewScheme()
+			if err := apiv3.AddToScheme(migrationScheme); err != nil {
+				return nil, fmt.Errorf("adding Calico v3 types to the migration scheme: %w", err)
+			}
+			if err := migrationv1.AddToSchemeForVersion(migrationScheme, version); err != nil {
+				return nil, fmt.Errorf("adding migration types to the migration scheme: %w", err)
+			}
+			return rtclient.NewWithWatch(k8sconfig, rtclient.Options{Scheme: migrationScheme})
 		}
-		if err := dsmigration.AddToScheme(migrationScheme); err != nil {
-			logrus.WithError(err).Fatal("Failed to add migration types to scheme for migration controller")
-		}
-		rtClient, err := rtclient.NewWithWatch(k8sconfig, rtclient.Options{Scheme: migrationScheme})
+
+		rtClient, err := rtClientForVersion(migrationv1.Version)
 		if err != nil {
 			logrus.WithError(err).Fatal("Failed to create controller-runtime client for migration controller")
 		}
@@ -514,14 +534,15 @@ func (cc *controllerControl) initControllers(
 		}
 
 		migrationController := dsmigration.NewController(dsmigration.ControllerConfig{
-			Ctx:           ctx,
-			K8sClient:     k8sClientset,
-			BackendClient: bc,
-			RTClient:      rtClient,
-			DynamicClient: dynClient,
-			APIRegClient:  apiregCS.ApiregistrationV1(),
-			CRDClient:     crdClient,
-			Migrators:     dsmigration.NewMigrators(bc, rtClient),
+			Ctx:                ctx,
+			K8sClient:          k8sClientset,
+			BackendClient:      bc,
+			RTClient:           rtClient,
+			RTClientForVersion: rtClientForVersion,
+			DynamicClient:      dynClient,
+			APIRegClient:       apiregCS.ApiregistrationV1(),
+			CRDClient:          crdClient,
+			Migrators:          dsmigration.NewMigrators(bc, rtClient),
 		})
 		cc.controllers["DatastoreMigration"] = migrationController
 	}

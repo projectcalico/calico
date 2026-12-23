@@ -58,6 +58,7 @@ var (
 	// Hostname  have to be valid ipv4, ipv6 or strings up to 64 characters.
 	HostAddressRegexp   = regexp.MustCompile(`^[a-zA-Z0-9:._+-]{1,64}$`)
 	LogActionRateRegexp = regexp.MustCompile(`^([1-9]\d{0,3}/(?:second|minute|hour|day))?$`)
+	LogPrefixRegexp     = regexp.MustCompile(`^[a-zA-Z0-9%: /_-]*$`)
 )
 
 // Source of a config value.  Values from higher-numbered sources override
@@ -175,22 +176,25 @@ type Config struct {
 	// Wireguard configuration
 	WireguardEnabled               bool          `config:"bool;false"`
 	WireguardEnabledV6             bool          `config:"bool;false"`
-	WireguardListeningPort         int           `config:"int;51820"`
-	WireguardListeningPortV6       int           `config:"int;51821"`
-	WireguardRoutingRulePriority   int           `config:"int;99"`
+	WireguardListeningPort         int           `config:"int(1:65535);51820"`
+	WireguardListeningPortV6       int           `config:"int(1:65535);51821"`
+	WireguardRoutingRulePriority   int           `config:"int(1:32765);99"`
 	WireguardInterfaceName         string        `config:"iface-param;wireguard.cali;non-zero"`
 	WireguardInterfaceNameV6       string        `config:"iface-param;wg-v6.cali;non-zero"`
-	WireguardMTU                   int           `config:"int;0"`
-	WireguardMTUV6                 int           `config:"int;0"`
+	WireguardMTU                   int           `config:"int(0:0,68:65535);0"`
+	WireguardMTUV6                 int           `config:"int(0:0,1280:65535);0"`
 	WireguardHostEncryptionEnabled bool          `config:"bool;false"`
-	WireguardPersistentKeepAlive   time.Duration `config:"seconds;0"`
+	WireguardPersistentKeepAlive   time.Duration `config:"seconds(0:65535);0"`
 	WireguardThreadingEnabled      bool          `config:"bool;false"`
 
 	// nftables configuration.
-	NFTablesMode string `config:"oneof(Enabled,Disabled,Auto);Auto"`
+	NFTablesMode                      string         `config:"oneof(Enabled,Disabled,Auto);Auto"`
+	NFTablesFlowTableOffload          string         `config:"oneof(All,Disabled);Disabled"`
+	NFTablesFlowTableDataIfacePattern *regexp.Regexp `config:"regexp(nil-on-empty);"`
 
 	// BPF configuration.
 	BPFEnabled                         bool              `config:"bool;false"`
+	BPFOverlayHostSourceIP             string            `config:"oneof(TunnelAddress,HostAddress);TunnelAddress;non-zero"`
 	BPFDisableUnprivileged             bool              `config:"bool;true"`
 	BPFJITHardening                    string            `config:"oneof(Auto,Strict);Auto;non-zero"`
 	BPFLogLevel                        string            `config:"oneof(off,info,debug);off;non-zero"`
@@ -208,20 +212,20 @@ type Config struct {
 	BPFExternalServiceMode             string            `config:"oneof(tunnel,dsr);tunnel;non-zero"`
 	BPFDSROptoutCIDRs                  []string          `config:"cidr-list;;"`
 	BPFKubeProxyIptablesCleanupEnabled bool              `config:"bool;true"`
-	BPFKubeProxyMinSyncPeriod          time.Duration     `config:"seconds;1"`
+	BPFKubeProxyMinSyncPeriod          time.Duration     `config:"seconds(0:1h);1"`
 	BPFKubeProxyHealthzPort            int               `config:"int;10256"`
 	BPFExtToServiceConnmark            int               `config:"int;0"`
 	BPFPSNATPorts                      numorstring.Port  `config:"portrange;20000:29999"`
-	BPFMapSizeNATFrontend              int               `config:"int;65536;non-zero"`
-	BPFMapSizeNATBackend               int               `config:"int;262144;non-zero"`
-	BPFMapSizeNATAffinity              int               `config:"int;65536;non-zero"`
-	BPFMapSizeRoute                    int               `config:"int;262144;non-zero"`
-	BPFMapSizeConntrack                int               `config:"int;512000;non-zero"`
-	BPFMapSizePerCPUConntrack          int               `config:"int;0"`
+	BPFMapSizeNATFrontend              int               `config:"int(1024:4294967295,clamp-up);65536;non-zero"`
+	BPFMapSizeNATBackend               int               `config:"int(1024:4294967295,clamp-up);262144;non-zero"`
+	BPFMapSizeNATAffinity              int               `config:"int(1024:4294967295,clamp-up);65536;non-zero"`
+	BPFMapSizeRoute                    int               `config:"int(1024:4294967295,clamp-up);262144;non-zero"`
+	BPFMapSizeConntrack                int               `config:"int(1024:4294967295,clamp-up);512000;non-zero"`
+	BPFMapSizePerCPUConntrack          int               `config:"int(0:0,1024:4294967295,clamp-up);0"`
 	BPFMapSizeConntrackScaling         string            `config:"oneof(Disabled,DoubleIfFull);DoubleIfFull;non-zero"`
-	BPFMapSizeConntrackCleanupQueue    int               `config:"int;100000;non-zero"`
-	BPFMapSizeIPSets                   int               `config:"int;1048576;non-zero"`
-	BPFMapSizeIfState                  int               `config:"int;1000;non-zero"`
+	BPFMapSizeConntrackCleanupQueue    int               `config:"int(1024:4294967295,clamp-up);100000;non-zero"`
+	BPFMapSizeIPSets                   int               `config:"int(1024:4294967295,clamp-up);1048576;non-zero"`
+	BPFMapSizeIfState                  int               `config:"int(128:4294967295,clamp-up);1000;non-zero"`
 	BPFHostConntrackBypass             bool              `config:"bool;false"`
 	BPFIPFragmentReassemblyEnabled     bool              `config:"bool;true"`
 	BPFEnforceRPF                      string            `config:"oneof(Disabled,Strict,Loose);Loose;non-zero"`
@@ -230,8 +234,8 @@ type Config struct {
 	BPFDisableGROForIfaces             *regexp.Regexp    `config:"regexp;"`
 	BPFExcludeCIDRsFromNAT             []string          `config:"cidr-list;;"`
 	BPFRedirectToPeer                  string            `config:"oneof(Disabled,Enabled,L2Only);Enabled;non-zero"`
-	BPFAttachType                      string            `config:"oneof(TCX,TC);TCX;non-zero"`
-	BPFExportBufferSizeMB              int               `config:"int;1;non-zero"`
+	BPFAttachType                      string            `config:"oneof(Netkit,TCX,TC);Netkit;non-zero"`
+	BPFExportBufferSizeMB              int               `config:"int(1:);1;non-zero"`
 	BPFProfiling                       string            `config:"oneof(Disabled,Enabled);Disabled;non-zero"`
 
 	// Istio config fields
@@ -306,26 +310,26 @@ type Config struct {
 	Ipv6Support bool `config:"bool;true"`
 
 	IptablesBackend                    string            `config:"oneof(legacy,nft,auto);auto"`
-	RouteRefreshInterval               time.Duration     `config:"seconds;90"`
-	InterfaceRefreshInterval           time.Duration     `config:"seconds;90"`
+	RouteRefreshInterval               time.Duration     `config:"seconds(1s:,zero-disables);90"`
+	InterfaceRefreshInterval           time.Duration     `config:"seconds(1s:,zero-disables);90"`
 	DeviceRouteSourceAddress           net.IP            `config:"ipv4;"`
 	DeviceRouteSourceAddressIPv6       net.IP            `config:"ipv6;"`
-	DeviceRouteProtocol                int               `config:"int;3"`
+	DeviceRouteProtocol                int               `config:"int(0:255);3"`
 	RemoveExternalRoutes               bool              `config:"bool;true"`
-	ProgramClusterRoutes               string            `config:"oneof(Enabled,Disabled);Disabled"`
+	ProgramClusterRoutes               string            `config:"oneof(Enabled,Disabled,EnabledIPIPOnly,EnabledNoEncapOnly);EnabledIPIPOnly"`
 	IPForwarding                       string            `config:"oneof(Enabled,Disabled);Enabled"`
-	IptablesRefreshInterval            time.Duration     `config:"seconds;180"`
+	IptablesRefreshInterval            time.Duration     `config:"seconds(1s:,zero-disables);180"`
 	IptablesPostWriteCheckIntervalSecs time.Duration     `config:"seconds;5"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	IptablesLockProbeIntervalMillis    time.Duration     `config:"millis;50"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	FeatureDetectOverride              map[string]string `config:"keyvaluelist;;"`
 	FeatureGates                       map[string]string `config:"keyvaluelist;;"`
-	IpsetsRefreshInterval              time.Duration     `config:"seconds;90"`
-	MaxIpsetSize                       int               `config:"int;1048576;non-zero"`
-	XDPRefreshInterval                 time.Duration     `config:"seconds;90"`
+	IpsetsRefreshInterval              time.Duration     `config:"seconds(1s:,zero-disables);90"`
+	MaxIpsetSize                       int               `config:"int(1024:4294967295,clamp-up);1048576;non-zero"`
+	XDPRefreshInterval                 time.Duration     `config:"seconds(1s:,zero-disables);90"`
 
 	PolicySyncPathPrefix string `config:"file;;"`
 
-	NetlinkTimeoutSecs time.Duration `config:"seconds;10"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	NetlinkTimeoutSecs time.Duration `config:"seconds(1s:);10"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	MetadataAddr string `config:"hostname;127.0.0.1;die-on-fail"`
 	MetadataPort int    `config:"int(0:65535);8775;die-on-fail"`
@@ -335,14 +339,16 @@ type Config struct {
 	InterfacePrefix  string           `config:"iface-list;cali;non-zero,die-on-fail"`
 	InterfaceExclude []*regexp.Regexp `config:"iface-list-regexp;kube-ipvs0"`
 
-	ChainInsertMode             string `config:"oneof(insert,append);insert;non-zero,die-on-fail"`
-	DefaultEndpointToHostAction string `config:"oneof(DROP,RETURN,ACCEPT);DROP;non-zero,die-on-fail"`
-	IptablesFilterAllowAction   string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
-	IptablesMangleAllowAction   string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
-	IptablesFilterDenyAction    string `config:"oneof(DROP,REJECT);DROP;non-zero,die-on-fail"`
-	LogPrefix                   string `config:"string;calico-packet"`
-	LogActionRateLimit          string `config:"log-rate;"`
-	LogActionRateLimitBurst     int    `config:"int(0,9999);5"`
+	ChainInsertMode                string `config:"oneof(insert,append);insert;non-zero,die-on-fail"`
+	DefaultEndpointToHostAction    string `config:"oneof(DROP,RETURN,ACCEPT);DROP;non-zero,die-on-fail"`
+	IptablesFilterAllowAction      string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
+	IptablesMangleAllowAction      string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
+	IptablesFilterDenyAction       string `config:"oneof(DROP,REJECT);DROP;non-zero,die-on-fail"`
+	LogPrefix                      string `config:"string;calico-packet"`
+	LogActionRateLimit             string `config:"log-rate;"`
+	LogActionRateLimitBurst        int    `config:"int(0:9999);5"`
+	LogConnectionTransitions       string `config:"oneof(Disabled,FirstResponseAfterLog);Disabled"`
+	LogConnectionTransitionsPrefix string `config:"log-prefix;calico-response"`
 
 	LogFilePath string `config:"file;/var/log/calico/felix.log;die-on-fail"`
 
@@ -356,10 +362,12 @@ type Config struct {
 
 	// Optional: VXLAN encap is now determined by the existing IP pools (Encapsulation struct)
 	VXLANEnabled         *bool  `config:"*bool;"`
-	VXLANPort            int    `config:"int;4789"`
-	VXLANVNI             int    `config:"int;4096"`
-	VXLANMTU             int    `config:"int;0"`
-	VXLANMTUV6           int    `config:"int;0"`
+	VXLANPort            int    `config:"int(1:65535);4789"`
+	VXLANSrcPortMin      int    `config:"int(0:65535);0"`
+	VXLANSrcPortMax      int    `config:"int(0:65535);0"`
+	VXLANVNI             int    `config:"int(0:16777215);4096"`
+	VXLANMTU             int    `config:"int(0:0,68:65535);0"`
+	VXLANMTUV6           int    `config:"int(0:0,1280:65535);0"`
 	IPv4VXLANTunnelAddr  net.IP `config:"ipv4;"`
 	IPv6VXLANTunnelAddr  net.IP `config:"ipv6;"`
 	VXLANTunnelMACAddr   string `config:"string;"`
@@ -367,7 +375,7 @@ type Config struct {
 
 	// Optional: IPIP encap is now determined by the existing IP pools (Encapsulation struct)
 	IpInIpEnabled    *bool  `config:"*bool;"`
-	IpInIpMtu        int    `config:"int;0"`
+	IpInIpMtu        int    `config:"int(0:0,68:65535);0"`
 	IpInIpTunnelAddr net.IP `config:"ipv4;"`
 
 	// Feature enablement.  Can be either "Enabled" or "Disabled".  Note, this governs the
@@ -385,7 +393,7 @@ type Config struct {
 	// neighbor caches and switch forwarding tables warm even when the set of
 	// proxied IPs is unchanged. Set to 0 to disable periodic re-announcement,
 	// leaving only the one-shot announce when an IP is added. [Default: 120s]
-	LocalSubnetL2ReachabilityRefreshInterval time.Duration `config:"seconds;120"`
+	LocalSubnetL2ReachabilityRefreshInterval time.Duration `config:"seconds(1s:,zero-disables);120"`
 
 	// WindowsManageFirewallRules configures whether or not Felix will program Windows Firewall rules. [Default: Disabled]
 	WindowsManageFirewallRules string `config:"oneof(Enabled,Disabled);Disabled"`
@@ -401,11 +409,11 @@ type Config struct {
 
 	WorkloadSourceSpoofing string `config:"oneof(Disabled,Any);Disabled"`
 
-	ReportingIntervalSecs time.Duration `config:"seconds;30"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
-	ReportingTTLSecs      time.Duration `config:"seconds;90"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	ReportingIntervalSecs time.Duration `config:"seconds(1s:,zero-disables);30"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	ReportingTTLSecs      time.Duration `config:"seconds;90"`                    //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	EndpointReportingEnabled   bool          `config:"bool;false"`
-	EndpointReportingDelaySecs time.Duration `config:"seconds;1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	EndpointReportingDelaySecs time.Duration `config:"seconds(100ms:1h);1"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 
 	// EndpointStatusPathPrefix is the path to the directory
 	// where endpoint status will be written. Endpoint status
@@ -439,9 +447,10 @@ type Config struct {
 	FailsafeInboundHostPorts  []ProtoPort `config:"port-list;tcp:22,udp:68,tcp:179,tcp:2379,tcp:2380,tcp:5473,tcp:6443,tcp:6666,tcp:6667;die-on-fail"`
 	FailsafeOutboundHostPorts []ProtoPort `config:"port-list;udp:53,udp:67,tcp:179,tcp:2379,tcp:2380,tcp:5473,tcp:6443,tcp:6666,tcp:6667;die-on-fail"`
 
-	FlowLogsFlushInterval        time.Duration `config:"seconds;300"`
+	FlowLogsFlushInterval        time.Duration `config:"seconds(1s:);300"`
 	FlowLogsCollectorDebugTrace  bool          `config:"bool;false"`
 	FlowLogsGoldmaneServer       string        `config:"string;"`
+	FlowLogsGoldmaneIncludeIPs   string        `config:"oneof(Enabled,Disabled);Enabled"`
 	FlowLogsLocalReporter        string        `config:"oneof(Enabled,Disabled);Disabled"`
 	FlowLogsPolicyEvaluationMode string        `config:"oneof(None,Continuous);Continuous"`
 
@@ -451,8 +460,8 @@ type Config struct {
 	NATOutgoingExclusions string             `config:"oneof(IPPoolsOnly,IPPoolsAndHostIPs);IPPoolsOnly"`
 
 	UsageReportingEnabled          bool          `config:"bool;true"`
-	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`   //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
-	UsageReportingIntervalSecs     time.Duration `config:"seconds;86400"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	UsageReportingInitialDelaySecs time.Duration `config:"seconds;300"`        //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
+	UsageReportingIntervalSecs     time.Duration `config:"seconds(1h:);86400"` //nolint:staticcheck // Ignore ST1011 don't use unit-specific suffix
 	ClusterGUID                    string        `config:"string;baddecaf"`
 	ClusterType                    string        `config:"string;"`
 	CalicoVersion                  string        `config:"string;"`
@@ -462,10 +471,10 @@ type Config struct {
 	DebugMemoryProfilePath           string        `config:"file;;"`
 	DebugCPUProfilePath              string        `config:"file;/tmp/felix-cpu-<timestamp>.pprof;"`
 	DebugDisableLogDropping          bool          `config:"bool;false"`
-	DebugSimulateCalcGraphHangAfter  time.Duration `config:"seconds;0"`
-	DebugSimulateDataplaneHangAfter  time.Duration `config:"seconds;0"`
-	DebugSimulateDataplaneApplyDelay time.Duration `config:"seconds;0"`
-	DebugPanicAfter                  time.Duration `config:"seconds;0"`
+	DebugSimulateCalcGraphHangAfter  time.Duration `config:"seconds(:,zero-disables);0"`
+	DebugSimulateDataplaneHangAfter  time.Duration `config:"seconds(:,zero-disables);0"`
+	DebugSimulateDataplaneApplyDelay time.Duration `config:"seconds(:,zero-disables);0"`
+	DebugPanicAfter                  time.Duration `config:"seconds(:,zero-disables);0"`
 	DebugSimulateDataRace            bool          `config:"bool;false"`
 	// DebugHost is the host to bind the debug server port to.  Only used if DebugPort is non-zero.
 	DebugHost string `config:"host-address;localhost"`
@@ -514,8 +523,12 @@ type Config struct {
 	// Encapsulation information calculated from IP Pools and FelixConfiguration (VXLANEnabled and IpInIpEnabled)
 	Encapsulation Encapsulation
 
+	// NFTablesEnabled is the dataplane that NFTablesMode resolves to on this host, decided at
+	// startup because Auto mode depends on runtime detection.
+	NFTablesEnabled bool
+
 	// NftablesRefreshInterval controls the interval at which Felix periodically refreshes the nftables rules. [Default: 180s]
-	NftablesRefreshInterval time.Duration `config:"seconds;180"`
+	NftablesRefreshInterval time.Duration `config:"seconds(1s:,zero-disables);180"`
 
 	NftablesFilterAllowAction string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
 	NftablesMangleAllowAction string `config:"oneof(ACCEPT,RETURN);ACCEPT;non-zero,die-on-fail"`
@@ -555,35 +568,35 @@ type Config struct {
 }
 
 func (config *Config) FilterAllowAction() string {
-	if config.NFTablesMode == "Enabled" {
+	if config.NFTablesEnabled {
 		return config.NftablesFilterAllowAction
 	}
 	return config.IptablesFilterAllowAction
 }
 
 func (config *Config) MangleAllowAction() string {
-	if config.NFTablesMode == "Enabled" {
+	if config.NFTablesEnabled {
 		return config.NftablesMangleAllowAction
 	}
 	return config.IptablesMangleAllowAction
 }
 
 func (config *Config) FilterDenyAction() string {
-	if config.NFTablesMode == "Enabled" {
+	if config.NFTablesEnabled {
 		return config.NftablesFilterDenyAction
 	}
 	return config.IptablesFilterDenyAction
 }
 
 func (config *Config) MarkMask() uint32 {
-	if config.NFTablesMode == "Enabled" {
+	if config.NFTablesEnabled {
 		return config.NftablesMarkMask
 	}
 	return config.IptablesMarkMask
 }
 
 func (config *Config) TableRefreshInterval() time.Duration {
-	if config.NFTablesMode == "Enabled" {
+	if config.NFTablesEnabled {
 		return config.NftablesRefreshInterval
 	}
 	return config.IptablesRefreshInterval
@@ -593,13 +606,27 @@ func (config *Config) FlowLogsLocalReporterEnabled() bool {
 	return config.FlowLogsLocalReporter == "Enabled"
 }
 
+func (config *Config) FlowLogsGoldmaneIncludeIPsEnabled() bool {
+	return config.FlowLogsGoldmaneIncludeIPs == "Enabled"
+}
+
 func (config *Config) FlowLogsEnabled() bool {
 	return config.FlowLogsGoldmaneServer != "" ||
 		config.FlowLogsLocalReporterEnabled()
 }
 
-func (config *Config) ProgramClusterRoutesEnabled() bool {
-	return config.ProgramClusterRoutes == "Enabled"
+// ProgramIPIPClusterRoutes returns whether Felix should program the cluster routes for IP Pools
+// with ipipMode Always or CrossSubnet.  When it returns false, confd and BIRD are expected to
+// program those routes instead; that is deprecated as of v3.33.
+func (config *Config) ProgramIPIPClusterRoutes() bool {
+	return config.ProgramClusterRoutes == v3.Enabled || config.ProgramClusterRoutes == v3.EnabledIPIPOnly
+}
+
+// ProgramNoEncapClusterRoutes returns whether Felix should program the cluster routes for
+// unencapsulated IP Pools (ipipMode and vxlanMode both Never).  When it returns false, confd and
+// BIRD are expected to program those routes instead.
+func (config *Config) ProgramNoEncapClusterRoutes() bool {
+	return config.ProgramClusterRoutes == v3.Enabled || config.ProgramClusterRoutes == v3.EnabledNoEncapOnly
 }
 
 // Copy makes a copy of the object.  Internal state is deep copied but config parameters are only shallow copied.
@@ -1026,6 +1053,17 @@ func (config *Config) Validate() (err error) {
 		}
 	}
 
+	// VXLAN source-port range: either both ends are unset (use kernel/dataplane
+	// default) or both ends are set with min strictly less than max -- a
+	// single-port "range" is degenerate and is not honoured uniformly across
+	// dataplanes.
+	if (config.VXLANSrcPortMin == 0) != (config.VXLANSrcPortMax == 0) {
+		err = errors.New("VXLANSrcPortMin and VXLANSrcPortMax must both be set or both be unset")
+	} else if config.VXLANSrcPortMin != 0 && config.VXLANSrcPortMin >= config.VXLANSrcPortMax {
+		err = fmt.Errorf("VXLANSrcPortMin (%d) must be strictly less than VXLANSrcPortMax (%d)",
+			config.VXLANSrcPortMin, config.VXLANSrcPortMax)
+	}
+
 	if err != nil {
 		config.Err = err
 	}
@@ -1063,6 +1101,10 @@ func ParamForField(fieldName string, tag string) (param Param, defaultStr, flags
 	case "int":
 		intParam := &IntParam{}
 		for r := range strings.SplitSeq(kindParams, ",") {
+			if r == "clamp-up" {
+				intParam.ClampUp = true
+				continue
+			}
 			minAndMax := strings.Split(r, ":")
 			paramMin := mustParseOptionalInt(minAndMax[0], math.MinInt, fieldName)
 			paramMax := math.MaxInt
@@ -1079,23 +1121,9 @@ func ParamForField(fieldName string, tag string) (param Param, defaultStr, flags
 	case "float":
 		param = &FloatParam{}
 	case "seconds":
-		paramMin := math.MinInt
-		paramMax := math.MaxInt
-		var err error
-		if kindParams != "" {
-			minAndMax := strings.Split(kindParams, ":")
-			paramMin, err = strconv.Atoi(minAndMax[0])
-			if err != nil {
-				log.Panicf("Failed to parse min value for %v", fieldName)
-			}
-			paramMax, err = strconv.Atoi(minAndMax[1])
-			if err != nil {
-				log.Panicf("Failed to parse max value for %v", fieldName)
-			}
-		}
-		param = &SecondsParam{Min: paramMin, Max: paramMax}
+		param = mustParseDurationParam(fieldName, time.Second, kindParams)
 	case "millis":
-		param = &MillisParam{}
+		param = mustParseDurationParam(fieldName, time.Millisecond, kindParams)
 	case "iface-list":
 		param = &RegexpParam{
 			Regexp: IfaceListRegexp,
@@ -1113,6 +1141,11 @@ func ParamForField(fieldName string, tag string) (param Param, defaultStr, flags
 		param = &RegexpParam{
 			Regexp: LogActionRateRegexp,
 			Msg:    "invalid log rate limit",
+		}
+	case "log-prefix":
+		param = &RegexpParam{
+			Regexp: LogPrefixRegexp,
+			Msg:    "invalid log prefix",
 		}
 	case "regexp":
 		param = &RegexpPatternParam{
@@ -1243,6 +1276,52 @@ func loadParams() {
 	}
 }
 
+// maxDurationParam is effectively "forever" but leaves headroom for consumers
+// that scale an interval, such as interval*9/10 to add jitter.
+const maxDurationParam = 10 * 365 * 24 * time.Hour
+
+// mustParseDurationParam parses the parameters of a seconds or millis
+// param: "[<min>]:[<max>][,zero-disables]", where the bounds are Go
+// durations, such as "100ms", or plain numbers of seconds.
+func mustParseDurationParam(fieldName string, unit time.Duration, kindParams string) *DurationParam {
+	p := &DurationParam{Unit: unit, Min: math.MinInt64, Max: maxDurationParam}
+	if kindParams == "" {
+		return p
+	}
+	bounds, flag, _ := strings.Cut(kindParams, ",")
+	switch flag {
+	case "":
+	case "zero-disables":
+		p.ZeroDisables = true
+	default:
+		log.Panicf("Unknown flag %q for %v", flag, fieldName)
+	}
+	minStr, maxStr, ok := strings.Cut(bounds, ":")
+	if !ok {
+		log.Panicf("Duration range for %v must be of the form min:max", fieldName)
+	}
+	if minStr != "" {
+		p.Min = mustParseDurationBound(fieldName, minStr)
+	}
+	if maxStr != "" {
+		p.Max = mustParseDurationBound(fieldName, maxStr)
+	}
+	return p
+}
+
+// mustParseDurationBound parses a bound of a duration param's range, panicking
+// if it is malformed.
+func mustParseDurationBound(fieldName, s string) time.Duration {
+	if secs, err := strconv.ParseFloat(s, 64); err == nil {
+		return time.Duration(secs * float64(time.Second))
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		log.Panicf("Failed to parse duration bound %q for %v", s, fieldName)
+	}
+	return d
+}
+
 // mustParseOptionalInt returns defaultVal if the given value is empty, otherwise parses the value as an int.
 // Panics if the value is not a valid int.
 func mustParseOptionalInt(rawValue string, defaultVal int, fieldName string) int {
@@ -1293,7 +1372,8 @@ func (config *Config) RouteTableIndices() []idalloc.IndexRange {
 	} else if config.RouteTableRange != (idalloc.IndexRange{}) {
 		log.Warn("Both `RouteTableRanges` and deprecated `RouteTableRange` options are set. `RouteTableRanges` value will be given precedence.")
 	}
-	return config.RouteTableRanges
+	// Clone so that callers cannot mutate our copy of the config.
+	return slices.Clone(config.RouteTableRanges)
 }
 
 func (config *Config) GetBPFAttachType() v3.BPFAttachOption {
@@ -1339,5 +1419,5 @@ type Encapsulation struct {
 	IPIPEnabled    bool
 	VXLANEnabled   bool
 	VXLANEnabledV6 bool
-	NoEncapEnabled bool
+	NoEncapNeeded  bool
 }
