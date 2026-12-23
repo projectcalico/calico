@@ -1241,6 +1241,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      # The Ubuntu cells repeat this list without cluster/api/aggregated.yaml, so
+      # change them together.
       - name: E2E_TEST_CONFIG
         value: >-
           ci-base.yaml
