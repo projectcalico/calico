@@ -37,7 +37,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF_ _BPF-SAFE_ VXLAN between a BPF n
 		var (
 			infra infrastructure.DatastoreInfra
 			tc    infrastructure.TopologyContainers
-			w     [2]*workload.Workload
+			w, w6 [2]*workload.Workload
 			cc    *connectivity.Checker
 		)
 
@@ -47,7 +47,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF_ _BPF-SAFE_ VXLAN between a BPF n
 			}
 			infra = getInfra()
 
-			opts := createVXLANBaseTopologyOptions(api.VXLANModeAlways, false, "CalicoIPAM", false)
+			opts := createVXLANBaseTopologyOptions(api.VXLANModeAlways, true, "CalicoIPAM", false)
 			opts.TestManagesBPF = true
 			var client clientv3.Interface
 			tc, client = infrastructure.StartNNodeTopology(2, opts, infra)
@@ -60,6 +60,12 @@ var _ = infrastructure.DatastoreDescribe("_BPF_ _BPF-SAFE_ VXLAN between a BPF n
 				infrastructure.AssignIP(wName, wIP, tc.Felixes[i].Hostname, client)
 				w[i] = workload.Run(tc.Felixes[i], wName, "default", wIP, "8055", "tcp")
 				w[i].ConfigureInInfra(infra)
+
+				w6IP := fmt.Sprintf("dead:beef::%d:3", i)
+				w6Name := fmt.Sprintf("w6-%d", i)
+				infrastructure.AssignIP(w6Name, w6IP, tc.Felixes[i].Hostname, client)
+				w6[i] = workload.Run(tc.Felixes[i], w6Name, "default", w6IP, "8055", "tcp")
+				w6[i].ConfigureInInfra(infra)
 			}
 
 			By("Enabling BPF on the first node only")
@@ -78,13 +84,25 @@ var _ = infrastructure.DatastoreDescribe("_BPF_ _BPF-SAFE_ VXLAN between a BPF n
 		It("should have pod connectivity in both directions", func() {
 			cc.ExpectSome(w[0], w[1])
 			cc.ExpectSome(w[1], w[0])
+			cc.ExpectSome(w6[0], w6[1])
+			cc.ExpectSome(w6[1], w6[0])
 			cc.CheckConnectivity()
 		})
 
-		It("should resolve the remote node IP on the VXLAN device of the BPF node", func() {
+		// A host sends from its tunnel address, which has a route of its own.
+		It("should let a host without BPF reach pods on the BPF node", func() {
+			cc.ExpectSome(tc.Felixes[1], w[0])
+			cc.ExpectSome(tc.Felixes[1], w6[0])
+			cc.CheckConnectivity()
+		})
+
+		It("should resolve the remote node IPs on the VXLAN device of the BPF node", func() {
 			Eventually(func() string {
 				out, _ := tc.Felixes[0].ExecOutput("ip", "neigh", "show", "dev", "vxlan.calico")
 				return out
-			}, "10s", "200ms").Should(ContainSubstring(tc.Felixes[1].IP + " lladdr"))
+			}, "10s", "200ms").Should(And(
+				ContainSubstring(tc.Felixes[1].IP+" lladdr"),
+				ContainSubstring(tc.Felixes[1].IPv6+" lladdr"),
+			))
 		})
 	})
