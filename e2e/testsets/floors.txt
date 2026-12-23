@@ -52,8 +52,8 @@ cron/e2e-iptables/distro-support-centos-stream-9-gcp-kubeadm | 211
 cron/e2e-iptables/distro-support-rhel-10-gcp-kubeadm | 211
 cron/e2e-iptables/distro-support-rhel-9-gcp-kubeadm | 211
 cron/e2e-iptables/distro-support-rocky-linux-8-gcp-kubeadm | 211
-cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 211
-cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 211
+cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 207
+cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 207
 cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 207
 cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-typha-yaml | 211
 cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-yaml | 211
@@ -82,7 +82,7 @@ cron/e2e-iptables/wireguard-k8s-e2e-stable-false | 216
 cron/e2e-iptables/wireguard-k8s-e2e-stable-true | 216
 cron/e2e-iptables/wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | 206
 cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-new-stable | 212
-cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-3 | 208
+cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-2 | 208
 cron/e2e-iptables/wireguard-vxlan-k8s-e2e-beta-or-stable | 216
 cron/e2e-nftables/kubevirt-e2e-tests | 10
 cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 228
