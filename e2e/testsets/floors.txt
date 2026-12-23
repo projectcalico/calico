@@ -18,8 +18,8 @@ cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-ipip | 212
 cron/e2e-bpf/bpf-run-matrix-aws-lb-bpf-vxlan | 212
 cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-ipip | 219
 cron/e2e-bpf/bpf-run-matrix-aws-lb-iptables-vxlan | 219
-cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 561
-cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 562
+cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-false | 564
+cron/e2e-bpf/bpf-run-matrix-aws-single-subnet-dual-ip-family-true | 565
 cron/e2e-bpf/bpf-run-matrix-aws-talos-no-encap-dsr | 220
 cron/e2e-bpf/bpf-run-matrix-bpf-aks-w-aks-cni-overlay | 208
 cron/e2e-bpf/bpf-run-matrix-eks-w-aws-cni-aws | 208
@@ -54,7 +54,7 @@ cron/e2e-iptables/distro-support-rhel-9-gcp-kubeadm | 211
 cron/e2e-iptables/distro-support-rocky-linux-8-gcp-kubeadm | 211
 cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 207
 cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 207
-cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 207
+cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 211
 cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-typha-yaml | 211
 cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-yaml | 211
 cron/e2e-iptables/focused-wireguard-e2e-aks-w-azure-cni-azr-aks-stable-3-azurevnet | 1
