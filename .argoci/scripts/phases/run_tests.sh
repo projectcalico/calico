@@ -161,10 +161,10 @@ check_component_logs() {
 }
 
 # install_calicoctl_pod - give the tests a kube-system/calicoctl pod to exec
-# into when the cluster serves no projectcalico.org/v3 API of its own.
+# into, for clusters that serve no projectcalico.org/v3 API.
 #
-# `bz tests` installs it for manifest lanes, but the direct-ginkgo path below
-# bypasses that, so CALICOCTL_INSTALL_TYPE=k8s-pod would otherwise be a no-op.
+# Installing the cluster doesn't reliably create the pod: that depends on which
+# addons the lane enables.
 # Prefer the manifest URL bz installed the cluster from, so the pod's calicoctl
 # matches the cluster; the latest hashrelease may have moved on since.
 install_calicoctl_pod() {
