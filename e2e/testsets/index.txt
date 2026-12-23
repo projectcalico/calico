@@ -62,8 +62,8 @@
 .argoci/cron/e2e-iptables.yaml | distro-support [rhel-10-gcp-kubeadm] | cron/e2e-iptables/distro-support-rhel-10-gcp-kubeadm | 211
 .argoci/cron/e2e-iptables.yaml | distro-support [rhel-9-gcp-kubeadm] | cron/e2e-iptables/distro-support-rhel-9-gcp-kubeadm | 211
 .argoci/cron/e2e-iptables.yaml | distro-support [rocky-linux-8-gcp-kubeadm] | cron/e2e-iptables/distro-support-rocky-linux-8-gcp-kubeadm | 211
-.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2204-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 207
-.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2404-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 207
+.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2204-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 186
+.argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2404-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 186
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-etcd | cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 211
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-kdd [calico-typha-yaml] | cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-typha-yaml | 211
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-kdd [calico-yaml] | cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-yaml | 211
@@ -73,13 +73,13 @@
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-aks-with-calico-cni [azr-aks-stable-calico] | cron/e2e-iptables/focused-wireguard-e2e-aks-with-calico-cni-azr-aks-stable-calico | 1
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-eks-kdd-aws-cni | cron/e2e-iptables/focused-wireguard-e2e-eks-kdd-aws-cni | 1
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-eks-kdd-calico-cni | cron/e2e-iptables/focused-wireguard-e2e-eks-kdd-calico-cni | 187
-.argoci/cron/e2e-iptables.yaml | ipvs [beta-or-stable] | cron/e2e-iptables/ipvs-beta-or-stable | 207
+.argoci/cron/e2e-iptables.yaml | ipvs [beta-or-stable] | cron/e2e-iptables/ipvs-beta-or-stable | 186
 .argoci/cron/e2e-iptables.yaml | k8s-beta-runs [beta-or-stable-calico-yaml-iptables] | cron/e2e-iptables/k8s-beta-runs-beta-or-stable-calico-yaml-iptables | 211
 .argoci/cron/e2e-iptables.yaml | k8s-distros [gcp-rancher] | cron/e2e-iptables/k8s-distros-gcp-rancher | 211
 .argoci/cron/e2e-iptables.yaml | kubevirt-e2e-tests | cron/e2e-iptables/kubevirt-e2e-tests | 10
-.argoci/cron/e2e-iptables.yaml | migration [canal-v3-28-2] | cron/e2e-iptables/migration-canal-v3-28-2 | 207
+.argoci/cron/e2e-iptables.yaml | migration [canal-v3-28-2] | cron/e2e-iptables/migration-canal-v3-28-2 | 186
 .argoci/cron/e2e-iptables.yaml | migration [canal-v3-28-2] [pre-migration] | cron/e2e-iptables/migration-canal-v3-28-2-pre-migration | 1
-.argoci/cron/e2e-iptables.yaml | migration [flannel-master] | cron/e2e-iptables/migration-flannel-master | 207
+.argoci/cron/e2e-iptables.yaml | migration [flannel-master] | cron/e2e-iptables/migration-flannel-master | 186
 .argoci/cron/e2e-iptables.yaml | migration [flannel-master] [pre-migration] | cron/e2e-iptables/migration-flannel-master-pre-migration | 1
 .argoci/cron/e2e-iptables.yaml | native-v3-crds-aks | cron/e2e-iptables/native-v3-crds-aks | 201
 .argoci/cron/e2e-iptables.yaml | native-v3-crds-eks | cron/e2e-iptables/native-v3-crds-eks | 193
@@ -93,7 +93,7 @@
 .argoci/cron/e2e-iptables.yaml | wireguard-k8s-e2e [stable-true] | cron/e2e-iptables/wireguard-k8s-e2e-stable-true | 216
 .argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | cron/e2e-iptables/wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay | 206
 .argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-new [stable] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-new-stable | 212
-.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-2] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-2 | 208
+.argoci/cron/e2e-iptables.yaml | wireguard-regression-k8s-e2e-kdd-old [stable-2] | cron/e2e-iptables/wireguard-regression-k8s-e2e-kdd-old-stable-2 | 187
 .argoci/cron/e2e-iptables.yaml | wireguard-vxlan-k8s-e2e [beta-or-stable] | cron/e2e-iptables/wireguard-vxlan-k8s-e2e-beta-or-stable | 216
 .argoci/cron/e2e-nftables.yaml | kubevirt-e2e-tests | cron/e2e-nftables/kubevirt-e2e-tests | 10
 .argoci/cron/e2e-nftables.yaml | nftables-mode-arm64-wg [beta-or-stable-rocky-linux-9-arm64] | cron/e2e-nftables/nftables-mode-arm64-wg-beta-or-stable-rocky-linux-9-arm64 | 228
@@ -111,13 +111,13 @@
 .argoci/cron/e2e-openstack.yaml | multi-region [caranoble] | (openstack-e2e) | -
 .argoci/cron/e2e-patch-verification.yaml | kind-tests | cron/e2e-patch-verification/kind-tests | 87
 .argoci/cron/e2e-patch-verification.yaml | kubevirt-e2e-tests | cron/e2e-patch-verification/kubevirt-e2e-tests | 10
-.argoci/cron/e2e-patch-verification.yaml | manifests-calico-etcd | cron/e2e-patch-verification/manifests-calico-etcd | 83
-.argoci/cron/e2e-patch-verification.yaml | manifests-canal | cron/e2e-patch-verification/manifests-canal | 83
-.argoci/cron/e2e-patch-verification.yaml | manifests-canal-migration | cron/e2e-patch-verification/manifests-canal-migration | 83
+.argoci/cron/e2e-patch-verification.yaml | manifests-calico-etcd | cron/e2e-patch-verification/manifests-calico-etcd | 63
+.argoci/cron/e2e-patch-verification.yaml | manifests-canal | cron/e2e-patch-verification/manifests-canal | 63
+.argoci/cron/e2e-patch-verification.yaml | manifests-canal-migration | cron/e2e-patch-verification/manifests-canal-migration | 63
 .argoci/cron/e2e-patch-verification.yaml | manifests-canal-migration [pre-migration] | cron/e2e-patch-verification/manifests-canal-migration-pre-migration | 1
-.argoci/cron/e2e-patch-verification.yaml | manifests-flannel-migration | cron/e2e-patch-verification/manifests-flannel-migration | 83
+.argoci/cron/e2e-patch-verification.yaml | manifests-flannel-migration | cron/e2e-patch-verification/manifests-flannel-migration | 63
 .argoci/cron/e2e-patch-verification.yaml | manifests-flannel-migration [pre-migration] | cron/e2e-patch-verification/manifests-flannel-migration-pre-migration | 1
-.argoci/cron/e2e-patch-verification.yaml | manifests-operator-migration | cron/e2e-patch-verification/manifests-operator-migration | 84
+.argoci/cron/e2e-patch-verification.yaml | manifests-operator-migration | cron/e2e-patch-verification/manifests-operator-migration | 63
 .argoci/cron/e2e-patch-verification.yaml | openshift | cron/e2e-patch-verification/openshift | 87
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-aks-w-aks-cni-overlay | cron/e2e-patch-verification/operator-helmerator-aks-w-aks-cni-overlay | 86
 .argoci/cron/e2e-patch-verification.yaml | operator-helmerator-eks-w-aws-cni | cron/e2e-patch-verification/operator-helmerator-eks-w-aws-cni | 77

@@ -32,6 +32,10 @@ const (
 	// AzureIPAM means the Azure CNI allocates pod addresses.
 	AzureIPAM Capability = "AzureIPAM"
 
+	// V3API means projectcalico.org/v3 is served, whether by calico-apiserver or
+	// from CRDs, so specs can use it without going through calicoctl.
+	V3API Capability = "V3API"
+
 	// AggregatedAPI means calico-apiserver serves projectcalico.org/v3, which
 	// read-path tier RBAC depends on.
 	AggregatedAPI Capability = "AggregatedAPI"
@@ -140,6 +144,7 @@ var All = []Capability{
 	CalicoCNI,
 	CalicoIPAM,
 	AzureIPAM,
+	V3API,
 	AggregatedAPI,
 	V3CRDs,
 	BGP,

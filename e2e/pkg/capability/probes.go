@@ -72,8 +72,9 @@ var probes = map[Capability]probe{
 	CalicoCNI:     fromInstallation(cniIs(operatorv1.PluginCalico)),
 	CalicoIPAM:    fromInstallation(ipamIs(operatorv1.IPAMPluginCalico)),
 	AzureIPAM:     fromInstallation(ipamIs(operatorv1.IPAMPluginAzureVNET)),
-	AggregatedAPI: probeCalicoAPIService(true),
-	V3CRDs:        probeCalicoAPIService(false),
+	V3API:         probeCalicoAPIService(calicoAPIServer, calicoCRDs),
+	AggregatedAPI: probeCalicoAPIService(calicoAPIServer),
+	V3CRDs:        probeCalicoAPIService(calicoCRDs),
 	BGP:           fromInstallation(bgpEnabled),
 	NoEncap:       probeNoEncap,
 	BPF:           fromInstallation(dataplaneIn(operatorv1.LinuxDataplaneBPF)),
@@ -257,9 +258,15 @@ func probeCalicoMTU(ctx context.Context, c *Cluster) (finding, error) {
 // by kube-apiserver itself. Only the first has a backing Service.
 const calicoAPIServiceName = "v3.projectcalico.org"
 
-// probeCalicoAPIService tells the two ways projectcalico.org/v3 is served
-// apart. Discovery can't, since the group is served in both modes.
-func probeCalicoAPIService(aggregated bool) probe {
+const (
+	calicoAPIServer = "calico-apiserver"
+	calicoCRDs      = "kube-apiserver from CRDs"
+)
+
+// probeCalicoAPIService passes when projectcalico.org/v3 is served in one of
+// the given ways. Discovery can't tell them apart, since it lists the group for
+// both.
+func probeCalicoAPIService(servers ...string) probe {
 	return func(ctx context.Context, c *Cluster) (finding, error) {
 		apiService := &apiregistrationv1.APIService{}
 		err := c.client.Get(ctx, ctrlclient.ObjectKey{Name: calicoAPIServiceName}, apiService)
@@ -270,15 +277,14 @@ func probeCalicoAPIService(aggregated bool) probe {
 			return finding{}, fmt.Errorf("read APIService %s: %w", calicoAPIServiceName, err)
 		}
 
-		served := apiService.Spec.Service != nil
-		mode := "kube-apiserver from CRDs"
-		if served {
-			mode = "calico-apiserver"
+		server := calicoCRDs
+		if apiService.Spec.Service != nil {
+			server = calicoAPIServer
 		}
-		if served == aggregated {
-			return present("projectcalico.org/v3 is served by %s", mode), nil
+		if slices.Contains(servers, server) {
+			return present("projectcalico.org/v3 is served by %s", server), nil
 		}
-		return absent("projectcalico.org/v3 is served by %s", mode), nil
+		return absent("projectcalico.org/v3 is served by %s", server), nil
 	}
 }
 
