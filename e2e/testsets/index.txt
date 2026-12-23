@@ -64,7 +64,7 @@
 .argoci/cron/e2e-iptables.yaml | distro-support [rocky-linux-8-gcp-kubeadm] | cron/e2e-iptables/distro-support-rocky-linux-8-gcp-kubeadm | 211
 .argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2204-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2204-lts-gcp-kubeadm | 211
 .argoci/cron/e2e-iptables.yaml | distro-support [ubuntu-2404-lts-gcp-kubeadm] | cron/e2e-iptables/distro-support-ubuntu-2404-lts-gcp-kubeadm | 211
-.argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-etcd | cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 207
+.argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-etcd | cron/e2e-iptables/dual-stack-k8s-e2e-etcd | 211
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-kdd [calico-typha-yaml] | cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-typha-yaml | 211
 .argoci/cron/e2e-iptables.yaml | dual-stack-k8s-e2e-kdd [calico-yaml] | cron/e2e-iptables/dual-stack-k8s-e2e-kdd-calico-yaml | 211
 .argoci/cron/e2e-iptables.yaml | focused-wireguard-e2e-aks-w-azure-cni [azr-aks-stable-3-azurevnet] | cron/e2e-iptables/focused-wireguard-e2e-aks-w-azure-cni-azr-aks-stable-3-azurevnet | 1
