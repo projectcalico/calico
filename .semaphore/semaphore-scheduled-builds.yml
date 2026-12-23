@@ -1671,7 +1671,6 @@ blocks:
             cluster/dataplane/iptables.yaml
             cluster/cni/calico.yaml
             cluster/routing/bgp.yaml
-            cluster/routing/bgp-mesh.yaml
             cluster/platform/kind.yaml
             cluster/ip-family/dual-stack.yaml
             cluster/capability/mock-virt.yaml
