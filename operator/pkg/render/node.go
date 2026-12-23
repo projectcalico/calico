@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,7 +77,10 @@ const (
 	CalicoNodeObjectName          = "calico-node"
 	CalicoCNIPluginObjectName     = "calico-cni-plugin"
 	AWSVPCAnnotationsObjectName   = "calico-aws-vpc-annotations"
+	BPFBootstrapContainerName     = "ebpf-bootstrap"
 	BPFVolumeName                 = "bpffs"
+
+	bpfBootstrapBestEffortFlag = "--best-effort"
 
 	InstallCNIContainerName = "install-cni"
 
@@ -268,7 +272,7 @@ func (c *nodeComponent) OverrideTargets() []rcomp.OverrideTarget {
 		overrides = overrides.DeepCopy()
 		for i, ic := range overrides.Spec.Template.Spec.InitContainers {
 			if ic.Name == "mount-bpffs" {
-				overrides.Spec.Template.Spec.InitContainers[i].Name = "ebpf-bootstrap"
+				overrides.Spec.Template.Spec.InitContainers[i].Name = BPFBootstrapContainerName
 			}
 		}
 	}
@@ -1443,16 +1447,27 @@ func (c *nodeComponent) bpfBootstrapInitContainer() corev1.Container {
 
 	command := []string{components.CalicoBinaryPath, "component", "node", "init"}
 	if !c.cfg.Installation.BPFEnabled() {
-		command = append(command, "--best-effort")
+		command = append(command, bpfBootstrapBestEffortFlag)
 	}
 	return corev1.Container{
-		Name:            "ebpf-bootstrap",
+		Name:            BPFBootstrapContainerName,
 		Image:           c.nodeImage,
 		Env:             c.bpffsEnvvars(),
 		Command:         command,
 		SecurityContext: securitycontext.NewRootContext(true),
 		VolumeMounts:    mounts,
 	}
+}
+
+// IsBPFNodeTemplate reports whether a calico-node pod template was rendered for the eBPF dataplane.
+// Every dataplane mounts bpffs, but only eBPF requires the mount to succeed.
+func IsBPFNodeTemplate(template *corev1.PodTemplateSpec) bool {
+	for _, c := range template.Spec.InitContainers {
+		if c.Name == BPFBootstrapContainerName {
+			return !slices.Contains(c.Command, bpfBootstrapBestEffortFlag)
+		}
+	}
+	return false
 }
 
 // bpffsEnvvars creates the environment variables for the BPF filesystem init container.

@@ -16,6 +16,7 @@ package installation
 
 import (
 	"context"
+	"errors"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,17 +36,51 @@ const (
 	// installationFieldManager owns the shared config fields defaulted from the Installation.
 	installationFieldManager = "installation"
 
-	// bpfFieldManager owns spec.bpfEnabled, which both installation write sites declare.
+	// bpfFieldManager owns spec.bpfEnabled, which a namespace migration leaves undeclared.
 	bpfFieldManager = "installation-bpf"
 
 	// openShiftFelixHealthPort avoids the port OpenShift's SDN already holds.
 	openShiftFelixHealthPort = 9199
 )
 
+// applyFelixConfiguration writes every FelixConfiguration field this controller owns, and returns
+// the result. On a field conflict it still returns the result, because the other fields landed.
+func (r *ReconcileInstallation) applyFelixConfiguration(ctx context.Context, install *operatorv1.Installation, needNsMigration bool) (*v3.FelixConfiguration, error) {
+	// Both declarations judge the eBPF rollout from this one read. Felix restarts for each dataplane
+	// field that changes, so they have to change together.
+	nodeDS, err := r.nodeDaemonSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	_, conflict := r.fieldManager.Apply(ctx, r.declareFelixConfiguration(install, nodeDS, needNsMigration))
+	if conflict != nil && !managedfields.IsFieldConflict(conflict) {
+		return nil, conflict
+	}
+	felixConfig, err := r.fieldManager.Apply(ctx, r.declareBPFEnabled(install, nodeDS, needNsMigration))
+	if err != nil && !managedfields.IsFieldConflict(err) {
+		return nil, err
+	}
+	return felixConfig, errors.Join(conflict, err)
+}
+
+// nodeDaemonSet returns the calico-node DaemonSet, or nil if it has not been rendered yet.
+func (r *ReconcileInstallation) nodeDaemonSet(ctx context.Context) (*appsv1.DaemonSet, error) {
+	ds := &appsv1.DaemonSet{}
+	err := r.client.Get(ctx, types.NamespacedName{Namespace: common.CalicoNamespace, Name: common.NodeDaemonSetName}, ds)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ds, nil
+}
+
 // declareFelixConfiguration declares the fields defaulted from the Installation spec. It declares
 // every one every time, so a field the spec stops asking for is declared without a value, which
 // clears whatever the operator wrote there.
-func (r *ReconcileInstallation) declareFelixConfiguration(ctx context.Context, install *operatorv1.Installation, needNsMigration bool) managedfields.DeclareFn[*v3.FelixConfiguration] {
+func (r *ReconcileInstallation) declareFelixConfiguration(install *operatorv1.Installation, nodeDS *appsv1.DaemonSet, needNsMigration bool) managedfields.DeclareFn[*v3.FelixConfiguration] {
 	return func(current *v3.FelixConfiguration) (*managedfields.Declaration[*v3.FelixConfiguration], error) {
 		felixConfig := &v3.FelixConfiguration{}
 		d := &managedfields.Declaration[*v3.FelixConfiguration]{
@@ -99,18 +134,26 @@ func (r *ReconcileInstallation) declareFelixConfiguration(ctx context.Context, i
 			// The platform's kube-proxy holds 10256, so Felix's healthz server would fail to
 			// bind. Port 0 only validates on newer nodes, so hold the first write until all of
 			// them accept it.
-			nodeDSExists, err := r.nodeDaemonSetExists(ctx)
-			if err != nil {
-				return nil, err
-			}
 			alreadySet := current.Spec.BPFKubeProxyHealthzPort != nil && *current.Spec.BPFKubeProxyHealthzPort == 0
-			if alreadySet || allNodesRunTargetVersion(install, needNsMigration, nodeDSExists, r.ext.ProductVersion(&install.Spec)) {
+			if alreadySet || allNodesRunTargetVersion(install, needNsMigration, nodeDS != nil, r.ext.ProductVersion(&install.Spec)) {
 				owned.BPFKubeProxyHealthzPort = ptr.To(0)
 			}
 		}
 
 		if install.Spec.CalicoNetwork != nil && install.Spec.CalicoNetwork.LinuxDataplane != nil {
-			owned.NFTablesMode = ptr.To(nftablesMode(install))
+			bpfEnabled, err := bpfEnabledValue(install, nodeDS, current, needNsMigration)
+			if err != nil {
+				return nil, err
+			}
+			if bpfEnabled == nil {
+				bpfEnabled = new(bpfEnabledOnFelixConfig(current))
+			}
+			if install.Spec.BPFEnabled() && !*bpfEnabled {
+				// kube-proxy serves Services until eBPF takes over, so keep the mode that suits it.
+				owned.NFTablesMode = current.Spec.NFTablesMode
+			} else {
+				owned.NFTablesMode = ptr.To(nftablesMode(install))
+			}
 		}
 
 		// Gated on the field being set, so leaving it unset keeps meaning "whatever Calico
@@ -130,19 +173,6 @@ func (r *ReconcileInstallation) declareFelixConfiguration(ctx context.Context, i
 
 		return d, nil
 	}
-}
-
-// nodeDaemonSetExists reports whether calico-node has been rendered yet.
-func (r *ReconcileInstallation) nodeDaemonSetExists(ctx context.Context) (bool, error) {
-	ds := &appsv1.DaemonSet{}
-	err := r.client.Get(ctx, types.NamespacedName{Namespace: common.CalicoNamespace, Name: common.NodeDaemonSetName}, ds)
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // defaultFelixHealthPort is the port the operator defaults Felix's health server to. It has to
@@ -169,11 +199,10 @@ func nftablesMode(install *operatorv1.Installation) v3.NFTablesMode {
 	return v3.NFTablesModeAuto
 }
 
-// declareBPFEnabled declares spec.bpfEnabled. Both installation write sites use it so the field
-// stays under one manager with the same value.
-func (r *ReconcileInstallation) declareBPFEnabled(ctx context.Context, install *operatorv1.Installation, needNsMigration bool) managedfields.DeclareFn[*v3.FelixConfiguration] {
+// declareBPFEnabled declares spec.bpfEnabled.
+func (r *ReconcileInstallation) declareBPFEnabled(install *operatorv1.Installation, nodeDS *appsv1.DaemonSet, needNsMigration bool) managedfields.DeclareFn[*v3.FelixConfiguration] {
 	return func(current *v3.FelixConfiguration) (*managedfields.Declaration[*v3.FelixConfiguration], error) {
-		enabled, err := r.bpfEnabledValue(ctx, install, current, needNsMigration)
+		enabled, err := bpfEnabledValue(install, nodeDS, current, needNsMigration)
 		if err != nil || enabled == nil {
 			return nil, err
 		}
@@ -191,11 +220,10 @@ func (r *ReconcileInstallation) declareBPFEnabled(ctx context.Context, install *
 }
 
 // bpfEnabledValue resolves the dataplane Felix should run, or nil to leave the field alone.
-// Turning eBPF on waits for the calico-node rollout to mount the BPF volumes.
-func (r *ReconcileInstallation) bpfEnabledValue(ctx context.Context, install *operatorv1.Installation, current *v3.FelixConfiguration, needNsMigration bool) (*bool, error) {
-	ds := &appsv1.DaemonSet{}
-	err := r.client.Get(ctx, types.NamespacedName{Namespace: common.CalicoNamespace, Name: common.NodeDaemonSetName}, ds)
-	if apierrors.IsNotFound(err) {
+// Turning eBPF on waits for the eBPF calico-node rollout. Turning it off does not wait, because a
+// broken eBPF dataplane can keep that rollout from ever completing.
+func bpfEnabledValue(install *operatorv1.Installation, nodeDS *appsv1.DaemonSet, current *v3.FelixConfiguration, needNsMigration bool) (*bool, error) {
+	if nodeDS == nil {
 		if needNsMigration {
 			// calico-node still serves nodes out of kube-system. Claiming the field here either
 			// fights a value the user set or restarts the dataplane mid-migration.
@@ -205,19 +233,16 @@ func (r *ReconcileInstallation) bpfEnabledValue(ctx context.Context, install *op
 		// A fresh install has no calico-node rollout to wait for.
 		return ptr.To(install.Spec.BPFEnabled()), nil
 	}
-	if err != nil {
-		return nil, err
-	}
 	if !install.Spec.BPFEnabled() {
 		return ptr.To(false), nil
 	}
 
 	// Operators before the FelixConfiguration field enabled eBPF through a calico-node env var.
-	envVarEnabled, err := bpfEnabledOnDaemonsetWithEnvVar(ds)
+	envVarEnabled, err := bpfEnabledOnDaemonsetWithEnvVar(nodeDS)
 	if err != nil {
 		return nil, err
 	}
-	if envVarEnabled || isRolloutCompleteWithBPFVolumes(ds) {
+	if envVarEnabled || isBPFRolloutComplete(nodeDS) {
 		return ptr.To(true), nil
 	}
 	return ptr.To(bpfEnabledOnFelixConfig(current)), nil
