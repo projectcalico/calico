@@ -5,4 +5,5 @@
 kind: cluster
 
 provides:
+  - V3API
   - AggregatedAPI

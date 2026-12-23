@@ -77,7 +77,7 @@ const (
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
 	describe.Covers(area.TieredRBAC),
-	describe.RunsAnywhere(),
+	describe.Requires(capability.V3API),
 	"Tiered RBAC",
 	func() {
 		f := utils.NewDefaultFramework("tiered-rbac")
@@ -1354,7 +1354,7 @@ func tieredPolicyPassthrough(ctx context.Context, cs kubernetes.Interface) (*rba
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
 	describe.Covers(area.TieredRBAC),
-	describe.RunsAnywhere(),
+	describe.Requires(capability.V3API),
 	"Tiered RBAC with tier-prefixed names",
 	func() {
 		f := utils.NewDefaultFramework("tiered-rbac-prefixed")
