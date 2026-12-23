@@ -440,6 +440,7 @@ steps:
           ci-base.yaml
           suite/calico.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/capability/goldmane.yaml
           cluster/dataplane/vpp.yaml
           cluster/cni/calico.yaml
@@ -477,6 +478,7 @@ steps:
           ci-base.yaml
           suite/calico.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/capability/goldmane.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
