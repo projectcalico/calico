@@ -329,13 +329,19 @@ skip_redir_ifindex:
 			CALI_DEBUG("bpf_skb_set_tunnel_key %d nh " IP_FMT, err, &dest_rt->next_hop);
 			ctx->state->fwd.mark |= CALI_SKB_MARK_TUNNEL_KEY_SET;
 
-			if (cali_rt_needs_tunnel_egress(dest_rt) && cali_rt_is_vxlan(dest_rt)) {
-				/* A receiver that does not run BPF drops an inner frame
-				 * that is not addressed to its VXLAN device. IPIP and
-				 * WireGuard carry no inner frame. The tunnel
-				 * device has a neighbour for each remote node IP, so the
-				 * kernel writes the VTEP MACs. Passing a next hop keeps the
-				 * kernel from replacing the dst that holds the tunnel key.
+			if (cali_rt_is_vxlan(dest_rt) ||
+					(state->ct_result.flags & CALI_CT_FLAG_OVERLAY_REPLY)) {
+				/* The receiver's IP stack drops an inner frame that is
+				 * not addressed to its VXLAN device. The tunnel device
+				 * has a neighbour for each remote node IP, so the
+				 * kernel writes the VTEP MACs. Passing a next hop keeps
+				 * the kernel from replacing the dst that holds the
+				 * tunnel key.
+				 *
+				 * IPIP and WireGuard carry no inner frame. A host route
+				 * does not name its tunnel, so a reply to a host may
+				 * take this path on IPIP too, where the kernel adds no
+				 * MACs.
 				 */
 				struct bpf_redir_neigh nh_params = {};
 #ifdef IPVER6

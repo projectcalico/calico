@@ -131,9 +131,9 @@ func TestTunnelBypassForwardSetsKey(t *testing.T) {
 	}, withIfaceEncaps())
 }
 
-// A receiver that does not run BPF accepts an inner frame only when it is
-// addressed to its tunnel device. A tunneled packet must therefore leave
-// through a neighbour redirect, so the kernel writes the VTEP MACs.
+// The receiver's IP stack accepts an inner frame only when it is addressed to
+// the tunnel device. A tunneled packet must therefore leave through a neighbour
+// redirect, so the kernel writes the VTEP MACs.
 func TestTunnelRedirectNeigh(t *testing.T) {
 	RegisterTestingT(t)
 
@@ -190,18 +190,34 @@ func TestTunnelRedirectNeigh(t *testing.T) {
 	})
 
 	// Conntrack already names the tunnel device, so the program skips the FIB.
-	t.Run("flow with a tunnel hint in conntrack", func(t *testing.T) {
-		f := setup(t, "TNEIGH2", vxlanRoute)
-
-		key := ctv4.NewKey(17, srcIP, uint16(udpDefault.SrcPort), dstIP, uint16(udpDefault.DstPort))
+	addTunnelHint := func(f ctPinFixture, dst net.IP, flags uint32) {
+		key := ctv4.NewKey(17, srcIP, uint16(udpDefault.SrcPort), dst, uint16(udpDefault.DstPort))
 		legSrcToDst := ctv4.Leg{SynSeen: true, AckSeen: true, Approved: true, Opener: true,
 			Workload: true, Ifindex: ctPinWlIfindex}
 		legDstToSrc := ctv4.Leg{SynSeen: true, AckSeen: true, Approved: true,
 			Tunnel: true, Checked: true, Ifindex: uint32(f.tunl.Attrs().Index)}
-		val := ctv4.NewValueNormal(0, 0, legSrcToDst, legDstToSrc)
+		val := ctv4.NewValueNormal(0, flags, legSrcToDst, legDstToSrc)
 		Expect(f.ctMap.Update(key.AsBytes(), val.AsBytes())).NotTo(HaveOccurred())
+	}
 
+	t.Run("flow with a tunnel hint in conntrack", func(t *testing.T) {
+		f := setup(t, "TNEIGH2", vxlanRoute)
+		addTunnelHint(f, dstIP, 0)
 		run(t, pkt, tcdefs.MarkSeenTunnelKeySet|tcdefs.MarkSeenBypass, true)
+	})
+
+	// The client's node IP has a plain host route, so only the conntrack flag
+	// says that the reply goes back through the tunnel.
+	t.Run("reply to a host-networked client", func(t *testing.T) {
+		const flagOverlayReply = 1 << 23 // CALI_CT_FLAG_OVERLAY_REPLY
+
+		f := setupCtPinFixture(t, "TNEIGH4")
+		Expect(rtMap.Update(
+			routes.NewKey(ip.MustParseCIDROrIP(node2ip.String()).(ip.V4CIDR)).AsBytes(),
+			routes.NewValueWithNextHop(routes.FlagsRemoteHost, ip.FromNetIP(node2ip).(ip.V4Addr)).AsBytes(),
+		)).NotTo(HaveOccurred())
+		addTunnelHint(f, node2ip, flagOverlayReply)
+		run(t, ctPinUDPPacket(srcIP, node2ip), tcdefs.MarkSeenTunnelKeySet|tcdefs.MarkSeenBypass, true)
 	})
 
 	// IPIP and WireGuard routes are tunneled too, but have no inner frame.
