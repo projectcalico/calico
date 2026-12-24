@@ -26,7 +26,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/cliext"
-	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/operator"
@@ -441,7 +440,7 @@ func buildingCharts(c *cli.Command) bool {
 }
 
 func publishingHashrelease(c *cli.Command) bool {
-	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), distribution.HashreleasePublishStep)
+	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), hashreleaseserver.PublishStep)
 }
 
 // ciJobURL returns the URL to the CI job if the command is running on CI. A
@@ -528,7 +527,7 @@ var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli
 			}
 		}
 		if c.Bool(helmChartsFlagName) && c.Bool(helmIndexFlagName) {
-			p.ChartIndexURL = site + "/" + charts.DirName
+			p.ChartIndexURL = hashreleaseserver.HashreleaseURL(pin.ReleaseName, charts.DirName)
 		}
 		return runPostreleaseChecks(cfg, p)
 	}
