@@ -697,6 +697,13 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && name != defaults.Branch {
 			return fmt.Errorf("calico checkout is not on a release branch")
 		}
+		if name == defaults.Branch {
+			ver, err := r.treeVersion()
+			if err != nil {
+				return err
+			}
+			return branch.RequireDevTag(command.Git(r.runner).In(r.repoRoot), name, ver, r.devTagIdentifier)
+		}
 		return nil
 	}); err != nil {
 		errStack = errors.Join(errStack, err)
