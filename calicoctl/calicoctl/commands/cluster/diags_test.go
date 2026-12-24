@@ -137,6 +137,20 @@ func TestCalicoNodeDiagsCmds_Bridge(t *testing.T) {
 	}
 }
 
+func TestBPFMapDumpCmds_SkipsRingBuffers(t *testing.T) {
+	RegisterTestingT(t)
+	cmds := bpfMapDumpCmds("/node-dir", "nodeA", "calico-system", "calico-node-xyz", strings.Split(
+		`35: lru_hash  name cali_v4_srmsg  flags 0x0
+	key 16B  value 8B  max_entries 510000  memlock 12242944B
+	pids calico-node(28576)
+1192: ringbuf  name cali_rb_evnt  flags 0x0
+	key 0B  value 0B  max_entries 16777216  memlock 16855368B
+40: hash  name other_map  flags 0x0`, "\n"))
+	Expect(cmds).To(HaveLen(1))
+	Expect(cmds[0].CmdStr).To(HaveSuffix("bpftool map dump id 35"))
+	Expect(cmds[0].FilePath).To(Equal("/node-dir/bpf-maps/cali_v4_srmsg-id_35.txt"))
+}
+
 // Events give a failure its timeline, which nothing else in the bundle does.
 func TestKubernetesResourceCmds_Events(t *testing.T) {
 	RegisterTestingT(t)
