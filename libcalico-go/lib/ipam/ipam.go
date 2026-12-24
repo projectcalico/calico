@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/bits"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1437,6 +1438,19 @@ func (c ipamClient) assignFromExistingBlock(ctx context.Context, config *IPAMCon
 	_, err = c.blockReaderWriter.updateBlock(ctx, block)
 	if err != nil {
 		logCtx.WithError(err).Infof("Failed to update block")
+
+		// The write may have been applied by the datastore even though the response was lost,
+		// for example on a transport error. A CAS conflict means the write was rejected, but any
+		// other error is ambiguous, so re-read the block to find out. If every claimed address is
+		// stored with the handle and attributes of this assignment, the write succeeded: return the
+		// addresses and keep the handle count, otherwise the retry would allocate more addresses
+		// and leave the first ones orphaned under the same handle.
+		var conflict cerrors.ErrorResourceUpdateConflict
+		if !errors.As(err, &conflict) && c.claimedIPsPersisted(ctx, blockCIDR, ips, handleID, attrs) {
+			logCtx.Infof("Block write was applied despite the error, claimed IPs: %v", ips)
+			return ips, nil
+		}
+
 		if handleID != nil {
 			logCtx.Debug("Decrementing handle since we failed to allocate IP(s)")
 			// Extend timeout for the cleanup, if needed.
@@ -1450,6 +1464,42 @@ func (c ipamClient) assignFromExistingBlock(ctx context.Context, config *IPAMCon
 	}
 	logCtx.Infof("Successfully claimed IPs: %v", ips)
 	return ips, nil
+}
+
+// claimedIPsPersisted reports whether every IP in ips is allocated in the stored block with
+// the given handle and attributes. It returns false if the block cannot be read.
+func (c ipamClient) claimedIPsPersisted(ctx context.Context, blockCIDR net.IPNet, ips []net.IPNet, handleID *string, attrs map[string]string) bool {
+	if len(ips) == 0 {
+		return false
+	}
+
+	readCtx, cancel := contextForCleanup(ctx)
+	defer cancel()
+	kvp, err := c.blockReaderWriter.queryBlock(readCtx, blockCIDR, "")
+	if err != nil {
+		log.WithError(err).WithField("block", blockCIDR).Info("Failed to re-read block after a failed write")
+		return false
+	}
+	stored, ok := kvp.Value.(*model.AllocationBlock)
+	if !ok {
+		return false
+	}
+
+	want := model.AllocationAttribute{HandleID: handleID, ActiveOwnerAttrs: attrs}
+	for _, ip := range ips {
+		ordinal, err := stored.IPToOrdinal(net.IP{IP: ip.IP})
+		if err != nil || ordinal >= len(stored.Allocations) {
+			return false
+		}
+		attrIdx := stored.Allocations[ordinal]
+		if attrIdx == nil || *attrIdx < 0 || *attrIdx >= len(stored.Attributes) {
+			return false
+		}
+		if !reflect.DeepEqual(stored.Attributes[*attrIdx], want) {
+			return false
+		}
+	}
+	return true
 }
 
 // contextForCleanup returns a derived context with at least 30s remaining before the deadline.
