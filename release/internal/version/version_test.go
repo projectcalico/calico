@@ -259,6 +259,38 @@ func TestDetermineVersion(t *testing.T) {
 	}
 }
 
+func TestDevTagVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, tag, suffix string
+		want              string
+	}{
+		{name: "a dev tag", tag: "v3.35.0-0.dev", suffix: "0.dev", want: "v3.35.0"},
+		{name: "a suffix with its hyphen", tag: "v3.35.0-0.dev", suffix: "-0.dev", want: "v3.35.0"},
+		{name: "a moved suffix number", tag: "v3.35.0-12.dev", suffix: "0.dev", want: "v3.35.0"},
+		{name: "a version with a pre-release", tag: "v3.35.0-1.0-0.dev", suffix: "0.dev", want: "v3.35.0-1.0"},
+		{name: "a release tag", tag: "v3.35.0", suffix: "0.dev"},
+		{name: "a describe of a later commit", tag: "v3.35.0-0.dev-3-g1a2b3c4d5e67", suffix: "0.dev"},
+		{name: "another suffix", tag: "v3.35.0-0xdev", suffix: "0.dev"},
+		{name: "no version", tag: "tools-0.dev", suffix: "0.dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := DevTagVersion(tc.tag, tc.suffix)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("DevTagVersion(%q) = %s, want an error", tc.tag, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("DevTagVersion(%q) = %s, want %s", tc.tag, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDetermineReleaseVersion(t *testing.T) {
 	for current, want := range map[string]string{
 		"v3.20.0":  "v3.20.1",

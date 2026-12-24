@@ -130,37 +130,54 @@ func localBranchExists(g command.GitRunner, name string) (bool, error) {
 	return true, nil
 }
 
-// createBranch creates a local branch at base without switching HEAD.
-func createBranch(g command.GitRunner, name, base string) error {
-	if _, err := g.Run("branch", name, base); err != nil {
-		return fmt.Errorf("create branch %s at %s: %w", name, base, err)
+func requireLocalBranch(g command.GitRunner, name string) error {
+	exists, err := localBranchExists(g, name)
+	if err == nil && !exists {
+		err = fmt.Errorf("no local branch %s", name)
 	}
-	return nil
+	return err
 }
 
-// createAndCheckoutBranch creates a branch at base and checks it out so later
-// steps act on it.
-func createAndCheckoutBranch(g command.GitRunner, name, base string) error {
-	if err := createBranch(g, name, base); err != nil {
+// remoteBranchExists asks the remote, since a tracking ref can be stale.
+func remoteBranchExists(g command.GitRunner, remote, name string) (bool, error) {
+	ref := "refs/heads/" + name
+	out, err := g.Run("ls-remote", remote, ref)
+	if err != nil {
+		return false, fmt.Errorf("checking %s on %s: %w", ref, remote, err)
+	}
+	return strings.TrimSpace(out) != "", nil
+}
+
+func requireRemoteBranch(g command.GitRunner, remote, name string) error {
+	exists, err := remoteBranchExists(g, remote, name)
+	if err == nil && !exists {
+		err = fmt.Errorf("branch %s is not on %s", name, remote)
+	}
+	return err
+}
+
+// resetBranch checks out name at base's head, creating it if absent.
+func resetBranch(g command.GitRunner, name, base string) error {
+	old, err := g.Resolve("refs/heads/" + name)
+	if err := ignoreMissingRef(err); err != nil {
 		return err
 	}
-	return checkoutBranch(g, name)
-}
-
-// resetBranchToBase points name at base's head and checks it out, creating it if
-// absent, so a re-cut picks up source changes.
-func resetBranchToBase(g command.GitRunner, name, base string) error {
-	if _, err := g.Run("checkout", "-B", name, base); err != nil {
+	if old != "" {
+		logrus.WithFields(logrus.Fields{"branch": name, "was": old, "base": base}).Warn("Replacing the local branch, which was never pushed")
+	}
+	if _, err := g.Run("checkout", "--no-track", "-B", name, base); err != nil {
 		return fmt.Errorf("reset branch %s to %s: %w", name, base, err)
 	}
 	return nil
 }
 
-// sourceAheadOf reports whether source has commits the branch lacks (source is
-// not an ancestor of branch).
-func sourceAheadOf(g command.GitRunner, source, branch string) (bool, error) {
-	isAncestor, err := g.IsAncestor(source, branch)
-	return !isAncestor, err
+// requireAhead fails unless branch has a commit that base does not.
+func requireAhead(g command.GitRunner, branch, base string) error {
+	behind, err := g.IsAncestor(branch, base)
+	if err == nil && behind {
+		err = fmt.Errorf("branch %s has no commit of its own over %s", branch, base)
+	}
+	return err
 }
 
 // checkoutBranch switches HEAD to name. It is idempotent: checking out the
@@ -197,20 +214,6 @@ func stageAndCommit(g command.GitRunner, msg string, paths []string) (bool, erro
 	return true, nil
 }
 
-// localTagPointsAt reports whether the local tag is on branch's head. A missing
-// tag or branch reports false, so a resume knows to create it.
-func localTagPointsAt(g command.GitRunner, tagName, branch string) (bool, error) {
-	tagSha, err := g.Resolve("refs/tags/" + tagName)
-	if err != nil {
-		return false, ignoreMissingRef(err)
-	}
-	branchSha, err := g.Resolve("refs/heads/" + branch)
-	if err != nil {
-		return false, ignoreMissingRef(err)
-	}
-	return tagSha == branchSha, nil
-}
-
 func ignoreMissingRef(err error) error {
 	if errors.Is(err, command.ErrGitRefNotFound) {
 		return nil
@@ -218,53 +221,9 @@ func ignoreMissingRef(err error) error {
 	return err
 }
 
-// tagWithEmptyCommit adds an empty "Begin development" commit on branch and tags
-// it, for a target whose dev tag must sit on a fresh commit. Leaves HEAD there.
-func tagWithEmptyCommit(g command.GitRunner, branch, tagName string) error {
-	if err := checkoutBranch(g, branch); err != nil {
-		return err
-	}
-	if _, err := g.Run("commit", "--allow-empty", "-m", "Begin development for "+tagName); err != nil {
-		return fmt.Errorf("create commit on %s: %w", branch, err)
-	}
-	// A remote collision is advanced past earlier, so any tag met here is local-only.
-	return CreateTag(g, tagName, MoveTag())
-}
-
-// tagHead tags branch's head with no new commit, for the derived branch whose
-// head already carries the edits commit. Leaves HEAD there.
-func tagHead(g command.GitRunner, branch, tagName string) error {
-	if err := checkoutBranch(g, branch); err != nil {
-		return err
-	}
-	return CreateTag(g, tagName, MoveTag())
-}
-
-// remoteRefMatches reports whether ref exists on remote and whether it points at
-// localSha. ls-remote may return several lines (a name that is both a branch and
-// a tag); a match on any line counts, so callers pass names unique to one ref.
-func remoteRefMatches(g command.GitRunner, remote, ref, localSha string) (present, matches bool, err error) {
-	out, err := g.Run("ls-remote", remote, ref)
-	if err != nil {
-		return false, false, err
-	}
-	present = false
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		fields := strings.Fields(line) // "<sha>\t<ref>"
-		if len(fields) == 0 {
-			continue
-		}
-		present = true
-		if fields[0] == localSha {
-			return true, true, nil
-		}
-	}
-	return present, false, nil
-}
-
-// pushRefs pushes the given refs to remote.
+// pushRefs pushes every ref or none, so a branch never lands without its tag.
 func pushRefs(g command.GitRunner, remote string, dryRun bool, refs ...string) error {
-	args := []string{"push", remote}
+	args := []string{"push", "--atomic", remote}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
@@ -275,7 +234,7 @@ func pushRefs(g command.GitRunner, remote string, dryRun bool, refs ...string) e
 
 // checkBranchCurrent verifies branch's local tip equals its remote counterpart,
 // never moving it. recovery is the fix hint shown when it is not current.
-func checkBranchCurrent(g command.GitRunner, branch, remote string, requireCurrent, report bool, recovery string) error {
+func checkBranchCurrent(g command.GitRunner, branch, remote, recovery string) error {
 	// An empty remote reads the branch's upstream from .git/config. A missing or
 	// broken upstream is an error: without it the cut cannot verify the branch is
 	// current, so the operator must set a valid tracking branch first.
@@ -304,16 +263,5 @@ func checkBranchCurrent(g command.GitRunner, branch, remote string, requireCurre
 		return nil // current
 	}
 
-	// Not current: any difference, or no counterpart on the remote. recovery is
-	// the caller's fix hint.
-	reason := fmt.Sprintf("%s is not in sync with %s", branch, upstream)
-	switch {
-	case report:
-		logrus.Warnf("%s; a cut will error unless resolved: %s", reason, recovery)
-	case requireCurrent:
-		return fmt.Errorf("%s; %s", reason, recovery)
-	default:
-		logrus.Warnf("%s; cutting from the local branch as is", reason)
-	}
-	return nil
+	return fmt.Errorf("%s is not in sync with %s; %s", branch, upstream, recovery)
 }

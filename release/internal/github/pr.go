@@ -27,6 +27,8 @@ import (
 
 const releaseTeam = "release-team"
 
+const SkipMergeBotLabel = "skip-bot-cherry-pick"
+
 var (
 	InternalPRLabels = []string{"release-note-not-required", "docs-not-required"}
 	MergePRLabels    = []string{"merge-when-ready", "delete-branch"}

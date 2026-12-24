@@ -33,15 +33,13 @@ func Build(m Manifests, generate, ocpBundle bool, opts ...BuildOption) error {
 		return err
 	}
 	if generate {
-		cleanup, err := s.generate()
-		if cleanup != nil {
-			defer func() {
-				if e := cleanup(); e != nil {
-					s.Logger().WithError(e).Warn("Failed to clean up generated manifests")
-				}
-			}()
-		}
-		if err != nil {
+		defer func() {
+			if err := s.reset(); err != nil {
+				s.Logger().WithError(err).Warn("Failed to clean up generated manifests")
+			}
+		}()
+		s.Logger().WithField("version", s.Version).Info("Generating manifests")
+		if err := s.generate(command.WithEnv(Env(s.Manifests)...)); err != nil {
 			return err
 		}
 	}
@@ -49,6 +47,21 @@ func Build(m Manifests, generate, ocpBundle bool, opts ...BuildOption) error {
 		return nil
 	}
 	return s.buildOCPBundle()
+}
+
+// Generate rewrites the checked-in manifests from the chart values.
+func Generate(repoRoot string, opts ...Option) error {
+	s, err := newSettings(generateStep, Manifests{RepoRoot: repoRoot}, func(m Manifests) error {
+		if m.RepoRoot == "" {
+			return errors.New("no repository root specified")
+		}
+		return nil
+	}, opts)
+	if err != nil {
+		return err
+	}
+	s.Logger().Info("Generating manifests from the chart values")
+	return s.generate()
 }
 
 func Built(root, outputDir string, ocpBundle bool) error {
@@ -59,18 +72,15 @@ func Built(root, outputDir string, ocpBundle bool) error {
 	return errors.Join(errs...)
 }
 
-func (s settings) generate() (cleanup func() error, err error) {
-	cleanup = s.reset
-
-	s.Logger().WithField("version", s.Version).Info("Generating manifests")
-	env := Env(s.Manifests)
-	if _, err := s.Make().Run([]string{generateTarget}, command.WithEnv(env...), command.WithLogFile(s.LogPath(generateTarget))); err != nil {
-		return cleanup, s.Errorf("generating manifests: %w", err)
+func (s settings) generate(opts ...command.Option) error {
+	opts = append(opts, command.WithLogFile(s.LogPath(generateTarget)))
+	if _, err := s.Make().Run([]string{generateTarget}, opts...); err != nil {
+		return s.Errorf("generating manifests: %w", err)
 	}
 	if !s.collect {
-		return cleanup, nil
+		return nil
 	}
-	return cleanup, s.collectInto(Dir(s.OutputDir))
+	return s.collectInto(Dir(s.OutputDir))
 }
 
 // Logged rather than returned: the caller's own error is the one worth having.

@@ -188,6 +188,8 @@ func HasDevTag(v Version, devTagSuffix string) (bool, error) {
 	return re.MatchString(v.String()), nil
 }
 
+var digitsRe = regexp.MustCompile(`\d+`)
+
 // DetermineVersion returns the versions the branch releases next, as its chart
 // values name them. A calicoDir with no chart is not checked.
 func DetermineVersion(calicoDir, operatorDir string) (product, operator Version, err error) {
@@ -221,6 +223,21 @@ func chartVersion(dir, key string) (Version, error) {
 		return Version{}, fmt.Errorf("%s in %s: %w", key, path, err)
 	}
 	return v, nil
+}
+
+// DevTagVersion returns the version a dev tag stands for. The suffix's own
+// numbers are not compared, since a cut may have to move past a used one.
+func DevTagVersion(tag, devTagSuffix string) (Version, error) {
+	suffix := digitsRe.ReplaceAllString(regexp.QuoteMeta(strings.TrimPrefix(devTagSuffix, "-")), `\d+`)
+	re, err := regexp.Compile(`^(.+)-` + suffix + `$`)
+	if err != nil {
+		return Version{}, fmt.Errorf("dev tag suffix %q: %w", devTagSuffix, err)
+	}
+	m := re.FindStringSubmatch(tag)
+	if m == nil {
+		return Version{}, fmt.Errorf("%s is not a %s dev tag", tag, devTagSuffix)
+	}
+	return New(m[1])
 }
 
 // DetermineReleaseVersion uses historical clues to figure out the next semver
