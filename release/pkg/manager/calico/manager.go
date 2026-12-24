@@ -1847,39 +1847,10 @@ func (r *CalicoManager) pushPrepBranch(baseBranch, prepBranch string) error {
 
 // createPrepPR creates a pull request for the prep branch.
 func (r *CalicoManager) createPrepPR(baseBranch, prepBranch string) error {
-	args := []string{
-		"pr", "create", "--fill",
-		"--repo", r.repo.FullName(),
-		"--base", baseBranch,
-		"--head", prepBranch,
+	pr := github.PullRequest{Repo: r.repo, Base: baseBranch, Head: prepBranch, Labels: github.InternalPRLabels, RepoRoot: r.repoRoot, Runner: r.runner}
+	if err := pr.Open(); err != nil {
+		return err
 	}
-	if r.repo.Is(github.DefaultRepo()) {
-		args = append(args, []string{
-			"--reviewer", fmt.Sprintf("%s/release-team", r.repo.Owner),
-			"--label", "release-note-not-required,docs-not-required",
-		}...)
-	}
-	fallbackURL := r.repo.OpenPRsURL(prepBranch)
-	logrus.WithField("args", args).Debug("Creating PR for release preparation")
-	pr, err := r.runner.Run("./bin/gh", args, command.WithDir(r.repoRoot))
-	if err != nil {
-		pr = fallbackURL
-		var cmdErr *command.Error
-		if errors.As(err, &cmdErr) && strings.Contains(cmdErr.Stderr, "already exists") {
-			if m := regexp.MustCompile(`(?:^|\s)(https://\S+/pull/\d+)(?:$|\s)`).FindStringSubmatch(cmdErr.Stderr); len(m) > 1 {
-				if !strings.HasPrefix(m[1], r.repo.URL("pull")+"/") {
-					logrus.WithField("PR", pr).Warn("PR already exists but error returned an unexpected URL, find using fallback PR URL")
-					return fmt.Errorf("unexpected URL format for PR: %s", m[1])
-				}
-				pr = m[1]
-			}
-			logrus.WithField("PR", pr).Warn("PR already exists, skipping creation")
-			return r.switchToBaseBranch(baseBranch)
-		}
-		logrus.WithError(err).Error("Failed to create PR for release preparation")
-		return fmt.Errorf("failed to create PR: %s", err)
-	}
-	logrus.WithField("PR", strings.TrimSpace(pr)).Info("Created PR for release preparation")
 	return r.switchToBaseBranch(baseBranch)
 }
 
