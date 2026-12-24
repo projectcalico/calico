@@ -468,20 +468,6 @@ steps:
         value: --feature-gates=dualstack=true
       - name: K8S_VERSION
         value: stable-1
-      - name: KIND_CONFIG
-        value: |
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          networking:
-            disableDefaultCNI: true
-            ipFamily: dual
-            podSubnet: "192.168.0.0/16,fd00:10:244::/64"
-          nodes:
-          # the control plane node
-          - role: control-plane
-          - role: worker
-          - role: worker
-          - role: worker
       - name: PROVISIONER
         value: local-kind
       - name: USE_API_SERVER
@@ -510,6 +496,7 @@ steps:
           suite/network-conformance.yaml
           suite/network-policy.yaml
           cluster/install/manifest.yaml
+          cluster/api/aggregated.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
@@ -530,24 +517,12 @@ steps:
         value: --feature-gates=dualstack=true
       - name: K8S_VERSION
         value: stable-1
-      - name: KIND_CONFIG
-        value: |
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          networking:
-            disableDefaultCNI: true
-            ipFamily: dual
-            podSubnet: "192.168.0.0/16,fd00:10:244::/64"
-          nodes:
-          # the control plane node
-          - role: control-plane
-          - role: worker
-          - role: worker
-          - role: worker
       - name: MANIFEST_FILE
         value: calico-etcd.yaml
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: autohep-test
