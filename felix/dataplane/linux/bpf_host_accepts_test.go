@@ -25,6 +25,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/projectcalico/calico/felix/environment"
+	"github.com/projectcalico/calico/felix/generictables"
+	"github.com/projectcalico/calico/felix/iptables"
 	"github.com/projectcalico/calico/felix/rules"
 )
 
@@ -131,6 +133,49 @@ func (f *fakeHostIptables) writes() []string {
 	return w
 }
 
+// recordingTable keeps the rules setUpIptablesBPF inserts.
+type recordingTable struct {
+	generictables.NoopTable
+	ipVersion uint8
+	rules     map[string][]generictables.Rule
+}
+
+func (t *recordingTable) IPVersion() uint8 { return t.ipVersion }
+
+func (t *recordingTable) InsertOrAppendRules(chain string, rs []generictables.Rule) {
+	t.rules[chain] = append(t.rules[chain], rs...)
+}
+
+// calicoAccepts renders, as iptables mode would, the filter rules setUpIptablesBPF accepts with, and
+// the jump to the workload dispatch chain, which the host copy accepts instead.
+func calicoAccepts(ipVersion uint8, rc rules.Config) map[string][]string {
+	t := &recordingTable{ipVersion: ipVersion, rules: map[string][]generictables.Rule{}}
+	d := &InternalDataplane{
+		config:       Config{RulesConfig: rc, BPFIpv6Enabled: true},
+		ruleRenderer: rules.NewRenderer(rc, false),
+		actions:      iptables.Actions(),
+		newMatch:     iptables.Match,
+		filterTables: []generictables.Table{t},
+	}
+	d.setUpIptablesBPF()
+	out := map[string][]string{}
+	for _, chain := range []string{"FORWARD", "INPUT"} {
+		for _, r := range t.rules[chain] {
+			switch a := r.Action.(type) {
+			case iptables.AcceptAction:
+			case iptables.JumpAction:
+				if a.Target != rules.ChainToWorkloadDispatch {
+					continue
+				}
+			default:
+				continue
+			}
+			out[chain] = append(out[chain], r.Match.Render())
+		}
+	}
+	return out
+}
+
 // listed renders a rule as iptables -S does, which quotes a comment holding anything but
 // [A-Za-z0-9_-] (xtables_save_string).
 func listed(chain string, args []string) string {
@@ -187,7 +232,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		fwd := fake.rules("iptables-nft", "FORWARD")
 		Expect(fwd).To(HaveLen(5))
 		Expect(fwd).To(ContainElement(MatchRegexp(
-			`^-A FORWARD -m mark --mark 0x5000000/0x5000000 -m conntrack --ctstate RELATED,ESTABLISHED ` +
+			`^-A FORWARD -m mark --mark 0x5000000/0x5000000 -m conntrack --ctstate ESTABLISHED,RELATED ` +
 				`-m comment --comment "calico-host-accept:fwd-pre-bpf-flow-[0-9a-f]{8}" -j ACCEPT$`)))
 		Expect(fwd).To(ContainElement(ourRule("FORWARD", "fwd-to-wl")))
 		Expect(fake.rules("iptables-nft", "INPUT")).To(HaveLen(1))
@@ -247,7 +292,7 @@ var _ = Describe("BPF host filter accepts", func() {
 		in := fake.rules("iptables-nft", "INPUT")
 		Expect(in).NotTo(ContainElement(old))
 		Expect(in).To(ContainElement(ourRule("INPUT", "in-wireguard")))
-		Expect(in).To(ContainElement(ContainSubstring("--dport 51821")))
+		Expect(in).To(ContainElement(ContainSubstring("--destination-ports 51821")))
 	})
 
 	It("still updates INPUT when FORWARD fails", func() {
@@ -320,6 +365,20 @@ var _ = Describe("BPF host filter accepts", func() {
 		Expect(newSUT(true, "insert").Reconcile()).To(Equal(hostAcceptRetryInterval))
 	})
 
+	It("moves the rules when the insert mode changes", func() {
+		foreign := "-A FORWARD -j DOCKER-USER"
+		fake.setRules("iptables-nft", "FORWARD", []string{foreign})
+		newSUT(true, "Append").Reconcile()
+		Expect(fake.rules("iptables-nft", "FORWARD")[0]).To(Equal(foreign))
+
+		fake.calls = nil
+		newSUT(true, "insert").Reconcile()
+		fwd := fake.rules("iptables-nft", "FORWARD")
+		Expect(fwd).To(HaveLen(6))
+		Expect(fwd[5]).To(Equal(foreign), "every accept is now above the host's rules")
+		Expect(fake.writes()).To(ContainElement(ContainSubstring(" -D FORWARD ")))
+	})
+
 	Describe("inactive", func() {
 		It("removes our rules on the first pass and keeps others", func() {
 			foreign := "-A FORWARD -j DOCKER-USER"
@@ -385,7 +444,7 @@ var _ = Describe("BPF host accept rules", func() {
 			WireguardEnabled: true, WireguardListeningPort: 51820}
 		in := bpfHostAcceptRules(4, false, rc)["INPUT"]
 		Expect(ids(in)).To(Equal([]string{"in-pre-bpf-flow", "in-wireguard"}))
-		Expect(in[1].render()).To(Equal([]string{"-p", "udp", "-m", "udp", "--dport", "51820", "-m", "addrtype",
+		Expect(in[1].render()).To(Equal([]string{"-p", "17", "-m", "multiport", "--destination-ports", "51820", "-m", "addrtype",
 			"--dst-type", "LOCAL", "-m", "comment", "--comment", "calico-host-accept:" + in[1].id, "-j", "ACCEPT"}))
 	})
 
@@ -406,6 +465,32 @@ var _ = Describe("BPF host accept rules", func() {
 			seen[r.id] = true
 		}
 	})
+
+	DescribeTable("copies every accept setUpIptablesBPF writes",
+		func(ipVersion uint8, e2h string) {
+			rc := rules.Config{
+				WorkloadIfacePrefixes: []string{"cali", "tap"},
+				EndpointToHostAction:  e2h,
+				MarkAccept:            0x10, MarkPass: 0x20, MarkDrop: 0x40, MarkScratch0: 0x80, MarkScratch1: 0x100, MarkEndpoint: 0xf000,
+				WireguardEnabled: true, WireguardListeningPort: 51820,
+				WireguardEnabledV6: true, WireguardListeningPortV6: 51821,
+			}
+			host := map[string][]string{}
+			for chain, rs := range bpfHostAcceptRules(ipVersion, true, rc) {
+				for _, r := range rs {
+					host[chain] = append(host[chain], strings.Join(r.args, " "))
+				}
+			}
+			want := calicoAccepts(ipVersion, rc)
+			Expect(want["FORWARD"]).NotTo(BeEmpty())
+			Expect(host["FORWARD"]).To(ConsistOf(want["FORWARD"]))
+			Expect(host["INPUT"]).To(ConsistOf(want["INPUT"]))
+		},
+		Entry("IPv4, endpoint to host DROP", uint8(4), "DROP"),
+		Entry("IPv4, endpoint to host ACCEPT", uint8(4), "ACCEPT"),
+		Entry("IPv6, endpoint to host DROP", uint8(6), "DROP"),
+		Entry("IPv6, endpoint to host ACCEPT", uint8(6), "ACCEPT"),
+	)
 
 	It("keeps comments that neither iptables sweep claims", func() {
 		for _, rs := range bpfHostAcceptRules(4, false, rules.Config{WorkloadIfacePrefixes: []string{"cali"}}) {

@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +31,8 @@ import (
 	tcdefs "github.com/projectcalico/calico/felix/bpf/tc/defs"
 	"github.com/projectcalico/calico/felix/dataplane/linux/dataplanedefs"
 	"github.com/projectcalico/calico/felix/environment"
+	"github.com/projectcalico/calico/felix/generictables"
+	"github.com/projectcalico/calico/felix/iptables"
 	"github.com/projectcalico/calico/felix/rules"
 )
 
@@ -54,10 +55,29 @@ type hostAcceptRule struct {
 	args []string
 }
 
-func newHostAcceptRule(name string, args ...string) hostAcceptRule {
+// newHostAcceptRule renders match the way Felix renders it in iptables mode.
+func newHostAcceptRule(name string, match generictables.MatchCriteria) hostAcceptRule {
+	args := strings.Fields(match.Render())
+	return hostAcceptRule{name: name, id: hostAcceptID(name, args), args: args}
+}
+
+func hostAcceptID(name string, args []string, extra ...string) string {
 	h := fnv.New32a()
-	h.Write([]byte(strings.Join(args, " ")))
-	return hostAcceptRule{name: name, id: fmt.Sprintf("%s-%08x", name, h.Sum32()), args: args}
+	h.Write([]byte(strings.Join(append(append([]string{}, args...), extra...), " ")))
+	return fmt.Sprintf("%s-%08x", name, h.Sum32())
+}
+
+// inAppendMode gives append-mode rules their own IDs, so a change of insert mode re-adds the rules
+// where the new mode puts them.
+func inAppendMode(desired map[string][]hostAcceptRule) map[string][]hostAcceptRule {
+	out := map[string][]hostAcceptRule{}
+	for chain, rs := range desired {
+		for _, r := range rs {
+			r.id = hostAcceptID(r.name, r.args, "append")
+			out[chain] = append(out[chain], r)
+		}
+	}
+	return out
 }
 
 // bpfHostFilterAccepts keeps the BPF-mode accepts in the host's iptables filter table while Felix
@@ -102,13 +122,16 @@ func newBPFHostFilterAccepts(
 	if onStillAlive == nil {
 		onStillAlive = func() {}
 	}
+	appendTo := strings.EqualFold(insertMode, "append")
 	if !active {
 		desired = nil
+	} else if appendTo {
+		desired = inAppendMode(desired)
 	}
 	return &bpfHostFilterAccepts{
 		ipVersion: ipVersion,
 		desired:   desired,
-		appendTo:  strings.EqualFold(insertMode, "append"),
+		appendTo:  appendTo,
 		run: func(name string, args ...string) ([]byte, error) {
 			return exec.Command(name, args...).CombinedOutput()
 		},
@@ -346,30 +369,30 @@ func bpfHostAcceptRules(ipVersion uint8, bpfIPv6 bool, rc rules.Config) map[stri
 	if ipVersion == 6 && !bpfIPv6 {
 		return nil
 	}
-	mark := func(m, mask uint32) []string {
-		return []string{"-m", "mark", "--mark", fmt.Sprintf("%#x/%#x", m, mask)}
+	m := iptables.Match
+	fallThroughEstablished := func() generictables.MatchCriteria {
+		return m().MarkMatchesWithMask(tcdefs.MarkSeenFallThrough, tcdefs.MarkSeenFallThroughMask).
+			ConntrackState("ESTABLISHED,RELATED")
 	}
-	fallThroughEstablished := append(mark(tcdefs.MarkSeenFallThrough, tcdefs.MarkSeenFallThroughMask),
-		"-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED")
 
 	fwd := []hostAcceptRule{
-		newHostAcceptRule("fwd-bypass", mark(tcdefs.MarkSeenBypass, tcdefs.MarkSeenBypassMask)...),
-		newHostAcceptRule("fwd-bpfout", "-i", dataplanedefs.BPFOutDev),
-		newHostAcceptRule("fwd-pre-bpf-flow", fallThroughEstablished...),
+		newHostAcceptRule("fwd-bypass", m().MarkMatchesWithMask(tcdefs.MarkSeenBypass, tcdefs.MarkSeenBypassMask)),
+		newHostAcceptRule("fwd-bpfout", m().InInterface(dataplanedefs.BPFOutDev)),
+		newHostAcceptRule("fwd-pre-bpf-flow", fallThroughEstablished()),
 	}
 	in := []hostAcceptRule{
-		newHostAcceptRule("in-pre-bpf-flow", fallThroughEstablished...),
+		newHostAcceptRule("in-pre-bpf-flow", fallThroughEstablished()),
 	}
 	// Names leave out the interface prefix, which the ID's hash covers: "cali-" in an iptables
 	// comment reads as a Calico rule that cleanup missed.
 	for _, prefix := range rc.WorkloadIfacePrefixes {
 		fwd = append(fwd,
-			newHostAcceptRule("fwd-to-wl", "-o", prefix+"+"),
-			newHostAcceptRule("fwd-from-wl", "-i", prefix+"+"),
+			newHostAcceptRule("fwd-to-wl", m().OutInterface(prefix+iptables.Wildcard)),
+			newHostAcceptRule("fwd-from-wl", m().InInterface(prefix+iptables.Wildcard)),
 		)
 		if rc.EndpointToHostAction == "ACCEPT" {
 			in = append(in, newHostAcceptRule("in-from-wl",
-				append([]string{"-i", prefix + "+"}, mark(tcdefs.MarkSeen, tcdefs.MarkSeenMask)...)...))
+				m().InInterface(prefix+iptables.Wildcard).MarkMatchesWithMask(tcdefs.MarkSeen, tcdefs.MarkSeenMask)))
 		}
 	}
 	if rc.EndpointToHostAction != "ACCEPT" {
@@ -382,7 +405,7 @@ func bpfHostAcceptRules(ipVersion uint8, bpfIPv6 bool, rc rules.Config) map[stri
 		}
 		if port != 0 {
 			in = append(in, newHostAcceptRule("in-wireguard",
-				"-p", "udp", "-m", "udp", "--dport", strconv.Itoa(port), "-m", "addrtype", "--dst-type", "LOCAL"))
+				m().ProtocolNum(rules.ProtoUDP).DestPorts(uint16(port)).DestAddrType(generictables.AddrTypeLocal)))
 		}
 	}
 	return map[string][]hostAcceptRule{"FORWARD": fwd, "INPUT": in}
