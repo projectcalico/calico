@@ -73,7 +73,7 @@ var kindTargets = map[string]kindSelection{
 var kindConfigs = map[string]string{
 	"KIND_CONFORMANCE_E2E_CONFIG": "ci-base.yaml suite/calico-conformance.yaml suite/network-conformance.yaml " +
 		"suite/bgp-peering.yaml cluster/install/operator.yaml cluster/capability/goldmane.yaml cluster/api/v3-crds.yaml " +
-		"cluster/dataplane/iptables.yaml cluster/cni/calico.yaml cluster/routing/bgp.yaml cluster/routing/bgp-mesh.yaml " +
+		"cluster/dataplane/iptables.yaml cluster/cni/calico.yaml cluster/routing/bgp.yaml " +
 		"cluster/platform/kind.yaml cluster/ip-family/dual-stack.yaml cluster/capability/host-ports.yaml " +
 		"cluster/capability/calico-mtu.yaml cluster/capability/node-port-across-nodes.yaml " +
 		"cluster/capability/rapidclient-image.yaml cluster/capability/host-network-services.yaml " +
@@ -87,7 +87,7 @@ var kindConfigs = map[string]string{
 		"cluster/capability/connection-limits.yaml",
 	"KIND_MANIFEST_E2E_CONFIG": "ci-base.yaml suite/manifest-install.yaml cluster/install/manifest.yaml " +
 		"cluster/api/v3-crds.yaml cluster/dataplane/iptables.yaml cluster/cni/calico.yaml cluster/routing/bgp.yaml " +
-		"cluster/routing/bgp-mesh.yaml cluster/platform/kind.yaml cluster/ip-family/ipv4.yaml " +
+		"cluster/platform/kind.yaml cluster/ip-family/ipv4.yaml " +
 		"cluster/capability/host-ports.yaml cluster/capability/node-port-across-nodes.yaml " +
 		"cluster/capability/rapidclient-image.yaml cluster/capability/host-network-services.yaml " +
 		"cluster/capability/host-endpoint-cross-node.yaml cluster/capability/connection-limits.yaml",

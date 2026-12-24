@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Tigera, Inc. All rights reserved.
 #
-# VPP implements neither policy tiers nor doNotTrack policy.
+# VPP implements neither policy tiers nor doNotTrack policy. It runs its own BGP
+# daemon in place of BIRD, so VPP lanes don't take routing/bgp.yaml.
 
 kind: cluster
 

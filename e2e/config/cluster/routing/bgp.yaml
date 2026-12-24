@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Tigera, Inc. All rights reserved.
 #
-# BIRD runs and programs the cluster's pod routes.
+# BIRD runs and exchanges pod routes with its peers. Felix may still program those
+# routes into the kernel.
 
 kind: cluster
 
@@ -9,4 +10,3 @@ needs:
 
 provides:
   - BGP
-  - BGPRouting
