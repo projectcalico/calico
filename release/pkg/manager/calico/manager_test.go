@@ -995,6 +995,7 @@ func TestPreHashreleaseValidate(t *testing.T) {
 	for _, tc := range []struct {
 		branch         string
 		validateBranch bool
+		tag            string
 		wantErr        string
 	}{
 		{branch: "master", validateBranch: true},
@@ -1009,12 +1010,24 @@ func TestPreHashreleaseValidate(t *testing.T) {
 		{branch: "MASTER", validateBranch: true, wantErr: "not on a release branch"},
 		{branch: "HEAD", validateBranch: true, wantErr: "detached HEAD"},
 		{branch: "HEAD"},
+		{branch: "master", validateBranch: true, tag: "v3.23.0-1.dev"},
+		{branch: "master", validateBranch: true, tag: "v3.22.0-0.dev", wantErr: "run the branch cut again"},
+		{branch: "master", validateBranch: true, tag: "v3.23.0", wantErr: "is not a 0.dev dev tag"},
+		{branch: "master", tag: "v3.22.0-0.dev"},
+		{branch: "release-v3.30", validateBranch: true, tag: "v3.22.0-0.dev"},
 	} {
-		t.Run(fmt.Sprintf("%s validateBranch=%v", tc.branch, tc.validateBranch), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s validateBranch=%v tag=%s", tc.branch, tc.validateBranch, tc.tag), func(t *testing.T) {
+			root := t.TempDir()
+			writeChartValues(t, root, "v3.23.0")
+			tag := tc.tag
+			if tag == "" {
+				tag = "v3.23.0-0.dev"
+			}
 			f := newFakeRunner().
 				on("git rev-parse --abbrev-ref HEAD", tc.branch, nil).
-				on("git describe", "v3.23.0-0.dev-3-gabcdef012345", nil)
-			m := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: tc.validateBranch}
+				on("git describe", "v3.23.0-0.dev-3-gabcdef012345", nil).
+				on("git describe --tags --match v[0-9]*.[0-9]*.[0-9]* --abbrev=0 HEAD", tag, nil)
+			m := &CalicoManager{runner: f, repoRoot: root, releaseBranchPrefix: "release", devTagIdentifier: "0.dev", validateBranch: tc.validateBranch}
 			err := m.PreHashreleaseValidate()
 			if tc.wantErr == "" {
 				if err != nil {

@@ -79,6 +79,19 @@ func nextDevTag(g command.GitRunner, remote string, ver version.Version, suffix 
 	}
 }
 
+// RequireDevTag fails unless HEAD's newest dev tag stands for ver, the version
+// branch name is at. Between the two, a build would be named for the wrong release.
+func RequireDevTag(g command.GitRunner, name string, ver version.Version, suffix string) error {
+	tagged, tag, err := newestDevTag(g, name, "HEAD", suffix)
+	if err != nil {
+		return err
+	}
+	if tagged.String() != ver.String() {
+		return fmt.Errorf("%s is at %s, but its newest dev tag is %s; run the branch cut again to tag it", name, ver, tag)
+	}
+	return nil
+}
+
 // newestDevTag returns the newest tag on rev, a commit of branch name, and the
 // version it stands for.
 func newestDevTag(g command.GitRunner, name, rev, suffix string) (version.Version, string, error) {
