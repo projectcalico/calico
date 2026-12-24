@@ -1,4 +1,4 @@
-// Copyright (c) 2016,2020 Tigera, Inc. All rights reserved.
+// Copyright (c) 2016-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -91,15 +91,9 @@ func parsePersistence(val string) (*ipam.VMAddressPersistence, error) {
 	}
 }
 
-// ConfigureIPAM updates IPAM configuration from pre-parsed flag values.
-func ConfigureIPAM(ctx context.Context, config, strictAffinityStr, maxBlocksStr, persistenceStr string, ipCooldownSecondsInt int) error {
-	client, err := clientmgr.NewClient(config)
-	if err != nil {
-		return err
-	}
-
-	ipamClient := client.IPAM()
-
+// ConfigureIPAM updates IPAM configuration from pre-parsed flag values. A nil ipCooldownSeconds leaves the cooldown
+// unchanged. It validates every value before connecting to the datastore.
+func ConfigureIPAM(ctx context.Context, config, strictAffinityStr, maxBlocksStr, persistenceStr string, ipCooldownSeconds *int) error {
 	var strictAffinity *bool
 	if strictAffinityStr != "" {
 		enabled, err := strconv.ParseBool(strictAffinityStr)
@@ -120,20 +114,25 @@ func ConfigureIPAM(ctx context.Context, config, strictAffinityStr, maxBlocksStr,
 
 	var persistence *ipam.VMAddressPersistence
 	if persistenceStr != "" {
+		var err error
 		persistence, err = parsePersistence(persistenceStr)
 		if err != nil {
 			return err
 		}
 	}
 
-	var ipCooldownSeconds *int
-	if ipCooldownSecondsInt >= 0 {
-		ipCooldownSeconds = &ipCooldownSecondsInt
+	// A negative cooldown has no meaning, and the datastore may not reject it.
+	if ipCooldownSeconds != nil && *ipCooldownSeconds < 0 {
+		return fmt.Errorf("invalid value for --ip-cooldown-seconds: %d. Use a number of seconds that is 0 or more", *ipCooldownSeconds)
 	}
 
 	if strictAffinity == nil && maxBlocks == nil && persistence == nil && ipCooldownSeconds == nil {
 		return fmt.Errorf("at least one configuration option must be specified")
 	}
 
-	return updateIPAMConfig(ctx, ipamClient, strictAffinity, maxBlocks, persistence, ipCooldownSeconds)
+	client, err := clientmgr.NewClient(config)
+	if err != nil {
+		return err
+	}
+	return updateIPAMConfig(ctx, client.IPAM(), strictAffinity, maxBlocks, persistence, ipCooldownSeconds)
 }
