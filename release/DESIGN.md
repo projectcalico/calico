@@ -216,11 +216,14 @@ them. The rules:
 
 ## Branch cut
 
-`internal/branch` cuts a release branch. A cut resolves into a `CutPlan`, then
-runs a list of check-then-act steps: `Done` probes whether the effect exists,
-`Do` makes it. So a cut can be printed before it runs, skipped by step name, and
-resumed. Repo-specific work plugs in through func fields on `Driver`, not by
-changing the steps.
+`internal/branch` turns a cut into plan nodes. A node is on only while the remote
+lacks its effect, so running the cut again finishes what is left.
+
+- Every branch's chart values name the version it releases next. The new branch
+  keeps main's version, and main moves on to the next one.
+- Main's version changes through a PR, whose commit carries the next dev tag. A
+  merge commit brings that tag to main; a squash does not. Main's version is then
+  ahead of its newest dev tag, and a run only tags main.
 
 ## Do's and Don'ts
 

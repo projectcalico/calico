@@ -301,6 +301,38 @@ func TestBuild(t *testing.T) {
 	})
 }
 
+func TestGenerate(t *testing.T) {
+	t.Run("keeps what it generates, at the chart values' versions", func(t *testing.T) {
+		r := &command.Recorder{}
+		if err := Generate(t.TempDir(), WithRunner(r)); err != nil {
+			t.Fatal(err)
+		}
+		calls := r.Calls()
+		if len(calls) != 1 || !madeTarget(r, generateTarget) {
+			t.Fatalf("calls = %+v, want only make %s", calls, generateTarget)
+		}
+		if len(calls[0].Env) != 0 {
+			t.Errorf("env = %v, want none", calls[0].Env)
+		}
+	})
+
+	t.Run("reports a failed generation", func(t *testing.T) {
+		if err := Generate(t.TempDir(), WithRunner(failingOn("make"))); err == nil {
+			t.Error("want an error")
+		}
+	})
+
+	t.Run("needs a repository root", func(t *testing.T) {
+		r := &command.Recorder{}
+		if err := Generate("", WithRunner(r)); err == nil {
+			t.Error("want an error")
+		}
+		if len(r.Calls()) != 0 {
+			t.Errorf("ran %v without a root", r.Calls())
+		}
+	})
+}
+
 func TestAssertVersions(t *testing.T) {
 	t.Run("image versions", func(t *testing.T) {
 		for _, tc := range []struct {
