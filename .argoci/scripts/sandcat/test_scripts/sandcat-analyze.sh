@@ -10,8 +10,8 @@ homes=()
 trap 'rm -rf ${homes[@]+"${homes[@]}"}' EXIT
 
 export SANDCAT_DB_URL=postgres://broker.invalid SANDCAT_DB_TOKEN=t
-# analyze needs no calico-mcp, so no download is attempted even with it on.
-unset SANDCAT_CALICO_MCP SANDCAT_UPLOAD_URL SANDCAT_INGEST_TOKEN
+# analyze needs no Mylo, so no download is attempted even with it on.
+unset SANDCAT_MYLO SANDCAT_UPLOAD_URL SANDCAT_INGEST_TOKEN
 
 newhome() {
   HOME=$(mktemp -d)

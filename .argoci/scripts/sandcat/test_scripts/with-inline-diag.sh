@@ -17,7 +17,7 @@ run() {
   shift
   local out rc
   out=$(env -i PATH="/usr/bin:/bin" HOME="${HOME}" KUBECONFIG=/tmp/kubeconfig \
-    CALICO_MCP_LOCAL_BIN="${CALICO_MCP_LOCAL_BIN}" \
+    MYLO_LOCAL_BIN="${MYLO_LOCAL_BIN}" \
     SANDCAT_PR_CONTEXT_FILE="${SANDCAT_PR_CONTEXT_FILE}" \
     "$@" \
     bash -eo pipefail -c "'${WRAPPER}' echo WRAPPED-COMMAND-RAN" 2>&1)
@@ -36,12 +36,12 @@ newhome() {
   HOME=$(mktemp -d -p "${TEST_ROOT}")
   export HOME
   mkdir -p "${HOME}/.local/bin"
-  CALICO_MCP_LOCAL_BIN="${HOME}/.local/bin/calico-mcp"
-  export CALICO_MCP_LOCAL_BIN
+  MYLO_LOCAL_BIN="${HOME}/.local/bin/mylo-stdio"
+  export MYLO_LOCAL_BIN
   SANDCAT_PR_CONTEXT_FILE="${HOME}/pr-context.json"
   export SANDCAT_PR_CONTEXT_FILE
-  printf '#!/bin/sh\necho "calico-mcp 0.0-stub"\n' > "${CALICO_MCP_LOCAL_BIN}"
-  chmod +x "${CALICO_MCP_LOCAL_BIN}"
+  printf '#!/bin/sh\necho "mylo-stdio 0.0-stub"\n' > "${MYLO_LOCAL_BIN}"
+  chmod +x "${MYLO_LOCAL_BIN}"
 }
 
 newhome
@@ -49,7 +49,7 @@ cat > "${HOME}/.local/bin/sandcat" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   # As chatty on stdout as the real one: this is what must not reach the eval.
-  check-mcp) echo "calico-mcp ok: 18 tools registered, cluster answered"; exit 0 ;;
+  check-mcp) echo "Mylo ok: 18 tools registered, cluster answered"; exit 0 ;;
   fetch-pr)
     out=""
     while [[ $# -gt 0 ]]; do
@@ -75,7 +75,7 @@ cat > "${HOME}/.local/bin/sandcat" <<'STUB'
 exit 1
 STUB
 chmod +x "${HOME}/.local/bin/sandcat"
-run "calico-mcp refused" SANDCAT_GEMINI_KEY=key-a
+run "Mylo refused" SANDCAT_GEMINI_KEY=key-a
 
 newhome
 run "sandcat binary unavailable" SANDCAT_GEMINI_KEY=key-a
