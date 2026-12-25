@@ -128,6 +128,10 @@ type MinMax struct {
 type IntParam struct {
 	Metadata
 	Ranges []MinMax
+	// ClampUp raises a positive value below a range to that range's Min, with
+	// a warning, instead of rejecting it; the nearest safe value is closer to
+	// the user's intent than the default.  Requires Ranges in ascending order.
+	ClampUp bool
 }
 
 func (p *IntParam) Parse(raw string) (any, error) {
@@ -141,6 +145,17 @@ func (p *IntParam) Parse(raw string) (any, error) {
 		return nil, err
 	}
 	result := int(value)
+	if p.ClampUp && result > 0 {
+		clamped := p.clampUp(result)
+		if clamped != result {
+			log.WithFields(log.Fields{
+				"param":   p.Name,
+				"value":   raw,
+				"clamped": clamped,
+			}).Warn("Config value out of range; clamping it.")
+			result = clamped
+		}
+	}
 	if len(p.Ranges) == 1 {
 		if result < p.Ranges[0].Min {
 			err = p.parseFailed(raw,
@@ -172,12 +187,36 @@ func (p *IntParam) Parse(raw string) (any, error) {
 	return result, err
 }
 
+// clampUp raises v to the Min of the first range that doesn't lie below it.
+// Values above every range are returned unchanged.
+func (p *IntParam) clampUp(v int) int {
+	for _, r := range p.Ranges {
+		if v <= r.Max {
+			return max(v, r.Min)
+		}
+	}
+	return v
+}
+
 func (p *IntParam) SchemaDescription() string {
-	if len(p.Ranges) > 0 {
-		return intSchema(p.Ranges)
-	} else {
+	if len(p.Ranges) == 0 {
 		return intSchema([]MinMax{{math.MinInt32, math.MaxInt32}})
 	}
+	desc := intSchema(p.Ranges)
+	if !p.ClampUp {
+		return desc
+	}
+	lowestPositive := 1
+	for _, r := range p.Ranges {
+		if r.Min > lowestPositive {
+			desc += fmt.Sprintf("; values %v to %v are raised to %v", lowestPositive, r.Min-1, r.Min)
+		}
+		if r.Max == math.MaxInt {
+			break
+		}
+		lowestPositive = max(lowestPositive, r.Max+1)
+	}
+	return desc
 }
 
 func intSchema(ranges []MinMax) string {

@@ -110,8 +110,8 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ Felix bpf test configurable
 		Eventually(getMapSizeFn(felix, ipsMap), "10s", "200ms").Should(Equal((ipsMap.(*maps.PinnedMap)).MaxEntries))
 		Eventually(getMapSizeFn(felix, ctMap), "10s", "200ms").Should(Equal((ctMap.(*maps.PinnedMap)).MaxEntries))
 
-		By("configuring route map size = 1000, nat fe size = 2000, nat be size = 3000, nat affinity size = 4000")
-		newRtSize := 1000
+		By("configuring route map size = 1500, nat fe size = 2000, nat be size = 3000, nat affinity size = 4000")
+		newRtSize := 1500
 		newNATFeSize := 2000
 		newNATBeSize := 3000
 		newNATAffSize := 4000
