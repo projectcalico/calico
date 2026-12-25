@@ -1669,6 +1669,16 @@ func (in *FelixConfigurationSpec) DeepCopyInto(out *FelixConfigurationSpec) {
 		*out = new(NATOutgoingExclusionsType)
 		**out = **in
 	}
+	if in.RemoteHostOverlayRoutesEnabled != nil {
+		in, out := &in.RemoteHostOverlayRoutesEnabled, &out.RemoteHostOverlayRoutesEnabled
+		*out = new(bool)
+		**out = **in
+	}
+	if in.RemoteHostOverlayRoutesPeerSelector != nil {
+		in, out := &in.RemoteHostOverlayRoutesPeerSelector, &out.RemoteHostOverlayRoutesPeerSelector
+		*out = new(string)
+		**out = **in
+	}
 	if in.DeviceRouteProtocol != nil {
 		in, out := &in.DeviceRouteProtocol, &out.DeviceRouteProtocol
 		*out = new(int)
