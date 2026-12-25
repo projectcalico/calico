@@ -47,6 +47,7 @@ type BGPConfigurationList struct {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:resource:scope=Cluster,shortName={bgpconfig,bgpconfigs}
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default' || !has(self.spec) || (!has(self.spec.prometheusMetricsEnabled) && !has(self.spec.prometheusMetricsPort))",message="prometheusMetricsEnabled and prometheusMetricsPort can only be set on the default BGPConfiguration",reason=FieldValueForbidden
 type BGPConfiguration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata" protobuf:"bytes,1,opt,name=metadata"`
@@ -69,6 +70,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.nodeMeshPassword) || !has(self.nodeToNodeMeshEnabled) || self.nodeToNodeMeshEnabled == true",message="nodeMeshPassword cannot be set when nodeToNodeMeshEnabled is false",reason=FieldValueForbidden
 // +kubebuilder:validation:XValidation:rule="!has(self.nodeMeshMaxRestartTime) || !has(self.nodeToNodeMeshEnabled) || self.nodeToNodeMeshEnabled == true",message="nodeMeshMaxRestartTime cannot be set when nodeToNodeMeshEnabled is false",reason=FieldValueForbidden
 // +kubebuilder:validation:XValidation:rule="!has(self.communities) || size(self.communities) == 0 || (has(self.prefixAdvertisements) && size(self.prefixAdvertisements) > 0)",message="communities are defined but not used in prefixAdvertisements",reason=FieldValueInvalid
+// +kubebuilder:validation:XValidation:rule="!has(self.prometheusMetricsEnabled) || !self.prometheusMetricsEnabled || (has(self.prometheusMetricsPort) ? self.prometheusMetricsPort : 9900) != (has(self.listenPort) ? self.listenPort : 179)",message="prometheusMetricsPort must differ from the BGP listenPort",reason=FieldValueInvalid
 type BGPConfigurationSpec struct {
 	// LogSeverityScreen is the log severity above which logs are sent to the stdout. [Default: Info]
 	// +kubebuilder:default=Info
@@ -198,6 +200,22 @@ type BGPConfigurationSpec struct {
 	// +kubebuilder:validation:Maximum=2147483646
 	// +optional
 	IPv6NormalRoutePriority *int `json:"ipv6NormalRoutePriority,omitempty" validate:"omitempty,gte=1,lte=2147483646"`
+
+	// PrometheusMetricsEnabled enables a Prometheus metrics server on each Linux node that uses
+	// BIRD for BGP, reporting the state of every BGP session that BIRD has with its peers.
+	// Windows nodes do not serve these metrics.
+	// This field can only be set on the default BGPConfiguration instance. [Default: false]
+	// +optional
+	PrometheusMetricsEnabled *bool `json:"prometheusMetricsEnabled,omitempty"`
+
+	// PrometheusMetricsPort is the TCP port that the BGP Prometheus metrics server binds to.
+	// It must differ from the port BGP listens on; on a node whose BGP listen port it equals,
+	// the server does not start.
+	// This field can only be set on the default BGPConfiguration instance. [Default: 9900]
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	PrometheusMetricsPort *int `json:"prometheusMetricsPort,omitempty" validate:"omitempty,gte=1,lte=65535"`
 }
 
 // ServiceLoadBalancerIPBlock represents a single allowed LoadBalancer IP CIDR block.

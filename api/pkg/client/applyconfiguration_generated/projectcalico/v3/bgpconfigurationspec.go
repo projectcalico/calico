@@ -93,6 +93,16 @@ type BGPConfigurationSpecApplyConfiguration struct {
 	// this to identify elevated-priority routes during live migration and to override local
 	// workload routes with higher-priority BGP-learned routes. [Default: 1024]
 	IPv6NormalRoutePriority *int `json:"ipv6NormalRoutePriority,omitempty"`
+	// PrometheusMetricsEnabled enables a Prometheus metrics server on each Linux node that uses
+	// BIRD for BGP, reporting the state of every BGP session that BIRD has with its peers.
+	// Windows nodes do not serve these metrics.
+	// This field can only be set on the default BGPConfiguration instance. [Default: false]
+	PrometheusMetricsEnabled *bool `json:"prometheusMetricsEnabled,omitempty"`
+	// PrometheusMetricsPort is the TCP port that the BGP Prometheus metrics server binds to.
+	// It must differ from the port BGP listens on; on a node whose BGP listen port it equals,
+	// the server does not start.
+	// This field can only be set on the default BGPConfiguration instance. [Default: 9900]
+	PrometheusMetricsPort *int `json:"prometheusMetricsPort,omitempty"`
 }
 
 // BGPConfigurationSpecApplyConfiguration constructs a declarative configuration of the BGPConfigurationSpec type for use with
@@ -277,5 +287,21 @@ func (b *BGPConfigurationSpecApplyConfiguration) WithIPv4NormalRoutePriority(val
 // If called multiple times, the IPv6NormalRoutePriority field is set to the value of the last call.
 func (b *BGPConfigurationSpecApplyConfiguration) WithIPv6NormalRoutePriority(value int) *BGPConfigurationSpecApplyConfiguration {
 	b.IPv6NormalRoutePriority = &value
+	return b
+}
+
+// WithPrometheusMetricsEnabled sets the PrometheusMetricsEnabled field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PrometheusMetricsEnabled field is set to the value of the last call.
+func (b *BGPConfigurationSpecApplyConfiguration) WithPrometheusMetricsEnabled(value bool) *BGPConfigurationSpecApplyConfiguration {
+	b.PrometheusMetricsEnabled = &value
+	return b
+}
+
+// WithPrometheusMetricsPort sets the PrometheusMetricsPort field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PrometheusMetricsPort field is set to the value of the last call.
+func (b *BGPConfigurationSpecApplyConfiguration) WithPrometheusMetricsPort(value int) *BGPConfigurationSpecApplyConfiguration {
+	b.PrometheusMetricsPort = &value
 	return b
 }
