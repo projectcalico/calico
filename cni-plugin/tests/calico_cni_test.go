@@ -174,6 +174,7 @@ var _ = Describe("CalicoCni", func() {
 				LinkIndex: hostVeth.Attrs().Index,
 				Scope:     netlink.SCOPE_LINK,
 				Dst:       &result.IPs[0].Address,
+				Priority:  1024,
 				Protocol:  syscall.RTPROT_BOOT,
 				Table:     syscall.RT_TABLE_MAIN,
 				Type:      syscall.RTN_UNICAST,
@@ -887,7 +888,7 @@ var _ = Describe("CalicoCni", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				By("setting up the same route CNI plugin installed in the initial run for the hostVeth")
-				err = linux.SetupRoutes(hostNlHandle, hostVeth, result)
+				err = linux.SetupRoutes(hostNlHandle, hostVeth, result, linux.ReadRoutePriorities(log.NewEntry(log.StandardLogger())))
 				Expect(err).NotTo(HaveOccurred())
 
 				_, err = testutils.DeleteContainerWithId(netconf, contNs.Path(), "", testutils.TEST_DEFAULT_NS, containerID)

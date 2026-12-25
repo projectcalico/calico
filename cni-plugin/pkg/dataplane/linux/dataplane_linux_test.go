@@ -17,12 +17,14 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
+	cniv1 "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/sirupsen/logrus"
 	"github.com/vishvananda/netlink"
@@ -202,4 +204,121 @@ func kernelAtLeast(t *testing.T, wantMajor, wantMinor int) bool {
 		return major > wantMajor
 	}
 	return minor >= wantMinor
+}
+
+func TestRoutePriorityFromFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := dir + "/" + name
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		return path
+	}
+	cases := []struct {
+		name string
+		path string
+		want int
+	}{
+		{"valid", write("valid", "2048"), 2048},
+		{"trailing newline", write("newline", "100\n"), 100},
+		{"missing", dir + "/missing", defaultRoutePriority},
+		{"not a number", write("garbage", "abc"), defaultRoutePriority},
+		{"zero", write("zero", "0"), defaultRoutePriority},
+		{"negative", write("negative", "-5"), defaultRoutePriority},
+	}
+	logger := logrus.NewEntry(logrus.New())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := routePriorityFromFile(tc.path, logger); got != tc.want {
+				t.Errorf("routePriorityFromFile(%s) = %d, want %d", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSetupRoutesIntegration checks that host-side routes get the priority that Felix will
+// use, and that a route Felix has already programmed doesn't stop the plugin from adding
+// routes for the pod's other IPs.  Requires root.
+func TestSetupRoutesIntegration(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("integration test requires root (unshare netns); run as root or skip the package explicitly")
+	}
+
+	priorities := RoutePriorities{IPv4: 1500, IPv6: 1600}
+	v4 := net.IPNet{IP: net.ParseIP("10.65.0.2").To4(), Mask: net.CIDRMask(32, 32)}
+	v6 := net.IPNet{IP: net.ParseIP("fd00::2"), Mask: net.CIDRMask(128, 128)}
+	result := &cniv1.Result{IPs: []*cniv1.IPConfig{{Address: v4}, {Address: v6}}}
+
+	for _, preExisting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("v4-route-pre-existing=%v", preExisting), func(t *testing.T) {
+			hostNS, err := ns.TempNetNS()
+			if err != nil {
+				t.Fatalf("TempNetNS: %v", err)
+			}
+			defer func() {
+				if err := hostNS.Close(); err != nil {
+					t.Logf("hostNS.Close: %v", err)
+				}
+			}()
+
+			err = hostNS.Do(func(_ ns.NetNS) error {
+				la := netlink.NewLinkAttrs()
+				la.Name = "cali0"
+				if err := netlink.LinkAdd(&netlink.Dummy{LinkAttrs: la}); err != nil {
+					return fmt.Errorf("add dummy link: %w", err)
+				}
+				link, err := netlink.LinkByName(la.Name)
+				if err != nil {
+					return fmt.Errorf("lookup link: %w", err)
+				}
+				if err := netlink.LinkSetUp(link); err != nil {
+					return fmt.Errorf("set link up: %w", err)
+				}
+				if preExisting {
+					// As if Felix had already programmed the IPv4 route.
+					if err := netlink.RouteAdd(&netlink.Route{
+						LinkIndex: link.Attrs().Index,
+						Scope:     netlink.SCOPE_LINK,
+						Dst:       &v4,
+						Priority:  priorities.IPv4,
+					}); err != nil {
+						return fmt.Errorf("pre-add route: %w", err)
+					}
+				}
+
+				nlHandle, err := netlink.NewHandle()
+				if err != nil {
+					return fmt.Errorf("netlink handle: %w", err)
+				}
+				defer func() {
+					if err := nlHandle.Close(); err != nil {
+						t.Logf("nlHandle.Close: %v", err)
+					}
+				}()
+				if err := SetupRoutes(nlHandle, link, result, priorities); err != nil {
+					return fmt.Errorf("SetupRoutes: %w", err)
+				}
+
+				routes, err := netlink.RouteList(link, netlink.FAMILY_ALL)
+				if err != nil {
+					return fmt.Errorf("list routes: %w", err)
+				}
+				got := map[string]int{}
+				for _, r := range routes {
+					if r.Dst != nil && (r.Dst.IP.Equal(v4.IP) || r.Dst.IP.Equal(v6.IP)) {
+						got[r.Dst.String()] = r.Priority
+					}
+				}
+				want := map[string]int{v4.String(): priorities.IPv4, v6.String(): priorities.IPv6}
+				if fmt.Sprint(got) != fmt.Sprint(want) {
+					t.Errorf("route priorities = %v, want %v", got, want)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

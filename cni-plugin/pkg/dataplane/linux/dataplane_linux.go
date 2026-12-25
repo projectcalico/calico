@@ -22,6 +22,8 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,11 +46,55 @@ var (
 	hostSideMACAsIPv6LL = cnet.MustMACToIPv6LinkLocal(hostSideMAC)
 )
 
+const (
+	// Felix writes these at start of day.
+	ipv4RoutePriorityFile = "/var/lib/calico/ipv4-normal-route-priority"
+	ipv6RoutePriorityFile = "/var/lib/calico/ipv6-normal-route-priority"
+
+	// defaultRoutePriority matches Felix's default IPv4/IPv6NormalRoutePriority.
+	defaultRoutePriority = 1024
+)
+
+// RoutePriorities holds the metrics for host-side workload routes.  They must match the
+// priority that Felix uses for the same routes, so that Felix adopts the CNI plugin's route
+// as-is instead of adding its own alongside and then deleting the CNI's.  Otherwise BIRD can
+// briefly see and export the CNI's route.
+type RoutePriorities struct {
+	IPv4 int
+	IPv6 int
+}
+
+// ReadRoutePriorities returns the normal route priorities that Felix wrote to disk, falling
+// back to Felix's default for a missing or unreadable file (for example, if Felix has not yet
+// started).
+func ReadRoutePriorities(logger *logrus.Entry) RoutePriorities {
+	return RoutePriorities{
+		IPv4: routePriorityFromFile(ipv4RoutePriorityFile, logger),
+		IPv6: routePriorityFromFile(ipv6RoutePriorityFile, logger),
+	}
+}
+
+func routePriorityFromFile(filename string, logger *logrus.Entry) int {
+	logCxt := logger.WithField("filename", filename)
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		logCxt.WithError(err).Warn("Failed to read route priority file, using default")
+		return defaultRoutePriority
+	}
+	priority, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || priority <= 0 {
+		logCxt.WithError(err).WithField("data", string(data)).Warn("Invalid route priority file, using default")
+		return defaultRoutePriority
+	}
+	return priority
+}
+
 type LinuxDataplane struct {
 	allowIPForwarding bool
 	mtu               int
 	queues            int
 	deviceType        string
+	routePriorities   RoutePriorities
 	logger            *logrus.Entry
 }
 
@@ -58,6 +104,7 @@ func NewLinuxDataplane(conf types.NetConf, logger *logrus.Entry) *LinuxDataplane
 		mtu:               conf.MTU,
 		queues:            conf.NumQueues,
 		deviceType:        conf.DeviceType,
+		routePriorities:   ReadRoutePriorities(logger),
 		logger:            logger,
 	}
 }
@@ -111,7 +158,7 @@ func (d *LinuxDataplane) DoNetworking(
 	// Add the routes to the host-side interface in the host namespace unless explicitly skipped
 	// (e.g., for KubeVirt migration target pods where Felix will program the route)
 	if !skipHostSideRoutes {
-		err = SetupRoutes(hostNlHandle, hostVeth, result)
+		err = SetupRoutes(hostNlHandle, hostVeth, result, d.routePriorities)
 		if err != nil {
 			return "", "", fmt.Errorf("error adding host side routes for interface: %s, error: %s", hostVeth.Attrs().Name, err)
 		}
@@ -426,14 +473,20 @@ func disableDAD(contVethName string) error {
 }
 
 // SetupRoutes sets up the routes for the host side of the pod interface.
-func SetupRoutes(hostNlHandle *netlink.Handle, hostVeth netlink.Link, result *cniv1.Result) error {
+func SetupRoutes(hostNlHandle *netlink.Handle, hostVeth netlink.Link, result *cniv1.Result, priorities RoutePriorities) error {
 
 	// Go through all the IPs and add routes for each IP in the result.
+nextIP:
 	for _, ipAddr := range result.IPs {
+		priority := priorities.IPv4
+		if ipAddr.Address.IP.To4() == nil {
+			priority = priorities.IPv6
+		}
 		route := netlink.Route{
 			LinkIndex: hostVeth.Attrs().Index,
 			Scope:     netlink.SCOPE_LINK,
 			Dst:       &ipAddr.Address,
+			Priority:  priority,
 		}
 		err := hostNlHandle.RouteAdd(&route)
 
@@ -458,7 +511,7 @@ func SetupRoutes(hostNlHandle *netlink.Handle, hostVeth netlink.Link, result *cn
 					if r.LinkIndex == route.LinkIndex && r.Dst.IP.Equal(route.Dst.IP) && r.Scope == route.Scope {
 						// Route was already present on the host.
 						logrus.WithFields(logrus.Fields{"interface": hostVeth.Attrs().Name}).Infof("CNI skipping add route. Route already exists")
-						return nil
+						continue nextIP
 					}
 				}
 

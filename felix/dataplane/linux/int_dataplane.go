@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -623,6 +624,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			return nil
 		}
 		log.WithError(err).Error("Failed to write MTU file, pod MTU may not be properly set")
+	}
+	if err := writeRoutePriorityFiles("/var/lib/calico", config.IPv4NormalRoutePriority, config.IPv6NormalRoutePriority); err != nil {
+		log.WithError(err).Error("Failed to write route priority files, CNI plugin may program workload routes with the wrong metric")
 	}
 
 	featureDetectorOpts := []environment.Option{environment.WithFeatureGates(config.FeatureGates)}
@@ -1822,6 +1826,29 @@ func writeMTUFile(mtu int) error {
 	if err := os.WriteFile(filename, fmt.Appendf(nil, "%d", mtu), 0o644); err != nil {
 		log.WithError(err).Error("Unable to write to " + filename)
 		return err
+	}
+	return nil
+}
+
+// writeRoutePriorityFiles writes the normal workload route priorities to disk for the CNI
+// plugin.
+//
+// The CNI plugin programs each workload's host-side route before Felix does.  If its metric
+// differed from Felix's, the two would briefly coexist and BIRD could export the CNI's route
+// before Felix replaced it.
+func writeRoutePriorityFiles(dir string, ipv4Priority, ipv6Priority int) error {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+	for name, priority := range map[string]int{
+		"ipv4-normal-route-priority": ipv4Priority,
+		"ipv6-normal-route-priority": ipv6Priority,
+	} {
+		filename := filepath.Join(dir, name)
+		log.Debugf("Writing %d to %s", priority, filename)
+		if err := os.WriteFile(filename, fmt.Appendf(nil, "%d", priority), 0o644); err != nil {
+			return fmt.Errorf("failed to write %s: %w", filename, err)
+		}
 	}
 	return nil
 }
