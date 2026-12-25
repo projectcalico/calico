@@ -15,19 +15,21 @@
 package installation
 
 import (
-	"context"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/apis"
+	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/controller/managedfields"
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
+	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
 var _ = Describe("FelixConfiguration declarations", func() {
@@ -54,7 +56,7 @@ var _ = Describe("FelixConfiguration declarations", func() {
 	}
 
 	declaredPaths := func(i *operatorv1.Installation, current *v3.FelixConfiguration) []string {
-		d, err := r.declareFelixConfiguration(context.Background(), i, false)(current)
+		d, err := r.declareFelixConfiguration(i, nil, false)(current)
 		Expect(err).NotTo(HaveOccurred())
 		paths := []string{}
 		for path := range d.Policies {
@@ -120,12 +122,12 @@ var _ = Describe("FelixConfiguration declarations", func() {
 	It("clears a field the Installation stops asking for", func() {
 		i := install()
 		i.Spec.CalicoNetwork.ClusterRoutingMode = ptr.To(operatorv1.ClusterRoutingModeFelix)
-		d, err := r.declareFelixConfiguration(context.Background(), i, false)(&v3.FelixConfiguration{})
+		d, err := r.declareFelixConfiguration(i, nil, false)(&v3.FelixConfiguration{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d.Owned.Spec.ProgramClusterRoutes).NotTo(BeNil())
 
 		// Declared with no value, which is what clears whatever the operator wrote there.
-		d, err = r.declareFelixConfiguration(context.Background(), install(), false)(&v3.FelixConfiguration{})
+		d, err = r.declareFelixConfiguration(install(), nil, false)(&v3.FelixConfiguration{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d.Owned.Spec.ProgramClusterRoutes).To(BeNil())
 		Expect(d.Policies).To(HaveKey("spec.programClusterRoutes"))
@@ -133,7 +135,7 @@ var _ = Describe("FelixConfiguration declarations", func() {
 
 	It("declares the values it wants, not the values already there", func() {
 		current := &v3.FelixConfiguration{Spec: v3.FelixConfigurationSpec{HealthPort: ptr.To(1234)}}
-		d, err := r.declareFelixConfiguration(context.Background(), install(), false)(current)
+		d, err := r.declareFelixConfiguration(install(), nil, false)(current)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d.Owned.Spec.HealthPort).To(Equal(ptr.To(9099)))
 		Expect(d.Policies["spec.healthPort"]).To(Equal(managedfields.ConflictDefer))
@@ -142,7 +144,7 @@ var _ = Describe("FelixConfiguration declarations", func() {
 	It("defers to a user on defaults and overrides them on modes it owns outright", func() {
 		i := install()
 		i.Spec.CalicoNetwork.ClusterRoutingMode = ptr.To(operatorv1.ClusterRoutingModeFelix)
-		d, err := r.declareFelixConfiguration(context.Background(), i, false)(&v3.FelixConfiguration{})
+		d, err := r.declareFelixConfiguration(i, nil, false)(&v3.FelixConfiguration{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d.Manager).To(Equal(installationFieldManager))
 		Expect(d.Policies["spec.programClusterRoutes"]).To(Equal(managedfields.ConflictOverride))
@@ -154,21 +156,112 @@ var _ = Describe("FelixConfiguration declarations", func() {
 		i := install()
 		i.Spec.CalicoNetwork.LinuxDataplane = &bpf
 
-		d, err := r.declareBPFEnabled(context.Background(), i, true)(&v3.FelixConfiguration{})
+		d, err := r.declareBPFEnabled(i, nil, true)(&v3.FelixConfiguration{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d).To(BeNil())
 
-		d, err = r.declareBPFEnabled(context.Background(), i, false)(&v3.FelixConfiguration{})
+		d, err = r.declareBPFEnabled(i, nil, false)(&v3.FelixConfiguration{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d.Owned.Spec.BPFEnabled).To(Equal(ptr.To(true)))
 	})
 
 	It("declares bpfEnabled under its own manager, refusing to fight over it", func() {
-		d, err := r.declareBPFEnabled(context.Background(), install(), false)(&v3.FelixConfiguration{})
+		d, err := r.declareBPFEnabled(install(), nil, false)(&v3.FelixConfiguration{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d.Manager).To(Equal(bpfFieldManager))
 		Expect(d.Policies).To(HaveLen(1))
 		Expect(d.Policies["spec.bpfEnabled"]).To(Equal(managedfields.ConflictError))
 		Expect(d.Owned.Spec.BPFEnabled).To(Equal(ptr.To(false)))
+	})
+
+	Context("switching a running cluster to eBPF", func() {
+		const nodes = 4
+
+		var i *operatorv1.Installation
+		var ds *appsv1.DaemonSet
+
+		bootstrap := func(args ...string) []corev1.Container {
+			return []corev1.Container{{
+				Name:    render.BPFBootstrapContainerName,
+				Command: append([]string{"calico", "component", "node", "init"}, args...),
+			}}
+		}
+
+		// declared returns the bpfEnabled and nftablesMode values the operator would write.
+		declared := func(current *v3.FelixConfiguration) (*bool, *v3.NFTablesMode) {
+			bpf, err := r.declareBPFEnabled(i, ds, false)(current)
+			Expect(err).NotTo(HaveOccurred())
+			main, err := r.declareFelixConfiguration(i, ds, false)(current)
+			Expect(err).NotTo(HaveOccurred())
+			return bpf.Owned.Spec.BPFEnabled, main.Owned.Spec.NFTablesMode
+		}
+
+		current := func(bpfEnabled bool, mode v3.NFTablesMode) *v3.FelixConfiguration {
+			return &v3.FelixConfiguration{Spec: v3.FelixConfigurationSpec{
+				BPFEnabled:   &bpfEnabled,
+				NFTablesMode: &mode,
+			}}
+		}
+
+		BeforeEach(func() {
+			i = install()
+			i.Spec.CalicoNetwork.LinuxDataplane = new(operatorv1.LinuxDataplaneBPF)
+
+			// Every dataplane mounts bpffs, so the volume says nothing about the rollout.
+			ds = &appsv1.DaemonSet{
+				ObjectMeta: metav1.ObjectMeta{Name: common.NodeDaemonSetName, Namespace: common.CalicoNamespace},
+				Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					InitContainers: bootstrap("--best-effort"),
+					Containers:     []corev1.Container{{Name: render.CalicoNodeObjectName}},
+					Volumes:        []corev1.Volume{{Name: render.BPFVolumeName}},
+				}}},
+				Status: appsv1.DaemonSetStatus{
+					CurrentNumberScheduled: nodes,
+					DesiredNumberScheduled: nodes,
+					NumberAvailable:        nodes,
+					UpdatedNumberScheduled: nodes,
+				},
+			}
+		})
+
+		DescribeTable("holds both dataplane fields until the eBPF rollout completes",
+			func(before v3.NFTablesMode) {
+				By("the old DaemonSet being fully rolled out")
+				bpfEnabled, mode := declared(current(false, before))
+				Expect(bpfEnabled).To(Equal(new(false)))
+				Expect(mode).To(Equal(&before))
+
+				By("the eBPF DaemonSet being partly rolled out")
+				ds.Spec.Template.Spec.InitContainers = bootstrap()
+				ds.Status.UpdatedNumberScheduled = 1
+				bpfEnabled, mode = declared(current(false, before))
+				Expect(bpfEnabled).To(Equal(new(false)))
+				Expect(mode).To(Equal(&before))
+
+				By("the eBPF DaemonSet being fully rolled out")
+				ds.Status.UpdatedNumberScheduled = nodes
+				bpfEnabled, mode = declared(current(false, before))
+				Expect(bpfEnabled).To(Equal(new(true)))
+				Expect(mode).To(Equal(new(v3.NFTablesModeEnabled)))
+			},
+			Entry("from Iptables", v3.NFTablesModeDisabled),
+			Entry("from Nftables", v3.NFTablesModeAuto),
+		)
+
+		It("keeps eBPF on through later rollouts", func() {
+			ds.Spec.Template.Spec.InitContainers = bootstrap()
+			ds.Status.UpdatedNumberScheduled = 1
+			bpfEnabled, mode := declared(current(true, v3.NFTablesModeEnabled))
+			Expect(bpfEnabled).To(Equal(new(true)))
+			Expect(mode).To(Equal(new(v3.NFTablesModeEnabled)))
+		})
+
+		It("turns eBPF off without waiting, so a broken eBPF rollout can be backed out", func() {
+			i.Spec.CalicoNetwork.LinuxDataplane = new(operatorv1.LinuxDataplaneIptables)
+			ds.Status.NumberAvailable = 0
+			bpfEnabled, mode := declared(current(true, v3.NFTablesModeEnabled))
+			Expect(bpfEnabled).To(Equal(new(false)))
+			Expect(mode).To(Equal(new(v3.NFTablesModeDisabled)))
+		})
 	})
 })
