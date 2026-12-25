@@ -191,17 +191,24 @@ func pinLoader(pc pinnedversion.Config, c *cli.Command) pinnedversion.Loader {
 	return l
 }
 
-// A generated pin versions the operator like the product; a release takes the
-// operator's own version from the manifests.
+// A generated pin carries the git describe version, but a release publishes its
+// images at the versions in the manifests.
 func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
 	pin, err := loadPin(cfg, c)
 	if err != nil {
 		return nil, err
 	}
-	_, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	productVer, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
-		return nil, fmt.Errorf("operator version from manifests: %w", err)
+		return nil, fmt.Errorf("versions from manifests: %w", err)
 	}
+	for name, component := range pin.Components {
+		if component.Version == pin.ProductVersion {
+			component.Version = productVer.String()
+			pin.Components[name] = component
+		}
+	}
+	pin.ProductVersion = productVer.String()
 	pin.Operator.Version = operatorVer.String()
 	return pin, nil
 }
