@@ -751,26 +751,7 @@ func collectCalicoNodeDiags(curNodeDir string, nodeName, namespace, podName stri
 			bpfMaps := strings.Split(strings.TrimSpace(output.String()), "\n")
 			log.Debugf("eBPF maps: %s\n", bpfMaps)
 
-			// Output looks like this:
-			//
-			// 35: lru_hash  name cali_v4_srmsg  flags 0x0
-			//	key 16B  value 8B  max_entries 510000  memlock 12242944B
-			//	pids calico-node(28576)
-
-			bpfInfoLineRe := regexp.MustCompile(`^(\d+):.*name (cali\w+)`)
-			var bpfDumpCmds []common.Cmd
-			for _, line := range bpfMaps {
-				if m := bpfInfoLineRe.FindStringSubmatch(line); m != nil {
-					id := m[1]
-					name := m[2]
-					bpfDumpCmds = append(bpfDumpCmds, common.Cmd{
-						Info:     fmt.Sprintf("Collect eBPF map %s:%s for node %s", id, name, nodeName),
-						CmdStr:   fmt.Sprintf("kubectl exec -n %s -t %s -c calico-node -- bpftool map dump id %s", namespace, podName, id),
-						FilePath: fmt.Sprintf("%s/bpf-maps/%s-id_%s.txt", curNodeDir, name, id),
-					})
-				}
-			}
-			common.ExecAllCmdsWriteToFile(bpfDumpCmds)
+			common.ExecAllCmdsWriteToFile(bpfMapDumpCmds(curNodeDir, nodeName, namespace, podName, bpfMaps))
 		}
 	}
 
@@ -794,6 +775,34 @@ func collectCalicoNodeDiags(curNodeDir string, nodeName, namespace, podName stri
 		}
 		common.ExecAllCmdsWriteToFile(cmds)
 	}
+}
+
+// Matches the first line of each map in `bpftool map list` output, such as:
+//
+//	35: lru_hash  name cali_v4_srmsg  flags 0x0
+//		key 16B  value 8B  max_entries 510000  memlock 12242944B
+//		pids calico-node(28576)
+var bpfMapLineRe = regexp.MustCompile(`^(\d+): (\w+)\b.*name (cali\w+)`)
+
+func bpfMapDumpCmds(curNodeDir, nodeName, namespace, podName string, bpfMapList []string) []common.Cmd {
+	var cmds []common.Cmd
+	for _, line := range bpfMapList {
+		m := bpfMapLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		id, mapType, name := m[1], m[2], m[3]
+		if mapType == "ringbuf" {
+			// Ring buffers have no keys to iterate, so bpftool always fails to dump them.
+			continue
+		}
+		cmds = append(cmds, common.Cmd{
+			Info:     fmt.Sprintf("Collect eBPF map %s:%s for node %s", id, name, nodeName),
+			CmdStr:   fmt.Sprintf("kubectl exec -n %s -t %s -c calico-node -- bpftool map dump id %s", namespace, podName, id),
+			FilePath: fmt.Sprintf("%s/bpf-maps/%s-id_%s.txt", curNodeDir, name, id),
+		})
+	}
+	return cmds
 }
 
 // calicoNodeDiagsCmds returns the dataplane dump commands to run in the
