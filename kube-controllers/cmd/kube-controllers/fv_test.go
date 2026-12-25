@@ -36,11 +36,11 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
-// checkReadiness runs `calico health --type=readiness` inside the given container
+// checkReadiness runs `calico-health --type=readiness` inside the given container
 // and returns the exit status — nil when the controller reports ready.
 func checkReadiness(containerName string) error {
 	return exec.Command("docker", "exec", containerName,
-		"/usr/bin/calico", "health", "--port=9099", "--type=readiness").Run()
+		"/usr/bin/calico-health", "--port=9099", "--type=readiness").Run()
 }
 
 var _ = Describe("[etcd] kube-controllers health check FV tests", Label("docker"), func() {

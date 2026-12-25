@@ -493,7 +493,7 @@ func (c *kubeControllersComponent) controllersDeployment() *appsv1.Deployment {
 	readinessProbe := &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			Exec: &corev1.ExecAction{
-				Command: []string{components.CalicoBinaryPath, "health", fmt.Sprintf("--port=%d", KubeControllersHealthPort), "--type=readiness"},
+				Command: []string{components.CalicoHealthBinaryPath, fmt.Sprintf("--port=%d", KubeControllersHealthPort), "--type=readiness"},
 			},
 		},
 		TimeoutSeconds: 10,
@@ -501,7 +501,7 @@ func (c *kubeControllersComponent) controllersDeployment() *appsv1.Deployment {
 	livenessProbe := &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			Exec: &corev1.ExecAction{
-				Command: []string{components.CalicoBinaryPath, "health", fmt.Sprintf("--port=%d", KubeControllersHealthPort), "--type=liveness"},
+				Command: []string{components.CalicoHealthBinaryPath, fmt.Sprintf("--port=%d", KubeControllersHealthPort), "--type=liveness"},
 			},
 		},
 		FailureThreshold:    6,
