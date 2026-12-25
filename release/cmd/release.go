@@ -174,6 +174,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithLogsDir(filepath.Join(cfg.LogsDir, o.ProductVersion)),
 					calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 					calico.WithImages(c.Bool(imagesFlagName)),
+					calico.WithArchitectures(c.StringSlice(archFlag.Name)),
 					calico.WithImageReleaseDirs(c.StringSlice(imageReleaseDirsFlag.Name)),
 					calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
 					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
@@ -333,7 +334,11 @@ func operatorCanPublish(c *cli.Command, o operator.Operator) func() error {
 	if !c.Bool(operatorFlagName) || !c.Bool(validationFlag.Name) {
 		return nil
 	}
-	return func() error { return operator.CanPublish(o) }
+	return func() error {
+		return operator.CanPublish(o,
+			operator.WithRunner(commandRunner),
+			operator.WithArches(c.StringSlice(archFlag.Name)...))
+	}
 }
 
 func operatorPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, recordsDir, logsDir string) func() error {
@@ -352,6 +357,7 @@ func releasePublishFlags() []cli.Flag {
 	f = append(
 		f,
 		registryFlag,
+		archFlag,
 		imageReleaseDirsFlag,
 		helmRegistryFlag,
 		awsProfileFlag,
