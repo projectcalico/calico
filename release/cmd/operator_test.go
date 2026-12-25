@@ -17,11 +17,13 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -159,6 +161,43 @@ func TestOperatorCommand(t *testing.T) {
 				}
 				if reg := operator.Registry(*got); reg != registry.DefaultOperatorRegistry {
 					t.Errorf("Registry() = %q, want %q", reg, registry.DefaultOperatorRegistry)
+				}
+			})
+		}
+	})
+
+	t.Run("a publish checks the images of the arches it is given", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			flags []cli.Flag
+		}{
+			{name: "release", flags: releasePublishFlags()},
+			{name: "hashrelease", flags: hashreleasePublishFlags()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := operator.Operator{RepoRoot: t.TempDir(), Version: "v1.44.0", Image: "operator", Registries: []string{"quay.io/a"}}
+				var got []string
+				prev := commandRunner
+				commandRunner = &command.Recorder{Reply: func(c command.Call) (string, error) {
+					if arches, ok := replyArches(c); ok {
+						return arches, nil
+					}
+					got = append(got, c.Args[len(c.Args)-1])
+					return "'" + o.Version + "'", nil
+				}}
+				t.Cleanup(func() { commandRunner = prev })
+
+				cmd := &cli.Command{
+					Flags: freshFlags(tc.flags),
+					Action: func(_ context.Context, c *cli.Command) error {
+						return operatorCanPublish(c, o)()
+					},
+				}
+				if err := cmd.Run(context.Background(), []string{"publish", "--architecture", "arm64"}); err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				if want := []string{"quay.io/a/operator:v1.44.0-arm64"}; !slices.Equal(got, want) {
+					t.Errorf("inspected %q, want %q", got, want)
 				}
 			})
 		}

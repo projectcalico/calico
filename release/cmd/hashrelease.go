@@ -257,6 +257,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithLogsDir(filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
 			calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 			calico.WithImages(c.Bool(imagesFlagName)),
+			calico.WithArchitectures(c.StringSlice(archFlag.Name)),
 			calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
 			calico.WithPublishHashrelease(publishingHashrelease(c)),
 			calico.WithValidation(c.Bool(validationFlag.Name)),
