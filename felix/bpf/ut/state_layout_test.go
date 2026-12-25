@@ -126,13 +126,14 @@ func checkPolicyVerdictParse(t *testing.T, fam string, ipv6 bool, hdr, end int) 
 	}
 
 	s := state.State{
-		PolicyRC:       state.PolicyAllow,
-		SrcPort:        1111,
-		DstPort:        2222,
-		PreNATDstPort:  3333,
-		PostNATDstPort: 4444,
-		IPProto:        17,
-		RulesHit:       state.MaxRuleIDs,
+		PolicyRC:          state.PolicyAllow,
+		SrcPort:           1111,
+		DstPort:           2222,
+		PreNATDstPort:     3333,
+		PostNATDstPort:    4444,
+		IPProto:           17,
+		TransitPolicyHits: 3,
+		RulesHit:          state.MaxRuleIDs,
 	}
 	for i := range s.RuleIDs {
 		s.RuleIDs[i] = uint64(1000 + i)
@@ -155,6 +156,7 @@ func checkPolicyVerdictParse(t *testing.T, fam string, ipv6 bool, hdr, end int) 
 	Expect(pv.DstPort).To(Equal(uint16(3333)), fam)
 	Expect(pv.PostNATDstPort).To(Equal(uint16(4444)), fam)
 	Expect(pv.IPProto).To(Equal(uint8(17)), fam)
+	Expect(pv.TransitPolicyHits).To(Equal(uint8(3)), fam)
 	Expect(pv.IPSize).To(Equal(uint16(1500)), fam)
 	Expect(pv.RulesHit).To(Equal(uint32(state.MaxRuleIDs)), fam)
 	Expect(pv.RuleIDs[state.MaxRuleIDs-1]).To(Equal(uint64(1000+state.MaxRuleIDs-1)), fam)
