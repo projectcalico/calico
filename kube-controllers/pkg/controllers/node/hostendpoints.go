@@ -323,7 +323,7 @@ func (c *autoHostEndpointController) syncHostEndpointsForNode(nodeName string) {
 			logrus.WithError(err).Error("failed to generate host endpoint name")
 			return
 		}
-		expectedHostEndpoint := c.generateAutoHostEndpoint(node, nil, nil, defaultHostEndpointName, c.getExpectedIPs(node), defaultHostEndpointInterface)
+		expectedHostEndpoint := c.generateAutoHostEndpoint(node, nil, nil, defaultHostEndpointName, getExpectedIPs(node), defaultHostEndpointInterface)
 		// Check if current default host endpoint is up to date. Create it if missing
 		c.createOrUpdateHostEndpoint(expectedHostEndpoint)
 
@@ -493,7 +493,7 @@ func (c *autoHostEndpointController) mergeExpectedIPsWithInterfaceIPs(expectedIP
 // getExpectedIPsMatchingInterfaceCIDRs finds the matching node IPs to the CIDRs specified in the template
 func (c *autoHostEndpointController) getExpectedIPsMatchingInterfaceCIDRs(node *internalapi.Node, template config.AutoHostEndpointTemplate) []string {
 	filteredExpectedIPs := []string{}
-	expectedIPs := c.getExpectedIPs(node)
+	expectedIPs := getExpectedIPs(node)
 
 	for _, ipAddrs := range expectedIPs {
 		ip := net.ParseIP(ipAddrs)
@@ -515,7 +515,7 @@ func (c *autoHostEndpointController) getExpectedIPsMatchingInterfaceCIDRs(node *
 }
 
 // getExpectedIPs returns all the known IPs on the node resource
-func (c *autoHostEndpointController) getExpectedIPs(node *internalapi.Node) []string {
+func getExpectedIPs(node *internalapi.Node) []string {
 	expectedIPs := []string{}
 	ipMap := make(map[string]struct{}) // used to avoid adding duplicates to expectedIPs
 	if node.Spec.BGP != nil {

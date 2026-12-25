@@ -14753,6 +14753,16 @@ rules:
       - update
       - delete
       - watch
+  # Node addresses are kept in a NetworkSet in namespaces that OpenShift policies use for host-network traffic.
+  - apiGroups: ["projectcalico.org", "crd.projectcalico.org"]
+    resources:
+      - networksets
+    verbs:
+      - get
+      - list
+      - create
+      - update
+      - delete
   # Needs access to update clusterinformations.
   - apiGroups: ["projectcalico.org", "crd.projectcalico.org"]
     resources:
