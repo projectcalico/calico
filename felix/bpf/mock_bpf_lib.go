@@ -73,6 +73,9 @@ type XDPInfo struct {
 	Maps  []int
 	Bytes []byte
 	Mode  XDPMode
+
+	// Foreign marks a program that something other than Calico attached.
+	Foreign bool
 }
 
 type SockMapInfo struct {
@@ -234,6 +237,14 @@ func (b *MockBPFLib) GetXDPIfaces() ([]string, error) {
 		ret = append(ret, ifName)
 	}
 	return ret, nil
+}
+
+func (b *MockBPFLib) IsCalicoXDP(ifName string) (bool, error) {
+	info, ok := b.XDPProgs[ifName]
+	if !ok {
+		return false, errors.New("XDP program not found")
+	}
+	return !info.Foreign, nil
 }
 
 func (b *MockBPFLib) GetXDPObjTag(objPath string) (tag string, err error) {
