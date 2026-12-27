@@ -150,10 +150,7 @@ func describeBPFOverlayTests(tunnel, hostSourceIP string) bool {
 			cc.CheckConnectivity(conntrackChecks(tc.Felixes)...)
 		})
 
-		It("should use the host IP, not the tunnel IP, as the overlay underlay source", func() {
-			if hostSourceIP != "TunnelAddress" {
-				Skip("tunnel-IP-as-source check only applies to TunnelAddress mode")
-			}
+		ItIn(onlyIf(hostSourceIP == "TunnelAddress").because("only TunnelAddress mode gives the tunnel device an IP"), "should use the host IP, not the tunnel IP, as the overlay underlay source", func() {
 			// The outer (underlay) source of encapsulated host-networked traffic must be
 			// the node's own IP.  The overlay tunnel-device IP is not underlay-routable; a
 			// fabric that checks source addresses (e.g. GCP) drops packets carrying it.
@@ -198,10 +195,7 @@ func describeBPFOverlayTests(tunnel, hostSourceIP string) bool {
 				fmt.Sprintf("overlay outer source must never be the tunnel IP %s", tunnelAddr))
 		})
 
-		It("should re-encapsulate a workload's reply to a host-networked client", func() {
-			if hostSourceIP != "HostAddress" {
-				Skip("reply re-encap check only applies to HostAddress mode")
-			}
+		ItIn(onlyIf(hostSourceIP == "HostAddress").because("only HostAddress mode sends a host client's request with the node IP as inner source"), "should re-encapsulate a workload's reply to a host-networked client", func() {
 			// In HostAddress mode the tunnel device has no IP, so a host-networked client's
 			// encapsulated request carries the node IP as its inner source.  The workload's
 			// reply therefore targets a bare node IP, which has no overlay route: without
