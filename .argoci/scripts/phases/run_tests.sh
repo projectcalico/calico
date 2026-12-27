@@ -198,6 +198,9 @@ install_calicoctl_pod() {
     echo "[WARN] no control-plane node; host endpoint specs may cut off the calicoctl pod"
   fi
 
+  # A pod banzai's calicoctl:install made is unpinned, and a pod's nodeSelector can't change.
+  "${kubectl[@]}" delete pod calicoctl -n kube-system --ignore-not-found --wait
+
   echo "[INFO] installing calicoctl pod from ${url}/calicoctl.yaml"
   "${kubectl[@]}" create --dry-run=client -o json -f "${url}/calicoctl.yaml" \
     | jq "${pin}" \

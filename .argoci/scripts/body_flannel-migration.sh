@@ -157,4 +157,6 @@ kubectl -n kube-system delete po -l k8s-app=flannel-migration-controller || true
 # Run e2e on uplevel calico. The migration manifest serves no projectcalico.org/v3,
 # so the tests exec into a calicoctl pod.
 export CALICOCTL_INSTALL_TYPE="${CALICOCTL_INSTALL_TYPE:-k8s-pod}"
+# Take calicoctl from the same release as the Calico applied above.
+export DOCS_MANIFEST_URL="${DOCS_MANIFEST_URL:-${DOCS_URL%/}/manifests}"
 source "${PHASES}/run_tests.sh"
