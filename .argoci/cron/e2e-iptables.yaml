@@ -588,6 +588,9 @@ steps:
           cluster/capability/host-network-services.yaml
           cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
+      # Nothing serves projectcalico.org/v3 here, so the tests exec into a calicoctl pod.
+      - name: CALICOCTL_INSTALL_TYPE
+        value: k8s-pod
       - name: KUBE_PROXY_MODE
         value: ipvs
       - name: PROVISIONER
