@@ -331,10 +331,7 @@ func bpfLoadBalancerServiceTests(bt *bpfTestContext) {
 			bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
 		})
 
-		It("should police workload 0 reaching itself via a service by its own address", func() {
-			if bt.testOpts.connTimeEnabled {
-				Skip("CTLB connects the workload to itself directly, never through its own endpoint")
-			}
+		ItIn(bt.variants().ct(false).because("CTLB connects the workload to itself directly, never through its own endpoint"), "should police workload 0 reaching itself via a service by its own address", func() {
 			bt.pol.Spec.Ingress = append([]api.Rule{{
 				Action: "Deny",
 				Source: api.EntityRule{Selector: "name=='" + bt.w[0][0].Name + "'"},
