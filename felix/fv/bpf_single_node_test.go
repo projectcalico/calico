@@ -539,10 +539,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 				}
 			})
 
-			It("should respond back to host is the original traffic came from the host", func() {
-				if NFTMode() || bt.testOpts.ipv6 {
-					return
-				}
+			ItIn(bt.variants().v4().when(!NFTMode()).because("the istio-like SNAT rule is iptables and IPv4 only"), "should respond back to host is the original traffic came from the host", func() {
 
 				By("Setting up istio-like rules that SNAT host as link-local IP")
 
