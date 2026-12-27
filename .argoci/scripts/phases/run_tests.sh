@@ -186,8 +186,25 @@ install_calicoctl_pod() {
   fi
   url="${url%/}"
 
+  # Host endpoint specs cut kubelet off on the workers they target, so pin the
+  # pod to the control plane.
+  local pin='.'
+  if [[ -n "$("${kubectl[@]}" get nodes -l node-role.kubernetes.io/control-plane -o name)" ]]; then
+    pin='if .kind == "Pod" then
+           .spec.nodeSelector = {"node-role.kubernetes.io/control-plane": ""}
+           | .spec.tolerations = [{"operator": "Exists", "effect": "NoSchedule"}]
+         else . end'
+  else
+    echo "[WARN] no control-plane node; host endpoint specs may cut off the calicoctl pod"
+  fi
+
+  # A pod banzai's calicoctl:install made is unpinned, and a pod's nodeSelector can't change.
+  "${kubectl[@]}" delete pod calicoctl -n kube-system --ignore-not-found --wait
+
   echo "[INFO] installing calicoctl pod from ${url}/calicoctl.yaml"
-  "${kubectl[@]}" apply -f "${url}/calicoctl.yaml" \
+  "${kubectl[@]}" create --dry-run=client -o json -f "${url}/calicoctl.yaml" \
+    | jq "${pin}" \
+    | "${kubectl[@]}" apply -f - \
     && "${kubectl[@]}" wait --for=condition=Ready pod/calicoctl -n kube-system --timeout=5m \
     && "${kubectl[@]}" exec -n kube-system calicoctl -- calicoctl version \
     || { echo "[ERROR] calicoctl pod did not become usable"; exit 1; }
