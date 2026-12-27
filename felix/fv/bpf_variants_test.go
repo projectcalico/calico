@@ -26,23 +26,23 @@ type bpfGate struct {
 }
 
 // variants starts a gate that matches every variant of this describeBPFTests instance.
-func (bt *bpfTestContext) variants() *bpfGate {
-	return &bpfGate{opts: &bt.testOpts, ok: true}
+func (bt *bpfTestContext) variants() bpfGate {
+	return bpfGate{opts: &bt.testOpts, ok: true}
 }
 
 // onlyIf starts a gate from a plain condition, for suites outside describeBPFTests.
-func onlyIf(cond bool) *bpfGate {
-	return &bpfGate{ok: cond}
+func onlyIf(cond bool) bpfGate {
+	return bpfGate{ok: cond}
 }
 
 // ct keeps the variants with connect-time load balancing on (true) or off (false).
-func (g *bpfGate) ct(enabled bool) *bpfGate {
+func (g bpfGate) ct(enabled bool) bpfGate {
 	g.ok = g.ok && g.opts.connTimeEnabled == enabled
 	return g
 }
 
 // proto keeps the variants with one of the base protocols; "udp" covers every UDP flavour.
-func (g *bpfGate) proto(protocols ...string) *bpfGate {
+func (g bpfGate) proto(protocols ...string) bpfGate {
 	match := false
 	for _, p := range protocols {
 		match = match || g.opts.protocol == p
@@ -52,36 +52,36 @@ func (g *bpfGate) proto(protocols ...string) *bpfGate {
 }
 
 // dsr keeps the variants with DSR on (true) or off (false).
-func (g *bpfGate) dsr(enabled bool) *bpfGate {
+func (g bpfGate) dsr(enabled bool) bpfGate {
 	g.ok = g.ok && g.opts.dsr == enabled
 	return g
 }
 
 // v4 keeps the IPv4 variants.
-func (g *bpfGate) v4() *bpfGate {
+func (g bpfGate) v4() bpfGate {
 	g.ok = g.ok && !g.opts.ipv6
 	return g
 }
 
 // when keeps the variants only if cond holds, for conditions that are not a matrix axis.
-func (g *bpfGate) when(cond bool) *bpfGate {
+func (g bpfGate) when(cond bool) bpfGate {
 	g.ok = g.ok && cond
 	return g
 }
 
 // except drops the variants that other matches.
-func (g *bpfGate) except(other *bpfGate) *bpfGate {
+func (g bpfGate) except(other bpfGate) bpfGate {
 	g.ok = g.ok && !other.ok
 	return g
 }
 
 // because records why the gate excludes the other variants. Every gate needs one.
-func (g *bpfGate) because(reason string) *bpfGate {
+func (g bpfGate) because(reason string) bpfGate {
 	g.reason = reason
 	return g
 }
 
-func (g *bpfGate) matches() bool {
+func (g bpfGate) matches() bool {
 	if g.reason == "" {
 		panic("bpfGate without a reason; call because()")
 	}
@@ -89,7 +89,7 @@ func (g *bpfGate) matches() bool {
 }
 
 // ItIn registers the spec only in the variants g matches.
-func ItIn(g *bpfGate, text string, args ...any) bool {
+func ItIn(g bpfGate, text string, args ...any) bool {
 	if !g.matches() {
 		return false
 	}
@@ -97,7 +97,7 @@ func ItIn(g *bpfGate, text string, args ...any) bool {
 }
 
 // ContextIn registers the container only in the variants g matches.
-func ContextIn(g *bpfGate, text string, args ...any) bool {
+func ContextIn(g bpfGate, text string, args ...any) bool {
 	if !g.matches() {
 		return false
 	}
@@ -105,7 +105,7 @@ func ContextIn(g *bpfGate, text string, args ...any) bool {
 }
 
 // DescribeIn registers the container only in the variants g matches.
-func DescribeIn(g *bpfGate, text string, args ...any) bool {
+func DescribeIn(g bpfGate, text string, args ...any) bool {
 	if !g.matches() {
 		return false
 	}
