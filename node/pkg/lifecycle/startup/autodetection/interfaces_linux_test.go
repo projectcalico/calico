@@ -102,6 +102,11 @@ var _ = DescribeTable("GetInterfaces",
 			return []net.Interface{{Index: 0, Name: "vx-submariner"}, {Index: 1, Name: "vx-submariner-6"}}, nil
 		},
 	}),
+	Entry("should skip liqo", getInterfacesTestCase{
+		getInterfaces: func() ([]net.Interface, error) {
+			return []net.Interface{{Index: 0, Name: "liqo.abcdefghij"}, {Index: 1, Name: "liqo.0123456789"}}, nil
+		},
+	}),
 )
 
 var _ = Describe("getAllInterfaceAddrs", func() {
