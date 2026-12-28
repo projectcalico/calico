@@ -39,6 +39,7 @@ const (
 	migrationNodeInProgressKey = "projectcalico.org/node-flannel-migration-in-progress"
 	addOnManagerLabelKey       = "addonmanager.kubernetes.io/mode"
 	canalDaemonsetName         = "canal"
+	canalDaemonsetNamespace    = "kube-system"
 	calicoConfigMapName        = "calico-config"
 	calicoConfigMapMtuKey      = "veth_mtu"
 	migrationConfigMapName     = "flannel-migration-config"
@@ -318,21 +319,24 @@ func (c *flannelMigrationController) readAndUpdateFlannelEnvConfig() error {
 
 // Check if controller should start migration process.
 func (c *flannelMigrationController) CheckShouldMigrate() (bool, error) {
-	// Check if we are running Canal.
+	// Check if we are running Canal. canal.yaml installs into kube-system, not the flannel namespace.
 	d := daemonset(canalDaemonsetName)
-	notFound, err := d.CheckNotExists(c.k8sClientset, c.config.FlannelDaemonsetNamespace)
-	if err != nil {
-		return false, err
-	}
-
-	if !notFound {
-		log.Info("Canal daemonset exists, we are migrating from Canal to Calico.")
-		c.config.FlannelDaemonsetName = canalDaemonsetName
+	for _, ns := range []string{c.config.FlannelDaemonsetNamespace, canalDaemonsetNamespace} {
+		notFound, err := d.CheckNotExists(c.k8sClientset, ns)
+		if err != nil {
+			return false, err
+		}
+		if !notFound {
+			log.WithField("namespace", ns).Info("Canal daemonset exists, we are migrating from Canal to Calico.")
+			c.config.FlannelDaemonsetName = canalDaemonsetName
+			c.config.FlannelDaemonsetNamespace = ns
+			break
+		}
 	}
 
 	// Check Flannel daemonset.
 	d = daemonset(c.config.FlannelDaemonsetName)
-	notFound, err = d.CheckNotExists(c.k8sClientset, c.config.FlannelDaemonsetNamespace)
+	notFound, err := d.CheckNotExists(c.k8sClientset, c.config.FlannelDaemonsetNamespace)
 	if err != nil {
 		return false, err
 	}

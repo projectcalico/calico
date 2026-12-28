@@ -37,22 +37,28 @@ import (
 )
 
 // Run Flannel migration controller on a node.
-func RunFlannelMigrationController(kconfigfile string, nodeName, subnetEnv string, waitBeforeStart, waitBeforeExit int) *containers.Container {
-	return containers.Run("flannel-migration-controller",
-		containers.RunOpts{AutoRemove: true},
+// An empty flannelNamespace leaves the controller on its default.
+func RunFlannelMigrationController(kconfigfile string, nodeName, subnetEnv, flannelNamespace string, waitBeforeStart, waitBeforeExit int) *containers.Container {
+	args := []string{
 		"--privileged",
 		"-e", "DATASTORE_TYPE=kubernetes",
 		"-e", "ENABLED_CONTROLLERS=flannelmigration",
 		"-e", "LOG_LEVEL=debug",
-		"-e", "FLANNEL_DAEMONSET_NAMESPACE=kube-system",
-		"-e", "FV_TEST=true", // Indicate that this is an FV test run, enabling some test hooks.
-		"-e", fmt.Sprintf("POD_NODE_NAME=%s", nodeName),
-		"-e", fmt.Sprintf("FLANNEL_SUBNET_ENV=%s", subnetEnv),
-		"-e", fmt.Sprintf("DEBUG_WAIT_BEFORE_START=%d", waitBeforeStart),
-		"-e", fmt.Sprintf("DEBUG_WAIT_BEFORE_EXIT=%d", waitBeforeExit),
-		"-e", fmt.Sprintf("KUBECONFIG=%s", kconfigfile),
-		"-v", fmt.Sprintf("%s:%s", kconfigfile, kconfigfile),
-		os.Getenv("CONTAINER_NAME"), "component", "kube-controllers", "--health-port=9099")
+	}
+	if flannelNamespace != "" {
+		args = append(args, "-e", fmt.Sprintf("FLANNEL_DAEMONSET_NAMESPACE=%s", flannelNamespace))
+	}
+	return containers.Run("flannel-migration-controller",
+		containers.RunOpts{AutoRemove: true},
+		append(args,
+			"-e", "FV_TEST=true", // Indicate that this is an FV test run, enabling some test hooks.
+			"-e", fmt.Sprintf("POD_NODE_NAME=%s", nodeName),
+			"-e", fmt.Sprintf("FLANNEL_SUBNET_ENV=%s", subnetEnv),
+			"-e", fmt.Sprintf("DEBUG_WAIT_BEFORE_START=%d", waitBeforeStart),
+			"-e", fmt.Sprintf("DEBUG_WAIT_BEFORE_EXIT=%d", waitBeforeExit),
+			"-e", fmt.Sprintf("KUBECONFIG=%s", kconfigfile),
+			"-v", fmt.Sprintf("%s:%s", kconfigfile, kconfigfile),
+			os.Getenv("CONTAINER_NAME"), "component", "kube-controllers", "--health-port=9099")...)
 }
 
 type FlannelNode struct {
