@@ -66,7 +66,6 @@ import (
 	"github.com/projectcalico/calico/felix/netlinkshim"
 	mocknetlink "github.com/projectcalico/calico/felix/netlinkshim/mocknetlink"
 	"github.com/projectcalico/calico/felix/proto"
-	"github.com/projectcalico/calico/felix/routetable"
 	"github.com/projectcalico/calico/felix/rules"
 	"github.com/projectcalico/calico/felix/types"
 	"github.com/projectcalico/calico/lib/logrusr"
@@ -80,7 +79,6 @@ type mockDataplane struct {
 	numAttaches          map[string]int
 	attachedGlobals      map[string]libbpf.TcGlobalData
 	policy               map[string]polprog.Rules
-	routes               map[ip.CIDR]struct{}
 	rpFilter             map[string]int
 	netlinkShim          netlinkshim.Interface
 	natDevicesConfigured bool
@@ -117,7 +115,6 @@ func newMockDataplane() *mockDataplane {
 		numAttaches:     map[string]int{},
 		attachedGlobals: map[string]libbpf.TcGlobalData{},
 		policy:          map[string]polprog.Rules{},
-		routes:          map[ip.CIDR]struct{}{},
 		rpFilter:        map[string]int{},
 		netlinkShim:     netlinkShim,
 		netkitPins:      map[string]bool{},
@@ -394,20 +391,6 @@ func (m *mockDataplane) getErangeCount() int {
 	return m.erangeCount
 }
 
-func (m *mockDataplane) setRoute(cidr ip.CIDR) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	m.routes[cidr] = struct{}{}
-}
-
-func (m *mockDataplane) delRoute(cidr ip.CIDR) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	delete(m.routes, cidr)
-}
-
 func (m *mockDataplane) ruleMatchID(dir rules.RuleDir, action string, owner rules.RuleOwnerType, idx int, id types.IDMaker) polprog.RuleMatchID {
 	h := fnv.New64a()
 	h.Write([]byte(action + owner.String() + dir.String() + strconv.Itoa(idx+1) + id.ID()))
@@ -650,7 +633,6 @@ var _ = Describe("BPF Endpoint Manager", func() {
 					WireguardInterfaceName: "wireguard.cali",
 				},
 				BPFExtToServiceConnmark: 0,
-				BPFHostNetworkedNAT:     "Enabled",
 				BPFPolicyDebugEnabled:   true,
 				BPFIpv6Enabled:          ipv6Enabled,
 				BPFAttachType:           bpfAttachType,
@@ -665,8 +647,6 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			filterTableV6,
 			nil,
 			logrusr.NewSummarizer("test"),
-			&routetable.DummyTable{}, // FIXME test the routes.
-			&routetable.DummyTable{}, // FIXME test the routes.
 			lookupsCache,
 			nil,
 			environment.NewFeatureDetector(nil).GetFeatures(),
@@ -2505,87 +2485,6 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			binary.LittleEndian.PutUint64(k, egrRuleMatchId)
 			_, err = rcMap.Get(k[:])
 			Expect(err).To(HaveOccurred())
-		})
-	})
-
-	Describe("bpfnatip", func() {
-		JustBeforeEach(func() {
-			newBpfEpMgr(true)
-		})
-		It("should program the routes reflecting service state", func() {
-			bpfEpMgr.OnUpdate(&proto.ServiceUpdate{
-				Name:       "service",
-				Namespace:  "test",
-				ClusterIps: []string{"1.2.3.4", "1::2"},
-			})
-			err := bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(2))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("1.2.3.4")))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("1::2")))
-
-			bpfEpMgr.OnUpdate(&proto.ServiceUpdate{
-				Name:           "service",
-				Namespace:      "test",
-				ClusterIps:     []string{"1.2.3.4"},
-				LoadbalancerIp: "5.6.7.8",
-			})
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(2))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("1.2.3.4")))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("5.6.7.8")))
-
-			bpfEpMgr.OnUpdate(&proto.ServiceUpdate{
-				Name:           "service",
-				Namespace:      "test",
-				ClusterIps:     []string{"1.2.3.4"},
-				LoadbalancerIp: "5.6.7.8",
-				ExternalIps:    []string{"1.0.0.1", "1.0.0.2"},
-			})
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(2))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("1.2.3.4")))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("5.6.7.8")))
-
-			bpfEpMgr.OnUpdate(&proto.ServiceUpdate{
-				Name:       "service",
-				Namespace:  "test",
-				ClusterIps: []string{"1.2.3.4"},
-			})
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(1))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("1.2.3.4")))
-
-			bpfEpMgr.OnUpdate(&proto.ServiceRemove{
-				Name:      "service",
-				Namespace: "test",
-			})
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(0))
-
-			bpfEpMgr.OnUpdate(&proto.ServiceUpdate{
-				Name:           "service",
-				Namespace:      "test",
-				ClusterIps:     []string{"1.2.3.4"},
-				LoadbalancerIp: "5.6.7.8",
-			})
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(2))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("1.2.3.4")))
-			Expect(dp.routes).To(HaveKey(ip.MustParseCIDROrIP("5.6.7.8")))
-
-			bpfEpMgr.OnUpdate(&proto.ServiceRemove{
-				Name:      "service",
-				Namespace: "test",
-			})
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dp.routes).To(HaveLen(0))
 		})
 	})
 

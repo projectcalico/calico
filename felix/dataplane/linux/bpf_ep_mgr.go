@@ -48,7 +48,6 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
 	googleproto "google.golang.org/protobuf/proto"
-	k8sv1 "k8s.io/api/core/v1"
 
 	"github.com/projectcalico/calico/felix/bpf"
 	"github.com/projectcalico/calico/felix/bpf/allowsources"
@@ -80,7 +79,6 @@ import (
 	"github.com/projectcalico/calico/felix/ifacemonitor"
 	"github.com/projectcalico/calico/felix/ip"
 	"github.com/projectcalico/calico/felix/proto"
-	"github.com/projectcalico/calico/felix/routetable"
 	"github.com/projectcalico/calico/felix/rules"
 	"github.com/projectcalico/calico/felix/types"
 	"github.com/projectcalico/calico/lib/logrusr"
@@ -191,8 +189,6 @@ type bpfDataplane interface {
 	removePolicyProgram(ap attachPoint, ipFamily proto.IPVersion) error
 	setAcceptLocal(iface string, val bool) error
 	setRPFilter(iface string, val int) error
-	setRoute(ip.CIDR)
-	delRoute(ip.CIDR)
 	ruleMatchID(dir rules.RuleDir, action string, owner rules.RuleOwnerType, idx int, id types.IDMaker) polprog.RuleMatchID
 	loadDefaultPolicies(hk hook.Hook) error
 	loadTCLogFilter(ap *tc.AttachPoint) (fileDescriptor, int, error)
@@ -309,14 +305,6 @@ func (d *bpfInterfaceJumpIndices) clearJumps() {
 	d.policyIdx = [hook.Count]int{-1, -1, -1}
 }
 
-type hostNetworkedNATMode int
-
-const (
-	hostNetworkedNATDisabled = iota
-	hostNetworkedNATEnabled
-	hostNetworkedNATUDPOnly
-)
-
 type bpfEndpointManager struct {
 	initAttaches      map[string]bpf.EPAttachInfo
 	initUnknownIfaces set.Set[string]
@@ -421,7 +409,6 @@ type bpfEndpointManager struct {
 	bpfDisableGROForIfaces *regexp.Regexp
 
 	// Service routes
-	hostNetworkedNATMode hostNetworkedNATMode
 
 	bpfPolicyDebugEnabled bool
 	bpfOverlayIPOnDevice  bool
@@ -434,11 +421,6 @@ type bpfEndpointManager struct {
 	netkitAttachAllowed    bool
 	policyTrampolineStride atomic.Int32
 
-	routeTableV4       *routetable.ClassView
-	routeTableV6       *routetable.ClassView
-	services           map[serviceKey][]ip.CIDR
-	dirtyServices      set.Set[serviceKey]
-	natExcludedCIDRs   *ip.CIDRTrie
 	profiling          string
 	bpfUDPGSOLinearize bool
 
@@ -517,11 +499,6 @@ type bpfEndpointManagerDataplane struct {
 	workloadRemoveChan        chan string
 }
 
-type serviceKey struct {
-	name      string
-	namespace string
-}
-
 type bpfAllowChainRenderer interface {
 	WorkloadInterfaceAllowChains(endpoints map[types.WorkloadEndpointID]*proto.WorkloadEndpoint) []*generictables.Chain
 }
@@ -582,8 +559,6 @@ func NewBPFEndpointManager(
 	iptablesFilterTableV6 Table,
 	livenessCallback func(),
 	opReporter logrusr.OpRecorder,
-	mainRouteTableV4 routetable.Interface,
-	mainRouteTableV6 routetable.Interface,
 	lookupsCache *calc.LookupsCache,
 	healthAggregator *health.HealthAggregator,
 	dataplanefeatures *environment.Features,
@@ -774,12 +749,6 @@ func NewBPFEndpointManager(
 		m.dp = m
 	}
 
-	if config.BPFConnTimeLB == string(apiv3.BPFConnectTimeLBTCP) {
-		m.hostNetworkedNATMode = hostNetworkedNATUDPOnly
-	} else if config.BPFHostNetworkedNAT == string(apiv3.BPFHostNetworkedNATEnabled) {
-		m.hostNetworkedNATMode = hostNetworkedNATEnabled
-	}
-
 	// Netkit is not a mechanism that can be used on every interface, only on
 	// workload interfaces that are netkit devices. Resolve it into "netkit is
 	// allowed where it applies, TCX everywhere else" so that bpfAttachType is
@@ -795,45 +764,21 @@ func NewBPFEndpointManager(
 		m.v6 = newBPFEndpointManagerDataplane(proto.IPVersion_IPV6, bpfmaps.V6, iptablesFilterTableV6, ipSetIDAllocV6, workloadRemoveChanV6, m)
 	}
 
-	if m.hostNetworkedNATMode != hostNetworkedNATDisabled {
-		logrus.Infof("HostNetworkedNATMode is %d", m.hostNetworkedNATMode)
-		m.routeTableV4 = routetable.NewClassView(routetable.RouteClassBPFSpecial, mainRouteTableV4)
-		m.routeTableV6 = routetable.NewClassView(routetable.RouteClassBPFSpecial, mainRouteTableV6)
-		m.services = make(map[serviceKey][]ip.CIDR)
-		m.dirtyServices = set.New[serviceKey]()
-		m.natExcludedCIDRs = ip.NewCIDRTrie()
-
-		excludeCIDRsMatch := 1
-
-		for _, c := range config.BPFExcludeCIDRsFromNAT {
-			cidr, err := ip.CIDRFromString(c)
-			if err != nil {
-				logrus.WithError(err).Warnf("Bad %s CIDR to exclude from NAT", c)
-			}
-
-			if (cidr.Version() == 6) != m.ipv6Enabled {
-				continue
-			}
-
-			m.natExcludedCIDRs.Update(cidr, &excludeCIDRsMatch)
-		}
-
-		// Anything else would prevent packets being accepted from the special
-		// service veth. It does not create a security hole since BPF does the RPF
-		// on its own.
-		if m.v4 != nil {
-			if err := m.dp.setRPFilter("all", 0); err != nil {
-				return nil, fmt.Errorf("setting rp_filter for all: %w", err)
-			}
-		}
-
-		m.bpfIfaceMTU = bpfIfaceMTU
-		if err := m.dp.ensureBPFDevices(); err != nil {
-			return nil, fmt.Errorf("ensure BPF devices: %w", err)
-		} else {
-			logrus.Infof("Created %s:%s veth pair.", dataplanedefs.BPFInDev, dataplanedefs.BPFOutDev)
+	// The bpfnat veth carries no steered service traffic, but its TC programs
+	// still translate flows established through it and take the packets that
+	// the FIB lookup bounces. rp_filter=0 lets packets in from the veth; BPF
+	// does the RPF on its own.
+	if m.v4 != nil {
+		if err := m.dp.setRPFilter("all", 0); err != nil {
+			return nil, fmt.Errorf("setting rp_filter for all: %w", err)
 		}
 	}
+
+	m.bpfIfaceMTU = bpfIfaceMTU
+	if err := m.dp.ensureBPFDevices(); err != nil {
+		return nil, fmt.Errorf("ensure BPF devices: %w", err)
+	}
+	logrus.Infof("Created %s:%s veth pair.", dataplanedefs.BPFInDev, dataplanedefs.BPFOutDev)
 
 	if m.bpfPolicyDebugEnabled {
 		err := m.commonMaps.RuleCountersMap.Iter(func(k, v []byte) maps.IteratorAction {
@@ -1053,11 +998,6 @@ func (m *bpfEndpointManager) markEverythingDirty() {
 		})
 	}
 	m.ifacesLock.Unlock()
-	// We use host IP as the source when routing service for the ctlb workaround. We
-	// need to update those routes, so make them all dirty.
-	for svc := range m.services {
-		m.dirtyServices.Add(svc)
-	}
 }
 
 // parseHostIP parses a host IP address string (CIDR or bare IP). Returns
@@ -1135,10 +1075,6 @@ func (m *bpfEndpointManager) OnUpdate(msg any) {
 		if m.v6 != nil {
 			m.updateOurHostIP(nil, 6)
 		}
-	case *proto.ServiceUpdate:
-		m.onServiceUpdate(msg)
-	case *proto.ServiceRemove:
-		m.onServiceRemove(msg)
 	case *proto.RouteUpdate:
 		m.onRouteUpdate(msg)
 	}
@@ -2192,16 +2128,6 @@ func (m *bpfEndpointManager) CompleteDeferredWork() error {
 
 	bpfEndpointsGauge.Set(float64(len(m.nameToIface)))
 	bpfDirtyEndpointsGauge.Set(float64(m.dirtyIfaceNames.Len()))
-
-	if m.hostNetworkedNATMode != hostNetworkedNATDisabled {
-		// Update all existing IPs of dirty services
-		for svc := range m.dirtyServices.All() {
-			for _, ip := range m.services[svc] {
-				m.dp.setRoute(ip)
-			}
-			m.dirtyServices.Discard(svc)
-		}
-	}
 
 	if err := m.ifStateMap.ApplyAllChanges(); err != nil {
 		logrus.WithError(err).Warn("Failed to write updates to ifstate BPF map.")
@@ -3797,7 +3723,7 @@ func (m *bpfEndpointManager) calculateTCAttachPoint(ifaceName string) *tc.Attach
 	ap.Type = m.getEndpointType(ifaceName)
 	ap.IfaceEncaps = m.ifaceEncaps(ifaceName)
 
-	if ap.Type == tcdefs.EpTypeLO && m.hostNetworkedNATMode == hostNetworkedNATUDPOnly {
+	if ap.Type == tcdefs.EpTypeLO {
 		ap.UDPOnly = true
 	}
 	if ap.Type != tcdefs.EpTypeWorkload {
@@ -4040,7 +3966,7 @@ func (m *bpfEndpointManager) isWorkloadIface(iface string) bool {
 
 func (m *bpfEndpointManager) isDataIface(iface string) bool {
 	return m.dataIfaceRegex.MatchString(iface) ||
-		(m.hostNetworkedNATMode != hostNetworkedNATDisabled && (iface == dataplanedefs.BPFOutDev || iface == "lo"))
+		iface == dataplanedefs.BPFOutDev || iface == "lo"
 }
 
 func (m *bpfEndpointManager) FlowLogsEnabled() bool {
@@ -4317,10 +4243,6 @@ func (m *bpfEndpointManager) ensureStarted() {
 }
 
 func (m *bpfEndpointManager) reconcileBPFDevices(iface string) error {
-	if m.hostNetworkedNATMode == hostNetworkedNATDisabled {
-		return nil
-	}
-
 	vethPeer := dataplanedefs.BPFInDev
 	if iface == dataplanedefs.BPFInDev {
 		vethPeer = dataplanedefs.BPFOutDev
@@ -4419,10 +4341,6 @@ func (m *bpfEndpointManager) configureBPFDevices() error {
 }
 
 func (m *bpfEndpointManager) ensureBPFDevices() error {
-	if m.hostNetworkedNATMode == hostNetworkedNATDisabled {
-		return nil
-	}
-
 	var bpfout, bpfin netlink.Link
 
 	bpfin, err := netlink.LinkByName(dataplanedefs.BPFInDev)
@@ -4482,26 +4400,6 @@ func (m *bpfEndpointManager) ensureBPFDevices() error {
 	_, err = m.ensureQdisc("lo")
 	if err != nil {
 		logrus.WithError(err).Fatalf("Failed to set qdisc on lo.")
-	}
-
-	// Setup a link local route to a nonexistent link local address that would
-	// serve as a gateway to route services via bpfnat veth rather than having
-	// link local routes for each service that would trigger ARP queries.
-	if m.v4 != nil {
-		m.routeTableV4.RouteUpdate(dataplanedefs.BPFInDev, routetable.Target{
-			Type: routetable.TargetTypeLinkLocalUnicast,
-			RouteKey: routetable.RouteKey{
-				CIDR: bpfnatGWCIDR,
-			},
-		})
-	}
-	if m.v6 != nil {
-		m.routeTableV6.RouteUpdate(dataplanedefs.BPFInDev, routetable.Target{
-			Type: routetable.TargetTypeLinkLocalUnicast,
-			RouteKey: routetable.RouteKey{
-				CIDR: bpfnatGWCIDRv6,
-			},
-		})
 	}
 
 	return nil
@@ -5209,144 +5107,10 @@ func (d *bpfEndpointManagerDataplane) getInterfaceIP(ifaceName string) (*net.IP,
 	return nil, errors.New("interface ip address not found")
 }
 
-func (m *bpfEndpointManager) onServiceUpdate(update *proto.ServiceUpdate) {
-	if m.hostNetworkedNATMode == hostNetworkedNATDisabled {
-		return
-	}
-
-	if m.hostNetworkedNATMode == hostNetworkedNATUDPOnly {
-		hasUDP := false
-
-		for _, port := range update.Ports {
-			if port.Protocol == "UDP" {
-				hasUDP = true
-				break
-			}
-		}
-
-		if !hasUDP {
-			return // skip services that do not have UDP ports
-		}
-	}
-
-	logrus.WithFields(logrus.Fields{
-		"Name":      update.Name,
-		"Namespace": update.Namespace,
-	}).Info("Service Update")
-
-	ipstr := make([]string, 0, 2)
-	if len(update.ClusterIps) > 0 {
-		ipstr = append(ipstr, update.ClusterIps...)
-	}
-	if update.LoadbalancerIp != "" {
-		ipstr = append(ipstr, update.LoadbalancerIp)
-	}
-
-	key := serviceKey{name: update.Name, namespace: update.Namespace}
-
-	ips := make([]ip.CIDR, 0, len(ipstr))
-	for _, i := range ipstr {
-		if i == k8sv1.ClusterIPNone {
-			// Headless services have an explicit "None" value for ClusterIPs.
-			continue
-		}
-		cidr, err := ip.ParseCIDROrIP(i)
-		if err != nil {
-			logrus.WithFields(logrus.Fields{"service": key, "ip": i}).Warn("Not a valid CIDR.")
-		} else {
-			_, v := m.natExcludedCIDRs.LPM(cidr)
-			if v != nil {
-				continue
-			}
-			if m.v6 != nil {
-				if _, ok := cidr.(ip.V6CIDR); ok {
-					ips = append(ips, cidr)
-				}
-			}
-			if m.v4 != nil {
-				if _, ok := cidr.(ip.V4CIDR); ok {
-					ips = append(ips, cidr)
-				}
-			}
-		}
-	}
-
-	// Check which IPs have been removed (no-op if we haven't seen it yet)
-	for _, old := range m.services[key] {
-		exists := slices.Contains(ips, old)
-		if !exists {
-			m.dp.delRoute(old)
-		}
-	}
-
-	m.services[key] = ips
-	m.dirtyServices.Add(key)
-}
-
-func (m *bpfEndpointManager) onServiceRemove(update *proto.ServiceRemove) {
-	if m.hostNetworkedNATMode == hostNetworkedNATDisabled {
-		return
-	}
-
-	logrus.WithFields(logrus.Fields{
-		"Name":      update.Name,
-		"Namespace": update.Namespace,
-	}).Info("Service Remove")
-
-	key := serviceKey{name: update.Name, namespace: update.Namespace}
-
-	for _, svcIP := range m.services[key] {
-		m.dp.delRoute(svcIP)
-	}
-
-	delete(m.services, key)
-}
-
 var (
-	bpfnatGW       = net.ParseIP("169.254.1.1")
-	bpfnatGWIP     = ip.FromNetIP(bpfnatGW)
-	bpfnatGWCIDR   = ip.CIDRFromAddrAndPrefix(bpfnatGWIP, 32)
-	bpfnatGWv6     = net.ParseIP("2001:db8::1")
-	bpfnatGWIPv6   = ip.FromNetIP(bpfnatGWv6)
-	bpfnatGWCIDRv6 = ip.CIDRFromAddrAndPrefix(bpfnatGWIPv6, 128)
+	bpfnatGW   = net.ParseIP("169.254.1.1")
+	bpfnatGWv6 = net.ParseIP("2001:db8::1")
 )
-
-func (m *bpfEndpointManager) setRoute(cidr ip.CIDR) {
-	target := routetable.Target{
-		Type: routetable.TargetTypeGlobalUnicast,
-		RouteKey: routetable.RouteKey{
-			CIDR: cidr,
-		},
-	}
-
-	if cidr.Version() == 6 {
-		if m.v6 != nil && m.v6.lastSeenHostIP != nil {
-			target.GW = bpfnatGWIPv6
-			target.Src = ip.FromNetIP(m.v6.lastSeenHostIP)
-			m.routeTableV6.RouteUpdate(dataplanedefs.BPFInDev, target)
-		}
-	} else if m.v4 != nil && m.v4.lastSeenHostIP != nil {
-		target.GW = bpfnatGWIP
-		target.Src = ip.FromNetIP(m.v4.lastSeenHostIP)
-		m.routeTableV4.RouteUpdate(dataplanedefs.BPFInDev, target)
-	}
-
-	logrus.WithFields(logrus.Fields{
-		"cidr": cidr,
-	}).Debug("setRoute")
-}
-
-func (m *bpfEndpointManager) delRoute(cidr ip.CIDR) {
-	if m.v6 != nil && cidr.Version() == 6 {
-		m.routeTableV6.RouteRemove(dataplanedefs.BPFInDev, routetable.RouteKey{CIDR: cidr})
-	}
-	if m.v4 != nil && cidr.Version() == 4 {
-		m.routeTableV4.RouteRemove(dataplanedefs.BPFInDev, routetable.RouteKey{CIDR: cidr})
-	}
-	logrus.WithFields(logrus.Fields{
-		"cidr": cidr,
-	}).Debug("delRoute")
-}
 
 func (m *bpfEndpointManager) updatePolicyCacheProfile(id types.ProfileID, inboundRules, outboundRules []*proto.Rule) {
 	m.updateCache(id, id.Name, "Profile", inboundRules, outboundRules)

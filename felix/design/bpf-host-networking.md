@@ -16,7 +16,7 @@ limitations under the License.
 
 # eBPF dataplane — Host-networked workaround (bpfnat veth)
 
-How host-networked services reach BPF when CTLB is off: the `bpfin.cali` / `bpfout.cali` veth pair, the routing trick that pulls host-origin service traffic through it, the tunnel-trouble narrative, the RPF sysctls the feature requires, and the NodePort-turnaround edge cases.
+The `bpfin.cali` / `bpfout.cali` veth pair: how it used to pull host-origin service traffic into BPF, what it still does now that host sockets always use CTLB, the tunnel-trouble narrative, the RPF sysctls the feature requires, and the NodePort-turnaround edge cases.
 
 This is one of several sub-designs for the eBPF dataplane. See
 [`bpf-overview.md`](./bpf-overview.md) for the packet-path mental
@@ -26,7 +26,25 @@ listed in [`felix/DESIGN.md`](../DESIGN.md).
 
 ## Host-networked workaround (bpfnat veth)
 
-### Why it exists
+### Current role: the safety net
+
+Host sockets always use CTLB for TCP and UDP
+([bpf-services.md → Connect-Time Load Balancer (CTLB)](./bpf-services.md)), so
+Felix no longer programs the per-service routes described below, and
+`BPFHostNetworkedNATWithoutCTLB` is ignored. Felix's main route table
+reconciliation removes the routes an older version left behind.
+
+The veth pair and its TC programs stay, and still do three things:
+
+- Translate host flows established through the veth before the switch.
+  Their conntrack entries carry the via-NAT-interface flag, and host egress
+  applies the established DNAT and return SNAT off it.
+- Turn NodePort traffic around (below).
+- Take packets whose FIB lookup fails, so that the kernel routes them.
+
+Removing the device is a separate decision, gated on fleet evidence.
+
+### Why it existed
 
 CTLB ([bpf-services.md → Connect-Time Load Balancer (CTLB)](./bpf-services.md)) resolves services at `connect(2)` time for applications that
 make socket calls. It does not help:
@@ -57,7 +75,7 @@ C-side configurables. (The reference design document refers to these
 as `bpfnatin`/`bpfnatout`; the implementation names are slightly
 different.)
 
-Felix programs host routes for every service ClusterIP via the
+Felix used to program host routes for every service ClusterIP via the
 link-local gateway `169.254.1.1` (IPv4) / `2001:db8::1` (IPv6),
 pointing at `bpfin.cali`. The effect is that any host-originated
 packet destined for a service first exits through `bpfin.cali`.
@@ -72,19 +90,14 @@ packet destined for a service first exits through `bpfin.cali`.
 
 ### Mode selection
 
-The feature has three modes (`hostNetworkedNATMode` in
-`felix/dataplane/linux/bpf_ep_mgr.go`):
+There is no mode selection any more. Felix always creates the veth pair
+and attaches its programs, always treats `bpfout.cali` and `lo` as data
+interfaces, and never programs service routes. The `lo` program processes
+UDP only, as the old default (UDPOnly) mode did.
 
-- **Disabled** — CTLB is on and handling both TCP and UDP; no bpfnat
-  veth is created.
-- **Enabled** — CTLB is off; every host-originated service access
-  goes through the bpfnat veth. Selected via
-  `BPFHostNetworkedNATWithoutCTLB = Enabled`.
-- **UDPOnly** — hybrid: CTLB handles TCP, bpfnat handles UDP. Selected
-  indirectly by `BPFConnectTimeLoadBalancing = TCP`, which leaves UDP
-  to the slower but safer per-packet path so connected-UDP
-  applications don't get stuck on a dead backend ([bpf-services.md → Connect-Time Load Balancer (CTLB)](./bpf-services.md)). This mode is
-  a compromise between the CTLB performance win and UDP correctness.
+The three old modes (`hostNetworkedNATMode`) were: Disabled (CTLB handled
+TCP and UDP, no veth), Enabled (CTLB off, all host service traffic through
+the veth) and UDPOnly (CTLB handled TCP, the veth handled UDP).
 
 ### The "tunnel trouble"
 
