@@ -2156,6 +2156,151 @@ func expectRecentKTime(ts time.Duration) {
 	ExpectWithOffset(1, now-ts).To(BeNumerically("<", time.Minute))
 }
 
+// TestNATNodePortAffinityFromTunnel checks backend selection on a node which
+// receives service traffic through the tunnel from the node where it entered
+// the cluster. The ingress node has already picked a backend on this node, so a
+// session affinity entry which points to a backend on another node must not be
+// used. It would send the packet on to a third node, or back again.
+func TestNATNodePortAffinityFromTunnel(t *testing.T) {
+	RegisterTestingT(t)
+
+	bpfIfaceName = "NPAf"
+	defer func() { bpfIfaceName = "" }()
+
+	_, ipv4, l4, _, pktBytes, err := testPacketUDPDefaultNP(node1ip)
+	Expect(err).NotTo(HaveOccurred())
+	udp := l4.(*layers.UDP)
+
+	resetMap(natMap)
+	resetMap(natBEMap)
+	resetMap(affinityMap)
+	resetCTMap(ctMap)
+	resetRTMap(rtMap)
+	origHostIP := hostIP
+	defer func() {
+		hostIP = origHostIP
+		resetMap(natMap)
+		resetMap(natBEMap)
+		resetMap(affinityMap)
+		resetCTMap(ctMap)
+		resetRTMap(rtMap)
+	}()
+
+	const affinityTimeout = 60 // seconds
+
+	node2BE1 := net.IPv4(8, 8, 8, 8)
+	node2BE2 := net.IPv4(8, 8, 8, 9)
+	node1BE := net.IPv4(9, 9, 9, 9)
+	bePort := uint16(666)
+
+	feKey := nat.NewNATKey(ipv4.DstIP, uint16(udp.DstPort), uint8(ipv4.Protocol))
+	affKey := nat.NewAffinityKey(ipv4.SrcIP, feKey)
+
+	setBackends := func(local uint32, ips ...net.IP) {
+		for i, beIP := range ips {
+			err := natBEMap.Update(
+				nat.NewNATBackendKey(0, uint32(i)).AsBytes(),
+				nat.NewNATBackendValue(beIP, bePort).AsBytes(),
+			)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		err := natMap.Update(
+			feKey.AsBytes(),
+			nat.NewNATValue(0, uint32(len(ips)), local, affinityTimeout).AsBytes(),
+		)
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	setAffinity := func(beIP net.IP) nat.AffinityValue {
+		// A timestamp in the future is always fresh, and it shows whether the
+		// program has left the entry alone or written a new one.
+		val := nat.NewAffinityValue(uint64(bpf.KTimeNanos()+int64(time.Minute)),
+			nat.NewNATBackendValue(beIP, bePort))
+		Expect(affinityMap.Update(affKey.AsBytes(), val.AsBytes())).NotTo(HaveOccurred())
+		return val
+	}
+
+	setRoute := func(cidr string, val routes.ValueInterface) {
+		err := rtMap.Update(
+			routes.NewKey(ip.MustParseCIDROrIP(cidr).(ip.V4CIDR)).AsBytes(),
+			val.AsBytes(),
+		)
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	node1Addr := ip.FromNetIP(node1ip).(ip.V4Addr)
+	node2Addr := ip.FromNetIP(node2ip).(ip.V4Addr)
+
+	// Node 1, where the client's packet arrives, sends it to a pod on node 2.
+	hostIP = node1ip
+	setRoute(node1ip.String(), routes.NewValue(routes.FlagsLocalHost))
+	setRoute(node2ip.String(), routes.NewValue(routes.FlagsRemoteHost))
+	setRoute("8.8.8.0/24", routes.NewValueWithNextHop(routes.FlagsRemoteWorkload|routes.FlagInIPAMPool, node2Addr))
+	setBackends(0, node2BE1)
+
+	var encapedPkt []byte
+
+	skbMark = 0
+	runBpfTest(t, "calico_from_host_ep", nil, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(pktBytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+		encapedPkt = res.dataOut
+	})
+
+	// Node 2 gets it through the tunnel.
+	hostIP = node2ip
+	setRoute(node1ip.String(), routes.NewValue(routes.FlagsRemoteHost))
+	setRoute(node2ip.String(), routes.NewValue(routes.FlagsLocalHost))
+	setRoute("8.8.8.0/24", routes.NewValue(routes.FlagsLocalWorkload|routes.FlagInIPAMPool))
+	setRoute("9.9.9.0/24", routes.NewValueWithNextHop(routes.FlagsRemoteWorkload|routes.FlagInIPAMPool, node1Addr))
+
+	arrivesAtNode2 := func(expBackend net.IP) nat.AffinityValue {
+		resetCTMap(ctMap)
+		skbMark = 0
+		runBpfTest(t, "calico_from_host_ep", nil, func(bpfrun bpfProgRunFn) {
+			res, err := bpfrun(encapedPkt)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+
+			pktR := gopacket.NewPacket(res.dataOut, layers.LayerTypeEthernet, gopacket.Default)
+			fmt.Printf("pktR = %+v\n", pktR)
+
+			ipv4L := pktR.Layer(layers.LayerTypeIPv4)
+			Expect(ipv4L).NotTo(BeNil())
+			ipv4R := ipv4L.(*layers.IPv4)
+			Expect(ipv4R.SrcIP.String()).To(Equal(ipv4.SrcIP.String()))
+			Expect(ipv4R.DstIP.String()).To(Equal(expBackend.String()))
+
+			udpL := pktR.Layer(layers.LayerTypeUDP)
+			Expect(udpL).NotTo(BeNil())
+			Expect(udpL.(*layers.UDP).DstPort).To(Equal(layers.UDPPort(bePort)))
+		})
+
+		aff, err := nat.LoadAffinityMap(affinityMap)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(aff).To(HaveLen(1))
+		Expect(aff).To(HaveKey(affKey))
+		return aff[affKey]
+	}
+
+	// The client is pinned to a pod on node 1: pick the local pod instead, and
+	// pin the client to it.
+	setBackends(1, node2BE1, node1BE)
+	setAffinity(node1BE)
+	affEntry := arrivesAtNode2(node2BE1)
+	Expect(affEntry.Backend()).To(Equal(nat.NewNATBackendValue(node2BE1, bePort)))
+	expectRecentKTime(affEntry.Timestamp())
+
+	// The client is pinned to a local pod: keep it, also with a choice of
+	// local pods.
+	setBackends(2, node2BE1, node2BE2, node1BE)
+	for _, beIP := range []net.IP{node2BE1, node2BE2} {
+		pinned := setAffinity(beIP)
+		Expect(arrivesAtNode2(beIP)).To(Equal(pinned))
+	}
+}
+
 func TestNATAffinityV6(t *testing.T) {
 	RegisterTestingT(t)
 
