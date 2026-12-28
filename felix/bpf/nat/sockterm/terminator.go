@@ -119,6 +119,8 @@ func (t *Terminator) BackendGone(frontend, backend Endpoint) (Result, error) {
 			res.Destroyed++
 		}
 	}
+	counterDestroyed.WithLabelValues(reasonBackendGone).Add(float64(res.Destroyed))
+	counterSkipped.Add(float64(res.Skipped))
 
 	return res, nil
 }

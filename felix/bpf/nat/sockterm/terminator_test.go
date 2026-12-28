@@ -15,8 +15,10 @@
 package sockterm
 
 import (
+	"context"
 	"net"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	"golang.org/x/sys/unix"
@@ -34,7 +36,7 @@ type fakeDiag struct {
 func (d *fakeDiag) ConnectedUDP(peer net.IP, port uint16) ([]Socket, error) {
 	var out []Socket
 	for _, s := range d.socks {
-		if s.Dst.Equal(peer) && s.DstPort == port {
+		if peer == nil || s.Dst.Equal(peer) && s.DstPort == port {
 			out = append(out, s)
 		}
 	}
@@ -132,4 +134,63 @@ func TestSendRecvOwnersV6(t *testing.T) {
 
 	_, ok = o.Frontend(7, ep("192.168.1.5", 5353))
 	Expect(ok).To(BeFalse(), "v4 backend with no v4 map")
+}
+
+func TestSweep(t *testing.T) {
+	RegisterTestingT(t)
+
+	mapped := sock(2, "::ffff:10.96.0.10", 53)
+	mapped.Family = unix.AF_INET6
+	d := &fakeDiag{socks: []Socket{
+		sock(1, "10.96.0.10", 53),    // peer is a frontend: untranslated
+		mapped,                       // same, on a v4-mapped AF_INET6 socket
+		sock(3, "192.168.1.5", 5353), // peer is a backend: translated
+		sock(4, "10.96.0.10", 54),    // frontend IP, other port
+	}}
+
+	res, err := New(d, SendRecvOwners{}).Sweep([]Endpoint{ep("10.96.0.10", 53), ep("10.96.0.20", 53)})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(res.Destroyed).To(Equal(2))
+	Expect(d.destroyed).To(ConsistOf(uint64(1), uint64(2)))
+}
+
+func TestUDPFrontends(t *testing.T) {
+	RegisterTestingT(t)
+
+	m := mock.NewMockMap(nat.FrontendMapParameters)
+	for _, k := range []nat.FrontendKey{
+		nat.NewNATKey(net.ParseIP("10.96.0.10"), 53, 17),
+		nat.NewNATKey(net.ParseIP("10.96.0.10"), 53, 6),
+		nat.NewNATKey(net.ParseIP("192.0.2.1"), 5000, 17),
+	} {
+		v := nat.NewNATValue(1, 1, 0, 0)
+		Expect(m.Update(k[:], v[:])).To(Succeed())
+	}
+
+	fes, err := UDPFrontends(m, nat.FrontendKeyFromBytes)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(fes).To(ConsistOf(
+		Endpoint{IP: net.ParseIP("10.96.0.10").To4(), Port: 53},
+		Endpoint{IP: net.ParseIP("192.0.2.1").To4(), Port: 5000},
+	))
+}
+
+func TestCleanerSweepsPinnedUnionSynced(t *testing.T) {
+	RegisterTestingT(t)
+
+	d := &fakeDiag{socks: []Socket{
+		sock(1, "10.96.0.10", 53), // frontend only in the pinned maps: a service deleted while Felix was down
+		sock(2, "10.96.0.20", 53), // frontend only after the first Apply
+		sock(3, "10.96.0.30", 53), // not a frontend
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	c := NewCleaner(New(d, SendRecvOwners{}), []Endpoint{ep("10.96.0.10", 53)})
+	c.Start(ctx)
+	c.FrontendsSynced([]Endpoint{ep("10.96.0.20", 53)})
+	done := make(chan struct{})
+	c.work <- func() { close(done) }
+	Eventually(done, time.Second).Should(BeClosed())
+	Expect(d.destroyed).To(ConsistOf(uint64(1), uint64(2)))
 }
