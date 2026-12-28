@@ -30,7 +30,7 @@ var (
 	typePolicy  = reflect.TypeFor[Policy]()
 )
 
-// KindIsStaged returns true if the the policy kind indicates that it is a staged policy.
+// KindIsStaged returns true if the policy kind indicates that it is a staged policy.
 func KindIsStaged(kind string) bool {
 	switch kind {
 	case apiv3.KindStagedNetworkPolicy,

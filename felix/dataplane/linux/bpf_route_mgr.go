@@ -338,7 +338,7 @@ func (m *bpfRouteManager) calculateRoute(cidr ip.CIDR) routes.ValueInterface {
 	rts := cgRoute.GetTypes()
 	if rts&proto.RouteType_REMOTE_TUNNEL == proto.RouteType_REMOTE_TUNNEL {
 		// Handle RouteType_REMOTE_TUNNEL first as borrowed IPs are going to
-		// have RouteType_LOCAL_WORKLOAD as as well.
+		// have RouteType_LOCAL_WORKLOAD as well.
 		flags |= routes.FlagsRemoteTunneledHost
 		switch cgRoute.IpPoolType {
 		case proto.IPPoolType_VXLAN:
