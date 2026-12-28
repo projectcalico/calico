@@ -169,6 +169,8 @@ check_component_logs() {
 # matches the cluster; the latest hashrelease may have moved on since.
 install_calicoctl_pod() {
   local url hashrel kubectl=("${BZ_LOCAL_DIR}/bin/kubectl" --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig")
+  # bz installs no kubectl into the profile for local-kind with the manual installer.
+  [[ -x "${kubectl[0]}" ]] || kubectl[0]=kubectl
 
   url="${DOCS_MANIFEST_URL:-}"
   if [[ -z "${url}" ]]; then
