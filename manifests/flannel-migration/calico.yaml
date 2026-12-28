@@ -14875,6 +14875,7 @@ rules:
     resources:
       - serviceaccounts/token
     resourceNames:
+      - canal
       - calico-cni-plugin
     verbs:
       - create

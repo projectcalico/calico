@@ -146,8 +146,17 @@ kubectl get po -A -owide
 kubectl wait --for=condition=complete --timeout=600s -n kube-system job/flannel-migration
 kubectl -n kube-system get jobs flannel-migration
 kubectl -n kube-system describe jobs flannel-migration
-kubectl -n kube-system logs -l k8s-app=flannel-migration-controller
+kubectl -n kube-system logs -l k8s-app=flannel-migration-controller --tail=-1
 kubectl get po -A -owide
+
+# A migration that finds nothing to migrate still completes, so require Calico on every node.
+kubectl -n kube-system rollout status ds/calico-node --timeout=5m
+nodes=$(kubectl get nodes --no-headers | wc -l)
+ready=$(kubectl -n kube-system get ds calico-node -o jsonpath='{.status.numberReady}')
+if [[ "${ready}" != "${nodes}" ]]; then
+  echo "[ERROR] calico-node is ready on ${ready:-0} of ${nodes} nodes after migration"
+  exit 1
+fi
 
 # Delete the migration job because the presence of a non-Running pod in
 # kube-system upsets the e2es.

@@ -10,7 +10,7 @@ rules:
     resources:
       - serviceaccounts/token
     resourceNames:
-{{- if eq .Values.network "flannel" }}
+{{- if or (eq .Values.network "flannel") .Values.flannel_migration }}
       - canal
       - calico-cni-plugin
 {{- else }}
