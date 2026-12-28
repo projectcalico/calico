@@ -43,7 +43,7 @@ import (
 )
 
 func bpfTwoNodeBasicTests(bt *bpfTestContext) {
-	if bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected {
+	if bt.variants().protoFlavour("udp-unconnected").because("pktgen probes with raw UDP, so one UDP flavour suffices").matches() {
 		It("should have no connectivity to a pod before it is added to the datamodel", func() {
 			// Above BeforeEach adds a default-deny but for this test we want policy to be open
 			// so that it's only the lack of datastore configuration that blocks traffic.
@@ -113,7 +113,7 @@ func bpfTwoNodeBasicTests(bt *bpfTestContext) {
 		})
 	}
 
-	_ = !bt.testOpts.ipv6 && It("should have correct routes", func() {
+	ItIn(bt.variants().v4().protoFlavour("tcp").ct(false).because("the route dump has no protocol or CTLB input; its golden differs per tunnel and DSR"), "should have correct routes", func() {
 		tunnelAddr := ""
 		tunnelAddrFelix1 := ""
 		isWireguard := false
@@ -212,7 +212,7 @@ func bpfTwoNodeBasicTests(bt *bpfTestContext) {
 		Eventually(dumpRoutes, "10s", "200ms").Should(Equal(expectedRoutes), dumpRoutes)
 	})
 
-	It("should only allow traffic from the local host by default", func() {
+	ItIn(bt.variants().ct(false).dsr(false).tunnel("none", "vxlan").because("no service, so CTLB and DSR add nothing; vxlan covers the tunnelled paths"), "should only allow traffic from the local host by default", func() {
 		// Same host, other workload.
 		bt.cc.ExpectNone(bt.w[0][0], bt.w[0][1])
 		bt.cc.ExpectNone(bt.w[0][1], bt.w[0][0])
@@ -225,7 +225,7 @@ func bpfTwoNodeBasicTests(bt *bpfTestContext) {
 		bt.cc.CheckConnectivity()
 	})
 
-	It("should allow host -> host", func() {
+	ItIn(bt.variants().protoFlavour("tcp", "udp").ct(false).dsr(false).tunnel("none").because("host to host uses no service, pod IP or tunnel"), "should allow host -> host", func() {
 		// XXX as long as there is no HEP policy
 		// using hostW as a sink
 		bt.cc.Expect(Some, bt.tc.Felixes[0], bt.hostW[0])
@@ -317,7 +317,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		// The bug is in the workload-side -> host-side BPF conntrack handoff,
 		// which is independent of tunnel/DSR mode, so we only exercise the
 		// non-tunnel non-DSR matrix point to keep the test cheap.
-		if bt.testOpts.tunnel == "none" && !bt.testOpts.dsr {
+		if bt.variants().ct(false).tunnel("none").dsr(false).or(bt.variants().v6().protoFlavour("udp")).because("no service; IPv6 UDP exists only with CTLB on").matches() {
 			It("should not block SNAT'd traffic via HEP policy", func() {
 				// Clear the parent Context's HEP egress policies — they constrain
 				// HEP forward egress to felixIP(1) only, which prevents our pod
@@ -395,7 +395,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 			})
 		}
 
-		It("should handle NAT outgoing", func() {
+		ItIn(bt.variants().ct(true).except(bt.variants().protoFlavour("udp-conn-recvmsg")).alsoLogOff().because("no service, so one CTLB value suffices; only CTLB on has every family and tunnel"), "should handle NAT outgoing", func() {
 			By("SNATting outgoing traffic with the flag set")
 			bt.cc.ExpectSNAT(bt.w[0][0], bt.felixIP(0), bt.hostW[1])
 			bt.cc.Expect(Some, bt.w[0][0], bt.hostW[0]) // no snat
@@ -439,7 +439,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		})
 	})
 
-	It("connectivity from all workloads via workload 0's main IP", func() {
+	ItIn(bt.variants().ct(true).alsoLogOff().because("no service, so one CTLB value suffices; only CTLB on has every protocol, family and tunnel"), "connectivity from all workloads via workload 0's main IP", func() {
 		var tcpd *tcpdump.TCPDump
 
 		if bt.testOpts.tunnel == "vxlan" {
@@ -459,7 +459,9 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		}
 	})
 
-	if !bt.testOpts.ipv6 && !bt.testOpts.dsr && bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected && !bt.testOpts.connTimeEnabled {
+	fragGate := bt.variants().v4().protoFlavour("udp-unconnected").ct(false).dsr(false).
+		because("pktgen sends raw fragmented UDP and no service is involved")
+	if fragGate.matches() {
 		udpProto := numorstring.ProtocolFromString("udp")
 		// The connectivity probe port and the pktgen port.
 		fragTestPorts := []numorstring.Port{numorstring.SinglePort(8055), numorstring.SinglePort(30444)}
@@ -527,7 +529,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 			Eventually(func() int { return tcpdump0.MatchCount("udp-pod-frags") }).Should(Equal(24))
 		})
 
-		if bt.testOpts.tunnel == "none" {
+		if fragGate.tunnel("none").because("the external client routes to the pod without a tunnel").matches() {
 			It("should handle fragmented UDP from external client", func() {
 				// Create policy allowing ingress from external client
 				allowIngressFromExtClient := api.NewGlobalNetworkPolicy()
@@ -620,8 +622,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		}
 	}
 
-	if !bt.testOpts.ipv6 && bt.testOpts.protocol == "udp" && bt.testOpts.udpUnConnected &&
-		bt.testOpts.connTimeEnabled && bt.testOpts.tunnel == "none" && !bt.testOpts.dsr {
+	if bt.variants().v4().protoFlavour("udp-unconnected").ct(true).tunnel("none").because("the spec tests CTLB of a host's unconnected UDP send").matches() {
 		It("should deliver fragmented UDP a host sends to a service via CTLB", func() {
 			bt.pol.Spec.Ingress = []api.Rule{{Action: "Allow"}}
 			bt.pol = bt.updatePolicy(bt.pol)
@@ -671,9 +672,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 		})
 	}
 
-	if (bt.testOpts.protocol == "tcp" || (bt.testOpts.protocol == "udp" && !bt.testOpts.udpUnConnected)) &&
-		bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
-
+	if bt.variants().protoFlavour("tcp", "udp", "udp-conn-recvmsg").ct(true).tunnel("none").because("CTLB refuses the connect on the client's node, so tunnels add nothing").matches() {
 		It("should fail connect if there is no backed or a service", func() {
 			var (
 				natK   nat.FrontendKeyInterface
@@ -861,8 +860,7 @@ func bpfRPFStrictTests(bt *bpfTestContext) {
 			bt.setupCluster(2)
 		})
 
-		// Test doesn't use services so ignore the runs with those turned on.
-		if bt.testOpts.protocol == "udp" && !bt.testOpts.connTimeEnabled && !bt.testOpts.dsr {
+		if bt.variants().proto("udp").ct(false).dsr(false).because("no service, so CTLB and DSR add nothing").matches() {
 			It("should not be able to spoof UDP", func() {
 				if !bt.testOpts.ipv6 {
 					By("Disabling dev RPF")

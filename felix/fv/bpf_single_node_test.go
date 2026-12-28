@@ -44,22 +44,12 @@ import (
 )
 
 func bpfSingleNodeTests(bt *bpfTestContext) {
-	Describe("with a single node and an allow-all policy", func() {
+	DescribeIn(bt.variants().ct(true).tunnel("none").alsoLogOff().because("single node, so tunnels add nothing; the specs do not depend on how NAT is done"), "with a single node and an allow-all policy", func() {
 		var (
 			hostW   *workload.Workload
 			w       [2]*workload.Workload
 			wepCopy [2]*internalapi.WorkloadEndpoint
 		)
-
-		if !bt.testOpts.connTimeEnabled {
-			// These tests don't depend on NAT.
-			return
-		}
-
-		if bt.testOpts.tunnel != "none" {
-			// Single node so tunnel doesn't matter.
-			return
-		}
 
 		JustBeforeEach(func() {
 			bt.tc, bt.calicoClient = infrastructure.StartNNodeTopology(1, bt.options, bt.infra)
@@ -116,7 +106,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 			}, "5s", "200ms").Should(BeTrue())
 		})
 
-		if bt.testOpts.bpfLogLevel == "debug" && bt.testOpts.protocol == "tcp" {
+		if bt.variants().proto("tcp").because("Felix panics on a bad mark mask whatever the protocol").matches() {
 			Describe("with custom IptablesMarkMask", func() {
 				BeforeEach(func() {
 					// Disable core dumps, we know we're about to cause a panic.
@@ -171,7 +161,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 			})
 		}
 
-		if bt.testOpts.bpfLogLevel == "debug" && bt.testOpts.protocol == "udp" && !bt.testOpts.ipv6 {
+		if bt.variants().proto("udp").v4().because("the spec checks IPv4 conntrack and NAT keys of a UDP service").matches() {
 			It("udp should have connectivity after a service is recreated", func() {
 				clusterIP := "10.101.123.1"
 
@@ -260,7 +250,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 			BeforeEach(func() {
 				bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "DROP"
 			})
-			It("should only allow traffic from workload to workload", func() {
+			ItIn(bt.variants().protoFlavour("tcp").or(bt.variants().v4().protoFlavour("udp")).because("one node, no service; UDP beyond plain IPv4 UDP repeats the same path"), "should only allow traffic from workload to workload", func() {
 				bt.cc.ExpectSome(w[0], w[1])
 				bt.cc.ExpectSome(w[1], w[0])
 				bt.cc.ExpectNone(w[1], hostW)
@@ -274,7 +264,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 				bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "RETURN"
 				bt.options.AutoHEPsEnabled = false
 			})
-			It("should allow traffic from workload to host", func() {
+			ItIn(bt.variants().protoFlavour("tcp").or(bt.variants().v4().protoFlavour("udp")).because("one node, no service; UDP beyond plain IPv4 UDP repeats the same path"), "should allow traffic from workload to host", func() {
 				bt.cc.Expect(Some, w[1], hostW)
 				bt.cc.Expect(Some, hostW, w[0])
 				bt.cc.CheckConnectivity(conntrackChecks(bt.tc.Felixes)...)
@@ -286,7 +276,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 				bt.options.ExtraEnvVars["FELIX_DefaultEndpointToHostAction"] = "ACCEPT"
 			})
 
-			It("should allow traffic from workload to workload and to/from host", func() {
+			ItIn(bt.variants().protoFlavour("tcp").or(bt.variants().v4().protoFlavour("udp")).alsoLogOff().because("one node, no service; UDP beyond plain IPv4 UDP repeats the same path"), "should allow traffic from workload to workload and to/from host", func() {
 				bt.cc.ExpectSome(w[0], w[1])
 				bt.cc.ExpectSome(w[1], w[0])
 				bt.cc.ExpectSome(w[1], hostW)
@@ -295,7 +285,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 			})
 		})
 
-		if bt.testOpts.protocol == "udp" && bt.testOpts.connTimeEnabled {
+		if bt.variants().protoFlavour("udp").because("the spec checks service routes, which ignore the UDP flavour").matches() {
 			Describe("with BPFHostNetworkedNAT enabled", func() {
 				BeforeEach(func() {
 					bt.options.ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATEnabled)
@@ -405,7 +395,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 			})
 		}
 
-		if bt.testOpts.protocol != "udp" { // No need to run these tests per-protocol.
+		if bt.variants().proto("tcp").alsoLogOff().because("no need to run these tests per protocol").matches() {
 			It("should recover if the BPF programs are removed", func() {
 				// Only legacy TC hangs the programs off a qdisc. Netkit- and
 				// TCX-attached workloads are removed by unpinning the link
@@ -539,7 +529,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 				}
 			})
 
-			ItIn(bt.variants().v4().when(!NFTMode()).because("the istio-like SNAT rule is iptables and IPv4 only"), "should respond back to host is the original traffic came from the host", func() {
+			ItIn(bt.variants().v4().when(!NFTMode()).alsoLogOff().because("the istio-like SNAT rule is iptables and IPv4 only"), "should respond back to host is the original traffic came from the host", func() {
 
 				By("Setting up istio-like rules that SNAT host as link-local IP")
 
@@ -553,7 +543,7 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 			})
 		}
 
-		if bt.testOpts.nonProtoTests {
+		if bt.variants().when(bt.testOpts.nonProtoTests).because("the specs test Felix, not the datapath, so one variant per family suffices").matches() {
 			// We can only test that felix _sets_ this because the flag is one-way and cannot be unset.
 			It("should enable the kernel.unprivileged_bpf_disabled sysctl", func() {
 				Eventually(func() string {
