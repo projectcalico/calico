@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/knftables"
 
+	"github.com/projectcalico/calico/felix/environment"
 	"github.com/projectcalico/calico/felix/rules/rulesdefs"
 )
 
@@ -54,12 +55,17 @@ func (s *stubDataplane) Run(ctx context.Context, tx *knftables.Transaction) erro
 	return s.Interface.Run(ctx, tx)
 }
 
+func sweep(c *IPTablesNFTTable, state *iptablesTableState) error {
+	chains, rules := c.ourState(state)
+	return c.removeState(chains, rules)
+}
+
 var _ = Describe("iptables cleanup, sweeping a table", func() {
 	var (
 		ctx      context.Context
 		fake     *knftables.Fake
 		stub     *stubDataplane
-		cleanup  *IPTablesNFTCleanup
+		cleanup  *IPTablesNFTTable
 		state    *iptablesTableState
 		listing  func(string) []string
 		ruleText func(string) []string
@@ -69,7 +75,7 @@ var _ = Describe("iptables cleanup, sweeping a table", func() {
 		ctx = context.Background()
 		fake = knftables.NewFake(knftables.IPv4Family, "filter")
 		stub = &stubDataplane{Interface: fake}
-		cleanup = NewIPTablesNFTCleanup(4, rulesdefs.AllHistoricChainNamePrefixes, TableOptions{
+		cleanup = NewIPTablesNFTTable("filter", 4, rulesdefs.AllHistoricChainNamePrefixes, &environment.FakeFeatureDetector{}, TableOptions{
 			NewDataplane: func(knftables.Family, string, ...knftables.Option) (knftables.Interface, error) {
 				return stub, nil
 			},
@@ -124,14 +130,14 @@ var _ = Describe("iptables cleanup, sweeping a table", func() {
 	})
 
 	It("removes our chains and our jumps, and nothing else", func() {
-		Expect(cleanup.sweepTable("filter", state)).To(Succeed())
+		Expect(sweep(cleanup, state)).To(Succeed())
 
 		Expect(listing("chains")).To(ConsistOf("INPUT", "ts-input"))
 		Expect(ruleText("INPUT")).To(ConsistOf("jump ts-input"))
 	})
 
 	It("does nothing to a table with none of our state in it", func() {
-		Expect(cleanup.sweepTable("filter", &iptablesTableState{
+		Expect(sweep(cleanup, &iptablesTableState{
 			Chains: []iptablesChain{{Name: "ts-input"}},
 		})).To(Succeed())
 
@@ -142,7 +148,7 @@ var _ = Describe("iptables cleanup, sweeping a table", func() {
 	// whole table's cleanup with it.
 	It("empties the chains it can't delete and deletes the rest", func() {
 		stub.stuckChain = "cali-from-wl"
-		Expect(cleanup.sweepTable("filter", state)).To(Succeed())
+		Expect(sweep(cleanup, state)).To(Succeed())
 
 		Expect(listing("chains")).To(ConsistOf("INPUT", "ts-input", "cali-from-wl"))
 		Expect(ruleText("cali-from-wl")).To(BeEmpty())
@@ -151,10 +157,10 @@ var _ = Describe("iptables cleanup, sweeping a table", func() {
 })
 
 var _ = Describe("iptables cleanup, identifying our own state", func() {
-	var cleanup *IPTablesNFTCleanup
+	var cleanup *IPTablesNFTTable
 
 	BeforeEach(func() {
-		cleanup = NewIPTablesNFTCleanup(4, rulesdefs.AllHistoricChainNamePrefixes, TableOptions{})
+		cleanup = NewIPTablesNFTTable("filter", 4, rulesdefs.AllHistoricChainNamePrefixes, &environment.FakeFeatureDetector{}, TableOptions{})
 	})
 
 	Describe("filter table", func() {
@@ -283,21 +289,20 @@ var _ = Describe("iptables cleanup, identifying our own state", func() {
 
 var _ = Describe("iptables cleanup, scheduling its passes", func() {
 	var (
-		read     [][]string
+		read     []string
 		readErr  error
 		contents *iptablesTableState
 		now      time.Time
-		cleanup  *IPTablesNFTCleanup
+		cleanup  *IPTablesNFTTable
 	)
 
-	// Stands in for the netlink read. Of our four tables only "filter" exists on this host.
-	readTables := func(family knftables.Family, tables []string, onStillAlive func()) (map[string]*iptablesTableState, error) {
-		read = append(read, tables)
+	readTable := func(family knftables.Family, name string, onStillAlive func()) (*iptablesTableState, error) {
+		read = append(read, name)
 		onStillAlive()
 		if readErr != nil {
 			return nil, readErr
 		}
-		return map[string]*iptablesTableState{"filter": contents}, nil
+		return contents, nil
 	}
 
 	BeforeEach(func() {
@@ -308,16 +313,16 @@ var _ = Describe("iptables cleanup, scheduling its passes", func() {
 			Chains: []iptablesChain{{Name: "ts-input", Base: true}},
 			Rules:  []iptablesRule{{Chain: "ts-input", Handle: 3}},
 		}
-		cleanup = NewIPTablesNFTCleanup(4, rulesdefs.AllHistoricChainNamePrefixes, TableOptions{
+		cleanup = NewIPTablesNFTTable("filter", 4, rulesdefs.AllHistoricChainNamePrefixes, &environment.FakeFeatureDetector{}, TableOptions{
 			RefreshInterval: time.Minute,
 			NowOverride:     func() time.Time { return now },
 		})
-		cleanup.readTables = readTables
+		cleanup.readTable = readTable
 	})
 
-	It("asks for every table on every pass", func() {
+	It("reads its own table on every pass", func() {
 		Expect(cleanup.CleanUp()).To(Equal(time.Minute))
-		Expect(read).To(ConsistOf(ConsistOf("filter", "nat", "mangle", "raw")))
+		Expect(read).To(Equal([]string{"filter"}))
 
 		// A clean table doesn't retire: something else can write to it at any point.
 		now = now.Add(time.Minute)
@@ -341,11 +346,11 @@ var _ = Describe("iptables cleanup, scheduling its passes", func() {
 	// Zero disables the periodic refresh of the tables Felix programs. The sweep still has to
 	// happen, but without a pace of its own it would run on every dataplane apply.
 	It("paces itself with the refresh interval disabled", func() {
-		cleanup = NewIPTablesNFTCleanup(4, rulesdefs.AllHistoricChainNamePrefixes, TableOptions{
+		cleanup = NewIPTablesNFTTable("filter", 4, rulesdefs.AllHistoricChainNamePrefixes, &environment.FakeFeatureDetector{}, TableOptions{
 			RefreshInterval: 0,
 			NowOverride:     func() time.Time { return now },
 		})
-		cleanup.readTables = readTables
+		cleanup.readTable = readTable
 
 		Expect(cleanup.CleanUp()).To(Equal(defaultSweepInterval))
 		Expect(read).To(HaveLen(1))

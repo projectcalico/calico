@@ -503,8 +503,18 @@ copies** and the **nftables copies**.
 | Dataplane | Swept by | Needed when |
 |---|---|---|
 | Calico's own nftables table | that table's `Table`, which deletes it wholesale (safe: nothing else writes there) | iptables mode, either backend |
-| the nftables copies of the shared tables, where `iptables-nft` writes | `nftables.IPTablesNFTCleanup` | nftables mode, or iptables mode on iptables-legacy |
+| the nftables copies of the shared tables, where `iptables-nft` writes | `nftables.IPTablesNFTTable`, one per table | nftables mode, or iptables mode on iptables-legacy |
 | the legacy copies of the shared tables, where `iptables-legacy` writes | `iptables.Table` pinned to iptables-legacy, `CleanupOnly` | nftables mode, or iptables mode on iptables-nft |
+
+In BPF + nftables mode both `filter` sweepers also **program** rules:
+`setUpHostFilterBPF` gives them BPF mode's accepts, because an accept in
+Calico's own table can't override a DROP policy on the host's iptables
+FORWARD or INPUT chain. `iptables-nft-restore`, unlike `-save`, works on
+a table holding native nft rules, so the nftables copy is written with it.
+The sweep runs after Calico's own tables are applied, since the accepts rely
+on the drops there. If the host creates its `filter` table or chain after
+Felix starts, the accepts arrive on the next pass, up to a refresh interval
+later.
 
 Four constraints on the sweep:
 
@@ -513,7 +523,7 @@ Four constraints on the sweep:
   can't express — a neighbouring tool's native nft rules are enough.
   Only **base chains** are read for rules, the only chains Felix ever
   inserted into, which keeps the dumps off kube-proxy's thousands of
-  chains. The chain list is one dump of the whole family (netlink has
+  chains. Each table's read lists the whole family's chains (netlink has
   no per-table filter), so the sweep is paced by the refresh interval
   rather than run every apply.
 - A `CleanupOnly` table never panics: the backend it names may have no
