@@ -391,6 +391,97 @@ func TestBackgroundHook_NormalInfoDoesNotBlock(t *testing.T) {
 	expectClosed(t, done, time.Second)
 }
 
+func TestBackgroundHook_FlushWaitsForEveryDestination(t *testing.T) {
+	// The warning destination never accepts the info log below, so only
+	// Flush can make the info log wait for it.
+	infoBuf, warnBuf := &bytes.Buffer{}, &bytes.Buffer{}
+	infoDest := NewStreamDestination(log.InfoLevel, infoBuf, make(chan QueuedLog, 10), false, testCounter)
+	warnDest := NewStreamDestination(log.WarnLevel, warnBuf, make(chan QueuedLog, 10), false, testCounter)
+	bh := NewBackgroundHook(log.AllLevels, log.DebugLevel, []*Destination{infoDest, warnDest}, testCounter)
+
+	logger := log.New()
+	logger.AddHook(bh)
+	logger.SetLevel(log.DebugLevel)
+	logger.Out = &NullWriter{}
+
+	// Queue the logs before the writers start, so they are still queued
+	// when Flush runs.
+	logger.Warn("Queued warning")
+	logger.Info("Queued info")
+	bh.Start()
+	t.Cleanup(func() {
+		infoDest.Close()
+		warnDest.Close()
+	})
+
+	if !bh.Flush(time.Second) {
+		t.Fatalf("Flush timed out")
+	}
+
+	// Flush returned, so the writers are done with both buffers.
+	if got := strings.Count(infoBuf.String(), "\n"); got != 2 {
+		t.Errorf("info destination: want 2 lines, got %q", infoBuf.String())
+	}
+	if !strings.Contains(warnBuf.String(), "Queued warning") || strings.Count(warnBuf.String(), "\n") != 1 {
+		t.Errorf("warning destination: want only the warning, got %q", warnBuf.String())
+	}
+}
+
+func TestBackgroundHook_FlushGivesUpOnAStuckDestination(t *testing.T) {
+	// Nothing reads the pipe, so the writer blocks on its first log and
+	// never reaches the flush marker.
+	s, _, pr, _ := newStreamDest(t, false)
+	bh := NewBackgroundHook(log.AllLevels, log.DebugLevel, []*Destination{s}, testCounter)
+	if !s.Send(message1) {
+		t.Fatalf("Send should succeed")
+	}
+	bh.Start()
+	// Unblock the writer.  The destination stays open, because the flush
+	// that timed out may still be using it.
+	t.Cleanup(func() { _ = pr.Close() })
+
+	start := time.Now()
+	if bh.Flush(50 * time.Millisecond) {
+		t.Fatalf("Flush should time out")
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("Flush took %v to give up", waited)
+	}
+}
+
+func TestBackgroundHook_FlushWaitsForASlotInAFullQueue(t *testing.T) {
+	s, c, _, _ := newStreamDest(t, false)
+	bh := NewBackgroundHook(log.AllLevels, log.DebugLevel, []*Destination{s}, testCounter)
+
+	// Fill the queue.  The test plays the writer.
+	if !s.Send(message1) {
+		t.Fatalf("first Send should succeed")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		bh.Flush(time.Minute)
+	}()
+	expectNotClosed(t, done, 50*time.Millisecond)
+
+	// Taking the log frees the slot for the flush marker.
+	if got := <-c; !queuedLogEqual(got, message1) {
+		t.Fatalf("got %+v want %+v", got, message1)
+	}
+	marker := expectReceive(t, c, time.Second)
+	expectNotClosed(t, done, 50*time.Millisecond)
+	marker.OnLogDone()
+	expectClosed(t, done, time.Second)
+
+	// The wait for a slot was not counted as a dropped log.
+	if !s.Send(message1) {
+		t.Fatalf("second Send should succeed")
+	}
+	if got := <-c; !queuedLogEqual(got, message1) {
+		t.Fatalf("got %+v want %+v", got, message1)
+	}
+}
+
 // ----- Stream Destination -----
 
 func newStreamDest(t *testing.T, dropDisabled bool) (*Destination, chan QueuedLog, *io.PipeReader, *io.PipeWriter) {

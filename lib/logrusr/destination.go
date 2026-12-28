@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -42,6 +43,10 @@ type QueuedLog struct {
 	// NumSkippedLogs contains the number of logs that were skipped before this log (due to the
 	// queue being blocked).
 	NumSkippedLogs uint
+
+	// flushOnly marks an entry that carries no log, only a WaitGroup to
+	// release once the logs queued ahead of it are written.
+	flushOnly bool
 }
 
 func (ql QueuedLog) OnLogDone() {
@@ -144,10 +149,12 @@ func (d *Destination) Send(ql QueuedLog) (ok bool) {
 // the channel.
 func (d *Destination) LoopWritingLogs() {
 	for ql := range d.Channel {
-		err := d.writeLog(ql)
-		if err != nil {
-			// Increment the number of errors while trying to write to log
-			d.counter.Inc()
+		if !ql.flushOnly {
+			err := d.writeLog(ql)
+			if err != nil {
+				// Increment the number of errors while trying to write to log
+				d.counter.Inc()
+			}
 		}
 		ql.OnLogDone()
 	}
@@ -308,6 +315,38 @@ func (h *BackgroundHook) Fire(entry *log.Entry) (err error) {
 func (h *BackgroundHook) Start() {
 	for _, d := range h.destinations {
 		go d.LoopWritingLogs()
+	}
+}
+
+// Flush waits until every destination has written the logs queued so far.
+//
+// A log with the force-flush field only waits for the destinations that
+// accept its level.  Flush waits for all of them, so it suits an exit
+// handler, where the queued logs may be at any level.
+//
+// A destination whose writer is stuck never finishes, so Flush gives up
+// after the timeout and returns false.  An exit must not hang on a log.
+func (h *BackgroundHook) Flush(timeout time.Duration) (flushed bool) {
+	var wg sync.WaitGroup
+	for _, d := range h.destinations {
+		wg.Add(1)
+		// A full queue is when the most logs are waiting, so wait for a
+		// slot rather than skip the destination.  The marker is not a log,
+		// so it bypasses the dropped-log count.
+		go func() {
+			d.Channel <- QueuedLog{WaitGroup: &wg, flushOnly: true}
+		}()
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
