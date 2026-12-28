@@ -96,7 +96,6 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
       restartPolicy: Always
-      serviceAccount: calico-apiserver
       serviceAccountName: calico-apiserver
       tolerations:
         - effect: NoSchedule
