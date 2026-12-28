@@ -22,6 +22,7 @@ import (
 type bpfGate struct {
 	opts   *bpfTestOptions
 	ok     bool
+	logOff bool
 	reason string
 }
 
@@ -51,6 +52,33 @@ func (g bpfGate) proto(protocols ...string) bpfGate {
 	return g
 }
 
+// protoFlavour keeps the variants whose protocol, as named in the variant text, is one of flavours.
+func (g bpfGate) protoFlavour(flavours ...string) bpfGate {
+	name := g.opts.protocol
+	switch {
+	case g.opts.udpUnConnected:
+		name += "-unconnected"
+	case g.opts.udpConnRecvMsg:
+		name += "-conn-recvmsg"
+	}
+	match := false
+	for _, f := range flavours {
+		match = match || name == f
+	}
+	g.ok = g.ok && match
+	return g
+}
+
+// tunnel keeps the variants with one of the tunnel modes.
+func (g bpfGate) tunnel(tunnels ...string) bpfGate {
+	match := false
+	for _, t := range tunnels {
+		match = match || g.opts.tunnel == t
+	}
+	g.ok = g.ok && match
+	return g
+}
+
 // dsr keeps the variants with DSR on (true) or off (false).
 func (g bpfGate) dsr(enabled bool) bpfGate {
 	g.ok = g.ok && g.opts.dsr == enabled
@@ -60,6 +88,12 @@ func (g bpfGate) dsr(enabled bool) bpfGate {
 // v4 keeps the IPv4 variants.
 func (g bpfGate) v4() bpfGate {
 	g.ok = g.ok && !g.opts.ipv6
+	return g
+}
+
+// v6 keeps the IPv6 variants.
+func (g bpfGate) v6() bpfGate {
+	g.ok = g.ok && g.opts.ipv6
 	return g
 }
 
@@ -75,6 +109,18 @@ func (g bpfGate) except(other bpfGate) bpfGate {
 	return g
 }
 
+// or adds the variants that other matches.
+func (g bpfGate) or(other bpfGate) bpfGate {
+	g.ok = g.ok || other.ok
+	return g
+}
+
+// alsoLogOff lets the gate match the BPF log=off variant too; by default it matches log=debug only.
+func (g bpfGate) alsoLogOff() bpfGate {
+	g.logOff = true
+	return g
+}
+
 // because records why the gate excludes the other variants. Every gate needs one.
 func (g bpfGate) because(reason string) bpfGate {
 	g.reason = reason
@@ -84,6 +130,9 @@ func (g bpfGate) because(reason string) bpfGate {
 func (g bpfGate) matches() bool {
 	if g.reason == "" {
 		panic("bpfGate without a reason; call because()")
+	}
+	if g.opts != nil && g.opts.bpfLogLevel != "debug" && !g.logOff {
+		return false
 	}
 	return g.ok
 }
