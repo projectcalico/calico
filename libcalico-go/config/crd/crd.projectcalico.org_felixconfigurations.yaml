@@ -503,6 +503,9 @@ spec:
                     - HostAddress
                   type: string
                 bpfPSNATPorts:
+                  allOf:
+                    - pattern: ^.*
+                    - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                   anyOf:
                     - type: integer
                     - type: string
@@ -513,8 +516,14 @@ spec:
                     32768–60999, while others mostly use the IANA defined range 49152–65535. It is not necessarily
                     a problem if this range overlaps with the operating systems. Both ends of the range are
                     inclusive. [Default: 20000:29999]
-                  pattern: ^.*
+                  maxLength: 15
                   x-kubernetes-int-or-string: true
+                  x-kubernetes-validations:
+                    - message:
+                        port ranges must be written low:high, with ports from 0
+                        to 65535
+                      reason: FieldValueInvalid
+                      rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                 bpfPolicyDebugEnabled:
                   description: |-
                     BPFPolicyDebugEnabled when true, Felix records detailed information
@@ -1127,18 +1136,20 @@ spec:
                     KubeNodePortRanges holds list of port ranges used for service node ports. Only used if felix detects kube-proxy running in ipvs mode.
                     Felix uses these ranges to separate host and workload traffic. [Default: 30000:32767].
                   items:
+                    allOf:
+                      - pattern: ^.*
+                      - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                     anyOf:
                       - type: integer
                       - type: string
                     maxLength: 11
-                    pattern: ^.*
                     x-kubernetes-int-or-string: true
                     x-kubernetes-validations:
-                      - message: port ranges must be written low:high
+                      - message:
+                          port ranges must be written low:high, with ports from
+                          0 to 65535
                         reason: FieldValueInvalid
-                        rule:
-                          type(self) != string || !self.contains(':') || int(self.split(':')[0])
-                          <= int(self.split(':')[1])
+                        rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                   maxItems: 7
                   type: array
                   x-kubernetes-validations:
@@ -1322,14 +1333,23 @@ spec:
                     - IPPoolsAndHostIPs
                   type: string
                 natPortRange:
+                  allOf:
+                    - pattern: ^.*
+                    - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                   anyOf:
                     - type: integer
                     - type: string
                   description: |-
                     NATPortRange specifies the range of ports that is used for port mapping when doing outgoing NAT. When unset the default behavior of the
                     network stack is used.
-                  pattern: ^.*
+                  maxLength: 15
                   x-kubernetes-int-or-string: true
+                  x-kubernetes-validations:
+                    - message:
+                        port ranges must be written low:high, with ports from 0
+                        to 65535
+                      reason: FieldValueInvalid
+                      rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                 netlinkTimeout:
                   description: |-
                     NetlinkTimeout is the timeout when talking to the kernel over the netlink protocol, used for programming
