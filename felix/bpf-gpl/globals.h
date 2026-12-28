@@ -81,9 +81,14 @@ enum cali_globals_flags {
 	CALI_GLOBALS_RESERVED22                           = 0x00200000,
 };
 
+#define CTLB_PROTO_TCP	0x1
+#define CTLB_PROTO_UDP	0x2
+
 struct cali_ctlb_globals {
+	__u64 host_netns_cookie;
 	__be32 udp_not_seen_timeo;
-	bool exclude_udp;
+	__u8 host_protos;
+	__u8 pod_protos;
 };
 
 struct cali_xdp_globals {

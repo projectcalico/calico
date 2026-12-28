@@ -655,7 +655,8 @@ func (c *CTCleanupGlobalData) Set(m *Map) error {
 
 func (c *CTLBGlobalData) Set(m *Map) error {
 	udpNotSeen := c.UDPNotSeen / time.Second // Convert to seconds
-	_, err := C.bpf_ctlb_set_globals(m.bpfMap, C.uint(udpNotSeen), C.bool(c.ExcludeUDP))
+	_, err := C.bpf_ctlb_set_globals(m.bpfMap, C.uint(udpNotSeen), C.__u8(c.HostProtos), C.__u8(c.PodProtos),
+		C.__u64(c.HostNetnsCookie))
 
 	return err
 }

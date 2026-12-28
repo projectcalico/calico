@@ -324,6 +324,16 @@ func (config *Config) ctlbExcludesUDP() bool {
 		config.BPFHostNetworkedNAT == string(apiv3.BPFHostNetworkedNATEnabled)
 }
 
+// ctlbScopes returns the protocols that the connect-time load balancer
+// translates for host and pod sockets.
+func (config *Config) ctlbScopes() bpfnat.CTLBScopes {
+	protos := bpfnat.CTLBProtoTCP
+	if !config.ctlbExcludesUDP() {
+		protos |= bpfnat.CTLBProtoUDP
+	}
+	return bpfnat.CTLBScopes{Host: protos, Pod: protos}
+}
+
 // ctlbUDPAffinityTimeout returns how long the connect-time load balancer holds a
 // backend affine to an unconnected UDP socket, or 0 if the CTLB does not handle
 // UDP on this node. The CTLB uses this so that consecutive datagrams from one
@@ -1229,7 +1239,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 
 			// Activate the connect-time load balancer.
 			err = bpfnat.InstallConnectTimeLoadBalancer(true, config.BPFIpv6Enabled,
-				config.BPFCgroupV2, logLevel, config.BPFConntrackTimeouts.UDPTimeout, excludeUDP, bpfMaps.CommonMaps.CTLBProgramsMaps)
+				config.BPFCgroupV2, logLevel, config.BPFConntrackTimeouts.UDPTimeout, config.ctlbScopes(), bpfMaps.CommonMaps.CTLBProgramsMaps)
 			if err != nil {
 				log.WithError(err).Fatal("Failed to start the connect-time load balancer.")
 			}
