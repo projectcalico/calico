@@ -70,6 +70,29 @@ var RecvMapParameters = maps.MapParameters{
 	Name:       "cali_ctlb_recv",
 }
 
+// StartupCheckError is a failed host CTLB startup check. Felix cannot run
+// without host CTLB, so it is fatal.
+type StartupCheckError struct {
+	Check string
+	Step  string
+	Err   error
+}
+
+func (e *StartupCheckError) Error() string {
+	if e.Step == "" {
+		return fmt.Sprintf("startup check %q failed: %v", e.Check, e.Err)
+	}
+	return fmt.Sprintf("startup check %q failed at %s: %v", e.Check, e.Step, e.Err)
+}
+
+func (e *StartupCheckError) Unwrap() error {
+	return e.Err
+}
+
+func attachCheckErr(step string, err error) error {
+	return &StartupCheckError{Check: "cgroup attach", Step: step, Err: err}
+}
+
 func ProgramsMaps() []maps.Map {
 	return []maps.Map{
 		maps.NewPinnedMap(ConnMapParameters),
@@ -222,19 +245,17 @@ func updateCTLBJumpMap(jumpMap maps.Map, obj *libbpf.Obj, prog string) error {
 func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string, udpNotSeen time.Duration, excludeUDP bool, ctlbProgsMap []maps.Map) error {
 	bpfMount, err := utils.MaybeMountBPFfs()
 	if err != nil {
-		log.WithError(err).Error("Failed to mount bpffs, unable to do connect-time load balancing")
-		return err
+		return attachCheckErr("bpffs mount", err)
 	}
 
 	pinDir := path.Join(bpfMount, bpfdefs.CtlbPinDir)
 	if err = os.MkdirAll(pinDir, 0700); err != nil {
-		log.WithError(err).Error("Failed to create pin dir, unable to do connect-time load balancing")
-		return err
+		return attachCheckErr("pin dir", err)
 	}
 
 	cgroupPath, err := ensureCgroupPath(cgroupv2)
 	if err != nil {
-		return fmt.Errorf("failed to set-up cgroupv2: %w", err)
+		return attachCheckErr("cgroup mount", err)
 	}
 
 	var v4Obj, v6Obj *libbpf.Obj
@@ -243,43 +264,43 @@ func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string
 	if ipv4Enabled {
 		v4Obj, err = loadProgram(logLevel, "4", udpNotSeen, excludeUDP)
 		if err != nil {
-			return err
+			return attachCheckErr("program load", err)
 		}
 		defer v4Obj.Close()
 
 		v46Obj, err := loadProgram(logLevel, "46", udpNotSeen, excludeUDP)
 		if err != nil {
-			return err
+			return attachCheckErr("program load", err)
 		}
 		defer v46Obj.Close()
 		err = attachProgram("connect", "4", pinDir, cgroupPath, v4Obj)
 		if err != nil {
-			return err
+			return attachCheckErr("program attach", err)
 		}
 		err = attachProgram("connect", "46", pinDir, cgroupPath, v46Obj)
 		if err != nil {
-			return err
+			return attachCheckErr("program attach", err)
 		}
 
 		if !excludeUDP {
 			err = attachProgram("sendmsg", "4", pinDir, cgroupPath, v4Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			err = attachProgram("recvmsg", "4", pinDir, cgroupPath, v4Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			err = attachProgram("sendmsg", "46", pinDir, cgroupPath, v46Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			err = attachProgram("recvmsg", "46", pinDir, cgroupPath, v46Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 		}
 	}
@@ -287,7 +308,7 @@ func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string
 	if ipv6Enabled {
 		v6Obj, err = loadProgram(logLevel, "6", udpNotSeen, excludeUDP)
 		if err != nil {
-			return err
+			return attachCheckErr("program load", err)
 		}
 		defer v6Obj.Close()
 		// If dual-stack, populate the jump maps with v6 ctlb programs.
@@ -295,24 +316,24 @@ func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string
 			for prog, index := range ctlbProgToIndex {
 				err = updateCTLBJumpMap(ctlbProgsMap[index], v6Obj, prog)
 				if err != nil {
-					return err
+					return attachCheckErr("program attach", err)
 				}
 			}
 		} else {
 			err = attachProgram("connect", "6", pinDir, cgroupPath, v6Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			if !excludeUDP {
 				err = attachProgram("sendmsg", "6", pinDir, cgroupPath, v6Obj)
 				if err != nil {
-					return err
+					return attachCheckErr("program attach", err)
 				}
 
 				err = attachProgram("recvmsg", "6", pinDir, cgroupPath, v6Obj)
 				if err != nil {
-					return err
+					return attachCheckErr("program attach", err)
 				}
 			}
 		}

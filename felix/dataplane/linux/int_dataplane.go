@@ -46,6 +46,7 @@ import (
 	bpfipsets "github.com/projectcalico/calico/felix/bpf/ipsets"
 	bpfmaps "github.com/projectcalico/calico/felix/bpf/maps"
 	bpfnat "github.com/projectcalico/calico/felix/bpf/nat"
+	"github.com/projectcalico/calico/felix/bpf/nat/sockterm"
 	bpfproxy "github.com/projectcalico/calico/felix/bpf/proxy"
 	"github.com/projectcalico/calico/felix/bpf/qos"
 	bpfringbuf "github.com/projectcalico/calico/felix/bpf/ringbuf"
@@ -1230,7 +1231,12 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			err = bpfnat.InstallConnectTimeLoadBalancer(true, config.BPFIpv6Enabled,
 				config.BPFCgroupV2, logLevel, config.BPFConntrackTimeouts.UDPTimeout, excludeUDP, bpfMaps.CommonMaps.CTLBProgramsMaps)
 			if err != nil {
-				log.WithError(err).Panic("BPFConnTimeLBEnabled but failed to attach connect-time load balancer, bailing out.")
+				log.WithError(err).Fatal("Failed to start the connect-time load balancer.")
+			}
+			if !excludeUDP {
+				if err := sockterm.SelfTest(sockterm.NetlinkDiag{}); err != nil {
+					log.WithError(err).Fatal("Failed to start the connect-time load balancer.")
+				}
 			}
 			log.Infof("Connect time load balancer enabled: %s", config.BPFConnTimeLB)
 		} else {

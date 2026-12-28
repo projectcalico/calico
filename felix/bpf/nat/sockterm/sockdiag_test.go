@@ -23,6 +23,8 @@ import (
 
 	. "github.com/onsi/gomega"
 	"golang.org/x/sys/unix"
+
+	"github.com/projectcalico/calico/felix/bpf/nat"
 )
 
 func TestDumpRequestEncoding(t *testing.T) {
@@ -134,4 +136,31 @@ func TestNetlinkDiagKernel(t *testing.T) {
 
 	stale := socks[0]
 	Expect(errors.Is(d.Destroy(stale), unix.ENOENT)).To(BeTrue(), "a destroyed socket is gone")
+}
+
+type destroyErrDiag struct {
+	NetlinkDiag
+	err error
+}
+
+func (d destroyErrDiag) Destroy(Socket) error {
+	return d.err
+}
+
+func TestSelfTest(t *testing.T) {
+	RegisterTestingT(t)
+
+	Expect(SelfTest(destroyErrDiag{})).To(Succeed())
+	Expect(SelfTest(destroyErrDiag{err: unix.ENOENT})).To(Succeed(), "a vanished socket counts as supported")
+
+	err := SelfTest(destroyErrDiag{err: unix.EOPNOTSUPP})
+	var sce *nat.StartupCheckError
+	Expect(errors.As(err, &sce)).To(BeTrue())
+	Expect(sce.Check).To(Equal("socket destroy"))
+	Expect(errors.Is(err, unix.EOPNOTSUPP)).To(BeTrue())
+	Expect(err.Error()).To(ContainSubstring(`startup check "socket destroy" failed`))
+
+	if os.Geteuid() == 0 {
+		Expect(SelfTest(NetlinkDiag{})).To(Succeed())
+	}
 }
