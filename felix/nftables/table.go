@@ -366,6 +366,13 @@ type TableOptions struct {
 
 	RefreshInterval time.Duration
 
+	// InsertMode ("insert" or "append") and PostWriteInterval only affect IPTablesNFTTable.
+	InsertMode        string
+	PostWriteInterval time.Duration
+
+	// NewCmdOverride for tests, if non-nil, factory to use instead of the real exec.Command()
+	NewCmdOverride cmdshim.CmdFactory
+
 	// SleepOverride for tests, if non-nil, replacement for time.Sleep()
 	SleepOverride func(d time.Duration)
 

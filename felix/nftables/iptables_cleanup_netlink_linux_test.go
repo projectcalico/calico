@@ -22,8 +22,6 @@ import (
 	"github.com/google/nftables"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
-	"github.com/projectcalico/calico/felix/rules/rulesdefs"
 )
 
 // fakeNftReader stands in for the netlink client, failing the rule dump for one chain.
@@ -72,35 +70,41 @@ var _ = Describe("iptables cleanup, reading the tables over netlink", func() {
 		}
 	})
 
-	read := func() (map[string]*iptablesTableState, error) {
-		return readTablesFrom(reader, nftables.TableFamilyIPv4, rulesdefs.SharedTables, func() { alive++ })
+	read := func(table string) (*iptablesTableState, error) {
+		return readTableFrom(reader, nftables.TableFamilyIPv4, table, func() { alive++ })
 	}
 
-	It("reads rules from the base chains only", func() {
-		states, err := read()
+	It("reads rules from its own table's base chains only", func() {
+		state, err := read("filter")
 		Expect(err).NotTo(HaveOccurred())
+		Expect(reader.rulesRead).To(ConsistOf("filter/INPUT"))
+		Expect(state.Chains).To(Equal([]iptablesChain{{Name: "INPUT", Base: true}, {Name: "cali-INPUT"}}))
+		Expect(state.Rules).To(Equal([]iptablesRule{{Chain: "INPUT", Handle: 7}}))
+	})
 
-		Expect(states).To(HaveKey("filter"))
-		Expect(states).To(HaveKey("nat"))
-		Expect(states).NotTo(HaveKey("calico"), "table we were not asked for")
-		Expect(reader.rulesRead).To(ConsistOf("filter/INPUT", "nat/POSTROUTING"))
-		Expect(states["filter"].Chains).To(HaveLen(2))
+	It("returns nothing for a table that doesn't exist", func() {
+		state, err := read("mangle")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state).To(BeNil())
+		Expect(reader.rulesRead).To(BeEmpty())
 	})
 
 	It("reports still-alive once per base chain", func() {
-		_, err := read()
+		reader.chains = append(reader.chains, &nftables.Chain{Name: "FORWARD", Table: reader.tables[0], Hooknum: hook})
+		_, err := read("filter")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(alive).To(Equal(2))
 	})
 
-	// One bad dump used to abort the pass, leaving every table unswept until the next refresh.
-	It("drops only the table whose rules it can't read", func() {
+	It("fails only for the table whose rules it can't read", func() {
 		reader.failFor = "INPUT"
 
-		states, err := read()
+		state, err := read("filter")
+		Expect(err).To(MatchError(ContainSubstring("INPUT")))
+		Expect(state).To(BeNil(), "a partial view could miss a rule of ours")
+
+		state, err = read("nat")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(states).NotTo(HaveKey("filter"))
-		Expect(states).To(HaveKey("nat"))
-		Expect(states["nat"].Rules).To(HaveLen(1))
+		Expect(state.Rules).To(HaveLen(1))
 	})
 })

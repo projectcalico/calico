@@ -288,14 +288,17 @@ func RunFelix(infra DatastoreInfra, id int, options TopologyOptions) *Felix {
 		c.Exec("sysctl", "-w", "net.ipv6.conf.all.forwarding=0")
 	}
 
-	if os.Getenv("FELIX_FV_NFTABLES") == "Enabled" {
+	nftMode := os.Getenv("FELIX_FV_NFTABLES") == "Enabled"
+	if nftMode {
 		// Flush all rules to make sure iptables doesn't interfere with nftables.
 		for _, table := range []string{"filter", "nat", "mangle", "raw"} {
 			c.Exec("iptables", "-F", "-t", table)
 		}
-
+	}
+	if nftMode && !(BPFMode() && !options.TestManagesBPF) {
 		// nftables mode requires that iptables be configured to allow by default. Otherwise, a default
-		// drop action will override any accept verdict made by nftables.
+		// drop action will override any accept verdict made by nftables. BPF mode adds its own
+		// accepts to the iptables filter table, so it keeps the DROP policy below.
 		c.Exec("iptables",
 			"-w", "10", // Retry this for 10 seconds, e.g. if something else is holding the lock
 			"-W", "100000", // How often to probe the lock in microsecs.
