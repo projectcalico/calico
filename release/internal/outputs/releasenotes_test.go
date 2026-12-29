@@ -120,7 +120,7 @@ func TestExtractReleaseNoteFromIssue(t *testing.T) {
 
 // The first repo's milestone is on a later page, and the second repo's is not.
 func TestReleaseNotesForAShippedRelease(t *testing.T) {
-	const milestone = `[{"number": 7, "title": "Calico v3.30.1", "state": "closed"}]`
+	milestone := fmt.Sprintf(`[{"number": 7, "title": "%s v3.30.1", "state": "closed"}]`, defaults.ProductName)
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

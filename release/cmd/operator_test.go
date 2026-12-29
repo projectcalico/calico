@@ -469,7 +469,7 @@ func TestOperatorRepo(t *testing.T) {
 				// Nothing answers for git, so each action stops at its pin.
 				_ = cmd.Run(context.Background(), args)
 				got := slices.ContainsFunc(r.Calls(), func(c command.Call) bool {
-					return c.Name == "git" && len(c.Args) > 0 && c.Args[0] == "clone"
+					return c.Name == "git" && len(c.Args) > 0 && c.Args[0] == "clone" && c.Args[len(c.Args)-1] == "operator"
 				})
 				if got != tc.wantClone {
 					t.Errorf("cloned = %v, want %v; calls = %+v", got, tc.wantClone, r.Calls())

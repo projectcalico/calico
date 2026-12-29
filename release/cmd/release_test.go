@@ -70,7 +70,7 @@ func TestReleaseNotesVersion(t *testing.T) {
 					return nil
 				},
 			}
-			if runErr := cmd.Run(context.Background(), append([]string{"notes"}, tc.args...)); runErr != nil {
+			if runErr := cmd.Run(context.Background(), append([]string{"notes", "--dev-tag-suffix", "0.dev"}, tc.args...)); runErr != nil {
 				t.Fatal(runErr)
 			}
 			if (err != nil) != tc.wantErr || got != tc.want {

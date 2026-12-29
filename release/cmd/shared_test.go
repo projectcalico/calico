@@ -144,19 +144,28 @@ func freshFlags(flags []cli.Flag) []cli.Flag {
 	for _, f := range flags {
 		switch v := f.(type) {
 		case *cli.StringFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		case *cli.StringSliceFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		case *cli.BoolFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		default:
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// A struct copy would keep that a flag was set but not its value, so the copy
+// would read neither its environment variable nor metadata.mk.
+func freshFlag[T any, C any, V cli.ValueCreator[T, C]](f *cli.FlagBase[T, C, V]) *cli.FlagBase[T, C, V] {
+	return &cli.FlagBase[T, C, V]{
+		Name: f.Name, Category: f.Category, DefaultText: f.DefaultText, Usage: f.Usage, HideDefault: f.HideDefault,
+		Sources: f.Sources, Required: f.Required, Hidden: f.Hidden, Local: f.Local,
+		Value: f.Value, Destination: f.Destination, Aliases: f.Aliases, TakesFile: f.TakesFile,
+		Action: f.Action, Config: f.Config, OnlyOnce: f.OnlyOnce,
+		Validator: f.Validator, ValidateDefaults: f.ValidateDefaults,
+	}
 }
 
 func containsAll(args, want []string) bool {
