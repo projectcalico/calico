@@ -3215,8 +3215,8 @@
           "Required": true,
           "OnParseFailure": "ReplaceWithDefault",
           "AllowedConfigSources": "All",
-          "Description": "When in BPF mode, controls which protocols the connect-time load balancer\nhandles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for\nTCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet\ninstead; when set to Disabled, all pod connections to services are, which keeps the service IP visible\nto a service mesh.",
-          "DescriptionHTML": "<p>When in BPF mode, controls which protocols the connect-time load balancer\nhandles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for\nTCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet\ninstead; when set to Disabled, all pod connections to services are, which keeps the service IP visible\nto a service mesh.</p>",
+          "Description": "When in BPF mode, controls which protocols the connect-time load balancer\nhandles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for\nTCP and UDP. When set to TCP, pod connections to services with UDP ports are translated by the BPF\nprograms on the pod's interface instead; when set to Disabled, all pod connections to services are, which\nkeeps the service IP visible to a service mesh.",
+          "DescriptionHTML": "<p>When in BPF mode, controls which protocols the connect-time load balancer\nhandles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for\nTCP and UDP. When set to TCP, pod connections to services with UDP ports are translated by the BPF\nprograms on the pod's interface instead; when set to Disabled, all pod connections to services are, which\nkeeps the service IP visible to a service mesh.</p>",
           "UserEditable": true,
           "GoType": "*v3.BPFConnectTimeLBType"
         },

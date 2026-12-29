@@ -3852,7 +3852,7 @@ func schema_pkg_apis_projectcalico_v3_FelixConfigurationSpec(ref common.Referenc
 					},
 					"bpfConnectTimeLoadBalancing": {
 						SchemaProps: spec.SchemaProps{
-							Description: "BPFConnectTimeLoadBalancing when in BPF mode, controls which protocols the connect-time load balancer handles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for TCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet instead; when set to Disabled, all pod connections to services are, which keeps the service IP visible to a service mesh. [Default: TCP]",
+							Description: "BPFConnectTimeLoadBalancing when in BPF mode, controls which protocols the connect-time load balancer handles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for TCP and UDP. When set to TCP, pod connections to services with UDP ports are translated by the BPF programs on the pod's interface instead; when set to Disabled, all pod connections to services are, which keeps the service IP visible to a service mesh. [Default: TCP]",
 							Type:        []string{"string"},
 							Format:      "",
 						},

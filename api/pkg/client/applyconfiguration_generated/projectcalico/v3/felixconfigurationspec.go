@@ -528,9 +528,9 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	BPFConnectTimeLoadBalancingEnabled *bool `json:"bpfConnectTimeLoadBalancingEnabled,omitempty"`
 	// BPFConnectTimeLoadBalancing when in BPF mode, controls which protocols the connect-time load balancer
 	// handles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for
-	// TCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet
-	// instead; when set to Disabled, all pod connections to services are, which keeps the service IP visible
-	// to a service mesh. [Default: TCP]
+	// TCP and UDP. When set to TCP, pod connections to services with UDP ports are translated by the BPF
+	// programs on the pod's interface instead; when set to Disabled, all pod connections to services are, which
+	// keeps the service IP visible to a service mesh. [Default: TCP]
 	BPFConnectTimeLoadBalancing *projectcalicov3.BPFConnectTimeLBType `json:"bpfConnectTimeLoadBalancing,omitempty"`
 	// BPFHostNetworkedNATWithoutCTLB is ignored. Sockets in the host network namespace always use connect-time
 	// load balancing, so Felix no longer routes host traffic to services through its NAT device.
