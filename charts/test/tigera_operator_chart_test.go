@@ -6,6 +6,7 @@ package charttest
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gruntwork-io/terratest/modules/helm"
@@ -170,4 +171,56 @@ func renderOperatorArgs(t *testing.T, options *helm.Options) ([]string, error) {
 		}
 	}
 	return nil, fmt.Errorf("no tigera-operator container in the rendered Deployment")
+}
+
+func TestInstallationKubernetesProvider(t *testing.T) {
+	// Helm 4 applies server-side, so rendering an empty provider conflicts with the
+	// value that operators up to v3.33 detect and write to the spec.
+	t.Run("leaves the provider out by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		spec, err := renderInstallationSpec(t, &helm.Options{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(spec).To(HaveKey("kubeletVolumePluginPath"))
+		g.Expect(spec).NotTo(HaveKey("kubernetesProvider"))
+	})
+
+	t.Run("renders a configured provider", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"installation.kubernetesProvider": "EKS"},
+		}
+
+		spec, err := renderInstallationSpec(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(spec).To(HaveKeyWithValue("kubernetesProvider", "EKS"))
+	})
+}
+
+// renderInstallationSpec returns the Installation's spec untyped, so a test can tell an
+// empty field from a missing one.
+func renderInstallationSpec(t *testing.T, options *helm.Options) (map[string]any, error) {
+	chartDir, err := filepath.Abs("../tigera-operator")
+	if err != nil {
+		return nil, err
+	}
+	output, err := helm.RenderTemplateE(t, options, chartDir, "tigera-operator", []string{"templates/crs/custom-resources.yaml"})
+	if err != nil {
+		return nil, err
+	}
+	for _, doc := range strings.Split(output, "\n---\n") {
+		var obj map[string]any
+		if err := helm.UnmarshalK8SYamlE(t, doc, &obj); err != nil {
+			return nil, err
+		}
+		if obj["kind"] != "Installation" {
+			continue
+		}
+		spec, ok := obj["spec"].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("no spec in rendered Installation %v", obj)
+		}
+		return spec, nil
+	}
+	return nil, fmt.Errorf("no Installation in the rendered chart")
 }
