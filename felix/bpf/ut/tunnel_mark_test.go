@@ -91,10 +91,6 @@ func TestTunnelRedirectNeighIPv6(t *testing.T) {
 	setup := func(t *testing.T, name string) netlink.Link {
 		RegisterTestingT(t)
 
-		// The kernel refuses an IPv6 FIB lookup on a device that does not forward.
-		setSysctl(t, "/proc/sys/net/ipv6/conf/all/disable_ipv6", "0")
-		setSysctl(t, "/proc/sys/net/ipv6/conf/all/forwarding", "1")
-
 		dst := dstV6CIDR.ToIPNet()
 		tunl := setupTunnelTest(t, name, &dst, net.ParseIP("dead:beef::1:1"))
 		hostIP = node1ipV6
@@ -148,6 +144,12 @@ func setupTunnelTest(t *testing.T, name string, dst *net.IPNet, vtep net.IP) net
 
 	tunl := createHostIf("tneigh_tunl0")
 	t.Cleanup(func() { _ = netlink.LinkDel(tunl) })
+	// IPv6 may start disabled on a new device, and the kernel then refuses
+	// an IPv6 route through it. Enable it on this device only: a write to
+	// conf/all reaches every device in the netns and cannot be undone by
+	// writing the old value back.
+	Expect(os.WriteFile("/proc/sys/net/ipv6/conf/"+tunl.Attrs().Name+"/disable_ipv6",
+		[]byte("0"), 0o644)).NotTo(HaveOccurred())
 	Expect(netlink.LinkSetUp(tunl)).NotTo(HaveOccurred())
 
 	// The kernel removes the route together with the device.
@@ -191,11 +193,4 @@ func runTunnelRedirect(t *testing.T, pkt []byte, mark int, wantNeigh bool, opts 
 		Expect(c[counters.RedirectNeigh]).To(BeZero())
 		Expect(c[counters.Redirect]).To(BeNumerically("==", 1))
 	}
-}
-
-func setSysctl(t *testing.T, path, value string) {
-	old, err := os.ReadFile(path)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(os.WriteFile(path, []byte(value), 0o644)).NotTo(HaveOccurred())
-	t.Cleanup(func() { _ = os.WriteFile(path, old, 0o644) })
 }
