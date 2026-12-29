@@ -74,6 +74,8 @@ type CTCleanupGlobalData struct {
 }
 
 type CTLBGlobalData struct {
-	UDPNotSeen time.Duration
-	ExcludeUDP bool
+	UDPNotSeen      time.Duration
+	HostProtos      uint8
+	PodProtos       uint8
+	HostNetnsCookie uint64
 }

@@ -437,11 +437,14 @@ out:
 }
 
 
-void bpf_ctlb_set_globals(struct bpf_map *map, uint udp_not_seen_timeo, bool exclude_udp)
+void bpf_ctlb_set_globals(struct bpf_map *map, uint udp_not_seen_timeo, __u8 host_protos, __u8 pod_protos,
+		__u64 host_netns_cookie)
 {
 	struct cali_ctlb_globals data = {
+		.host_netns_cookie = host_netns_cookie,
 		.udp_not_seen_timeo = udp_not_seen_timeo,
-		.exclude_udp = exclude_udp,
+		.host_protos = host_protos,
+		.pod_protos = pod_protos,
 	};
 
 	set_errno(bpf_map__set_initial_value(map, (void*)(&data), sizeof(data)));

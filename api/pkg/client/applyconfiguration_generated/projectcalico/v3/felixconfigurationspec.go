@@ -526,13 +526,16 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	//
 	// Deprecated: Use BPFConnectTimeLoadBalancing [Default: true]
 	BPFConnectTimeLoadBalancingEnabled *bool `json:"bpfConnectTimeLoadBalancingEnabled,omitempty"`
-	// BPFConnectTimeLoadBalancing when in BPF mode, controls whether Felix installs the connect-time load
-	// balancer. The connect-time load balancer is required for the host to be able to reach Kubernetes services
-	// and it improves the performance of pod-to-service connections.When set to TCP, connect time load balancing
-	// is available only for services with TCP ports. [Default: TCP]
+	// BPFConnectTimeLoadBalancing when in BPF mode, controls which protocols the connect-time load balancer
+	// handles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for
+	// TCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet
+	// instead; when set to Disabled, all pod connections to services are, which keeps the service IP visible
+	// to a service mesh. [Default: TCP]
 	BPFConnectTimeLoadBalancing *projectcalicov3.BPFConnectTimeLBType `json:"bpfConnectTimeLoadBalancing,omitempty"`
-	// BPFHostNetworkedNATWithoutCTLB when in BPF mode, controls whether Felix does a NAT without CTLB. This along with BPFConnectTimeLoadBalancing
-	// determines the CTLB behavior. [Default: Enabled]
+	// BPFHostNetworkedNATWithoutCTLB is ignored. Sockets in the host network namespace always use connect-time
+	// load balancing, so Felix no longer routes host traffic to services through its NAT device.
+	//
+	// Deprecated: ignored. [Default: Enabled]
 	BPFHostNetworkedNATWithoutCTLB *projectcalicov3.BPFHostNetworkedNATType `json:"bpfHostNetworkedNATWithoutCTLB,omitempty"`
 	// BPFExternalServiceMode in BPF mode, controls how connections from outside the cluster to services (node ports
 	// and cluster IPs) are forwarded to remote workloads.  If set to "Tunnel" then both request and response traffic

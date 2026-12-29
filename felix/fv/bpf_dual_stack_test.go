@@ -409,98 +409,86 @@ func describeBPFDualStackTests(ctlbEnabled, ipv6Dataplane bool) bool {
 			})
 		})
 
-		// CTLB is an intra-cluster connect-time NAT mechanism — by design
-		// it should not apply to external clients. However, the FV
-		// infrastructure attaches the connect-time hook globally, so
-		// when CTLB is enabled in the topology, the external client
-		// container ends up with the CTLB hook attached too. Its
-		// connect() calls then get NodePort-resolved at connect time,
-		// bypassing the BPF nodeport-NAT-then-encap path on the
-		// receiving node that this test exercises. Restrict to the
-		// non-CTLB scope so the external client acts as a real external
-		// client.
-		if !ctlbEnabled {
-			Context("with IPv6 host IP removed from one node only", func() {
-				var (
-					npPort         = uint16(30444)
-					testSvc        *v1.Service
-					externalClient *containers.Container
-				)
-				npClusterIPs := []string{"10.101.0.20", "dead:beef::abcd:0:0:20"}
+		Context("with IPv6 host IP removed from one node only", func() {
+			var (
+				npPort         = uint16(30444)
+				testSvc        *v1.Service
+				externalClient *containers.Container
+			)
+			npClusterIPs := []string{"10.101.0.20", "dead:beef::abcd:0:0:20"}
 
-				BeforeEach(func() {
-					k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
+			BeforeEach(func() {
+				k8sClient = infra.(*infrastructure.K8sDatastoreInfra).K8sClient
 
-					// Strip felix-1's IPv6 host IP from the K8s Node, but keep
-					// the v6 address on the docker eth0 — the external client
-					// still needs to reach felix-1 over v6 to trigger the BPF
-					// nodeport-forwarding path. From Felix's POV (driven by the
-					// calc graph from K8s state) the local v6 host IP is unknown.
-					node, err := k8sClient.CoreV1().Nodes().Get(
-						context.Background(), tc.Felixes[1].Hostname, metav1.GetOptions{})
-					Expect(err).NotTo(HaveOccurred())
-					delete(node.Annotations, "projectcalico.org/IPv6Address")
-					_, err = k8sClient.CoreV1().Nodes().Update(
-						context.Background(), node, metav1.UpdateOptions{})
-					Expect(err).NotTo(HaveOccurred())
-					node, err = k8sClient.CoreV1().Nodes().Get(
-						context.Background(), tc.Felixes[1].Hostname, metav1.GetOptions{})
-					Expect(err).NotTo(HaveOccurred())
-					node.Status.Addresses = []v1.NodeAddress{
-						{Type: v1.NodeInternalIP, Address: tc.Felixes[1].IP},
-					}
-					_, err = k8sClient.CoreV1().Nodes().UpdateStatus(
-						context.Background(), node, metav1.UpdateOptions{})
-					Expect(err).NotTo(HaveOccurred())
+				// Strip felix-1's IPv6 host IP from the K8s Node, but keep
+				// the v6 address on the docker eth0 — the external client
+				// still needs to reach felix-1 over v6 to trigger the BPF
+				// nodeport-forwarding path. From Felix's POV (driven by the
+				// calc graph from K8s state) the local v6 host IP is unknown.
+				node, err := k8sClient.CoreV1().Nodes().Get(
+					context.Background(), tc.Felixes[1].Hostname, metav1.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				delete(node.Annotations, "projectcalico.org/IPv6Address")
+				_, err = k8sClient.CoreV1().Nodes().Update(
+					context.Background(), node, metav1.UpdateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				node, err = k8sClient.CoreV1().Nodes().Get(
+					context.Background(), tc.Felixes[1].Hostname, metav1.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				node.Status.Addresses = []v1.NodeAddress{
+					{Type: v1.NodeInternalIP, Address: tc.Felixes[1].IP},
+				}
+				_, err = k8sClient.CoreV1().Nodes().UpdateStatus(
+					context.Background(), node, metav1.UpdateOptions{})
+				Expect(err).NotTo(HaveOccurred())
 
-					// Service with backend on felix-0 (which still has both
-					// v4 and v6). NodePort is reachable on either felix.
-					testSvc = k8sServiceForDualStack("test-np-no-v6", npClusterIPs,
-						w[0][0], 80, 8055, int32(npPort), "tcp")
-					_, err = k8sClient.CoreV1().Services(testSvc.Namespace).Create(
-						context.Background(), testSvc, metav1.CreateOptions{})
-					Expect(err).NotTo(HaveOccurred())
+				// Service with backend on felix-0 (which still has both
+				// v4 and v6). NodePort is reachable on either felix.
+				testSvc = k8sServiceForDualStack("test-np-no-v6", npClusterIPs,
+					w[0][0], 80, 8055, int32(npPort), "tcp")
+				_, err = k8sClient.CoreV1().Services(testSvc.Namespace).Create(
+					context.Background(), testSvc, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
 
-					externalClient = infrastructure.RunExtClientWithOpts(infra,
-						"ext-v6-np", infrastructure.ExtClientOpts{IPv6Enabled: true})
+				externalClient = infrastructure.RunExtClientWithOpts(infra,
+					"ext-v6-np", infrastructure.ExtClientOpts{IPv6Enabled: true})
 
-					tc.TriggerDelayedStart()
-				})
-
-				AfterEach(func() {
-					if externalClient != nil {
-						externalClient.Stop()
-					}
-				})
-
-				It("v6 NodePort via the no-v6 node fails for external clients with DroppedNoHostIP", func() {
-					ensureAllNodesBPFProgramsAttached(tc.Felixes)
-					Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(2),
-						"Service endpoints didn't get created? Is controller-manager happy?")
-
-					// External client → felix-1 v4 nodeport: works (felix-1 has v4 host IP,
-					// VXLAN encap to felix-0 succeeds).
-					// External client → felix-1 v6 nodeport: fails. felix-1 has no v6 host IP,
-					// so the BPF nodeport-forwarding path tries to VXLAN-encap with
-					// HOST_IPv6=0, hits ip_void(HOST_IP) in tc.c do_nat, drops the packet
-					// and increments the DroppedNoHostIP counter.
-					cc.ResetExpectations()
-					cc.ExpectSome(externalClient, TargetIP(tc.Felixes[1].IP), npPort)
-					cc.ExpectNone(externalClient, TargetIP(tc.Felixes[1].IPv6), npPort)
-					cc.CheckConnectivity()
-
-					// The connectivity assertion above already proves the drop;
-					// the counter check codifies *why* — it ties the drop to the
-					// new HOST_IP-aware encap site, not to some unrelated
-					// dataplane failure.
-					Eventually(func(g Gomega) {
-						ingress, egress := readDroppedNoHostIPCounter(g, tc.Felixes[1], "eth0")
-						g.Expect(ingress+egress).To(BeNumerically(">", 0),
-							"DroppedNoHostIP counter should have incremented on felix-1 eth0")
-					}, "10s", "1s").Should(Succeed())
-				})
+				tc.TriggerDelayedStart()
 			})
-		}
+
+			AfterEach(func() {
+				if externalClient != nil {
+					externalClient.Stop()
+				}
+			})
+
+			It("v6 NodePort via the no-v6 node fails for external clients with DroppedNoHostIP", func() {
+				ensureAllNodesBPFProgramsAttached(tc.Felixes)
+				Eventually(checkSvcEndpoints(k8sClient, testSvc), "10s").Should(Equal(2),
+					"Service endpoints didn't get created? Is controller-manager happy?")
+
+				// External client → felix-1 v4 nodeport: works (felix-1 has v4 host IP,
+				// VXLAN encap to felix-0 succeeds).
+				// External client → felix-1 v6 nodeport: fails. felix-1 has no v6 host IP,
+				// so the BPF nodeport-forwarding path tries to VXLAN-encap with
+				// HOST_IPv6=0, hits ip_void(HOST_IP) in tc.c do_nat, drops the packet
+				// and increments the DroppedNoHostIP counter.
+				cc.ResetExpectations()
+				cc.ExpectSome(externalClient, TargetIP(tc.Felixes[1].IP), npPort)
+				cc.ExpectNone(externalClient, TargetIP(tc.Felixes[1].IPv6), npPort)
+				cc.CheckConnectivity()
+
+				// The connectivity assertion above already proves the drop;
+				// the counter check codifies *why* — it ties the drop to the
+				// new HOST_IP-aware encap site, not to some unrelated
+				// dataplane failure.
+				Eventually(func(g Gomega) {
+					ingress, egress := readDroppedNoHostIPCounter(g, tc.Felixes[1], "eth0")
+					g.Expect(ingress+egress).To(BeNumerically(">", 0),
+						"DroppedNoHostIP counter should have incremented on felix-1 eth0")
+				}, "10s", "1s").Should(Succeed())
+			})
+		})
 	})
 }
 

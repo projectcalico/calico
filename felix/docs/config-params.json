@@ -3215,8 +3215,8 @@
           "Required": true,
           "OnParseFailure": "ReplaceWithDefault",
           "AllowedConfigSources": "All",
-          "Description": "When in BPF mode, controls whether Felix installs the connect-time load\nbalancer. The connect-time load balancer is required for the host to be able to reach Kubernetes services\nand it improves the performance of pod-to-service connections.When set to TCP, connect time load balancing\nis available only for services with TCP ports.",
-          "DescriptionHTML": "<p>When in BPF mode, controls whether Felix installs the connect-time load\nbalancer. The connect-time load balancer is required for the host to be able to reach Kubernetes services\nand it improves the performance of pod-to-service connections.When set to TCP, connect time load balancing\nis available only for services with TCP ports.</p>",
+          "Description": "When in BPF mode, controls which protocols the connect-time load balancer\nhandles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for\nTCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet\ninstead; when set to Disabled, all pod connections to services are, which keeps the service IP visible\nto a service mesh.",
+          "DescriptionHTML": "<p>When in BPF mode, controls which protocols the connect-time load balancer\nhandles for pod sockets. Sockets in the host network namespace always use connect-time load balancing for\nTCP and UDP. When set to TCP, pod connections to services with UDP ports are load balanced per packet\ninstead; when set to Disabled, all pod connections to services are, which keeps the service IP visible\nto a service mesh.</p>",
           "UserEditable": true,
           "GoType": "*v3.BPFConnectTimeLBType"
         },
@@ -3674,8 +3674,8 @@
           "Required": true,
           "OnParseFailure": "ReplaceWithDefault",
           "AllowedConfigSources": "All",
-          "Description": "When in BPF mode, controls whether Felix does a NAT without CTLB. This along with BPFConnectTimeLoadBalancing\ndetermines the CTLB behavior.",
-          "DescriptionHTML": "<p>When in BPF mode, controls whether Felix does a NAT without CTLB. This along with BPFConnectTimeLoadBalancing\ndetermines the CTLB behavior.</p>",
+          "Description": "Ignored. Sockets in the host network namespace always use connect-time\nload balancing, so Felix no longer routes host traffic to services through its NAT device.\n\nDeprecated: ignored.",
+          "DescriptionHTML": "<p>Ignored. Sockets in the host network namespace always use connect-time\nload balancing, so Felix no longer routes host traffic to services through its NAT device.</p>\n<p>Deprecated: ignored.</p>",
           "UserEditable": true,
           "GoType": "*v3.BPFHostNetworkedNATType"
         },

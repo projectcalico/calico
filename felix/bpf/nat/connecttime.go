@@ -70,6 +70,57 @@ var RecvMapParameters = maps.MapParameters{
 	Name:       "cali_ctlb_recv",
 }
 
+// StartupCheckError is a failed host CTLB startup check. Felix cannot run
+// without host CTLB, so it is fatal.
+type StartupCheckError struct {
+	Check string
+	Step  string
+	Err   error
+}
+
+func (e *StartupCheckError) Error() string {
+	if e.Step == "" {
+		return fmt.Sprintf("startup check %q failed: %v", e.Check, e.Err)
+	}
+	return fmt.Sprintf("startup check %q failed at %s: %v", e.Check, e.Step, e.Err)
+}
+
+func (e *StartupCheckError) Unwrap() error {
+	return e.Err
+}
+
+func attachCheckErr(step string, err error) error {
+	return &StartupCheckError{Check: "cgroup attach", Step: step, Err: err}
+}
+
+// Protocol bits of a CTLB scope, matching CTLB_PROTO_* in globals.h.
+const (
+	CTLBProtoTCP uint8 = 0x1
+	CTLBProtoUDP uint8 = 0x2
+)
+
+// CTLBScopes is the protocols that CTLB translates for host-netns sockets and
+// for all other sockets.
+type CTLBScopes struct {
+	Host uint8
+	Pod  uint8
+}
+
+func (s CTLBScopes) coversUDP() bool {
+	return (s.Host|s.Pod)&CTLBProtoUDP != 0
+}
+
+// HostNetnsCookie returns the cookie of the netns that Felix runs in, which
+// is the host netns.
+func HostNetnsCookie() (uint64, error) {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE)
+}
+
 func ProgramsMaps() []maps.Map {
 	return []maps.Map{
 		maps.NewPinnedMap(ConnMapParameters),
@@ -79,11 +130,6 @@ func ProgramsMaps() []maps.Map {
 }
 
 func RemoveConnectTimeLoadBalancer(ipv4Enabled bool, cgroupv2 string) error {
-	if os.Getenv("FELIX_DebugSkipCTLBCleanup") == "true" {
-		log.Info("FV special case: skipping CTLB cleanup")
-		return nil
-	}
-
 	bpfMount, err := utils.MaybeMountBPFfs()
 	if err != nil {
 		return fmt.Errorf("failed to mount bpffs: %w", err)
@@ -143,9 +189,9 @@ func detachCtlbPrograms(pinDir string) error {
 	return nil
 }
 
-func loadProgram(logLevel, ipver string, udpNotSeen time.Duration, excludeUDP bool) (*libbpf.Obj, error) {
+func loadProgram(logLevel, ipver string, globals *libbpf.CTLBGlobalData) (*libbpf.Obj, error) {
 	filename := path.Join(bpfdefs.ObjectDir, ProgFileName(logLevel, ipver))
-	obj, err := bpf.LoadObject(filename, &libbpf.CTLBGlobalData{UDPNotSeen: udpNotSeen, ExcludeUDP: excludeUDP})
+	obj, err := bpf.LoadObject(filename, globals)
 	if err != nil {
 		return nil, fmt.Errorf("error loading %s:%w", filename, err)
 	}
@@ -219,75 +265,85 @@ func updateCTLBJumpMap(jumpMap maps.Map, obj *libbpf.Obj, prog string) error {
 	return nil
 }
 
-func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string, udpNotSeen time.Duration, excludeUDP bool, ctlbProgsMap []maps.Map) error {
+func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string, udpNotSeen time.Duration, scopes CTLBScopes, ctlbProgsMap []maps.Map) error {
+	cookie, err := HostNetnsCookie()
+	if err != nil {
+		return attachCheckErr("host netns cookie", err)
+	}
+	globals := &libbpf.CTLBGlobalData{
+		UDPNotSeen:      udpNotSeen,
+		HostProtos:      scopes.Host,
+		PodProtos:       scopes.Pod,
+		HostNetnsCookie: cookie,
+	}
+	excludeUDP := !scopes.coversUDP()
+
 	bpfMount, err := utils.MaybeMountBPFfs()
 	if err != nil {
-		log.WithError(err).Error("Failed to mount bpffs, unable to do connect-time load balancing")
-		return err
+		return attachCheckErr("bpffs mount", err)
 	}
 
 	pinDir := path.Join(bpfMount, bpfdefs.CtlbPinDir)
 	if err = os.MkdirAll(pinDir, 0700); err != nil {
-		log.WithError(err).Error("Failed to create pin dir, unable to do connect-time load balancing")
-		return err
+		return attachCheckErr("pin dir", err)
 	}
 
 	cgroupPath, err := ensureCgroupPath(cgroupv2)
 	if err != nil {
-		return fmt.Errorf("failed to set-up cgroupv2: %w", err)
+		return attachCheckErr("cgroup mount", err)
 	}
 
 	var v4Obj, v6Obj *libbpf.Obj
 
 	// Load and attach v4, v46 CTLB program.
 	if ipv4Enabled {
-		v4Obj, err = loadProgram(logLevel, "4", udpNotSeen, excludeUDP)
+		v4Obj, err = loadProgram(logLevel, "4", globals)
 		if err != nil {
-			return err
+			return attachCheckErr("program load", err)
 		}
 		defer v4Obj.Close()
 
-		v46Obj, err := loadProgram(logLevel, "46", udpNotSeen, excludeUDP)
+		v46Obj, err := loadProgram(logLevel, "46", globals)
 		if err != nil {
-			return err
+			return attachCheckErr("program load", err)
 		}
 		defer v46Obj.Close()
 		err = attachProgram("connect", "4", pinDir, cgroupPath, v4Obj)
 		if err != nil {
-			return err
+			return attachCheckErr("program attach", err)
 		}
 		err = attachProgram("connect", "46", pinDir, cgroupPath, v46Obj)
 		if err != nil {
-			return err
+			return attachCheckErr("program attach", err)
 		}
 
 		if !excludeUDP {
 			err = attachProgram("sendmsg", "4", pinDir, cgroupPath, v4Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			err = attachProgram("recvmsg", "4", pinDir, cgroupPath, v4Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			err = attachProgram("sendmsg", "46", pinDir, cgroupPath, v46Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			err = attachProgram("recvmsg", "46", pinDir, cgroupPath, v46Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 		}
 	}
 	// Load the v6 CTLB program.
 	if ipv6Enabled {
-		v6Obj, err = loadProgram(logLevel, "6", udpNotSeen, excludeUDP)
+		v6Obj, err = loadProgram(logLevel, "6", globals)
 		if err != nil {
-			return err
+			return attachCheckErr("program load", err)
 		}
 		defer v6Obj.Close()
 		// If dual-stack, populate the jump maps with v6 ctlb programs.
@@ -295,24 +351,24 @@ func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string
 			for prog, index := range ctlbProgToIndex {
 				err = updateCTLBJumpMap(ctlbProgsMap[index], v6Obj, prog)
 				if err != nil {
-					return err
+					return attachCheckErr("program attach", err)
 				}
 			}
 		} else {
 			err = attachProgram("connect", "6", pinDir, cgroupPath, v6Obj)
 			if err != nil {
-				return err
+				return attachCheckErr("program attach", err)
 			}
 
 			if !excludeUDP {
 				err = attachProgram("sendmsg", "6", pinDir, cgroupPath, v6Obj)
 				if err != nil {
-					return err
+					return attachCheckErr("program attach", err)
 				}
 
 				err = attachProgram("recvmsg", "6", pinDir, cgroupPath, v6Obj)
 				if err != nil {
-					return err
+					return attachCheckErr("program attach", err)
 				}
 			}
 		}
@@ -320,8 +376,8 @@ func installCTLB(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string
 	return nil
 }
 
-func InstallConnectTimeLoadBalancer(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string, udpNotSeen time.Duration, excludeUDP bool, ctlbProgramsMap []maps.Map) error {
-	return installCTLB(ipv4Enabled, ipv6Enabled, cgroupv2, logLevel, udpNotSeen, excludeUDP, ctlbProgramsMap)
+func InstallConnectTimeLoadBalancer(ipv4Enabled, ipv6Enabled bool, cgroupv2 string, logLevel string, udpNotSeen time.Duration, scopes CTLBScopes, ctlbProgramsMap []maps.Map) error {
+	return installCTLB(ipv4Enabled, ipv6Enabled, cgroupv2, logLevel, udpNotSeen, scopes, ctlbProgramsMap)
 }
 
 func ProgFileName(logLevel, ipver string) string {

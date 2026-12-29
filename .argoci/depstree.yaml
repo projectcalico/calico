@@ -397,6 +397,7 @@ components:
       - ^felix/bpf/libbpf/[^/]*\.go$
       - ^felix/bpf/maps/[^/]*\.go$
       - ^felix/bpf/nat/[^/]*\.go$
+      - ^felix/bpf/nat/sockterm/[^/]*\.go$
       - ^felix/bpf/polprog/[^/]*\.go$
       - ^felix/bpf/profiling/[^/]*\.go$
       - ^felix/bpf/proxy/[^/]*\.go$
@@ -1435,6 +1436,7 @@ components:
       - ^felix/bpf/libbpf/[^/]*\.go$
       - ^felix/bpf/maps/[^/]*\.go$
       - ^felix/bpf/nat/[^/]*\.go$
+      - ^felix/bpf/nat/sockterm/[^/]*\.go$
       - ^felix/bpf/polprog/[^/]*\.go$
       - ^felix/bpf/profiling/[^/]*\.go$
       - ^felix/bpf/proxy/[^/]*\.go$
