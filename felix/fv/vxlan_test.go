@@ -177,6 +177,17 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ VXLAN topology before addin
 				cc.CheckConnectivity()
 			})
 
+			// The receiver's BPF program accepts a wrong inner MAC, so connectivity alone would not catch it.
+			_ = BPFMode() && enableIPv6 && It("_BPF_ should send IPv6 to the MAC of the remote VXLAN device", func() {
+				remoteMAC, err := felixes[1].ExecOutput("cat", "/sys/class/net/vxlan.calico/address")
+				Expect(err).NotTo(HaveOccurred())
+				remoteMAC = strings.TrimSpace(remoteMAC)
+				Eventually(func() string {
+					out, _ := felixes[0].ExecOutput("ip", "-6", "neigh", "show", "dev", "vxlan.calico", felixes[1].IPv6)
+					return out
+				}, "10s", "200ms").Should(ContainSubstring("lladdr " + remoteMAC))
+			})
+
 			_ = BPFMode() && It("should share the VXLAN port with another VNI-filtering device", func() {
 				if !kernelSupportsVNIFilter() {
 					Skip("kernel does not support VXLAN vnifilter")

@@ -693,8 +693,8 @@ deny:
 	rc = TC_ACT_SHOT;
 
 allow:
-	/* In-kernel decap can deliver an inner frame addressed to the sender's
-	 * choice of MAC, which local delivery would drop. */
+	/* Nodes without BPF send IPv6 to the IPv6 VTEP MAC; older BPF nodes
+	 * send other MACs. Local delivery would drop them. */
 	if (IFACE_ENCAPS && CALI_F_TO_HOST && rc != TC_ACT_SHOT &&
 			ctx->skb->pkt_type == PACKET_OTHERHOST) {
 		bpf_skb_change_type(ctx->skb, PACKET_HOST);
