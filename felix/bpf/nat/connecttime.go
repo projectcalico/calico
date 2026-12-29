@@ -130,11 +130,6 @@ func ProgramsMaps() []maps.Map {
 }
 
 func RemoveConnectTimeLoadBalancer(ipv4Enabled bool, cgroupv2 string) error {
-	if os.Getenv("FELIX_DebugSkipCTLBCleanup") == "true" {
-		log.Info("FV special case: skipping CTLB cleanup")
-		return nil
-	}
-
 	bpfMount, err := utils.MaybeMountBPFfs()
 	if err != nil {
 		return fmt.Errorf("failed to mount bpffs: %w", err)

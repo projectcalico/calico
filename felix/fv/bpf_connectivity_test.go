@@ -634,9 +634,7 @@ func bpfPolicyConnectivityTests(bt *bpfTestContext) {
 				"Service endpoints didn't get created. Is controller-manager happy?")
 
 			natK := nat.NewNATKey(net.ParseIP(testSvc.Spec.ClusterIP), 80, bt.numericProto)
-			// Check all felixes. In the shared-cgroup FV environment, felix-0's
-			// CTLB program intercepts the sendmsg from hostW[1], so felix-0's NAT
-			// maps must have the backend too, not only felix-1's.
+			// felix-1's CTLB translates hostW[1]'s sendmsg; check every felix anyway.
 			for _, f := range bt.tc.Felixes {
 				Eventually(func() bool {
 					natmaps, be, _ := dumpNATMapsAny(4, f)

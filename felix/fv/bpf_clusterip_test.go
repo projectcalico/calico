@@ -808,9 +808,7 @@ func bpfClusterIPServiceTests(bt *bpfTestContext) {
 					natFtKey = nat.NewNATKey(net.ParseIP(ip), port, bt.numericProto)
 					family = 4
 				}
-				// Check all felixes. In the shared-cgroup FV environment,
-				// felix-0's CTLB program intercepts connects from all
-				// containers, so its NAT maps must be synced too.
+				// Each felix's CTLB translates connects from its own container.
 				for _, f := range bt.tc.Felixes {
 					Eventually(func() bool {
 						m, be, _ := dumpNATMapsAny(family, f)

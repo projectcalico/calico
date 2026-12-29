@@ -55,10 +55,6 @@ var atomicCounter uint32
 
 var cwLogDir = os.Getenv("FV_CWLOGDIR")
 
-// FIXME: isolate individual Felix instances in their own cgroups.  Unfortunately, this doesn't work on systems that are using cgroupv1
-// see https://elixir.bootlin.com/linux/v5.3.11/source/include/linux/cgroup-defs.h#L788 for explanation.
-const CreateCgroupV2 = false
-
 type Felix struct {
 	*containers.Container
 
@@ -200,11 +196,9 @@ func RunFelix(infra DatastoreInfra, id int, options TopologyOptions) *Felix {
 		} else {
 			logrus.Info("FELIX_FV_ENABLE_BPF=true but test manages BPF state itself, not using env var")
 		}
-
-		if CreateCgroupV2 {
-			envVars["FELIX_DEBUGBPFCGROUPV2"] = containerName
-		}
 	}
+	// Felixes share the host, so each attaches CTLB to its own container cgroup.
+	envVars["FV_CTLB_OWN_CGROUP"] = "true"
 
 	// For FV, tell Felix to write CloudWatch logs to a file instead of to the real
 	// AWS API.  Whether logs are actually generated, at all, still depends on
@@ -336,9 +330,6 @@ func (f *Felix) Stop() {
 		if err != nil {
 			logrus.WithError(err).Warn("Failed to clean up BPF connect-time state")
 		}
-	}
-	if CreateCgroupV2 {
-		_ = f.ExecMayFail("rmdir", path.Join("/run/calico/cgroup/", f.Name))
 	}
 	f.FlowServerStop()
 
