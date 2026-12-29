@@ -304,17 +304,6 @@ func StartNNodeTopology(
 		// Different log prefix for each Felix.
 		optsPerFelix[i].ExtraEnvVars["BPF_LOG_PFX"] = fmt.Sprintf("%d-", i)
 
-		// Only the first Felix enables the BPF connect-time load balancer, as
-		// we get unpredictable behaviour if more than one Felix enables it on the same
-		// host.  So, disable CTLB handling for subsequent Felixes.
-		if i > 0 {
-			optsPerFelix[i].ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancingEnabled"] = "false"
-			optsPerFelix[i].ExtraEnvVars["FELIX_BPFConnectTimeLoadBalancing"] = string(api.BPFConnectTimeLBDisabled)
-			if optsPerFelix[i].ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] == "" {
-				optsPerFelix[i].ExtraEnvVars["FELIX_BPFHostNetworkedNATWithoutCTLB"] = string(api.BPFHostNetworkedNATDisabled)
-			}
-			optsPerFelix[i].ExtraEnvVars["FELIX_DebugSkipCTLBCleanup"] = "true"
-		}
 	}
 
 	// Now start the Felixes.

@@ -353,6 +353,7 @@ local:felix/bpf/legacy
 local:felix/bpf/libbpf
 local:felix/bpf/maps
 local:felix/bpf/nat
+local:felix/bpf/nat/sockterm
 local:felix/bpf/polprog
 local:felix/bpf/profiling
 local:felix/bpf/proxy

@@ -1067,7 +1067,8 @@ func TestCTLBAttach(t *testing.T) {
 		defer bpfmaps.Close()
 
 		commonMaps := bpfmaps.CommonMaps
-		err = nat.InstallConnectTimeLoadBalancer(v4, v6, "", "debug", 60*time.Second, false, commonMaps.CTLBProgramsMaps)
+		err = nat.InstallConnectTimeLoadBalancer(v4, v6, "", "debug", 60*time.Second,
+			nat.CTLBScopes{Host: nat.CTLBProtoTCP | nat.CTLBProtoUDP, Pod: nat.CTLBProtoTCP | nat.CTLBProtoUDP}, commonMaps.CTLBProgramsMaps)
 		Expect(err).NotTo(HaveOccurred())
 
 		checkPinPath := func(pinPath string, mustExist bool) {

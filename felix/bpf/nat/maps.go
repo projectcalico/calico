@@ -877,6 +877,16 @@ func (k SendRecvMsgKey) Port() uint16 {
 	return uint16(port >> 16)
 }
 
+// NewSendRecvMsgKey builds the key under which CTLB records the reverse
+// translation of a socket to a backend.
+func NewSendRecvMsgKey(cookie uint64, ip net.IP, port uint16) SendRecvMsgKey {
+	var k SendRecvMsgKey
+	binary.LittleEndian.PutUint64(k[0:8], cookie)
+	copy(k[8:12], ip.To4())
+	binary.BigEndian.PutUint16(k[12:14], port)
+	return k
+}
+
 func (k SendRecvMsgKey) String() string {
 	return fmt.Sprintf("SendRecvMsgKey{Cookie: 0x%016x, IP: %+v, Port: %+v}", k.Cookie(), k.IP(), k.Port())
 }

@@ -68,6 +68,7 @@ type KubeProxy struct {
 	dsrEnabled bool
 
 	ctlbUDPAffinityTimeo time.Duration
+	udpSocketCleaner     UDPSocketCleaner
 }
 
 // StartKubeProxy start a new kube-proxy if there was no error
@@ -166,6 +167,9 @@ func (kp *KubeProxy) run(hostIPs []net.IP, hostMetadata map[string]*proto.HostMe
 		kp.rt, kp.excludedCIDRs, kp.maglevLUTSize, kp.ctlbUDPAffinityTimeo)
 	if err != nil {
 		return errors.WithMessage(err, "new bpf syncer")
+	}
+	if kp.udpSocketCleaner != nil {
+		syncer.SetUDPSocketCleaner(kp.udpSocketCleaner)
 	}
 
 	if kp.proxy == nil {

@@ -172,6 +172,9 @@ type Syncer struct {
 	affinityValueFromBytes func([]byte) nat.AffinityValueInterface
 
 	excludedCIDRs *ip.CIDRTrie
+
+	udpSocketCleaner UDPSocketCleaner
+	udpEndpoints     map[ipPort]map[ipPort]struct{}
 }
 
 type ipPort struct {
@@ -553,8 +556,8 @@ func (s *Syncer) addActiveEps(id uint32, svc Service, eps []k8sp.Endpoint) {
 	epsmap := make(map[ipPort]struct{})
 	s.activeEpsMap[id] = epsmap
 	for _, ep := range eps {
-		if ep.IsTerminating() && svc.Protocol() == v1.ProtocolUDP && svc.ReapTerminatingUDP() {
-			continue // do not add this endpoint, treat it as if does not exist anymore
+		if !conntrackKeepsEndpoint(svc, ep) {
+			continue
 		}
 		port := ep.Port() // it is error free by this point
 		epsmap[ipPort{
@@ -886,6 +889,8 @@ func (s *Syncer) Apply(state DPSyncerState) error {
 		// are anyway. Will get resolved once we get in a good state
 		return err
 	}
+
+	s.reportUDPChanges(!s.synced)
 
 	// we are fully synced now
 	if !s.synced {

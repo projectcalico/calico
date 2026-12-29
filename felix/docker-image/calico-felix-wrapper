@@ -34,6 +34,17 @@ fi
 # connection ends up being untracked, causing it to be dropped in BPF mode.
 iptables -A FORWARD -m conntrack --ctstate ESTABLISHED -m comment --comment "cali:workaround"
 
+# FV runs several Felixes on one host, so each attaches CTLB to its own container cgroup.
+if [ "$FV_CTLB_OWN_CGROUP" == "true" ] && [ -z "$FELIX_DEBUGBPFCGROUPV2" ]; then
+  own_cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup)
+  if [ -z "$own_cgroup" ] || [ "$own_cgroup" == "/" ]; then
+    echo "calico-felix-wrapper: FV_CTLB_OWN_CGROUP needs a cgroup v2 container cgroup, got '$own_cgroup'"
+    exit 1
+  fi
+  export FELIX_DEBUGBPFCGROUPV2="$own_cgroup"
+  echo "calico-felix-wrapper: CTLB cgroup $FELIX_DEBUGBPFCGROUPV2"
+fi
+
 while true; do
   if [ "$DELAY_FELIX_START" == "true" ]; then
     while [ ! -e /start-trigger ]; do
