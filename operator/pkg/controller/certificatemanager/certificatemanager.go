@@ -79,6 +79,11 @@ type certificateManager struct {
 	// create new CAs. Most instances should simply read the existing CA and use it to sign
 	// certificates.
 	allowCACreation bool
+
+	// The CSR init image is resolved from these only where a key pair runs that
+	// container, so an ImageSet needn't list an image nothing deploys.
+	installation *operatorv1.InstallationSpec
+	imageSet     *operatorv1.ImageSet
 }
 
 // CertificateManager can sign new certificates and has methods to retrieve existing KeyPairs and Certificates. If a user
@@ -93,7 +98,7 @@ type CertificateManager interface {
 	// CreateCSRKeyPair returns a KeyPair that relies on issuing Certificate Signing Requests to the kubernetes api to be
 	// signed by OperatorCSRSignerName. This means that pkg/controller/csr/csr_controller.go will end up signing the CSR
 	// using the private key of the certificate manager.
-	CreateCSRKeyPair(secretName, secretNamespace string, dnsNames []string) certificatemanagement.KeyPairInterface
+	CreateCSRKeyPair(secretName, secretNamespace string, dnsNames []string) (certificatemanagement.KeyPairInterface, error)
 	// GetCertificate returns a Certificate. If the certificate is not found, nil is returned.
 	GetCertificate(cli client.Client, secretName, secretNamespace string) (certificatemanagement.CertificateInterface, error)
 	// CreateTrustedBundle creates a TrustedBundle, which provides standardized methods for mounting a bundle of certificates to trust.
@@ -160,7 +165,7 @@ func Create(cli client.Client, installation *operatorv1.InstallationSpec, cluste
 
 	// Create a certificatemanager instance and apply any user-provided options to
 	// initialize it.
-	cm := &certificateManager{log: log, caSecretName: certificatemanagement.CASecretName}
+	cm := &certificateManager{log: log, caSecretName: certificatemanagement.CASecretName, installation: installation}
 	for _, opt := range opts {
 		if err := opt(cm); err != nil {
 			return nil, err
@@ -170,18 +175,17 @@ func Create(cli client.Client, installation *operatorv1.InstallationSpec, cluste
 
 	var certificateManagementEnabled bool
 	if installation != nil {
-		imageSet, err := imageset.GetImageSet(context.Background(), cli)
-		if err != nil {
-			return nil, err
-		}
-		// We instantiate csrImage regardless of whether certificate management is enabled; it may still be used.
-		// The init container runs out of the combined image as a key-cert-provisioner subcommand.
-		csrImage, err = components.ReferenceFor(components.ImageKeyCalico, installation, imageSet)
+		cm.imageSet, err = imageset.GetImageSet(context.Background(), cli)
 		if err != nil {
 			return nil, err
 		}
 
 		if installation.CertificateManagement != nil {
+			csrImage, err = cm.csrImage()
+			if err != nil {
+				return nil, err
+			}
+
 			// Configured to use certificate management. Get the CACert from
 			// the installation spec.
 			certificateManagement = installation.CertificateManagement
@@ -283,7 +287,11 @@ func (cm *certificateManager) AddToStatusManager(statusManager status.StatusMana
 	}
 }
 
-func (cm *certificateManager) CreateCSRKeyPair(secretName, namespace string, dnsNames []string) certificatemanagement.KeyPairInterface {
+func (cm *certificateManager) CreateCSRKeyPair(secretName, namespace string, dnsNames []string) (certificatemanagement.KeyPairInterface, error) {
+	csrImage, err := cm.csrImage()
+	if err != nil {
+		return nil, err
+	}
 	return &certificatemanagement.KeyPair{
 		Name: secretName,
 		CertificateManagement: &operatorv1.CertificateManagement{
@@ -291,10 +299,19 @@ func (cm *certificateManager) CreateCSRKeyPair(secretName, namespace string, dns
 			SignerName: OperatorCSRSignerName,
 		},
 		DNSNames:       dnsNames,
-		CSRImage:       cm.keyPair.CSRImage,
+		CSRImage:       csrImage,
 		Namespace:      namespace,
 		CertificatePEM: cm.keyPair.CertificatePEM,
+	}, nil
+}
+
+// csrImage is the image a key pair's CSR init container runs: the combined image,
+// as its key-cert-provisioner subcommand.
+func (cm *certificateManager) csrImage() (string, error) {
+	if cm.installation == nil {
+		return "", fmt.Errorf("no Installation to resolve the CSR image from")
 	}
+	return components.ReferenceFor(components.ImageKeyCalico, cm.installation, cm.imageSet)
 }
 
 // GetOrCreateKeyPair returns a KeyPair. If one exists, some checks are performed. Otherwise, a new KeyPair is created.

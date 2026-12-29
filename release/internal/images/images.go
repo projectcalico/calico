@@ -284,6 +284,9 @@ type settings struct {
 	deps  []Dependency
 	refs  steps.RefRecorder
 
+	// hashrelease is the one a retag copies; only checkRetag reads it.
+	hashrelease string
+
 	// resolve reports a published tag's digest. Defaults to the registry.
 	resolve registry.DigestResolver
 
@@ -425,6 +428,17 @@ func WithRetag(registry, tag string, skipDev bool) PublishOption {
 	})
 }
 
+// FromHashrelease names the hashrelease a retag copies. It must follow WithRetag.
+func FromHashrelease(name string) PublishOption {
+	return publishSetting(func(s *settings) error {
+		if s.retag == nil {
+			return fmt.Errorf("a hashrelease is only copied by a retag; set WithRetag first")
+		}
+		s.hashrelease = name
+		return nil
+	})
+}
+
 func WithScan(req *ScanRequest) PublishResolveOption {
 	return publishResolveSetting(func(s *settings) error {
 		if req == nil {
@@ -471,6 +485,10 @@ func WithForce(force bool) PublishOption {
 		return nil
 	})
 }
+
+// checkRetag sees the units a retag is about to copy. A product that records
+// what its hashreleases tested swaps it in; it must not fail the publish.
+var checkRetag = func(settings, []unit) {}
 
 type retag struct {
 	registry string

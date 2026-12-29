@@ -73,6 +73,16 @@ const (
 	CASecretLabel = "operator.tigera.io/istio-ca"
 	// CACertsHashAnnotation on the istiod pod template rolls istiod when cacerts changes.
 	CACertsHashAnnotation = "hash.operator.tigera.io/cacerts"
+	// ZTunnelTrustHashAnnotation on the ztunnel pod template rolls ztunnel when
+	// the roots it trusts beyond the signers' own change, once istiod serves them.
+	ZTunnelTrustHashAnnotation = "hash.operator.tigera.io/istio-trust-anchors"
+	// ZTunnelTrustRollPendingAnnotation on cacerts marks a change to those roots
+	// that waits for istiod, and ZTunnelTrustRollCountAnnotation counts the
+	// ones that settled, so the record survives an operator restart. The ztunnel
+	// DaemonSet carries the count its hash stands for, which shows a cacerts
+	// that is behind it.
+	ZTunnelTrustRollPendingAnnotation = "operator.tigera.io/istio-ztunnel-trust-roll-pending"
+	ZTunnelTrustRollCountAnnotation   = "operator.tigera.io/istio-ztunnel-trust-roll-count"
 
 	DefaultTrustDomain = "cluster.local"
 

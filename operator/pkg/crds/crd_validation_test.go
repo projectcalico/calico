@@ -62,6 +62,8 @@ var _ = Describe("CRD schema validation", Ordered, func() {
 	AfterEach(func() {
 		istio := &opv1.Istio{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 		Expect(client.IgnoreNotFound(c.Delete(ctx, istio))).To(Succeed())
+		goldmane := &opv1.Goldmane{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+		Expect(client.IgnoreNotFound(c.Delete(ctx, goldmane))).To(Succeed())
 	})
 
 	Describe("Istio", func() {
@@ -162,6 +164,26 @@ var _ = Describe("CRD schema validation", Ordered, func() {
 			Entry("accepts the maximum", 24*time.Hour, true),
 			Entry("rejects less than the minimum", 10*time.Minute-time.Second, false),
 			Entry("rejects more than the maximum", 24*time.Hour+time.Second, false),
+		)
+	})
+
+	Describe("Goldmane", func() {
+		DescribeTable("metricsPort is a TCP port or zero",
+			func(port int32, valid bool) {
+				err := c.Create(ctx, &opv1.Goldmane{
+					ObjectMeta: metav1.ObjectMeta{Name: "default"},
+					Spec:       opv1.GoldmaneSpec{MetricsPort: &port},
+				})
+				if valid {
+					Expect(err).NotTo(HaveOccurred())
+				} else {
+					Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected an Invalid error, got %v", err)
+				}
+			},
+			Entry("accepts zero, which disables metrics", int32(0), true),
+			Entry("accepts the highest port", int32(65535), true),
+			Entry("rejects a negative port", int32(-1), false),
+			Entry("rejects a port above 65535", int32(70000), false),
 		)
 	})
 })

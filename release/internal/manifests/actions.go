@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/fsutil"
@@ -218,9 +219,40 @@ var (
 	operatorManifest = "tigera-operator.yaml"
 )
 
-// Versions returns the product and operator versions the manifests in the tree are at.
-func Versions(repoRoot string) (version.Version, version.Version, error) {
+// branchTagError means an image carries a release branch's name, as it does
+// until that branch's first release.
+type branchTagError struct {
+	image, manifest, stream string
+}
+
+func (e *branchTagError) Error() string {
+	return fmt.Sprintf("%s in manifest %s is tagged with a release branch name", e.image, e.manifest)
+}
+
+// Versions returns the product and operator versions the manifests in the tree
+// are at. Before a branch's first release, both come from its cut's dev tag.
+func Versions(r command.CommandRunner, repoRoot string) (version.Version, version.Version, error) {
 	productVersion, err := versionFromManifest(repoRoot, productManifest, productImage)
+	var branchTag *branchTagError
+	if errors.As(err, &branchTag) {
+		desc, err := command.Git(r).In(repoRoot).Version(true)
+		if err != nil {
+			return version.Version{}, version.Version{}, fmt.Errorf("git version: %w", err)
+		}
+		gitVer, err := version.New(desc)
+		if err != nil {
+			return version.Version{}, version.Version{}, fmt.Errorf("no version tag found from %q, tags may need fetching: %w", desc, err)
+		}
+		first, err := version.DetermineReleaseVersion(gitVer, defaults.DevTagSuffix())
+		if err != nil {
+			return version.Version{}, version.Version{}, fmt.Errorf("first release from %s: %w", gitVer, err)
+		}
+		// A dev tag from another stream means this branch's own cut tag is missing.
+		if want := strings.Split(branchTag.stream, "-")[0]; first.PrimaryStream() != want {
+			return version.Version{}, version.Version{}, fmt.Errorf("dev tag %s is not on the %s stream", desc, want)
+		}
+		return first, first, nil
+	}
 	if err != nil {
 		return version.Version{}, version.Version{}, err
 	}
@@ -242,6 +274,9 @@ func versionFromManifest(repoRoot, manifest, imgMatch string) (version.Version, 
 			continue
 		}
 		ver := tag.TagStr()
+		if stream, ok := branch.ParseReleaseBranch(defaults.ReleaseBranchPrefix(), ver); ok {
+			return version.Version{}, &branchTagError{image: i, manifest: manifest, stream: stream}
+		}
 		// On the default branch the image is tagged "master", which is not a
 		// valid semver; treat it as the v0.0.0 dev version.
 		if ver == defaults.Branch {

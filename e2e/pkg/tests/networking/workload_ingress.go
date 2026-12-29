@@ -226,8 +226,10 @@ var ingressScenarioTable = []ingressScenario{
 		dest:          "node1NodePort",
 		requires:      []capability.Capability{capability.NodePortAcrossNodes, capability.HostNetworkServices},
 		bpfExpect:     noSNAT,
-		xtablesExpect: snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
-		ipvsExpect:    snatWorkingPolicy, // SNATs to tunnel IP, CIDR policy matches it
+		// node1 forwards to the server's node and SNATs to its own tunnel IP, which the
+		// allow-by-CIDR policy (node0's addresses only) doesn't list, so both clients stay blocked.
+		xtablesExpect: snatNoWorkingPolicy,
+		ipvsExpect:    snatNoWorkingPolicy,
 		vppExpect:     snatNoWorkingPolicy,
 	},
 	// Scenario 13 (localhost NodePort) is intentionally omitted.

@@ -1715,7 +1715,7 @@ type FlowKey struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// SourceName is the name of the source for this Flow.
 	// The value is contextualized by the source_type field:
-	// - For WorkloadEndpoint, this represents a set of pods that share a GenerateName.
+	// - For WorkloadEndpoint, this represents a set of pods that share a GenerateName, or all runs of a CronJob.
 	// - For HostEndpoint, this is the host endpoint name.
 	// - For NetworkSet, it is the name of the network set.
 	// - For Network, this is either "pub" for a public network, or "pvt" for a private network.
@@ -1727,7 +1727,7 @@ type FlowKey struct {
 	SourceType EndpointType `protobuf:"varint,3,opt,name=source_type,json=sourceType,proto3,enum=goldmane.EndpointType" json:"source_type,omitempty"`
 	// DestName is the name of the destination for this Flow.
 	// The value is contextualized by the source_type field:
-	// - For WorkloadEndpoint, this represents a set of pods that share a GenerateName.
+	// - For WorkloadEndpoint, this represents a set of pods that share a GenerateName, or all runs of a CronJob.
 	// - For HostEndpoint, this is the host endpoint name.
 	// - For NetworkSet, it is the name of the network set.
 	// - For Network, this is either "pub" for a public network, or "pvt" for a private network.

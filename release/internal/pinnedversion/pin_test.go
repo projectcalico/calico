@@ -42,7 +42,7 @@ var testComponents = func() map[string]registry.Component {
 		apiComponentName:              {Version: testProductVersion},
 		calicoComponentName:           {Version: testProductVersion},
 		networkingCalicoComponentName: {Version: "release-v3.31"},
-		flannelComponentName:          FlannelComponent,
+		FlannelComponentName:          FlannelComponent,
 		testImageComponent:            {Version: testProductVersion},
 	}
 }

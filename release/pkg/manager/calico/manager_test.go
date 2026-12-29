@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -511,7 +512,7 @@ func TestPublishPlan(t *testing.T) {
 	hashreleaseCheck := func(r *CalicoManager) error {
 		t.Helper()
 		for _, n := range r.publishPlan() {
-			if n.Name == distribution.HashreleasePublishStep {
+			if n.Name == hashreleaseserver.PublishStep {
 				return n.Preflight()
 			}
 		}
@@ -527,13 +528,17 @@ func TestPublishPlan(t *testing.T) {
 	}{
 		{name: "no bucket", validate: true, wantErr: true},
 		{name: "a bucket", bucket: "hashreleases", validate: true},
-		{name: "skipped without validation"},
+		{name: "no bucket without validation", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashreleaseConfig: hashreleaseserver.Config{BucketName: tc.bucket}}
+			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashrelease: hashreleaseserver.Hashrelease{Name: "hr"}, hashreleaseConfig: hashreleaseserver.Config{BucketName: tc.bucket}}
 			err := hashreleaseCheck(r)
-			if got := err != nil && strings.Contains(err.Error(), missing); got != tc.wantErr {
-				t.Errorf("hashrelease publish Preflight = %v, want %q %v", err, missing, tc.wantErr)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), missing) {
+					t.Errorf("hashrelease publish Preflight = %v, want %q", err, missing)
+				}
+			} else if err != nil {
+				t.Errorf("hashrelease publish Preflight = %v, want nil", err)
 			}
 		})
 	}
@@ -1659,7 +1664,7 @@ func TestResolveContainerImages(t *testing.T) {
 			return "", false, nil
 		}
 		for _, n := range m.publishPlan() {
-			if n.Name == distribution.HashreleasePublishStep {
+			if n.Name == hashreleaseserver.PublishStep {
 				_ = n.Preflight()
 			}
 		}
@@ -1879,7 +1884,11 @@ func enableScan(t *testing.T, m *CalicoManager) *scanLog {
 	}))
 	t.Cleanup(srv.Close)
 	m.imageScanning = true
-	m.imageScanningConfig = imagescanner.Config{APIURL: srv.URL, Token: "token", Scanner: "scanner"}
+	apiURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.imageScanningConfig = imagescanner.Config{APIURL: apiURL, Token: "token", Scanner: "scanner"}
 	m.components = map[string]registry.Component{"calico": {Image: "calico", Version: m.calicoVersion.String()}}
 	m.tmpDir = t.TempDir()
 	return scans
@@ -2441,7 +2450,7 @@ func TestPublishNodes(t *testing.T) {
 
 	t.Run("a hashrelease ends with the hashrelease upload", func(t *testing.T) {
 		r := &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}
-		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, distribution.HashreleasePublishStep}
+		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, hashreleaseserver.PublishStep}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
 		}
@@ -2519,7 +2528,7 @@ func TestPublishNodes(t *testing.T) {
 			{
 				name: "a hashrelease ships the metadata and checksums",
 				r:    &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
-				node: distribution.HashreleasePublishStep,
+				node: hashreleaseserver.PublishStep,
 				want: []string{outputs.ChecksumStep, outputs.MetadataStep},
 			},
 			{
@@ -2834,7 +2843,7 @@ func TestBuildMetadata(t *testing.T) {
 			{name: "hashrelease", set: func(r *CalicoManager) {
 				r.isHashRelease, r.publishHashrelease = true, true
 				r.hashrelease.Name = "2026-10-05-v3-30-0"
-			}, wantURL: hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0") + "/release.tgz"},
+			}, wantURL: hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0", "release.tgz")},
 			{name: "skipped github release", set: func(*CalicoManager) {}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -3037,8 +3046,38 @@ func TestChartsMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := r.hashrelease.URL() + "/charts"; got.Index != want {
+		if want := "https://hr.hashrelease.tools.tigera.net/charts"; got.Index != want {
 			t.Errorf("index = %q, want %q", got.Index, want)
+		}
+	})
+
+	t.Run("points hashrelease downloads at the dir its charts are built in", func(t *testing.T) {
+		orig := charts.OutputDir
+		t.Cleanup(func() { charts.OutputDir = orig })
+		for _, tc := range []struct {
+			name      string
+			outputDir func(string) string
+			path      string
+		}{
+			{"site root", func(dir string) string { return dir }, "/"},
+			{"charts dir", charts.Dir, "/charts/"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				charts.OutputDir = tc.outputDir
+				r := newManager(t)
+				r.isHashRelease = true
+				r.hashrelease = hashreleaseserver.Hashrelease{Name: "hr"}
+				got, err := r.chartsMetadata(unpublished)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range charts.All() {
+					want := r.hashrelease.URL() + tc.path + charts.FileName(name, "v3.30.0")
+					if e := got.Entries[name]; e.URL != want {
+						t.Errorf("%s url = %q, want %q", name, e.URL, want)
+					}
+				}
+			})
 		}
 	})
 

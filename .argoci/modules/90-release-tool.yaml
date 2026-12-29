@@ -7,15 +7,19 @@ defaults:
 
 steps:
   - name: release-ci
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
     depends: [check-go]
     requests: {cpu: 4000m, memory: 2Gi}
-    image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
-    services:
-      - docker
+    goCache: read
     commands: |
       # A fork carries no tags, and the tests parse a version from them.
       git fetch --tags --quiet "https://github.com/${CI_GIT_REPO_SLUG}.git" || true
       cd release
+      # The FV tools the docker build would bake into its image; without them
+      # those tests skip.
+      dnf install -y -q $(make -s --no-print-directory --eval='print-fv-packages: ; @echo $(FV_IMAGE_PACKAGES)' print-fv-packages)
       make ci
     reports: [release/report:test-results]
 

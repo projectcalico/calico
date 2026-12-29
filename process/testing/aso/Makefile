@@ -6,6 +6,10 @@ HELM_VERSION?=v3.16.3
 GOMPLATE_VERSION?=v3.11.7
 CRANE_VERSION?=v0.21.2
 
+# cmctl v2.7.0's "check api" always fails against our cert-manager version with
+# "dry-run CertificateRequest object was mutated incorrectly".
+CMCTL_VERSION?=v2.6.2
+
 # Plain `curl --retry` gives up on a reset connection, which GitHub hands out
 # under load; this retries every error.
 REPO_ROOT:=$(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../..)
@@ -101,7 +105,8 @@ $(BINDIR)/kubectl:
 
 $(BINDIR)/cmctl:
 	mkdir -p $(@D)
-	$(call fetch_file,https://github.com/cert-manager/cmctl/releases/latest/download/cmctl_linux_$(ARCH),$@)
+	@echo "Downloading cmctl version: $(CMCTL_VERSION)"
+	$(call fetch_file,https://github.com/cert-manager/cmctl/releases/download/$(CMCTL_VERSION)/cmctl_linux_$(ARCH),$@)
 	chmod +x $@
 	touch $@
 

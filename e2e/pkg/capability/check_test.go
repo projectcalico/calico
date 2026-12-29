@@ -211,6 +211,9 @@ type probeCase struct {
 
 func TestProbes(t *testing.T) {
 	cases := []probeCase{
+		{name: "calico-apiserver serves the v3 API", capability: V3API, objects: []ctrlclient.Object{calicoAPIService(true)}, wantPresent: true},
+		{name: "CRDs serve the v3 API", capability: V3API, objects: []ctrlclient.Object{calicoAPIService(false)}, wantPresent: true},
+		{name: "nothing serves the v3 API", capability: V3API},
 		{name: "calico-apiserver is aggregated", capability: AggregatedAPI, objects: []ctrlclient.Object{calicoAPIService(true)}, wantPresent: true},
 		{name: "CRD-served API isn't aggregated", capability: AggregatedAPI, objects: []ctrlclient.Object{calicoAPIService(false)}},
 		{name: "CRD-served API is V3CRDs", capability: V3CRDs, objects: []ctrlclient.Object{calicoAPIService(false)}, wantPresent: true},

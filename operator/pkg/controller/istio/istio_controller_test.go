@@ -532,6 +532,51 @@ var _ = Describe("Istio controller tests", func() {
 			Expect(getZTunnel().Spec.Template.Spec.Containers[0].Image).To(Equal(newZTunnel))
 		})
 
+		It("holds the ztunnel trust roll while istiod is ignored, until istiod serves the new roots", func() {
+			markRolledOut()
+			reconcileOnce()
+			trustHash := func() string {
+				return getZTunnel().Spec.Template.Annotations[istio.ZTunnelTrustHashAnnotation]
+			}
+			before := trustHash()
+			trustHold := func() string {
+				msg := ""
+				for _, call := range mockStatus.Calls {
+					switch {
+					case call.Method == "SetWarning" && call.Arguments.String(0) == trustRollHoldWarningKey:
+						msg = call.Arguments.String(1)
+					case call.Method == "ClearWarning" && call.Arguments.String(0) == trustRollHoldWarningKey:
+						msg = ""
+					}
+				}
+				return msg
+			}
+			Expect(trustHold()).To(BeEmpty())
+
+			d := getIstiod()
+			d.Annotations["unsupported.operator.tigera.io/ignore"] = "true"
+			Expect(cli.Update(ctx, d)).To(Succeed())
+			current := &operatorv1.Istio{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: "default"}, current)).To(Succeed())
+			current.Spec.TrustAnchors = &operatorv1.IstioTrustAnchors{Additional: []operatorv1.IstioTrustAnchor{{PEM: string(newTestCert("extra", nil, true).certPEM)}}}
+			Expect(cli.Update(ctx, current)).To(Succeed())
+			reconcileOnce()
+			Expect(trustHash()).To(Equal(before))
+			Expect(trustHold()).To(ContainSubstring("the operator is told to ignore that Deployment"))
+
+			d = getIstiod()
+			delete(d.Annotations, "unsupported.operator.tigera.io/ignore")
+			Expect(cli.Update(ctx, d)).To(Succeed())
+			reconcileOnce()
+			Expect(trustHash()).To(Equal(before))
+			Expect(trustHold()).To(ContainSubstring("replicas updated"))
+
+			markRolledOut()
+			reconcileOnce()
+			Expect(trustHash()).NotTo(Equal(before))
+			Expect(trustHold()).To(BeEmpty())
+		})
+
 		It("holds ztunnel while a deleted istiod is created again", func() {
 			newZTunnel := getZTunnel().Spec.Template.Spec.Containers[0].Image
 			downgradeTo(oldImage, nil)
@@ -558,6 +603,26 @@ var _ = Describe("Istio controller tests", func() {
 			Expect(pred.Update(event.UpdateEvent{ObjectOld: deployment(name, "1", 0), ObjectNew: deployment(name, "2", 1)})).To(BeTrue())
 			Expect(pred.Update(event.UpdateEvent{ObjectOld: deployment(name, "2", 1), ObjectNew: deployment(name, "2", 1)})).To(BeFalse())
 			Expect(pred.Update(event.UpdateEvent{ObjectOld: deployment("other", "1", 0), ObjectNew: deployment("other", "2", 1)})).To(BeFalse())
+		})
+
+		It("reconciles when ztunnel is deleted or its spec or annotations change, and not on its status", func() {
+			pred := ztunnelPredicate()
+			daemonSet := func(name string, generation int64, ignore string, ready int32) *appsv1.DaemonSet {
+				ds := &appsv1.DaemonSet{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: istio.IstioNamespace, Generation: generation},
+					Status:     appsv1.DaemonSetStatus{NumberReady: ready},
+				}
+				if ignore != "" {
+					ds.Annotations = map[string]string{"unsupported.operator.tigera.io/ignore": ignore}
+				}
+				return ds
+			}
+			name := istio.IstioZTunnelDaemonSetName
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: daemonSet(name, 1, "true", 1), ObjectNew: daemonSet(name, 1, "", 1)})).To(BeTrue())
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: daemonSet(name, 1, "", 1), ObjectNew: daemonSet(name, 2, "", 1)})).To(BeTrue())
+			Expect(pred.Delete(event.DeleteEvent{Object: daemonSet(name, 1, "", 1)})).To(BeTrue())
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: daemonSet(name, 1, "", 0), ObjectNew: daemonSet(name, 1, "", 1)})).To(BeFalse())
+			Expect(pred.Update(event.UpdateEvent{ObjectOld: daemonSet("other", 1, "", 1), ObjectNew: daemonSet("other", 2, "", 1)})).To(BeFalse())
 		})
 	})
 

@@ -81,7 +81,7 @@ ${ASO_DIR}/scp-from-windows.sh 0 'c:/k/report' ./report || true
 pause-for-debug
 
 # Get results and logs
-ls -ltr ./report
+ls -ltr ./report || true
 mkdir -p /home/semaphore/fv.log
 cp setupfv.log /home/semaphore/fv.log/ || true
 cp ./report/*.log /home/semaphore/fv.log/ || true

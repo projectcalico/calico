@@ -22,12 +22,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/render"
 )
 
+// copyK8sServicesEPConfigMap copies the API server host and port from the kube-system
+// kubernetes-services-endpoint ConfigMap into the operator's namespace, where the operator reads them
+// in BPF mode. The migration reruns on every reconcile until it completes, so the copy must succeed
+// when an earlier pass already made it.
 func copyK8sServicesEPConfigMap(c *components) error {
 	// Extract end point host, port from configmap in kube-system namespace
 	cmName := render.K8sSvcEndpointConfigMapName
@@ -42,20 +47,23 @@ func copyK8sServicesEPConfigMap(c *components) error {
 	host := cm.Data["KUBERNETES_SERVICE_HOST"]
 	port := cm.Data["KUBERNETES_SERVICE_PORT"]
 
-	// Create the config map in tigera-operator namespace
-	cmNamespacedName.Namespace = common.OperatorNamespace()
-	err := c.client.Create(ctx, &corev1.ConfigMap{
+	// Create the copy, or update the one an earlier pass made. Failing on an existing copy would stop
+	// every later pass here and hide the error that made the migration retry.
+	operatorCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cmName,
 			Namespace: common.OperatorNamespace(),
 		},
-		Data: map[string]string{
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, c.client, operatorCM, func() error {
+		operatorCM.Data = map[string]string{
 			"KUBERNETES_SERVICE_HOST": host,
 			"KUBERNETES_SERVICE_PORT": port,
-		},
+		}
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create configmap %q in tigera-operator ns %s", cmName, err)
+		return fmt.Errorf("failed to create or update configmap %q in tigera-operator ns: %w", cmName, err)
 	}
 	return nil
 }

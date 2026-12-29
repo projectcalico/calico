@@ -137,12 +137,14 @@ spec:
               description: BGPConfigurationSpec contains the values of the BGP configuration.
               properties:
                 asNumber:
+                  allOf:
+                    - minimum: 0
+                    - minimum: 1
                   description:
                     "ASNumber is the default AS number used by a node. [Default:
                     64512]"
                   format: int64
                   maximum: 4294967295
-                  minimum: 0
                   type: integer
                 bindMode:
                   description: |-
@@ -2637,14 +2639,14 @@ spec:
                     BPFMapSizeConntrack sets the size for the conntrack map.  This map must be large enough to hold
                     an entry for each active connection.  Warning: changing the size of the conntrack map can cause disruption.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeConntrackCleanupQueue:
                   description: |-
                     BPFMapSizeConntrackCleanupQueue sets the size for the map used to hold NAT conntrack entries that are queued
                     for cleanup.  This should be big enough to hold all the NAT entries that expire within one cleanup interval.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeConntrackScaling:
                   description: |-
@@ -2660,21 +2662,21 @@ spec:
                     for each endpoint matched by every selector in the source/destination matches in network policy.  Selectors
                     such as "all()" can result in large numbers of entries (one entry per endpoint in that case).
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeIfState:
                   description: |-
                     BPFMapSizeIfState sets the size for ifstate map.  The ifstate map must be large enough to hold an entry
                     for each device (host + workloads) on a host.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 128
                   type: integer
                 bpfMapSizeNATAffinity:
                   description: |-
                     BPFMapSizeNATAffinity sets the size of the BPF map that stores the affinity of a connection (for services that
                     enable that feature.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeNATBackend:
                   description: |-
@@ -2682,7 +2684,7 @@ spec:
                     This is the total number of endpoints. This is mostly
                     more than the size of the number of services.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizeNATFrontend:
                   description: |-
@@ -2690,7 +2692,7 @@ spec:
                     FrontendMap should be large enough to hold an entry for each nodeport,
                     external IP and each port in each service.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfMapSizePerCpuConntrack:
                   description: |-
@@ -2701,13 +2703,17 @@ spec:
                   maximum: 4294967295
                   minimum: 0
                   type: integer
+                  x-kubernetes-validations:
+                    - message: must be 0 (disabled) or at least 1024
+                      reason: FieldValueInvalid
+                      rule: self == 0 || self >= 1024
                 bpfMapSizeRoute:
                   description: |-
                     BPFMapSizeRoute sets the size for the routes map.  The routes map should be large enough
                     to hold one entry per workload and a handful of entries per host (enough to cover its own IPs and
                     tunnel IPs).
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 bpfOverlayHostSourceIP:
                   description: |-
@@ -2910,7 +2916,7 @@ spec:
                         && ip(c).family() == 4))"
                 failsafeInboundHostPorts:
                   description: |-
-                    FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP/SCTP ports and CIDRs that Felix will
+                    FailsafeInboundHostPorts is a list of ProtoPort struct objects including UDP/TCP ports and CIDRs that Felix will
                     allow incoming traffic to host endpoints on irrespective of the security policy. This is useful to avoid accidentally
                     cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified,
                     it defaults to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all inbound host ports,
@@ -2919,23 +2925,37 @@ spec:
                   items:
                     description:
                       ProtoPort is combination of protocol, port, and CIDR.
-                      Protocol and port must be specified.
+                      Port must be specified.
                     properties:
                       net:
+                        maxLength: 49
                         type: string
+                        x-kubernetes-validations:
+                          - message: net must be an IP address or CIDR
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || isCIDR(self) || isIP(self)
                       port:
                         maximum: 65535
                         minimum: 1
                         type: integer
                       protocol:
+                        description:
+                          Protocol is TCP or UDP, matched case-insensitively.
+                          Defaults to TCP if not specified.
+                        maxLength: 16
                         type: string
+                        x-kubernetes-validations:
+                          - message: protocol must be TCP or UDP
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']
                     required:
                       - port
                     type: object
+                  maxItems: 1000
                   type: array
                 failsafeOutboundHostPorts:
                   description: |-
-                    FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP/SCTP ports and CIDRs that Felix
+                    FailsafeOutboundHostPorts is a list of PortProto struct objects including UDP/TCP ports and CIDRs that Felix
                     will allow outgoing traffic from host endpoints to irrespective of the security policy. This is useful to avoid accidentally
                     cutting off a host with incorrect configuration. For backwards compatibility, if the protocol is not specified, it defaults
                     to "tcp". If a CIDR is not specified, it will allow traffic from all addresses. To disable all outbound host ports,
@@ -2945,19 +2965,33 @@ spec:
                   items:
                     description:
                       ProtoPort is combination of protocol, port, and CIDR.
-                      Protocol and port must be specified.
+                      Port must be specified.
                     properties:
                       net:
+                        maxLength: 49
                         type: string
+                        x-kubernetes-validations:
+                          - message: net must be an IP address or CIDR
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || isCIDR(self) || isIP(self)
                       port:
                         maximum: 65535
                         minimum: 1
                         type: integer
                       protocol:
+                        description:
+                          Protocol is TCP or UDP, matched case-insensitively.
+                          Defaults to TCP if not specified.
+                        maxLength: 16
                         type: string
+                        x-kubernetes-validations:
+                          - message: protocol must be TCP or UDP
+                            reason: FieldValueInvalid
+                            rule: size(self) == 0 || self.lowerAscii() in ['tcp', 'udp']
                     required:
                       - port
                     type: object
+                  maxItems: 1000
                   type: array
                 featureDetectOverride:
                   description: |-
@@ -3466,7 +3500,7 @@ spec:
                     MaxIpsetSize is the maximum number of IP addresses that can be stored in an IP set. Not applicable
                     if using the nftables backend.
                   maximum: 4294967295
-                  minimum: 1
+                  minimum: 1024
                   type: integer
                 metadataAddr:
                   description: |-
@@ -3925,9 +3959,9 @@ spec:
                 vxlanVNI:
                   description: |-
                     VXLANVNI is the VXLAN VNI to use for VXLAN traffic.  You may need to change this if the default value is
-                    in use on your system. [Default: 4096]
+                    in use on your system. In eBPF mode, VNI 13242816 is reserved for NodePort forwarding. [Default: 4096]
                   maximum: 16777215
-                  minimum: 0
+                  minimum: 1
                   type: integer
                 windowsManageFirewallRules:
                   description:
@@ -15700,6 +15734,27 @@ spec:
           securityContext:
             privileged: true
             runAsUser: 0
+        # This container removes the deprecated FlexVolume driver that earlier releases
+        # installed in kubelet's default plugin directory, where kubelet can still run it.
+        # Keep it until at least December 2028: users may upgrade straight from any release
+        # that installed the driver. If kubelet runs with a different --volume-plugin-dir,
+        # point the flexvol-driver-host volume and the targets at that directory instead.
+        - name: flexvol-driver
+          image: quay.io/calico/calico:master
+          imagePullPolicy: IfNotPresent
+          args:
+            - component
+            - flexvol
+            - uninstall
+            - --host-root=/host/flexvol-driver-host
+            - --target=/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds
+            - --target=/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~udsnodeagent~uds
+          volumeMounts:
+            - mountPath: /host/flexvol-driver-host
+              name: flexvol-driver-host
+          securityContext:
+            privileged: true
+            runAsUser: 0
         # This container stages the upstream CNI plugins that the CNI config
         # references (portmap, host-local, loopback, tuning, flannel) for
         # install-cni to copy onto the host.
@@ -15983,6 +16038,12 @@ spec:
           hostPath:
             type: DirectoryOrCreate
             path: /var/run/nodeagent
+        # Used to remove the FlexVolume driver. The plugin directory's parent is mounted so
+        # that a node which never had the driver does not get the directory created.
+        - name: flexvol-driver-host
+          hostPath:
+            type: Directory
+            path: /usr
 ---
 # Source: calico/templates/calico-kube-controllers.yaml
 # See https://github.com/projectcalico/kube-controllers
@@ -16128,7 +16189,7 @@ spec:
             secretName: calico-webhooks-tls
 ---
 # Source: calico/templates/calico-webhooks.yaml
-# Calico webhooks for tiered RBAC enforcement on policy resources.
+# Calico webhooks for tiered RBAC enforcement on policy resources, and for API validation that CRD schemas can't express.
 # Requires TLS certificates:
 #   1. Create a cert/key pair valid for calico-webhooks.kube-system.svc
 #   2. kubectl -n kube-system create secret tls calico-webhooks-tls --cert=<cert> --key=<key>
@@ -16649,4 +16710,32 @@ webhooks:
           - DELETE
         resources:
           - clusterinformations
+        scope: '*'
+  # Runs Calico's API validator on IPPools and BGPPeers, catching what the CRD schema and CEL cannot, such as selector syntax.
+  - name: validation.api.projectcalico.org
+    admissionReviewVersions:
+      - v1
+    clientConfig:
+      # Replace with the CA bundle for the webhook TLS certificate.
+      caBundle: ""
+      service:
+        name: calico-webhooks
+        namespace: kube-system
+        path: /validate
+    # Ignore rather than Fail: the default IPPool is created while the cluster bootstraps, before
+    # the webhook pod has networking, so Fail would deadlock a fresh install.
+    failurePolicy: Ignore
+    sideEffects: None
+    timeoutSeconds: 5
+    rules:
+      - apiGroups:
+          - projectcalico.org
+        apiVersions:
+          - v3
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - ippools
+          - bgppeers
         scope: '*'

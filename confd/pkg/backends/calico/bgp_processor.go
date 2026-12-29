@@ -544,6 +544,12 @@ func (c *client) buildPeerFromData(peer *backends.BGPPeer, prefix string, config
 		result.Port = fmt.Sprintf("%d", peer.Port)
 	}
 	result.ASNumber = peer.ASNum.String()
+
+	// An explicit peer with no AS means the global AS, matching how such a peer is
+	// recognised as another Calico node.
+	if peer.ASNum == 0 {
+		result.ASNumber = c.globalAS()
+	}
 	if peer.LocalASNum != 0 {
 		result.LocalASNumber = peer.LocalASNum.String()
 	}

@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"math"
 
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
@@ -45,6 +46,10 @@ func (s *FlowsServer) RegisterWith(srv *grpc.Server) {
 }
 
 func (s *FlowsServer) List(ctx context.Context, req *proto.FlowListRequest) (*proto.FlowListResult, error) {
+	// Reject a page that cannot exist before it reaches Goldmane's main loop.
+	if err := validatePage(req.Page, req.PageSize); err != nil {
+		return nil, err
+	}
 	return s.gm.List(req)
 }
 
@@ -78,5 +83,26 @@ func (s *FlowsServer) Stream(req *proto.FlowStreamRequest, server proto.Flows_St
 }
 
 func (s *FlowsServer) FilterHints(ctx context.Context, req *proto.FilterHintsRequest) (*proto.FilterHintsResult, error) {
+	// Reject a page that cannot exist before it reaches Goldmane's main loop.
+	if err := validatePage(req.Page, req.PageSize); err != nil {
+		return nil, err
+	}
 	return s.gm.Hints(req)
+}
+
+// validatePage rejects a request whose page window cannot be computed safely. Storage finds the start of a page
+// by multiplying page by pageSize, adds pageSize to find the end, and slices with the results. A negative value,
+// or a window end that overflows int64, would index outside the slice and panic Goldmane's main loop.
+func validatePage(page, pageSize int64) error {
+	if page < 0 || pageSize < 0 {
+		return status.Errorf(codes.InvalidArgument, "page (%d) and page size (%d) must not be negative", page, pageSize)
+	}
+
+	// A page size of zero means no pagination, so there is no window to overflow. Otherwise the window end is
+	// (page+1)*pageSize, which fits in int64 only while page is below MaxInt64/pageSize. Dividing instead of
+	// multiplying lets us detect the overflow without causing it.
+	if pageSize > 0 && page >= math.MaxInt64/pageSize {
+		return status.Errorf(codes.InvalidArgument, "page (%d) with page size (%d) is too large", page, pageSize)
+	}
+	return nil
 }

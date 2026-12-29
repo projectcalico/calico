@@ -27,6 +27,7 @@ import (
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/cloud"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/job"
 	"github.com/projectcalico/calico/hack/cmd/vm-runner/internal/remote"
+	"github.com/projectcalico/calico/hack/cmd/vm-runner/jobfile"
 )
 
 func TestPreemptLines(t *testing.T) {
@@ -53,7 +54,7 @@ func TestPreemptLines(t *testing.T) {
 }
 
 func TestFelixJobs(t *testing.T) {
-	s := felixSettings{CalicoDir: "calico", FVFocus: "BPF", NFTables: "true", NoPrereqTarget: "fv-no-prereqs", BatchTimeout: 33}
+	s := felixSettings{CalicoDir: "calico", FVFocus: "BPF", FVSkip: "_BPF_", NFTables: "true", NoPrereqTarget: "fv-no-prereqs", BatchTimeout: 33}
 	jobs := felixJobs(s, 3, true, []string{"c4d-standard-4"}, "pr/123/lane")
 	if len(jobs) != 4 || jobs[0].ID != "ut" {
 		t.Fatalf("jobs %v, want ut first then 3 batches", jobs)
@@ -66,7 +67,7 @@ func TestFelixJobs(t *testing.T) {
 		t.Errorf("fv job %+v", fv)
 	}
 	script := fv.Command[2]
-	for _, want := range []string{"'FV_BATCHES_TO_RUN=2'", "'FV_NUM_BATCHES=3'", "'GINKGO_FOCUS=BPF'", "'FELIX_FV_NFTABLES=true'",
+	for _, want := range []string{"'FV_BATCHES_TO_RUN=2'", "'FV_NUM_BATCHES=3'", "'GINKGO_FOCUS=BPF'", "'GINKGO_SKIP=_BPF_'", "'FELIX_FV_NFTABLES=true'",
 		"rm -rf 'calico/felix/report'", "trap 'collect; exit 143' TERM", "rc=$?; trap - TERM; collect; exit $rc"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("command %q lacks %q", script, want)
@@ -75,7 +76,7 @@ func TestFelixJobs(t *testing.T) {
 	if !reflect.DeepEqual(fv.Outputs, []string{"calico/artifacts"}) {
 		t.Errorf("outputs %v", fv.Outputs)
 	}
-	if err := job.Validate(jobs); err != nil {
+	if err := jobfile.Validate(jobs); err != nil {
 		t.Error(err)
 	}
 	if strings.Contains(script, "strip-bpf-gpl") {
@@ -153,6 +154,11 @@ func TestBuildConfig(t *testing.T) {
 	if _, spec, err := buildConfig(withSA); err != nil || spec.ServiceAccount != withSA.serviceAccount {
 		t.Errorf("--service-account: spec %+v, %v", spec, err)
 	}
+	exact := ok
+	exact.imageFamily, exact.image = "", "ci-base-1-2-3"
+	if _, spec, err := buildConfig(exact); err != nil || spec.Profile.Image != "ci-base-1-2-3" {
+		t.Errorf("--image: spec %+v, %v", spec, err)
+	}
 	nested := ok
 	nested.nestedVirt = true
 	if _, spec, err := buildConfig(nested); err != nil || !spec.NestedVirtualization {
@@ -165,6 +171,7 @@ func TestBuildConfig(t *testing.T) {
 		"cap below pool":    func(f *runFlags) { f.totalCap = 2 },
 		"no regions":        func(f *runFlags) { f.regions = " " },
 		"no startup script": func(f *runFlags) { f.startupScript = "" },
+		"no image":          func(f *runFlags) { f.imageFamily = "" },
 		"setup not a file":  func(f *runFlags) { f.setup = "./typo" },
 	} {
 		f := ok

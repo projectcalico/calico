@@ -1,0 +1,36 @@
+# Copyright (c) 2026 Tigera, Inc. All rights reserved.
+#
+# Weekly report of e2e quarantine entries older than 30 days. It fails when it
+# finds an old or undated entry, so the failure notice links the list into Slack
+# each Monday until someone deals with it. PR builds never fail on age.
+version: condensed
+generateName: e2e-quarantine-report-
+
+# Mondays 08:00 UTC, so the list is there at the start of the working week.
+schedule: 0 8 * * 1
+
+notifications:
+  slack:
+    channel: ci-notifications-os
+    when: failure
+    includeFailedSteps: true
+
+steps:
+  - name: quarantine-report
+    timeout: 15m
+    # In the build image, with NATIVE_GO_BUILD running the recipe in place
+    # rather than in a nested container.
+    useGoBuild: true
+    env:
+      - name: NATIVE_GO_BUILD
+        value: "true"
+    requests: {cpu: 1000m, memory: 2Gi}
+    commands: |
+      # A release branch cut from master carries this file and deploys its own
+      # copy; only master's schedule should fire, or each report is repeated.
+      if [ "${CI_GIT_REF_TYPE}" = NIGHTLY ] && [ "${CI_GIT_BRANCH}" != master ]; then
+        echo "The quarantine report runs from master only; skipping on ${CI_GIT_BRANCH}."
+        exit 0
+      fi
+
+      make --no-print-directory -C e2e quarantine-report QUARANTINE_REPORT_ARGS=-fail-on-stale

@@ -20,10 +20,14 @@ import (
 	"reflect"
 	"strings"
 
+	batchv1 "k8s.io/api/batch/v1"
+
 	"github.com/projectcalico/calico/felix/calc"
 	"github.com/projectcalico/calico/felix/collector/utils"
 	"github.com/projectcalico/calico/lib/std/uniquelabels"
+	"github.com/projectcalico/calico/lib/std/uniquestr"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
+	"github.com/projectcalico/calico/libcalico-go/lib/names"
 )
 
 type subnetType string
@@ -34,6 +38,9 @@ const (
 
 	namespaceGlobal = "-"
 )
+
+// Made once: making the handle on every lookup costs as much as the rest of GetMetadata.
+var jobNameLabel = uniquestr.Make(batchv1.JobNameLabel)
 
 // TODO: Import the types from Linseed instead.
 type Type string
@@ -83,17 +90,14 @@ func GetMetadata(ed calc.EndpointData, ip [16]byte) (Metadata, error) {
 		if err != nil {
 			return Metadata{}, err
 		}
-		var aggName string
-		gn := ed.GenerateName()
-		if gn != "" {
-			aggName = gn + "*"
-		} else {
-			aggName = name
+		var jobName string
+		if h, ok := ed.Labels().GetHandle(jobNameLabel); ok {
+			jobName = h.Value()
 		}
 		em = Metadata{
 			Type:           Wep,
 			Name:           name,
-			AggregatedName: aggName,
+			AggregatedName: names.AggregatedPodName(name, ed.GenerateName(), jobName),
 			Namespace:      ns,
 		}
 	case model.HostEndpointKey:

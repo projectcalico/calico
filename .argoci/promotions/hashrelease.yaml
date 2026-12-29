@@ -34,3 +34,9 @@ includes:
             env: false
       - iss-image-scanning
       - releasebot-slack
+  - path: .argoci/modules/promotions/hashrelease-validate.yaml
+    secretBundles:
+      - name: oss-hashrelease-tester
+        keys:
+          - name: MARVIN_GITHUB_READ_TOKEN
+            as: GITHUB_TOKEN

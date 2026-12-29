@@ -119,6 +119,11 @@ func OverrideInstallationSpec(cfg, override operatorv1.InstallationSpec) operato
 		inst.FlexVolumePath = override.FlexVolumePath
 	}
 
+	switch compareFields(inst.FlexVolumeDriverCleanup, override.FlexVolumeDriverCleanup) {
+	case BOnlySet, Different:
+		inst.FlexVolumeDriverCleanup = override.FlexVolumeDriverCleanup
+	}
+
 	switch compareFields(inst.CalicoRunHostPath, override.CalicoRunHostPath) {
 	case BOnlySet, Different:
 		inst.CalicoRunHostPath = override.CalicoRunHostPath

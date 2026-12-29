@@ -226,8 +226,11 @@ func TestBGPConfiguration_ASNumberBounds(t *testing.T) {
 	t.Run("4-byte AS number above INT32_MAX", func(t *testing.T) {
 		expectCreateSucceeds(t, newConfig(4200000001))
 	})
+	t.Run("reserved AS 0", func(t *testing.T) {
+		expectCreateFails(t, newConfig(0), "asNumber")
+	})
 	t.Run("at the bounds", func(t *testing.T) {
-		expectCreateSucceeds(t, newConfig(0))
+		expectCreateSucceeds(t, newConfig(1))
 		expectCreateSucceeds(t, newConfig(4294967295))
 	})
 }

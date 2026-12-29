@@ -3176,6 +3176,11 @@ func (in *InstallationSpec) DeepCopyInto(out *InstallationSpec) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.FlexVolumeDriverCleanup != nil {
+		in, out := &in.FlexVolumeDriverCleanup, &out.FlexVolumeDriverCleanup
+		*out = new(FlexVolumeDriverCleanupType)
+		**out = **in
+	}
 	in.NodeUpdateStrategy.DeepCopyInto(&out.NodeUpdateStrategy)
 	if in.ComponentResources != nil {
 		in, out := &in.ComponentResources, &out.ComponentResources

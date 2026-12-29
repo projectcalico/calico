@@ -1239,12 +1239,14 @@ func validateWorkloadEndpointPort(structLevel validator.StructLevel) {
 func validateProtoPort(structLevel validator.StructLevel) {
 	m := structLevel.Current().Interface().(api.ProtoPort)
 
-	if m.Protocol != "TCP" && m.Protocol != "UDP" && m.Protocol != "SCTP" {
+	switch strings.ToLower(m.Protocol) {
+	case "", "tcp", "udp":
+	default:
 		structLevel.ReportError(
 			reflect.ValueOf(m.Protocol),
 			"ProtoPort.Protocol",
 			"",
-			reason("protocol must be 'TCP' or 'UDP' or 'SCTP'."),
+			reason("protocol must be 'TCP' or 'UDP'."),
 			"",
 		)
 	}

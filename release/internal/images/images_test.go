@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -248,6 +249,12 @@ func TestPublishRetagVersusPush(t *testing.T) {
 		f := newFakeRunner(nil)
 		if err := publish(f, ossVariants(), WithRetag("gcr.io/x", "", false)); err == nil {
 			t.Error("a retag without a tag should be rejected")
+		}
+	})
+
+	t.Run("a hashrelease without a retag is an error", func(t *testing.T) {
+		if err := publish(newFakeRunner(nil), ossVariants(), FromHashrelease("some-hashrelease")); err == nil {
+			t.Error("FromHashrelease before WithRetag should be rejected")
 		}
 	})
 }
@@ -1550,8 +1557,12 @@ func scanServer(t *testing.T) (*ScanRequest, *scanLog) {
 		_, _ = w.Write([]byte(`{"results_link": "http://example.com/results"}`))
 	}))
 	t.Cleanup(srv.Close)
+	apiURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &ScanRequest{
-		Config:    imagescanner.Config{APIURL: srv.URL, Token: "token", Scanner: "scanner"},
+		Config:    imagescanner.Config{APIURL: apiURL, Token: "token", Scanner: "scanner"},
 		Images:    []string{"quay.io/calico/node:" + testVersion},
 		OutputDir: t.TempDir(),
 	}, scans

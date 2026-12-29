@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -31,9 +32,7 @@ import (
 )
 
 const (
-
-	// BaseDomain is the base URL of the hashrelease
-	BaseDomain = "hashrelease.tools.tigera.net"
+	baseDomain = "hashrelease.tools.tigera.net"
 
 	releaseLibFileName = "all-releases"
 )
@@ -62,7 +61,7 @@ type Hashrelease struct {
 	// Operator is the operator for the hashrelease
 	Operator registry.Component `yaml:"operator"`
 
-	// Components are the pinned components in the hashrelease.
+	// Components are the hashrelease's components, keyed by name.
 	Components map[string]registry.Component `yaml:"components,omitempty"`
 
 	// Source is the source of hashrelease content on the local filesystem
@@ -75,12 +74,17 @@ type Hashrelease struct {
 	ImageScanResultURL string `yaml:"iss_url,omitempty"`
 }
 
-func (h *Hashrelease) URL() string {
-	return HashreleaseURL(h.Name)
+func (h *Hashrelease) URL(elem ...string) string {
+	return HashreleaseURL(h.Name, elem...)
 }
 
-func HashreleaseURL(hashreleaseName string) string {
-	return fmt.Sprintf("https://%s.%s", hashreleaseName, BaseDomain)
+func HashreleaseURL(name string, elem ...string) string {
+	u := &url.URL{Scheme: "https", Host: name + "." + baseDomain}
+	// JoinPath with no elements still adds a "/".
+	if len(elem) > 0 {
+		u = u.JoinPath(elem...)
+	}
+	return u.String()
 }
 
 // Uploading the content is the caller's, not this.

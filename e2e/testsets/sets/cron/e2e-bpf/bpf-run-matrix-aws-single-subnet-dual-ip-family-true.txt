@@ -154,7 +154,7 @@
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] service network policy Calico service network policy test ServiceMatch policy client egress by pod-name, server ingress by service [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] service network policy Calico service network policy test ServiceMatch policy client egress by service, server ingress by pod-name [Conformance]
 [sig-calico] [Team:CORE] [Covers:NetworkPolicy] service network policy Calico service network policy test ServiceMatch policy client egress by service, server ingress by service [Conformance]
-[sig-calico] [Team:CORE] [Covers:OwnerReferences] OwnerReference tests should delete a NetworkSet if its owner has been deleted
+[sig-calico] [Team:CORE] [Covers:OwnerReferences] [Requires:V3API] OwnerReference tests should delete a NetworkSet if its owner has been deleted
 [sig-calico] [Team:CORE] [Covers:Pods] Pod Termination Grace Period should allow client to reach server while client is terminating [Conformance]
 [sig-calico] [Team:CORE] [Covers:Pods] Pod Termination Grace Period should allow pinging a server pod while it is terminating
 [sig-calico] [Team:CORE] [Covers:QoS] QoS Controls should limit bandwidth with QoS annotations
@@ -163,31 +163,31 @@
 [sig-calico] [Team:CORE] [Covers:Tiered-Policy] [Requires:PolicyTiers] [Covers:Windows] Tiered policy tests with a second tier can explicitly pass traffic
 [sig-calico] [Team:CORE] [Covers:Tiered-Policy] [Requires:PolicyTiers] [Covers:Windows] Tiered policy tests with a second tier should enforce a default deny
 [sig-calico] [Team:CORE] [Covers:Tiered-Policy] [Requires:PolicyTiers] [Covers:Windows] Tiered policy tests with a single tier taking precedence over the default tier can pass to the default tier, and allow traffic explicitly. [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC GlobalNetworkPolicy should allow creation by a user with full tier RBAC
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC GlobalNetworkPolicy should deny creation by a user without tier access
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC NetworkPolicy should allow creation by a user with full tier RBAC [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC NetworkPolicy should allow deletion by a user with full tier RBAC
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC NetworkPolicy should allow update by a user with full tier RBAC
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC NetworkPolicy should deny creation by a user without tier GET access [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC NetworkPolicy should deny creation by a user without tier policy access
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC NetworkPolicy should deny update by a user without tier GET access
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC collection delete should allow a collection delete by a user with full tier RBAC
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC collection delete should deny a collection delete by a user without tier policy access [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC default tier should not allow deleting the default tier
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC default tier should not allow updating the default tier
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC namespace-scoped tier access should confine a namespaced tier grant to its own namespace [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC operator-rendered passthrough [Requires:Operator] should grant the tiered policy write verbs and no read verbs in v3 CRD mode
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC read-only access should allow reading but deny writing for a read-only user [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should allow staged global policy writes by a user with full tier RBAC
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should allow staged policy writes by a user with full tier RBAC [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should deny staged global policy creation by a user without tier GET access
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC staged policies should deny staged policy creation by a user without tier GET access [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC tier isolation should restrict a user to only their permitted tier [Conformance]
-[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] Tiered RBAC with tier-prefixed names should allow create and deny based on tier RBAC with prefixed names
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC GlobalNetworkPolicy should allow creation by a user with full tier RBAC
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC GlobalNetworkPolicy should deny creation by a user without tier access
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC NetworkPolicy should allow creation by a user with full tier RBAC [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC NetworkPolicy should allow deletion by a user with full tier RBAC
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC NetworkPolicy should allow update by a user with full tier RBAC
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC NetworkPolicy should deny creation by a user without tier GET access [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC NetworkPolicy should deny creation by a user without tier policy access
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC NetworkPolicy should deny update by a user without tier GET access
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC collection delete should allow a collection delete by a user with full tier RBAC
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC collection delete should deny a collection delete by a user without tier policy access [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC default tier should not allow deleting the default tier
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC default tier should not allow updating the default tier
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should allow listing policies in the permitted tier
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC list via tier RBAC [Requires:AggregatedAPI] should deny listing when user lacks tier policy access
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC namespace-scoped tier access should confine a namespaced tier grant to its own namespace [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC old-style vs new-style name disambiguation [Requires:AggregatedAPI] should independently authorize bare and tier-prefixed policy names
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC operator-rendered passthrough [Requires:Operator] should grant the tiered policy write verbs and no read verbs in v3 CRD mode
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC read-only access should allow reading but deny writing for a read-only user [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC resource-name exact match [Requires:AggregatedAPI] should allow access to the named policy but deny access to others
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC staged policies should allow staged global policy writes by a user with full tier RBAC
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC staged policies should allow staged policy writes by a user with full tier RBAC [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC staged policies should deny staged global policy creation by a user without tier GET access
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC staged policies should deny staged policy creation by a user without tier GET access [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC tier isolation should restrict a user to only their permitted tier [Conformance]
+[sig-calico] [Team:CORE] [Covers:Tiered-RBAC] [Requires:V3API] Tiered RBAC with tier-prefixed names should allow create and deny based on tier RBAC with prefixed names
 [sig-calico] [Team:CORE] [Covers:Wireguard] [Requires:WireGuard] WireGuard tests should carry pod traffic between nodes over the tunnel [Serial]
 [sig-network] API Server should have Endpoints and EndpointSlices pointing to API Server [Conformance]
 [sig-network] API Server should provide secure master service [Conformance]
@@ -308,6 +308,8 @@
 [sig-node] Containers should be able to override the image's default command (container entrypoint) [Conformance] [NodeConformance]
 [sig-node] Containers should be able to override the image's default command and arguments [Conformance] [NodeConformance]
 [sig-node] Containers should use the image defaults if command and args are blank [Conformance] [NodeConformance]
+[sig-node] Downward API Downward API tests for pod level resources [LinuxOnly] should provide default limits.cpu/memory from pod level resources [NodeConformance]
+[sig-node] Downward API Downward API tests for pod level resources [LinuxOnly] should provide default limits.cpu/memory from pod level resources or node allocatable [NodeConformance]
 [sig-node] Downward API should provide container's limits.cpu/memory and requests.cpu/memory as env vars [Conformance] [NodeConformance]
 [sig-node] Downward API should provide default limits.cpu/memory from node allocatable [Conformance] [NodeConformance]
 [sig-node] Downward API should provide host IP and pod IP as an env var if pod uses host network [LinuxOnly] [NodeConformance]
@@ -352,6 +354,7 @@
 [sig-node] Pod InPlace Resize Container burstable pods - extended 6 containers - various operations performed (including adding limits and requests) [MinimumKubeletVersion:1.34] [Conformance]
 [sig-node] Pod InPlace Resize Container burstable pods - extended resize with equivalents [MinimumKubeletVersion:1.34] [Conformance]
 [sig-node] Pod InPlace Resize Container resize pod via the replace endpoint [MinimumKubeletVersion:1.34] [Conformance]
+[sig-node] Pod Level Resources should support pod-level resource limits and requests specification [LinuxOnly] [Conformance]
 [sig-node] PodOSRejection Kubelet [LinuxOnly] should reject pod when the node OS doesn't match pod's OS [NodeConformance]
 [sig-node] PodTemplates should delete a collection of pod templates [Conformance]
 [sig-node] PodTemplates should replace a pod template [Conformance]

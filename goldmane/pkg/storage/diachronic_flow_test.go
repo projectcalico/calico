@@ -107,6 +107,29 @@ func TestDiachronicFlow(t *testing.T) {
 	require.Nil(t, af)
 }
 
+func TestDiachronicFlow_LabelsWithNothingInCommonStayEmpty(t *testing.T) {
+	defer setupTest(t)()
+
+	k := types.NewFlowKey(
+		&types.FlowKeySource{},
+		&types.FlowKeyDestination{},
+		&types.FlowKeyMeta{},
+		&proto.PolicyTrace{},
+	)
+	df := storage.NewDiachronicFlow(k, 0)
+	for i, run := range []string{"report-sync-29950505", "report-sync-29950506", "report-sync-29950507"} {
+		df.AddFlow(&types.Flow{
+			Key:          k,
+			SourceLabels: unique.Make("job-name=" + run),
+			DestLabels:   unique.Make("app=db,job-name=" + run),
+		}, int64(i), int64(i+1))
+	}
+
+	af := df.Aggregate(0, 3)
+	require.Equal(t, "", af.SourceLabels.Value())
+	require.Equal(t, "app=db", af.DestLabels.Value())
+}
+
 // TestDiachronicFlow_IPSets verifies that source / destination IP sets are unioned and
 // deduplicated as flows are added to a window and aggregated across windows.
 func TestDiachronicFlow_IPSets(t *testing.T) {

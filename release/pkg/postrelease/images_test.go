@@ -11,139 +11,149 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/operatorimages"
+	"github.com/projectcalico/calico/release/internal/outputs"
+	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
 var excludeImageArch = map[string][]string{
-	"envoy-proxy": {"ppc64le", "s390x"},
-	"whisker":     {"ppc64le", "s390x"},
+	"envoy-proxy":       {"ppc64le", "s390x"},
+	"istio-install-cni": {"ppc64le", "s390x"},
+	"istio-pilot":       {"ppc64le", "s390x"},
+	"istio-proxyv2":     {"ppc64le", "s390x"},
+	"istio-ztunnel":     {"ppc64le", "s390x"},
+	"whisker":           {"ppc64le", "s390x"},
 }
 
-func TestImagesPublished(t *testing.T) {
-	t.Run("Calico", func(t *testing.T) {
+func TestImages(t *testing.T) {
+	t.Parallel()
+	runWhen(t, skipImages, actionRelease, actionHashrelease)
+
+	checkVersion(t, releaseVersion)
+	checkImages(t, images)
+	checkRegistries(t)
+	imgs := parseImages(images, releaseVersion)
+
+	t.Run("calico", func(t *testing.T) {
 		t.Parallel()
-
-		checkVersion(t, releaseVersion)
-		checkImages(t, images)
-
-		for _, reg := range registry.DefaultCalicoRegistries {
-			for image := range strings.SplitSeq(images, " ") {
-				t.Run(image, func(t *testing.T) {
-					fqImage := fmt.Sprintf("%s/%s:%s", reg, image, releaseVersion)
-					if ok, err := registry.CheckImage(fqImage); err != nil {
-						t.Fatalf("failed to check image %s: %v", fqImage, err)
-					} else if !ok {
-						t.Fatalf("image %q not found", fqImage)
-					}
-					if !strings.HasSuffix(image, "windows") {
-						for _, arch := range linuxArches {
-							if excludeArchs, ok := excludeImageArch[image]; ok && slices.Contains(excludeArchs, arch) {
+		for _, reg := range registries {
+			t.Run(reg, func(t *testing.T) {
+				for _, img := range imgs {
+					t.Run(img.name, func(t *testing.T) {
+						ref := fmt.Sprintf("%s/%s:%s", reg, img.name, img.version)
+						checkImage(t, ref)
+						if strings.HasSuffix(img.name, "windows") {
+							return
+						}
+						for _, arch := range product.ImageArches {
+							if slices.Contains(excludeImageArch[img.name], arch) {
 								continue
 							}
-							t.Run(fmt.Sprintf("linux %s", arch), func(t *testing.T) {
-								fqArchImage := fmt.Sprintf("%s-%s", fqImage, arch)
-								if ok, err := registry.CheckImage(fqArchImage); err != nil {
-									t.Fatalf("failed to check image %s: %v", fqArchImage, err)
-								} else if !ok {
-									t.Fatalf("image (%s) not found", fqArchImage)
-								}
+							t.Run(arch, func(t *testing.T) {
+								checkImage(t, ref+"-"+arch)
 							})
 						}
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("Operator", func(t *testing.T) {
-		t.Parallel()
-
-		checkVersion(t, operatorVersion)
-
-		fqOperatorImage := fqOperatorImage(t)
-		if ok, err := registry.CheckImage(fqOperatorImage); err != nil {
-			t.Fatalf("failed to check image %s: %v", fqOperatorImage, err)
-		} else if !ok {
-			t.Fatalf("image (%s) not found", fqOperatorImage)
-		}
-
-		for _, arch := range linuxArches {
-			t.Run(fmt.Sprintf("linux %s", arch), func(t *testing.T) {
-				fqImage := fmt.Sprintf("%s-%s", fqOperatorImage, arch)
-				if ok, err := registry.CheckImage(fqImage); err != nil {
-					t.Fatalf("failed to check image %s: %v", fqImage, err)
-				} else if !ok {
-					t.Fatalf("image (%s) not found", fqImage)
+					})
 				}
 			})
 		}
 	})
 
-	t.Run("Flannel", func(t *testing.T) {
+	t.Run("flannel", func(t *testing.T) {
 		t.Parallel()
+		if flannelVersion == "" {
+			t.Skip("no -flannel-version given")
+		}
+		f := pinnedversion.FlannelComponent
+		checkImage(t, fmt.Sprintf("%s/%s:%s", f.Registry, f.Image, flannelVersion))
+	})
 
-		checkVersion(t, flannelVersion)
+	t.Run("metadata", func(t *testing.T) {
+		t.Parallel()
+		var want []string
+		for _, img := range imgs {
+			want = append(want, fmt.Sprintf("%s/%s:%s", registries[0], img.name, img.version))
+		}
+		want = append(want, fqOperatorImage(t))
+		if flannelVersion != "" {
+			f := pinnedversion.FlannelComponent
+			want = append(want, fmt.Sprintf("%s/%s:%s", f.Registry, f.Image, flannelVersion))
+		}
 
-		fqImage := fmt.Sprintf("quay.io/coreos/flannel:%s", flannelVersion)
-		if ok, err := registry.CheckImage(fqImage); err != nil {
-			t.Fatalf("failed to check image %s: %v", fqImage, err)
-		} else if !ok {
-			t.Fatalf("image (%s) not found", fqImage)
+		metadataURL := downloadFile(outputs.MetadataFileName)
+		resp, err := http.Get(metadataURL)
+		if err != nil {
+			t.Fatalf("fetching %s: %v", metadataURL, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("fetching %s: %s", metadataURL, resp.Status)
+		}
+		var m outputs.Metadata
+		if err := yaml.NewDecoder(resp.Body).Decode(&m); err != nil {
+			t.Fatalf("decoding %s: %v", metadataURL, err)
+		}
+		if diff := cmp.Diff(want, m.Images, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+			t.Errorf("images in metadata do not match (-want +got):\n%s", diff)
 		}
 	})
 }
 
-func TestImagesInMetadata(t *testing.T) {
+func TestOperator(t *testing.T) {
 	t.Parallel()
+	runWhen(t, skipOperator, actionRelease, actionHashrelease)
 
-	checkVersion(t, releaseVersion)
-	checkImages(t, images)
+	ref := fqOperatorImage(t)
 
-	var expectedImages []string
-	for image := range strings.SplitSeq(images, " ") {
-		registry := registry.DefaultProductRegistry
-		if registry != "" {
-			registry += "/"
+	t.Run("image", func(t *testing.T) {
+		t.Parallel()
+		checkImage(t, ref)
+		for _, arch := range product.ImageArches {
+			t.Run(arch, func(t *testing.T) {
+				checkImage(t, ref+"-"+arch)
+			})
 		}
-		expectedImages = append(expectedImages, fmt.Sprintf("%s%s:%s", registry, image, releaseVersion))
-	}
-	if len(expectedImages) == 0 {
-		t.Fatal("no images provided")
-	}
-	expectedImages = append(expectedImages, fqOperatorImage(t))
-	t.Logf("expected images: %v", expectedImages)
+	})
 
-	metadataImages, err := getMetadataImages()
-	if err != nil {
-		t.Fatalf("failed to get %s metadata images: %v", releaseVersion, err)
-	}
-	t.Logf("metadata images: %v", metadataImages)
+	t.Run("printed images", func(t *testing.T) {
+		t.Parallel()
+		checkImages(t, images)
+		checkRegistries(t)
 
-	if diff := cmp.Diff(expectedImages, metadataImages, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
-		t.Errorf("images in metadata do not match (-expected +actual):\n%s", diff)
-	}
+		if _, err := command.Runner(commandRunner).Run("docker", []string{"pull", ref}); err != nil {
+			t.Fatalf("pulling %s: %v", ref, err)
+		}
+		printFlag := "--print-images=" + product.PrintImagesMode
+		out, err := command.Runner(commandRunner).Run("docker", []string{"run", "--rm", ref, printFlag})
+		if err != nil {
+			t.Fatalf("running %s %s: %v\n%s", ref, printFlag, err, out)
+		}
+		var names []string
+		for _, img := range parseImages(images, releaseVersion) {
+			names = append(names, img.name)
+		}
+		if err := operatorimages.CheckPrinted(out, registries, names); err != nil {
+			t.Fatalf("%s %s: %v", ref, printFlag, err)
+		}
+	})
 }
 
-func getMetadataImages() ([]string, error) {
-	metadataURL := githubRepo.DownloadURL(releaseVersion, metadataFileName)
+func fqOperatorImage(t testing.TB) string {
+	t.Helper()
+	checkVersion(t, operatorVersion)
+	return fmt.Sprintf("%s/%s:%s", operatorRegistry, registry.OperatorImage, operatorVersion)
+}
 
-	// Fetch the metadata
-	resp, err := http.Get(metadataURL)
+// checkImage reports a missing image without stopping, so the caller's other
+// checks still run.
+func checkImage(t testing.TB, ref string) {
+	t.Helper()
+	ok, err := registry.CheckImage(ref)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch metadata from %s: %v", metadataURL, err)
+		t.Errorf("checking %s: %v", ref, err)
+	} else if !ok {
+		t.Errorf("%s not found", ref)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch metadata: %v", resp.Status)
-	}
-
-	var metadata struct {
-		Images []string `yaml:"images"`
-	}
-	if err := yaml.NewDecoder(resp.Body).Decode(&metadata); err != nil {
-		return nil, fmt.Errorf("failed to decode metadata: %v", err)
-	}
-
-	return metadata.Images, nil
 }

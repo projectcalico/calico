@@ -104,6 +104,14 @@ check-test-set: gen-test-set
 check-lanes: bin/k8s/e2e.test
 	$(DOCKER_GO_BUILD) go run ./cmd/cilanes check -repo-root .. -binary e2e/bin/k8s/e2e.test
 
+# quarantine-report lists quarantine entries older than 30 days. By default an
+# old entry never fails it. The scheduled job sets QUARANTINE_REPORT_ARGS to
+# -fail-on-stale so old or undated entries fail the run and reach Slack.
+QUARANTINE_REPORT_ARGS ?=
+.PHONY: quarantine-report
+quarantine-report:
+	$(DOCKER_GO_BUILD) go run ./cmd/cilanes quarantine-report -repo-root .. $(QUARANTINE_REPORT_ARGS)
+
 # explain-lane prints which specs a lane runs and why it drops the rest, without
 # writing anything. LANE is a set name from testsets/index.txt, and SPEC is an
 # optional substring of a spec name.

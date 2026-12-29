@@ -25,11 +25,7 @@ import (
 
 // The name becomes the log directory, so it is qualified: a bare "publish"
 // would collide with another group's.
-const (
-	artifactsStep = "distribution-publish-artifacts"
-
-	HashreleasePublishStep = "hashrelease"
-)
+const artifactsStep = "distribution-publish-artifacts"
 
 type Handler interface {
 	Name() string

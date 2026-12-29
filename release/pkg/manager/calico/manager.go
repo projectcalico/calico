@@ -15,10 +15,10 @@
 package calico
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,7 +67,7 @@ var (
 	}
 	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep}
 	releasePublishSteps     = []string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}
-	hashreleasePublishSteps = []string{distribution.HashreleasePublishStep}
+	hashreleasePublishSteps = []string{hashreleaseserver.PublishStep}
 
 	// BuildSteps are the steps a release build can skip, in the order they run.
 	BuildSteps = func() []string { return slices.Concat(releaseBuildSteps, sharedBuildSteps) }
@@ -655,15 +655,15 @@ func (r *CalicoManager) chartsMetadata(d outputs.Digests) (*outputs.Charts, erro
 		return nil, fmt.Errorf("no helm chart registries specified")
 	}
 	chart := r.chart()
-	at := charts.Published{Registry: r.helmRegistries[0], DownloadURL: r.chartsURL()}
+	downloadURL, err := r.chartsURL()
+	if err != nil {
+		return nil, err
+	}
+	at := charts.Published{Registry: r.helmRegistries[0], DownloadURL: downloadURL}
 	switch {
 	case !r.helmIndex:
 	case r.isHashRelease:
-		index, err := url.JoinPath(r.hashrelease.URL(), charts.DirName)
-		if err != nil {
-			return nil, fmt.Errorf("hashrelease charts index: %w", err)
-		}
-		at.Index = index
+		at.Index = r.hashrelease.URL(charts.DirName)
 	default:
 		at.Index = chart.Repo()
 	}
@@ -758,7 +758,11 @@ func (r *CalicoManager) BuildHelm() error {
 	chart := r.chart()
 	opts := []charts.BuildOption{charts.WithRunner(r.runner)}
 	if r.helmIndex {
-		opts = append(opts, charts.WithIndex(r.chartsURL(), charts.IndexDir(r.uploadDir()), r.tmpDir))
+		u, err := r.chartsURL()
+		if err != nil {
+			return err
+		}
+		opts = append(opts, charts.WithIndex(u, charts.IndexDir(r.uploadDir()), r.tmpDir))
 	}
 	if r.isHashRelease {
 		opts = append(opts, charts.WithModifiedValues(charts.ValueEditsFor(r.calicoVersion.String(), r.imageRegistries[0], r.operatorImage, r.operatorVersion, r.operatorRegistry)))
@@ -766,11 +770,11 @@ func (r *CalicoManager) BuildHelm() error {
 	return charts.Build(chart, opts...)
 }
 
-func (r *CalicoManager) chartsURL() string {
+func (r *CalicoManager) chartsURL() (string, error) {
 	if r.isHashRelease {
-		return r.hashrelease.URL()
+		return charts.SiteURL(r.hashrelease.URL(), r.uploadDir())
 	}
-	return charts.ChartsURL(r.chart())
+	return charts.ChartsURL(r.chart()), nil
 }
 
 // chart identifies this release's charts to the charts package.
@@ -793,26 +797,15 @@ func (r *CalicoManager) modifyHelmChartsValues(calicoVersion, operatorVersion st
 	}, charts.WithRunner(r.runner))
 }
 
-func (r *CalicoManager) hashreleaseUpload() distribution.Upload {
-	return distribution.Upload{
-		Name:     distribution.HashreleasePublishStep,
-		Source:   r.uploadDir(),
-		Skip:     !r.publishHashrelease,
-		Requires: []string{outputs.ChecksumStep, outputs.MetadataStep},
-		Handler: distribution.HashreleaseServer{
-			Release:     &r.hashrelease,
-			Config:      &r.hashreleaseConfig,
-			ProductCode: r.productCode,
-			DryRun:      r.planOptions.Local,
-		},
-		Verify: func() error {
-			ok, err := hashreleaseserver.HasHashrelease(r.hashrelease.Hash, &r.hashreleaseConfig)
-			if err == nil && !ok {
-				err = fmt.Errorf("hashrelease %s is not on the server", r.hashrelease.Hash)
-			}
-			return err
-		},
-	}
+func (r *CalicoManager) hashreleaseUpload(requires ...string) distribution.Upload {
+	return hashreleaseserver.Upload(hashreleaseserver.UploadOptions{
+		Source:      r.uploadDir(),
+		Release:     &r.hashrelease,
+		Config:      &r.hashreleaseConfig,
+		ProductCode: r.productCode,
+		Skip:        !r.publishHashrelease,
+		DryRun:      r.planOptions.Local,
+	}, requires...)
 }
 
 func (r *CalicoManager) releaseUploads() []distribution.Upload {
@@ -886,8 +879,7 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 		r.operatorNode(),
 	}
 	checks := map[string]func() error{
-		branch.PushTagStep:                  r.checkTagAtHEAD,
-		distribution.HashreleasePublishStep: r.checkHashreleaseServer,
+		branch.PushTagStep: r.checkTagAtHEAD,
 	}
 	for _, u := range r.uploads() {
 		n := distribution.Node(u, distribution.WithRunner(r.runner))
@@ -898,13 +890,6 @@ func (r *CalicoManager) publishPlan() []plan.Node {
 		nodes = append(nodes, n)
 	}
 	return nodes
-}
-
-func (r *CalicoManager) checkHashreleaseServer() error {
-	if r.validate && !r.hashreleaseConfig.Valid() {
-		return fmt.Errorf("missing hashrelease server configuration")
-	}
-	return nil
 }
 
 func (r *CalicoManager) uploads() []distribution.Upload {
@@ -959,7 +944,7 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 		outputs.ChecksumUpload(r.uploadDir(), github.AssetsFilter...),
 	)
 	if r.isHashRelease {
-		return append(uploads, r.hashreleaseUpload())
+		return append(uploads, r.hashreleaseUpload(outputs.ChecksumStep))
 	}
 	uploads = append(uploads, r.releaseUploads()...)
 	return append(uploads, charts.IndexUpload(charts.IndexOptions{
@@ -995,6 +980,15 @@ func (r *CalicoManager) releasePrereqs() error {
 		return fmt.Errorf("failed to determine branch: %s", err)
 	} else if branch == defaultBranch {
 		return fmt.Errorf("cannot cut release from branch: %s", branch)
+	}
+	if r.planOptions.Local {
+		logrus.Info("Skipping the milestone check for a local release")
+		return nil
+	}
+	if milestone, err := github.GetMilestone(context.Background(), github.Client(r.runner).Issues, r.repo, r.calicoVersion); err != nil {
+		return fmt.Errorf("%s milestone: %w", r.calicoVersion, err)
+	} else if milestone.State != github.MilestoneClosed {
+		return fmt.Errorf("%s milestone must be closed", r.calicoVersion)
 	}
 	return nil
 }
@@ -1293,7 +1287,10 @@ func (r *CalicoManager) publishContainerImages() error {
 		opts = append(opts, images.WithScan(scan))
 	}
 	if r.retagImages {
-		opts = append(opts, images.WithRetag(r.fromRegistry, r.fromTag, !r.gitRef))
+		opts = append(opts,
+			images.WithRetag(r.fromRegistry, r.fromTag, !r.gitRef),
+			images.FromHashrelease(r.hashrelease.Name),
+		)
 	}
 	if err := images.Publish(
 		r.repoRoot, r.calicoVersion.String(),

@@ -178,7 +178,7 @@ func (g *GCE) instanceProperties(req CreateReq) *compute.InstanceProperties {
 			Boot:       true,
 			AutoDelete: true,
 			InitializeParams: &compute.AttachedDiskInitializeParams{
-				SourceImage: fmt.Sprintf("projects/%s/global/images/family/%s", s.Profile.ImageProject, s.Profile.ImageFamily),
+				SourceImage: s.Profile.SourceImage(),
 				DiskSizeGb:  s.DiskSizeGB,
 				DiskType:    bootDiskType(req.Type),
 				// Instance labels don't carry over to the disk, and the disk

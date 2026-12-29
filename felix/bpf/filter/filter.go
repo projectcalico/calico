@@ -19,9 +19,11 @@ package filter
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcap"
+	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/projectcalico/calico/felix/bpf/asm"
 	"github.com/projectcalico/calico/felix/bpf/maps"
@@ -56,7 +58,7 @@ func newFilter(
 
 	b := asm.NewBlock(true)
 
-	insns, err := pcap.CompileBPFFilter(linkType, maxData, expression)
+	insns, err := compileCBPF(linkType, maxData, expression)
 	if err != nil {
 		return nil, fmt.Errorf("pcap compile filter: %w", err)
 	}
@@ -81,6 +83,33 @@ func newFilter(
 	}
 
 	return ebpf, nil
+}
+
+// compileCBPF compiles a pcap filter expression to classic BPF.
+//
+// It compiles on a handle opened from an empty capture file. A handle with no
+// capture behind it has no breakloop handler in libpcap 1.10.1 and older, so
+// closing one crashes.
+func compileCBPF(linkType layers.LinkType, snapLen int, expr string) ([]pcap.BPFInstruction, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+
+	err = pcapgo.NewWriter(w).WriteFileHeader(uint32(snapLen), linkType)
+	_ = w.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	h, err := pcap.OpenOfflineFile(r)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+
+	return h.CompileBPFFilter(expr)
 }
 
 func Printk(b *asm.Block, msg string) {

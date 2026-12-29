@@ -15,6 +15,7 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
@@ -490,6 +492,16 @@ func TestRegistry(t *testing.T) {
 }
 
 func TestVersions(t *testing.T) {
+	describe := func(out string, err error) *command.Recorder {
+		return &command.Recorder{Reply: func(c command.Call) (string, error) {
+			if c.Name == "git" && slices.Contains(c.Args, "describe") {
+				return out, err
+			}
+			return "", nil
+		}}
+	}
+	noGit := describe("", errors.New("git must not run"))
+
 	for _, tc := range []struct {
 		name         string
 		productTag   string
@@ -504,7 +516,7 @@ func TestVersions(t *testing.T) {
 			writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+tc.productTag)
 			writeManifest(t, root, "tigera-operator.yaml", "quay.io/tigera/operator:v1.38.2")
 
-			product, operator, err := Versions(root)
+			product, operator, err := Versions(noGit, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -531,7 +543,7 @@ func TestVersions(t *testing.T) {
 				root := t.TempDir()
 				writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/tigera/operator:v1.40.0", tc.product)
 				writeManifest(t, root, "tigera-operator.yaml", "quay.io/tigera/prometheus-operator:v0.80.0", tc.operator)
-				product, operator, err := Versions(root)
+				product, operator, err := Versions(noGit, root)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -545,8 +557,51 @@ func TestVersions(t *testing.T) {
 	t.Run("missing image is an error", func(t *testing.T) {
 		root := t.TempDir()
 		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/other/image:v1.0.0")
-		if _, _, err := Versions(root); err == nil {
+		if _, _, err := Versions(noGit, root); err == nil {
 			t.Error("want an error")
+		}
+	})
+
+	t.Run("a release branch tag reads the first release from the dev tag", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		writeManifest(t, root, "tigera-operator.yaml", "quay.io/calico/operator:"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		r := describe("v3.34.0-"+defaults.DevTagSuffix()+"-12-g1a2b3c4d5e67", nil)
+		product, operator, err := Versions(r, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if product.String() != "v3.34.0" || operator.String() != "v3.34.0" {
+			t.Errorf("Versions() = %s, %s, want v3.34.0, v3.34.0", product, operator)
+		}
+		if calls := r.Calls(); len(calls) != 1 || calls[0].Dir != root {
+			t.Errorf("ran %v, want one git describe in %s", calls, root)
+		}
+	})
+
+	t.Run("a release branch tag with another stream's dev tag is an error", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		r := describe("v3.33.0-"+defaults.DevTagSuffix()+"-12-g1a2b3c4d5e67", nil)
+		if _, _, err := Versions(r, root); err == nil {
+			t.Error("want an error")
+		}
+	})
+
+	t.Run("a release branch tag with a failed git describe is an error", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		if _, _, err := Versions(describe("", errors.New("no tags")), root); err == nil {
+			t.Error("want an error")
+		}
+	})
+
+	t.Run("a release branch tag with no version tags says to fetch them", func(t *testing.T) {
+		root := t.TempDir()
+		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/"+productImage+":"+defaults.ReleaseBranchPrefix()+"-v3.34")
+		_, _, err := Versions(describe("b394af5027c7", nil), root)
+		if err == nil || !strings.Contains(err.Error(), "no version tag found") {
+			t.Errorf("Versions() error = %v, want one saying no version tag was found", err)
 		}
 	})
 }

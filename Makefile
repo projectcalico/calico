@@ -746,5 +746,5 @@ endif
 bin/gotestsum:
 	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum
 
-postrelease-checks release-validate: release/bin/release bin/gotestsum
+postrelease-checks release-validate: release/bin/release bin/helm bin/gotestsum
 	@release/bin/release release validate

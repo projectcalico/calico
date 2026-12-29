@@ -102,3 +102,26 @@ func uploadedObject(r *http.Request) (string, string, error) {
 	}
 	return attrs.Name, attrs.CacheControl, nil
 }
+
+func TestHashreleaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		elem []string
+		want string
+	}{
+		{name: "bare", want: "https://hr.hashrelease.tools.tigera.net"},
+		{name: "one path", elem: []string{"charts"}, want: "https://hr.hashrelease.tools.tigera.net/charts"},
+		{name: "nested paths", elem: []string{"files", "release.tgz"}, want: "https://hr.hashrelease.tools.tigera.net/files/release.tgz"},
+		{name: "a trailing slash stays", elem: []string{"charts/"}, want: "https://hr.hashrelease.tools.tigera.net/charts/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HashreleaseURL("hr", tc.elem...); got != tc.want {
+				t.Errorf("HashreleaseURL = %q, want %q", got, tc.want)
+			}
+			h := Hashrelease{Name: "hr"}
+			if got := h.URL(tc.elem...); got != tc.want {
+				t.Errorf("Hashrelease.URL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

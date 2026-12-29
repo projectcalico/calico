@@ -22,14 +22,24 @@ import (
 
 // Profile is everything that ties a VM to an OS or a CPU.
 type Profile struct {
-	Name          string
-	Arch          string
-	ImageProject  string
-	ImageFamily   string
+	Name         string
+	Arch         string
+	ImageProject string
+	ImageFamily  string
+	// Image names one exact image and wins over ImageFamily.
+	Image         string
 	SpotTypes     []string
 	OnDemandTypes []string
 	// Model is SPOT (spot first) or STANDARD (on demand only).
 	Model Model
+}
+
+// SourceImage is the boot disk's image: Image if set, else ImageFamily's newest.
+func (p Profile) SourceImage() string {
+	if p.Image != "" {
+		return fmt.Sprintf("projects/%s/global/images/%s", p.ImageProject, p.Image)
+	}
+	return fmt.Sprintf("projects/%s/global/images/family/%s", p.ImageProject, p.ImageFamily)
 }
 
 // SpotEnabled is false for STANDARD or an empty spot list.

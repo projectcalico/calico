@@ -274,7 +274,6 @@ steps:
               cluster/capability/node-port-across-nodes.yaml
               cluster/capability/rapidclient-image.yaml
               cluster/capability/host-network-services.yaml
-              cluster/capability/host-endpoint-cross-node.yaml
               cluster/capability/connection-limits.yaml
           - name: PROVISIONER
             value: gcp-kubeadm
@@ -422,6 +421,7 @@ steps:
           ci-base.yaml
           suite/calico.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/capability/goldmane.yaml
           cluster/dataplane/vpp.yaml
           cluster/cni/calico.yaml
@@ -457,6 +457,7 @@ steps:
           ci-base.yaml
           suite/calico.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/capability/goldmane.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml

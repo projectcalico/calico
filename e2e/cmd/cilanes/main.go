@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/projectcalico/calico/e2e/pkg/cilanes"
 )
@@ -29,6 +30,8 @@ import (
 const (
 	explainUsage = "usage: cilanes explain [-repo-root dir] [-binary path] <lane> [spec]"
 	checkUsage   = "usage: cilanes check [-repo-root dir] [-binary path] [-sets dir]"
+
+	quarantineReportUsage = "usage: cilanes quarantine-report [-repo-root dir] [-fail-on-stale]"
 )
 
 func main() {
@@ -36,6 +39,7 @@ func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, explainUsage)
 		fmt.Fprintln(os.Stderr, checkUsage)
+		fmt.Fprintln(os.Stderr, quarantineReportUsage)
 		os.Exit(2)
 	}
 
@@ -45,10 +49,13 @@ func main() {
 		err = runExplain(os.Args[2:])
 	case "check":
 		err = runCheck(os.Args[2:])
+	case "quarantine-report":
+		err = runQuarantineReport(os.Args[2:])
 	default:
 		// An unknown subcommand gets the same usage as none.
 		fmt.Fprintln(os.Stderr, explainUsage)
 		fmt.Fprintln(os.Stderr, checkUsage)
+		fmt.Fprintln(os.Stderr, quarantineReportUsage)
 		os.Exit(2)
 	}
 
@@ -160,5 +167,36 @@ func runCheck(args []string) error {
 		return fmt.Errorf("%d lane check problems", len(problems))
 	}
 	fmt.Printf("%d lanes and %d specs pass every lane check\n", len(sets), len(specs))
+	return nil
+}
+
+// runQuarantineReport prints the quarantine entries older than the age
+// threshold. By default it fails only when it can't read the configs. With
+// -fail-on-stale it also fails when an entry is old or undated, which is how
+// the scheduled job gets a failure notice into Slack.
+func runQuarantineReport(args []string) error {
+	flags := flag.NewFlagSet("quarantine-report", flag.ExitOnError)
+	repoRoot := flags.String("repo-root", ".", "path to the repository root")
+	failOnStale := flags.Bool("fail-on-stale", false, "exit non-zero when any entry is old or undated")
+	flags.Usage = func() {
+		fmt.Fprintln(os.Stderr, quarantineReportUsage)
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		flags.Usage()
+		os.Exit(2)
+	}
+
+	report, err := cilanes.BuildQuarantineReport(*repoRoot, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Print(report)
+
+	// Old or undated entries fail the run only when asked, so a local run stays
+	// a plain listing.
+	if *failOnStale && report.NeedsAttention() {
+		return fmt.Errorf("%d quarantine entries are old and %d are undated", len(report.Old), len(report.Undated))
+	}
 	return nil
 }

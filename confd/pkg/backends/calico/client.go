@@ -1345,9 +1345,22 @@ func (c *client) getListenPortKVPair(v3res *apiv3.BGPConfiguration, key any, upd
 
 func (c *client) getASNumberKVPair(v3res *apiv3.BGPConfiguration, key any, updatePeersV1 *bool, updateReasons *[]string) {
 	asNumberKey := getBGPConfigKey("as_num", key)
-	if v3res != nil && v3res.Spec.ASNumber != nil {
+	var asNumber *numorstring.ASNumber
+	if v3res != nil {
+		asNumber = v3res.Spec.ASNumber
+	}
+
+	// The CRD rejects AS 0, but an object stored before that rule existed can still hold
+	// it, so treat it as unset rather than render an AS that BIRD refuses.
+	if asNumber != nil && *asNumber == 0 {
+		log.WithField("name", v3res.Name).Warn(
+			"Ignoring BGP AS number 0 in BGPConfiguration, which is reserved; using the default instead")
+		asNumber = nil
+	}
+
+	if asNumber != nil {
 		*updateReasons = append(*updateReasons, "AS number updated.")
-		c.updateCache(api.UpdateTypeKVUpdated, getKVPair(asNumberKey, v3res.Spec.ASNumber.String()))
+		c.updateCache(api.UpdateTypeKVUpdated, getKVPair(asNumberKey, asNumber.String()))
 	} else {
 		*updateReasons = append(*updateReasons, "AS number deleted.")
 		c.updateCache(api.UpdateTypeKVDeleted, getKVPair(asNumberKey))

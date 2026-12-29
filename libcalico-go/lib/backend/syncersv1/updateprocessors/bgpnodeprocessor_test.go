@@ -175,6 +175,36 @@ var _ = Describe("Test the (BGP) Node update processor", func() {
 			expected,
 		)
 
+		By("converting a Node with the reserved AS number 0")
+		res = internalapi.NewNode()
+		res.Name = "bgpnode1"
+		zeroASN := numorstring.ASNumber(0)
+		res.Spec.BGP = &internalapi.NodeBGPSpec{
+			IPv4Address: "1.2.3.4/24",
+			ASNumber:    &zeroASN,
+		}
+		expected = map[string]any{
+			"ip_addr_v4":        "1.2.3.4",
+			"ip_addr_v6":        "",
+			"network_v4":        "1.2.3.0/24",
+			"network_v6":        nil,
+			"as_num":            nil,
+			"rr_cluster_id":     "",
+			"wireguard_addr_v4": "",
+			"wireguard_addr_v6": "",
+		}
+		kvps, err = up.Process(&model.KVPair{
+			Key:   v3NodeKey1,
+			Value: res,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		checkExpectedConfigs(
+			kvps,
+			isNodeBgpConfig,
+			numBgpConfigs,
+			expected,
+		)
+
 		By("converting a Node with WireGuard addresses")
 		res = internalapi.NewNode()
 		res.Name = "bgpnode1"

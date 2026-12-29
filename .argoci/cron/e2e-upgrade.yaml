@@ -482,6 +482,7 @@ steps:
           suite/calico-conformance.yaml
           suite/tiered-rbac.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/capability/goldmane.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
