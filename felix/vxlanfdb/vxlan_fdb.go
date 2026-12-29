@@ -84,6 +84,7 @@ type VXLANFDB struct {
 
 	newNetlinkHandle func() (netlinkshim.Interface, error)
 	neighOnly        bool
+	hostIPNeighs     bool
 }
 
 type comparableHWAddr string
@@ -111,6 +112,15 @@ func WithNetlinkHandleShim(newNetlinkHandle func() (netlinkshim.Interface, error
 func WithNeighUpdatesOnly() Option {
 	return func(fdb *VXLANFDB) {
 		fdb.neighOnly = true
+	}
+}
+
+// WithHostIPNeighbours adds a neighbour for each remote host IP, with the
+// remote tunnel MAC. Overlay traffic redirected with the host IP as the next
+// hop gets its inner MACs from this entry.
+func WithHostIPNeighbours() Option {
+	return func(fdb *VXLANFDB) {
+		fdb.hostIPNeighs = true
 	}
 }
 
@@ -189,6 +199,9 @@ func (f *VXLANFDB) SetVTEPs(vteps []VTEP) {
 		// broadcast ARP to all VXLAN peers.
 		comparableMAC := makeComparableHWAddr(t.TunnelMAC)
 		f.arpEntries.Desired().Set(t.TunnelIP, comparableMAC)
+		if f.hostIPNeighs && t.HostIP != nil {
+			f.arpEntries.Desired().Set(t.HostIP, comparableMAC)
+		}
 		if !f.neighOnly {
 			// Add an FDB entry.  While this is also a MAC/IP tuple, it tells
 			// the kernel something very different!  The FDB entry tells the
