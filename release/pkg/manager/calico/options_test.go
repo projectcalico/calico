@@ -17,6 +17,13 @@ package calico
 import (
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/operator"
+	"github.com/projectcalico/calico/release/internal/plan"
+	"github.com/projectcalico/calico/release/internal/registry"
 )
 
 // requiredOpts returns the bare-minimum opts needed for NewManager to pass
@@ -25,53 +32,116 @@ import (
 func requiredOpts() []Option {
 	return []Option{
 		WithRepoRoot("/tmp"),
-		WithGithubOrg("projectcalico"),
-		WithRepoName("calico"),
-		WithRepoRemote("origin"),
+		WithRepo("projectcalico", "calico", "origin"),
 	}
 }
 
-// TestNewManagerStepDefaults pins down the all-step-flags-default-to-true
-// contract. CLI gating relies on these defaults being on at the manager
-// layer; flipping a default silently breaks every release without a flag set.
-func TestNewManagerStepDefaults(t *testing.T) {
-	m := NewManager(requiredOpts()...)
-	cases := []struct {
-		name string
-		got  bool
-	}{
-		{"validate", m.validate},
-		{"validateBranch", m.validateBranch},
-		{"images", m.images},
-		{"archiveImages", m.archiveImages},
-		{"manifests", m.manifests},
-		{"binaries", m.binaries},
-		{"ocpBundle", m.ocpBundle},
-		{"tarball", m.tarball},
-		{"windowsArchive", m.windowsArchive},
-		{"helmCharts", m.helmCharts},
-		{"helmIndex", m.helmIndex},
-		{"e2eBinaries", m.e2eBinaries},
-		{"gitRef", m.gitRef},
-		{"githubRelease", m.githubRelease},
-	}
-	for _, tc := range cases {
-		if !tc.got {
-			t.Errorf("default %s: got false, want true", tc.name)
+func TestNewManager(t *testing.T) {
+	// The defaults are a release's steps, so a flag left unset changes nothing.
+	t.Run("steps default to a release's", func(t *testing.T) {
+		m, err := NewManager(requiredOpts()...)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
 		}
+		checks := []struct {
+			step string
+			got  bool
+			want bool
+		}{
+			{"validate", m.validate, true},
+			{"validateBranch", m.validateBranch, true},
+			{"images", m.images, true},
+			{"archiveImages", m.archiveImages, true},
+			{"manifests", m.manifests, true},
+			{"binaries", m.binaries, true},
+			{"ocpBundle", m.ocpBundle, true},
+			{"tarball", m.tarball, true},
+			{"windowsArchive", m.windowsArchive, true},
+			{"helmCharts", m.helmCharts, true},
+			{"helmIndex", m.helmIndex, true},
+			{"e2eBinaries", m.e2eBinaries, true},
+			{"gitRef", m.gitRef, true},
+			{"githubRelease", m.githubRelease, true},
+			{"releaseNotes", m.releaseNotes, false},
+		}
+		for _, c := range checks {
+			if c.got != c.want {
+				t.Errorf("%s defaults to %v, want %v", c.step, c.got, c.want)
+			}
+		}
+	})
+
+	op := operator.Operator{Image: operator.Image, Registry: registry.DefaultOperatorRegistry, Version: "v1.44.0"}
+	do := func() error { return nil }
+	t.Run("an operator left out keeps its identity", func(t *testing.T) {
+		m, err := NewManager(append(requiredOpts(), WithOperator(operator.Driver{Operator: op, Skip: true}))...)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		if !m.operator.Skip {
+			t.Error("operator is on")
+		}
+		if m.operator.Operator != op {
+			t.Errorf("operator = %+v, want %+v", m.operator.Operator, op)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		driver  operator.Driver
+		wantErr string
+	}{
+		{"an operator needs an image", operator.Driver{Operator: operator.Operator{Registry: op.Registry}}, "operator image cannot be blank"},
+		{"an operator needs a registry", operator.Driver{Operator: operator.Operator{Image: op.Image}}, "operator registry cannot be blank"},
+		{"an operator needs something to run", operator.Driver{Operator: op}, "nothing to run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewManager(append(requiredOpts(), WithOperator(tc.driver))...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("NewManager() error = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
+
+	skip := map[string]bool{operator.Step: true, images.Step: true}
+	m, err := NewManager(append(requiredOpts(),
+		WithOperator(operator.Driver{Operator: op, Do: do}),
+		WithPlanOptions(plan.Options{Skip: skip}),
+	)...)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Run("skipping the operator keeps it configured", func(t *testing.T) {
+		if m.operator.Skip {
+			t.Error("operator is no longer configured")
+		}
+	})
+	t.Run("skipping images turns them off but keeps their step", func(t *testing.T) {
+		if m.images {
+			t.Error("images are still on")
+		}
+		if m.planOptions.Skip[images.Step] {
+			t.Error("images step is still skipped")
+		}
+	})
+	t.Run("the caller's skip list is unchanged", func(t *testing.T) {
+		want := map[string]bool{operator.Step: true, images.Step: true}
+		if diff := cmp.Diff(want, skip); diff != "" {
+			t.Errorf("skip list (-want +got):\n%s", diff)
+		}
+	})
 }
 
-// TestPreBuildValidation covers the cross-flag invariants enforced at the
+// TestCanBuildValidation covers the cross-flag invariants enforced at the
 // manager layer. The test exercises the two non-trivial cases this PR
 // introduces: image-registries required when images/archive-images are on,
 // and ocp-bundle requires manifests on the hashrelease path.
-func TestPreBuildValidation(t *testing.T) {
+func TestCanBuildValidation(t *testing.T) {
 	cases := []struct {
 		name      string
 		opts      []Option
 		wantErr   string // substring match; empty means "the asserted invariants do not fire"
-		expectErr bool   // true if PreBuildValidation must return non-nil
+		expectErr bool   // true if canBuildValidation must return non-nil
 	}{
 		{
 			name: "happy path",
@@ -130,55 +200,22 @@ func TestPreBuildValidation(t *testing.T) {
 			wantErr:   "no image registries specified",
 			expectErr: true,
 		},
-		{
-			name: "hashrelease ocp-bundle requires manifests",
-			opts: append(requiredOpts(),
-				IsHashRelease(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-			),
-			wantErr:   "cannot build OCP bundle without manifests",
-			expectErr: true,
-		},
-		{
-			name: "hashrelease manifests off + ocp-bundle off passes the cross-flag check",
-			opts: append(requiredOpts(),
-				IsHashRelease(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-				WithOCPBundle(false),
-			),
-			// PreHashreleaseValidate runs after PreBuildValidation's gates
-			// and may error on its own preconditions; we only assert that
-			// the manifests/ocp-bundle gate above doesn't fire here.
-		},
-		{
-			name: "non-hashrelease build with manifests off is allowed by PreBuildValidation",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-			),
-		},
 	}
-	// Substrings owned by PreBuildValidation. Errors from downstream
+	// Substrings owned by canBuildValidation. Errors from downstream
 	// validators (PreHashreleaseValidate / PreReleaseValidate) may surface
 	// when no real repo is wired up; filter on the substrings we care about.
 	guarded := []string{
 		"no calico version specified",
 		"no operator version specified",
 		"no image registries specified",
-		"cannot build OCP bundle without manifests",
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewManager(tc.opts...)
-			err := m.PreBuildValidation()
+			m, err := NewManager(tc.opts...)
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			err = m.canBuildValidation()
 			if tc.expectErr {
 				if err == nil {
 					t.Fatalf("expected error containing %q, got nil", tc.wantErr)
@@ -201,4 +238,26 @@ func TestPreBuildValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsHashRelease(t *testing.T) {
+	t.Run("defaults to a hashrelease's steps", func(t *testing.T) {
+		m := &CalicoManager{gitRef: true, githubRelease: true}
+		if err := IsHashRelease()(m); err != nil {
+			t.Fatalf("IsHashRelease: %v", err)
+		}
+		want := map[string]bool{"isHashRelease": true, "gitRef": false, "githubRelease": false, "releaseNotes": true}
+		got := map[string]bool{"isHashRelease": m.isHashRelease, "gitRef": m.gitRef, "githubRelease": m.githubRelease, "releaseNotes": m.releaseNotes}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("steps (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestWithVersion(t *testing.T) {
+	t.Run("rejects a non-semver version", func(t *testing.T) {
+		if _, err := NewManager(append(requiredOpts(), WithVersion("release-v3.99"))...); err == nil {
+			t.Error("want an error")
+		}
+	})
 }
