@@ -12,8 +12,14 @@ spec:
     - name: missing-types
       expression: "!has(object.spec.types) && !has(object.spec.policyTypes)"
   matchConstraints:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:

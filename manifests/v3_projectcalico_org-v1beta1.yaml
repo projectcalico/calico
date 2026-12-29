@@ -10,8 +10,14 @@ metadata:
   name: "ippool.policy.projectcalico.org"
 spec:
   matchConstraints:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:
@@ -73,8 +79,14 @@ spec:
     - name: missing-types
       expression: "!has(object.spec.types) && !has(object.spec.policyTypes)"
   matchConstraints:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:
@@ -128,8 +140,14 @@ metadata:
   name: "tierlabel.policy.projectcalico.org"
 spec:
   matchConstraints:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:
@@ -172,8 +190,14 @@ metadata:
 spec:
   policyName: ippool.policy.projectcalico.org
   matchResources:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:
@@ -188,8 +212,14 @@ metadata:
 spec:
   policyName: policytypes.policy.projectcalico.org
   matchResources:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:
@@ -208,8 +238,14 @@ metadata:
 spec:
   policyName: tierlabel.policy.projectcalico.org
   matchResources:
+    # Spelled out because the API server defaults them: GitOps tools that
+    # can't apply those defaults themselves (ArgoCD) report the policy OutOfSync.
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
     resourceRules:
       - apiGroups: ["projectcalico.org"]
+        scope: "*"
         apiVersions: ["v3"]
         operations: ["CREATE", "UPDATE"]
         resources:
