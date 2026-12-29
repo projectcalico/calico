@@ -1837,7 +1837,7 @@ func writeMTUFile(mtu int) error {
 // differed from Felix's, the two would briefly coexist and BIRD could export the CNI's route
 // before Felix replaced it.
 func writeRoutePriorityFiles(dir string, ipv4Priority, ipv6Priority int) error {
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 	for name, priority := range map[string]int{
@@ -1846,11 +1846,37 @@ func writeRoutePriorityFiles(dir string, ipv4Priority, ipv6Priority int) error {
 	} {
 		filename := filepath.Join(dir, name)
 		log.Debugf("Writing %d to %s", priority, filename)
-		if err := os.WriteFile(filename, fmt.Appendf(nil, "%d", priority), 0o644); err != nil {
+		if err := writeFileAtomic(filename, fmt.Appendf(nil, "%d", priority), 0o644); err != nil {
 			return fmt.Errorf("failed to write %s: %w", filename, err)
 		}
 	}
 	return nil
+}
+
+// writeFileAtomic writes data to filename via a temporary file in the same directory, so that
+// a concurrent reader (the CNI plugin, during a pod add) sees either the old content or the new,
+// never a truncated file.
+func writeFileAtomic(filename string, data []byte, perm os.FileMode) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(filename), filepath.Base(filename)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Chmod(perm); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filename)
 }
 
 // determinePodMTU looks at the configured MTUs and enabled encapsulations to determine which

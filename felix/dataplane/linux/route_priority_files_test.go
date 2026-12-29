@@ -26,16 +26,43 @@ func TestWriteRoutePriorityFiles(t *testing.T) {
 	if err := writeRoutePriorityFiles(dir, 1500, 1600); err != nil {
 		t.Fatalf("writeRoutePriorityFiles: %v", err)
 	}
-	for name, want := range map[string]string{
-		"ipv4-normal-route-priority": "1500",
-		"ipv6-normal-route-priority": "1600",
-	} {
-		got, err := os.ReadFile(filepath.Join(dir, name))
+	checkRoutePriorityFiles(t, dir, "1500", "1600")
+
+	// Rewriting, as on a Felix restart with new config, replaces the old values.
+	if err := writeRoutePriorityFiles(dir, 200, 300); err != nil {
+		t.Fatalf("writeRoutePriorityFiles (rewrite): %v", err)
+	}
+	checkRoutePriorityFiles(t, dir, "200", "300")
+}
+
+func checkRoutePriorityFiles(t *testing.T, dir, wantV4, wantV6 string) {
+	t.Helper()
+	want := map[string]string{
+		"ipv4-normal-route-priority": wantV4,
+		"ipv6-normal-route-priority": wantV6,
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	if len(entries) != len(want) {
+		t.Errorf("dir has %d entries, want %d (leftover temp files?)", len(entries), len(want))
+	}
+	for name, wantContent := range want {
+		filename := filepath.Join(dir, name)
+		got, err := os.ReadFile(filename)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		if string(got) != want {
-			t.Errorf("%s = %q, want %q", name, got, want)
+		if string(got) != wantContent {
+			t.Errorf("%s = %q, want %q", name, got, wantContent)
+		}
+		info, err := os.Stat(filename)
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if info.Mode().Perm() != 0o644 {
+			t.Errorf("%s mode = %v, want 0644", name, info.Mode().Perm())
 		}
 	}
 }
