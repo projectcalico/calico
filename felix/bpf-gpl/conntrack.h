@@ -102,21 +102,41 @@ static CALI_BPF_INLINE void dump_ct_key(struct cali_tc_ctx *ctx, struct calico_c
 	CALI_VERB("CT-ALL   key B=" IP_FMT ":%d size=%d", debug_ip(k->addr_b), k->port_b, (int)sizeof(struct calico_ct_key));
 }
 
-/* ct_bit is 1 if single-bit flag f is set in w. Arithmetic, not a branch, to spare the verifier. */
+/* The recycle check below runs on every TCP conntrack hit, on three lookup paths. Written
+ * with &&, || and !, each flag test can compile to a conditional jump, and the verifier
+ * explores both sides of every jump; with them, from_hep v6 exceeds the 1M instruction limit
+ * on kernel 6.1. So the check is plain arithmetic on 0/1 values, with no jumps:
+ *
+ *   ct_bit(w, f)    is !!(w & f): flag f is a single bit, so dividing by it is a right shift
+ *                   that moves the flag to bit 0, and & 1 drops the higher bits.
+ *   x & y, x | y    are x && y, x || y. This is safe because every operand is 0 or 1.
+ *   x ^ 1           is !x for a 0/1 value.
+ *
+ * The caller's if (tcp_recycled(...)) is then the only branch.
+ */
 #define ct_bit(w, f)	(((w) / (f)) & 1)
 
-/* ct_refused: resp answered opener's SYN with an RST. Only an RST that ACKs the SYN is recorded there. */
+/* ct_refused is 1 if the responder answered the opener's SYN with an RST and never sent a
+ * SYN-ACK: the responder leg has RST_SEEN but not SYN_SEEN, and the opener leg has OPENER
+ * and SYN_SEEN. Before the handshake completes, only an RST that ACKs the opener's SYN is
+ * recorded (see the RST handling in calico_ct_lookup), so this is a validated refusal.
+ */
 static CALI_BPF_INLINE __u32 ct_refused(__u32 resp, __u32 opener)
 {
 	return ct_bit(resp, CALI_CT_LEG_RST_SEEN) & (ct_bit(resp, CALI_CT_LEG_SYN_SEEN) ^ 1) &
 		ct_bit(opener, CALI_CT_LEG_OPENER) & ct_bit(opener, CALI_CT_LEG_SYN_SEEN);
 }
 
+/* tcp_recycled is 1 if a SYN may replace the entry with a new connection: the old one closed
+ * with FINs both ways (ct_bit(a & b, FIN) is 1 only if both legs have FIN_SEEN), or it was
+ * refused. Either leg can be the opener, so ct_refused is checked both ways round. An RST on
+ * an established connection does not count: it is not seq-checked, so it may be one the
+ * endpoint ignored.
+ */
 static CALI_BPF_INLINE __u32 tcp_recycled(bool syn, struct calico_ct_value *v)
 {
 	__u32 a = v->a_to_b.bits_word, b = v->b_to_a.bits_word;
 
-	/* An RST on an established connection is not seq-checked, so it may be one the endpoint ignored. */
 	return syn & (ct_bit(a & b, CALI_CT_LEG_FIN_SEEN) | ct_refused(a, b) | ct_refused(b, a));
 }
 
