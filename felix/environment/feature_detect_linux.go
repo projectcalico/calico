@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"reflect"
 	"regexp"
@@ -331,6 +332,17 @@ func countRulesInIptableOutput(in []byte) int {
 // chains exists
 func hasKubernetesChains(output []byte) bool {
 	return strings.Contains(string(output), "KUBE-IPTABLES-HINT") || strings.Contains(string(output), "KUBE-KUBELET-CANARY")
+}
+
+// IPSetModuleLoaded reports whether the kernel's ip_set module is loaded (or built in). Unlike
+// running the ipset binary, stat'ing sysfs autoloads nothing. A var so tests can fake it.
+var IPSetModuleLoaded = func() bool {
+	const path = "/sys/module/ip_set"
+	if _, err := os.Stat(path); err != nil {
+		log.WithField("file", path).Info("ip_set kernel module not loaded on this host")
+		return false
+	}
+	return true
 }
 
 // GetIptablesBackend attempts to detect the iptables backend being used where Felix is running.
