@@ -317,6 +317,47 @@ func TestOperatorZapDevelFlag(t *testing.T) {
 	})
 }
 
+func TestInstallationKubernetesProvider(t *testing.T) {
+	// Helm 4 applies server-side, so rendering an empty provider conflicts with the
+	// value that operators up to v3.33 detect and write to the spec.
+	t.Run("leaves the provider out by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		spec, err := renderInstallationSpec(t, &helm.Options{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(spec).To(HaveKey("kubeletVolumePluginPath"))
+		g.Expect(spec).NotTo(HaveKey("kubernetesProvider"))
+	})
+
+	t.Run("renders a configured provider", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"installation.kubernetesProvider": "EKS"},
+		}
+
+		spec, err := renderInstallationSpec(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(spec).To(HaveKeyWithValue("kubernetesProvider", "EKS"))
+	})
+}
+
+// renderInstallationSpec returns the Installation's spec untyped, so a test can tell an
+// empty field from a missing one.
+func renderInstallationSpec(t *testing.T, options *helm.Options) (map[string]any, error) {
+	installs, err := renderObjects(t, options, func(o map[string]any) bool { return o["kind"] == "Installation" })
+	if err != nil {
+		return nil, err
+	}
+	if len(installs) != 1 {
+		return nil, fmt.Errorf("expected 1 Installation, got %d", len(installs))
+	}
+	spec, ok := installs[0]["spec"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("no spec in rendered Installation %v", installs[0])
+	}
+	return spec, nil
+}
+
 // renderOperatorArgs renders the chart and returns the tigera-operator container's arguments,
 // so a test can check the flags the operator starts with.
 func renderOperatorArgs(t *testing.T, options *helm.Options) ([]string, error) {
