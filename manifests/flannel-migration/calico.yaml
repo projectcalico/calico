@@ -14933,6 +14933,14 @@ rules:
     verbs:
       - watch
       - list
+  # Canal v3.29+ watches these; it runs on unmigrated nodes under this role during migration.
+  - apiGroups: ["policy.networking.k8s.io"]
+    resources:
+      - adminnetworkpolicies
+      - baselineadminnetworkpolicies
+    verbs:
+      - watch
+      - list
   # Used by Calico for policy information.
   - apiGroups: [""]
     resources:
