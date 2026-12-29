@@ -919,7 +919,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 	if config.RulesConfig.VXLANEnabled {
 		var fdbOpts []vxlanfdb.Option
 		if config.BPFEnabled {
-			fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly())
+			fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly(), vxlanfdb.WithHostIPNeighbours())
 		}
 		vxlanFDB := vxlanfdb.New(netlink.FAMILY_V4, dataplanedefs.VXLANIfaceNameV4, featureDetector, config.NetlinkTimeout, fdbOpts...)
 		dp.vxlanFDBs = append(dp.vxlanFDBs, vxlanFDB)
@@ -1540,7 +1540,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 				if dp.vxlanManager != nil {
 					vxlanMgrOps = append(vxlanMgrOps, vxlanMgrWithDualStack())
 				}
-				fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly())
+				fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly(), vxlanfdb.WithHostIPNeighbours())
 				go cleanUpVXLANDevice(dataplanedefs.VXLANIfaceNameV6)
 			}
 			vxlanFDBV6 := vxlanfdb.New(netlink.FAMILY_V6, vxlanName, featureDetector, config.NetlinkTimeout, fdbOpts...)
