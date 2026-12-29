@@ -16,6 +16,25 @@ github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.55
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.55.0
 github.com/Masterminds/semver/v3 v3.5.0
 github.com/ProtonMail/go-crypto v1.0.0
+github.com/aws/aws-sdk-go-v2 v1.42.0
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.9
+github.com/aws/aws-sdk-go-v2/config v1.32.25
+github.com/aws/aws-sdk-go-v2/credentials v1.19.24
+github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.29
+github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.1.17
+github.com/aws/aws-sdk-go-v2/internal/configsources v1.4.29
+github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.7.29
+github.com/aws/aws-sdk-go-v2/internal/v4a v1.4.30
+github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.12
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.9.14
+github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.13.29
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.19.22
+github.com/aws/aws-sdk-go-v2/service/s3 v1.99.1
+github.com/aws/aws-sdk-go-v2/service/signin v1.2.0
+github.com/aws/aws-sdk-go-v2/service/sso v1.31.3
+github.com/aws/aws-sdk-go-v2/service/ssooidc v1.36.6
+github.com/aws/aws-sdk-go-v2/service/sts v1.43.3
+github.com/aws/smithy-go v1.27.2
 github.com/cespare/xxhash/v2 v2.3.0
 github.com/cloudflare/circl v1.6.3
 github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
@@ -72,23 +91,34 @@ google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
 google.golang.org/grpc v1.83.2
 google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af
 gopkg.in/natefinch/lumberjack.v2 v2.2.1
-gopkg.in/yaml.v3 v3.0.1
 
 local:lib/logrusr
 local:lib/std/log
 local:release/cmd
-local:release/internal/ci
+local:release/internal/archives
+local:release/internal/binaries
+local:release/internal/branch
+local:release/internal/charts
+local:release/internal/cliext
 local:release/internal/command
 local:release/internal/defaults
+local:release/internal/distribution
+local:release/internal/docs
+local:release/internal/env
+local:release/internal/fsutil
+local:release/internal/github
 local:release/internal/hashreleaseserver
+local:release/internal/images
 local:release/internal/imagescanner
+local:release/internal/manifests
+local:release/internal/operator
 local:release/internal/outputs
 local:release/internal/pinnedversion
+local:release/internal/plan
 local:release/internal/registry
 local:release/internal/slack
-local:release/internal/utils
+local:release/internal/steps
 local:release/internal/version
-local:release/pkg/manager/branch
+local:release/internal/yamledit
 local:release/pkg/manager/calico
-local:release/pkg/manager/operator
 local:release/pkg/tasks
