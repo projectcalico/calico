@@ -64,6 +64,9 @@ type vxlanManager struct {
 	mtu             int
 	vniFilter       bool
 
+	// Remote BPF dual-stack nodes have one device, with the IPv4 VTEP MAC.
+	preferV4MAC bool
+
 	// Indicates if configuration has changed since the last apply.
 	vtepsDirty        bool
 	externalNodeCIDRs []string
@@ -79,6 +82,7 @@ type vxlanMgrOption func(m *vxlanManager)
 func vxlanMgrWithDualStack() vxlanMgrOption {
 	return func(m *vxlanManager) {
 		m.routeMgr.maintainIPOnly = true
+		m.preferV4MAC = true
 	}
 }
 
@@ -285,7 +289,11 @@ func (m *vxlanManager) updateNeighborsAndAllowedSources() {
 	// Collect the L2 neighbors and the VTEPS.
 	var l2routes []vxlanfdb.VTEP
 	for _, u := range m.vtepsByNode {
-		mac, err := parseMacForIPVersion(u, m.ipVersion)
+		macVersion := m.ipVersion
+		if m.preferV4MAC && u.Mac != "" {
+			macVersion = 4
+		}
+		mac, err := parseMacForIPVersion(u, macVersion)
 		if err != nil {
 			// Don't block programming of other VTEPs if somehow we receive one with a bad mac.
 			m.logCtx.WithError(err).Warn("Failed to parse VTEP mac address")

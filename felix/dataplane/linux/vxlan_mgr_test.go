@@ -1011,6 +1011,67 @@ var _ = Describe("VXLANManager in BPF mode", func() {
 		dataplane.ResetDeltas()
 	}
 
+	Describe("IPv6 neighbours on the shared dual-stack device", func() {
+		newV6Mgr := func(fdb *mockVXLANFDB, opts ...vxlanMgrOption) *vxlanManager {
+			mgr := newVXLANManagerWithShims(
+				dpsets.NewMockIPSets(),
+				&mockRouteTable{currentRoutes: map[string][]routetable.Target{}},
+				fdb,
+				dataplanedefs.VXLANIfaceNameV4,
+				6,
+				0,
+				dpConfig,
+				logrusr.NewSummarizer("test"),
+				dataplane,
+				opts...,
+			)
+			mgr.OnUpdate(&proto.VXLANTunnelEndpointUpdate{
+				Node:             "node2",
+				Mac:              "00:0a:95:9d:68:16",
+				Ipv4Addr:         "10.0.80.0",
+				ParentDeviceIp:   "172.0.0.3",
+				MacV6:            "00:0a:95:9d:68:26",
+				Ipv6Addr:         "fd00:10:244::",
+				ParentDeviceIpv6: "fc00:10:96::3",
+			})
+			mgr.OnUpdate(&proto.VXLANTunnelEndpointUpdate{
+				Node:             "node3",
+				MacV6:            "00:0a:95:9d:68:36",
+				Ipv6Addr:         "fd00:10:245::",
+				ParentDeviceIpv6: "fc00:10:96::4",
+			})
+			Expect(mgr.CompleteDeferredWork()).To(Succeed())
+			return mgr
+		}
+
+		macsByNode := func(fdb *mockVXLANFDB) map[string]string {
+			macs := map[string]string{}
+			for _, v := range fdb.currentVTEPs {
+				macs[v.HostIP.String()] = v.TunnelMAC.String()
+			}
+			return macs
+		}
+
+		It("uses the IPv4 VTEP MAC, which is the MAC of the remote device", func() {
+			fdb := &mockVXLANFDB{}
+			newV6Mgr(fdb, vxlanMgrWithDualStack())
+			Expect(macsByNode(fdb)).To(Equal(map[string]string{
+				"fc00:10:96::3": "00:0a:95:9d:68:16",
+				// An IPv6-only node has no IPv4 VTEP; its device has the IPv6 MAC.
+				"fc00:10:96::4": "00:0a:95:9d:68:36",
+			}))
+		})
+
+		It("uses the IPv6 VTEP MAC without an IPv4 VXLAN device", func() {
+			fdb := &mockVXLANFDB{}
+			newV6Mgr(fdb)
+			Expect(macsByNode(fdb)).To(Equal(map[string]string{
+				"fc00:10:96::3": "00:0a:95:9d:68:26",
+				"fc00:10:96::4": "00:0a:95:9d:68:36",
+			}))
+		})
+	})
+
 	It("creates a plain flow-based device without the VNI filter option", func() {
 		Expect(configureDevice()).To(Succeed())
 		vx, ml := vxlanDevice()
