@@ -751,6 +751,22 @@ static CALI_BPF_INLINE void ct_tcp_entry_update(struct cali_tc_ctx *ctx,
 		ct_leg_set_flags(src_to_dst, CALI_CT_LEG_FIN_SEEN);
 	}
 
+	/* Before any SYN-ACK, store the ISN of every SYN from the opener. A SYN with a new ISN is
+	 * a new attempt, e.g. a new socket that got the same source port after the first SYN went
+	 * unanswered, and the SYN-ACK or RST that answers it ACKs the new ISN. A retransmit carries
+	 * the ISN already stored, so it changes nothing. Once a SYN-ACK has matched, the ISN is
+	 * kept. The store is branch-free (see ct_bit) and relies on x ^ (x ^ y) == y, since
+	 * x ^ x == 0. When refresh is 1, -refresh is all ones, the mask keeps seqno ^ seq, and
+	 * seqno ^ (seqno ^ seq) is seq. When refresh is 0, the mask is zero and seqno ^ 0 is
+	 * seqno, unchanged.
+	 */
+	if (tcp_header->syn && !tcp_header->ack) {
+		__u32 refresh = ct_bit(src_to_dst->bits_word, CALI_CT_LEG_OPENER) &
+			(ct_bit(dst_to_src->bits_word, CALI_CT_LEG_SYN_SEEN) ^ 1);
+
+		src_to_dst->seqno ^= (src_to_dst->seqno ^ tcp_header->seq) & -refresh;
+	}
+
 	if (tcp_header->syn && tcp_header->ack) {
 		if (ct_leg_flag(dst_to_src, CALI_CT_LEG_SYN_SEEN) &&
 				seqno_add(dst_to_src->seqno, 1) == tcp_header->ack_seq) {
