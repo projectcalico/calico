@@ -410,7 +410,7 @@ EOF
   local carried=""
   if [ "$CARRY_SOURCE_LABELS" = "true" ]; then
     carried="$(printf '%s\n' "$labels" | sort -u | grep '.' \
-      | grep -vxE 'cherry-pick-candidate|skip-bot-cherry-pick|basic-ci' | paste -sd, || true)"
+      | grep -vxE 'cherry-pick-candidate|skip-bot-cherry-pick|basic-ci|ee-pick-held' | paste -sd, || true)"
   fi
   PR_LABELS_OUT="$carried"
   if [ -n "$EXTRA_LABELS" ]; then
