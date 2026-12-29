@@ -11,9 +11,10 @@ steps:
     commands: |
       ./.argoci/scripts/test_scripts/e2e-validation.sh
 
-  # The CI's own loader scripts, against stubbed tools.
+  # The CI's own scripts, against stubbed tools.
   - name: argoci-scripts-test
     jobSize: small
     requests: {cpu: 500m, memory: 548Mi}
     commands: |
       ./.argoci/scripts/test-load-cached-images.sh
+      ./.argoci/scripts/test-branch-stream.sh

@@ -10,9 +10,8 @@
 # (gcr.io/unique-caldron-775/openstack-e2e:stable, built from
 # networking-calico/e2e and published by
 # .argoci/publish/e2e-openstack-image.yaml).
-# Release branches will need INSTALL_SOURCE / CALICOCTL_IMAGE /
-# CALICO_NODE_IMAGE overrides here once we publish packages and images from
-# release branches.
+# On a release branch, globalPrologue points the packages and images at that
+# branch instead.
 #
 # Four jobs: {full-fv, multi-region} x {Ubuntu 24.04 Noble, 22.04 Jammy}.
 # There is no separate smoke job: smoke (a single mainline connectivity test)
@@ -34,6 +33,14 @@ globalPrologue: |
   # subset).  The multi-region tests within it self-activate on the jobs
   # whose cluster has a second region — see MULTI_REGION below.
   export OPENSTACK_TEST_SPEC="${OPENSTACK_TEST_SPEC:-full-fv}"
+
+  # Never fall back here: a release branch would silently test master.
+  stream="$(.argoci/scripts/branch_stream.sh)"
+  if [[ "${stream}" != master ]]; then
+    export INSTALL_SOURCE="ppa:project-calico/release-${stream#v}"
+    export CALICO_NODE_IMAGE="quay.io/calico/node:release-${stream}"
+    export CALICOCTL_IMAGE="quay.io/calico/calico:release-${stream}"
+  fi
   source .argoci/scripts/global_prologue.sh
 globalEpilogue: |
   source "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/global_epilogue.sh"
