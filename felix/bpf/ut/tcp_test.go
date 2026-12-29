@@ -687,8 +687,12 @@ func TestTCPRecycleRefusedConn(t *testing.T) {
 
 	key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
 
+	// retryISN is a second SYN, from a new socket on the same port, before any reply.
+	const retryISN = isn + 3000
+
 	for _, tc := range []struct {
 		name           string
+		retry          bool
 		ack            bool
 		ackSeq         uint32
 		expectRecycled bool
@@ -696,6 +700,9 @@ func TestTCPRecycleRefusedConn(t *testing.T) {
 		{name: "RST ACKs the SYN", ack: true, ackSeq: isn + 1, expectRecycled: true},
 		{name: "RST with a wrong ACK", ack: true, ackSeq: isn + 7},
 		{name: "RST without ACK"},
+		{name: "retry with a new ISN, RST ACKs it", retry: true, ack: true, ackSeq: retryISN + 1, expectRecycled: true},
+		// Same packets as a spoofed SYN Y while X is live; we trust the newest SYN.
+		{name: "retry with a new ISN, RST ACKs the old one", retry: true, ack: true, ackSeq: isn + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			RegisterTestingT(t)
@@ -712,6 +719,16 @@ func TestTCPRecycleRefusedConn(t *testing.T) {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
 			})
+
+			if tc.retry {
+				bpfIfaceName = "RfS0"
+				skbMark = 0
+				runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+					res, err := bpfrun(synPkt(retryISN))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+				})
+			}
 
 			rstIP := *ipv4Default
 			rstIP.SrcIP, rstIP.DstIP = dstIP, srcIP
@@ -767,6 +784,77 @@ func TestTCPRecycleRefusedConn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTCPSynAckToRetryNewISN checks that a SYN-ACK to a retry with a new ISN, from a new socket on the same port, marks the handshake.
+func TestTCPSynAckToRetryNewISN(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer func() { bpfIfaceName = "" }()
+
+	const (
+		isn      = 1000
+		retryISN = isn + 3000
+	)
+
+	synPkt := func(seq uint32) []byte {
+		_, _, _, _, pkt, err := testPacketV4(nil, nil, &layers.TCP{
+			SrcPort:    54321,
+			DstPort:    7890,
+			SYN:        true,
+			Seq:        seq,
+			DataOffset: 5,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return pkt
+	}
+
+	resetCTMap(ctMap)
+	defer resetCTMap(ctMap)
+
+	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
+	rtVal := routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes()
+	defer resetRTMap(rtMap)
+	Expect(rtMap.Update(rtKey, rtVal)).NotTo(HaveOccurred())
+
+	key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
+
+	for i, seq := range []uint32{isn, retryISN} {
+		bpfIfaceName = fmt.Sprintf("SrS%d", i)
+		skbMark = 0
+		runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+			res, err := bpfrun(synPkt(seq))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+		})
+	}
+
+	synAckIP := *ipv4Default
+	synAckIP.SrcIP, synAckIP.DstIP = dstIP, srcIP
+	_, _, _, _, synAckPkt, err := testPacketV4(nil, &synAckIP, &layers.TCP{
+		SrcPort:    7890,
+		DstPort:    54321,
+		SYN:        true,
+		ACK:        true,
+		Seq:        5000,
+		Ack:        retryISN + 1,
+		DataOffset: 5,
+	}, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	// to-WEP only gets packets an ingress program has already marked as seen.
+	bpfIfaceName = "SrSA"
+	skbMark = tcdefs.MarkSeen
+	runBpfTest(t, "calico_to_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		_, err := bpfrun(synAckPkt)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(key))
+	// srcIP < dstIP, so B is the server's leg.
+	Expect(ct[key].Data().B2A.SynSeen).To(BeTrue(), "the SYN-ACK to the retry was not matched")
 }
 
 // TestTCPRecycleRefusedNATConn checks that a retry after a service backend refused the SYN gets a fresh backend pick.
