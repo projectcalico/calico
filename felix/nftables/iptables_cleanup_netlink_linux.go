@@ -25,12 +25,12 @@ import (
 	"sigs.k8s.io/knftables"
 )
 
-// readTablesViaNetlink reads back whichever of the named tables exist.
+// readTableViaNetlink reads back the named table, or returns nil if it doesn't exist.
 //
 // We use netlink rather than the nft binary because of the rule comment: the kernel hands back
 // iptables' comment payload, which is how iptables-nft-save recovers it, but every nft renderer
 // drops it.
-func readTablesViaNetlink(family knftables.Family, tables []string, onStillAlive func()) (map[string]*iptablesTableState, error) {
+func readTableViaNetlink(family knftables.Family, name string, onStillAlive func()) (*iptablesTableState, error) {
 	netlinkFamily := nftables.TableFamilyIPv4
 	if family == knftables.IPv6Family {
 		netlinkFamily = nftables.TableFamilyIPv6
@@ -47,7 +47,7 @@ func readTablesViaNetlink(family knftables.Family, tables []string, onStillAlive
 		}
 	}()
 
-	return readTablesFrom(conn, netlinkFamily, tables, onStillAlive)
+	return readTableFrom(conn, netlinkFamily, name, onStillAlive)
 }
 
 // nftReader is the part of the netlink client the read needs; tests inject a fake.
@@ -57,39 +57,28 @@ type nftReader interface {
 	GetRules(*nftables.Table, *nftables.Chain) ([]*nftables.Rule, error)
 }
 
-func readTablesFrom(conn nftReader, netlinkFamily nftables.TableFamily, tables []string, onStillAlive func()) (map[string]*iptablesTableState, error) {
-	present, err := conn.ListTablesOfFamily(netlinkFamily)
+func readTableFrom(conn nftReader, netlinkFamily nftables.TableFamily, name string, onStillAlive func()) (*iptablesTableState, error) {
+	tables, err := conn.ListTablesOfFamily(netlinkFamily)
 	if err != nil {
 		return nil, fmt.Errorf("list tables: %w", err)
 	}
-	wanted := map[string]*nftables.Table{}
-	for _, t := range present {
-		if slices.Contains(tables, t.Name) {
-			wanted[t.Name] = t
-		}
-	}
-	if len(wanted) == 0 {
+	i := slices.IndexFunc(tables, func(t *nftables.Table) bool { return t.Name == name })
+	if i < 0 {
 		return nil, nil
 	}
+	table := tables[i]
 
+	// Netlink can't filter by table, so this lists the whole family's chains.
 	chains, err := conn.ListChainsOfTableFamily(netlinkFamily)
 	if err != nil {
 		return nil, fmt.Errorf("list chains: %w", err)
 	}
 
-	states := map[string]*iptablesTableState{}
-	for name := range wanted {
-		states[name] = &iptablesTableState{}
-	}
+	state := &iptablesTableState{}
 	for _, chain := range chains {
-		if chain.Table == nil {
+		if chain.Table == nil || chain.Table.Name != name {
 			continue
 		}
-		table, ok := wanted[chain.Table.Name]
-		if !ok {
-			continue
-		}
-		state := states[chain.Table.Name]
 
 		// The kernel reports a hook for base chains only, whoever created them.
 		base := chain.Hooknum != nil
@@ -106,15 +95,8 @@ func readTablesFrom(conn nftReader, netlinkFamily nftables.TableFamily, tables [
 
 		rules, err := conn.GetRules(table, chain)
 		if err != nil {
-			// A partial view could miss a rule of ours, so give up on this table and let the
-			// others be swept.
-			logrus.WithError(err).WithFields(logrus.Fields{
-				"table": chain.Table.Name,
-				"chain": chain.Name,
-			}).Warn("Failed to read chain; skipping this table")
-			delete(states, chain.Table.Name)
-			delete(wanted, chain.Table.Name)
-			continue
+			// A partial view could miss a rule of ours, so give up on the table.
+			return nil, fmt.Errorf("list rules in chain %s: %w", chain.Name, err)
 		}
 		for _, rule := range rules {
 			state.Rules = append(state.Rules, iptablesRule{
@@ -125,7 +107,7 @@ func readTablesFrom(conn nftReader, netlinkFamily nftables.TableFamily, tables [
 			})
 		}
 	}
-	return states, nil
+	return state, nil
 }
 
 // ruleComment returns the rule's first iptables comment, or "". Our rules put the hash first.

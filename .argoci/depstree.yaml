@@ -1042,6 +1042,7 @@ components:
       - ^felix/generictables/[^/]*\.go$
       - ^felix/ip/[^/]*\.go$
       - ^felix/ipsets/[^/]*\.go$
+      - ^felix/iptables/[^/]*\.go$
       - ^felix/iptables/cmdshim/[^/]*\.go$
       - ^felix/labelindex/ipsetmember/[^/]*\.go$
       - ^felix/netlinkshim/[^/]*\.go$

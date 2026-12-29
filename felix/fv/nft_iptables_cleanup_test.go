@@ -95,6 +95,11 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ nftables cleanup of iptable
 		Eventually(func() string { return nftTable("calico") }, "10s", "500ms").Should(ContainSubstring("cali-"))
 		Eventually(func() string { return nftTable("filter") }, "20s", "500ms").ShouldNot(ContainSubstring("cali-"))
 
+		if BPFMode() {
+			// iptables-nft-save can't read this table, but our accepts still have to go in.
+			Eventually(func() string { return nftTable("filter") }, "20s", "500ms").Should(ContainSubstring(`iifname "cali*"`))
+		}
+
 		// Everyone else's rules survive, including their own mark rules.
 		Expect(nftTable("filter")).To(And(
 			ContainSubstring("chain ts-input"),

@@ -344,6 +344,12 @@ type UpdateBatchResolver interface {
 	ResolveUpdateBatch() error
 }
 
+// hostFilterTable is a filter table that Felix shares with the host, and only adds a few rules to.
+type hostFilterTable interface {
+	IPVersion() uint8
+	InsertOrAppendRules(chainName string, rules []generictables.Rule)
+}
+
 // InternalDataplane implements an in-process Felix dataplane driver based on iptables
 // and ipsets.  It communicates with the datastore-facing part of Felix via the
 // Send/RecvMessage methods, which operate on the protobuf-defined API objects.
@@ -386,6 +392,10 @@ type InternalDataplane struct {
 	filterTables    []generictables.Table
 	arpTables       []generictables.Table
 	ipSets          []dpsets.IPSetsDataplane
+
+	// hostFilterTables are the host's iptables filter tables, in nftables mode. cleanupTables has
+	// them too, and applies them.
+	hostFilterTables []hostFilterTable
 
 	ipipParentIfaceC chan string
 	ipipManager      *ipipManager
@@ -513,7 +523,7 @@ func legacyIPTablesCleanupTables(
 	featureDetector environment.FeatureDetectorIface,
 	options iptables.TableOptions,
 	natOptions iptables.TableOptions,
-) []generictables.CleanupTable {
+) []*iptables.Table {
 	// Without the legacy binaries these tables would drive iptables-nft, where Felix programs.
 	if !environment.BackendBinariesPresent(options.LookPathOverride, ipVersion, environment.IPTablesBackendLegacy) {
 		return nil
@@ -536,7 +546,7 @@ func legacyIPTablesCleanupTables(
 	natOptions.BackendMode = environment.IPTablesBackendLegacy
 	natOptions.CleanupOnly = true
 
-	var tables []generictables.CleanupTable
+	var tables []*iptables.Table
 	for _, name := range rulesdefs.SharedTables {
 		tableOptions := options
 		if name == "nat" {
@@ -683,6 +693,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		Disabled:         !nftablesEnabled,
 		NewDataplane:     config.NewNftablesDataplane,
 		FlowtableCounter: flowtableCounter,
+
+		InsertMode:        config.IptablesInsertMode,
+		PostWriteInterval: config.IptablesPostWriteCheckInterval,
 	}
 
 	var cleanupTables []generictables.CleanupTable
@@ -717,23 +730,38 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		iptablesNATOptions.ExtraCleanupRegexPattern += "|" + rules.HistoricInsertedNATRuleRegex
 	}
 
+	ipVersions := []uint8{4}
+	if config.IPv6Enabled {
+		ipVersions = append(ipVersions, 6)
+	}
+
 	// If we're on native nftables or iptables-nft, clean up iptables-legacy, assuming it's
 	// available in the kernel.
 	if nftablesEnabled || backendMode == environment.IPTablesBackendNFT {
-		cleanupTables = append(cleanupTables, legacyIPTablesCleanupTables(4, featureDetector, iptablesOptions, iptablesNATOptions)...)
-		if config.IPv6Enabled {
-			cleanupTables = append(cleanupTables, legacyIPTablesCleanupTables(6, featureDetector, iptablesOptions, iptablesNATOptions)...)
+		for _, ipVersion := range ipVersions {
+			for _, t := range legacyIPTablesCleanupTables(ipVersion, featureDetector, iptablesOptions, iptablesNATOptions) {
+				cleanupTables = append(cleanupTables, t)
+				if nftablesEnabled && t.Name() == "filter" {
+					dp.hostFilterTables = append(dp.hostFilterTables, t)
+				}
+			}
 		}
 	}
 
 	// And the other direction: clean up what iptables-nft left in the nftables copies of the
 	// shared tables. HistoricChainPrefixes rather than rulesdefs.AllHistoricChainNamePrefixes,
 	// since in BPF mode it also covers kube-proxy's chains.
-	if sweepIPTablesNFT(4, nftablesEnabled, backendMode, config.LookPathOverride) {
-		cleanupTables = append(cleanupTables, nftables.NewIPTablesNFTCleanup(4, iptablesOptions.HistoricChainPrefixes, nftablesOptions))
-	}
-	if config.IPv6Enabled && sweepIPTablesNFT(6, nftablesEnabled, backendMode, config.LookPathOverride) {
-		cleanupTables = append(cleanupTables, nftables.NewIPTablesNFTCleanup(6, iptablesOptions.HistoricChainPrefixes, nftablesOptions))
+	for _, ipVersion := range ipVersions {
+		if !sweepIPTablesNFT(ipVersion, nftablesEnabled, backendMode, config.LookPathOverride) {
+			continue
+		}
+		for _, name := range rulesdefs.SharedTables {
+			t := nftables.NewIPTablesNFTTable(name, ipVersion, iptablesOptions.HistoricChainPrefixes, featureDetector, nftablesOptions)
+			cleanupTables = append(cleanupTables, t)
+			if nftablesEnabled && t.Name() == "filter" {
+				dp.hostFilterTables = append(dp.hostFilterTables, t)
+			}
+		}
 	}
 
 	// iptables and nftables implementations.
@@ -2125,6 +2153,7 @@ func (d *InternalDataplane) doStaticDataplaneConfig() {
 	if d.config.BPFEnabled {
 		d.setUpIptablesBPFEarly()
 		d.setUpIptablesBPF()
+		d.setUpHostFilterBPF()
 	} else {
 		d.setUpIptablesNormal()
 	}
@@ -2351,6 +2380,54 @@ func (d *InternalDataplane) setUpIptablesBPF() {
 			Action: nftrender.Actions().Jump(rules.ChainARPDispatch),
 		}})
 	}
+}
+
+// setUpHostFilterBPF repeats setUpIptablesBPF's accepts in the host's iptables filter tables: an
+// accept in our nftables table can't override their DROP policy.
+func (d *InternalDataplane) setUpHostFilterBPF() {
+	for _, t := range d.hostFilterTables {
+		if t.IPVersion() == 6 && !d.config.BPFIpv6Enabled {
+			continue
+		}
+		input, forward := bpfHostFilterAccepts(t.IPVersion(), d.config.RulesConfig)
+		t.InsertOrAppendRules("INPUT", input)
+		t.InsertOrAppendRules("FORWARD", forward)
+	}
+}
+
+// bpfHostFilterAccepts returns only accepts: a drop in our nftables table is final anyway.
+func bpfHostFilterAccepts(ipVersion uint8, rulesConfig rules.Config) (input, forward []generictables.Rule) {
+	accept := func(m generictables.MatchCriteria) generictables.Rule {
+		return generictables.Rule{Match: m, Action: iptables.Actions().Allow()}
+	}
+	preBPFFlow := accept(iptables.Match().
+		MarkMatchesWithMask(tcdefs.MarkSeenFallThrough, tcdefs.MarkSeenFallThroughMask).
+		ConntrackState("ESTABLISHED,RELATED"))
+
+	input = append(input, preBPFFlow)
+	forward = append(forward,
+		accept(iptables.Match().MarkMatchesWithMask(tcdefs.MarkSeenBypass, tcdefs.MarkSeenBypassMask)),
+		accept(iptables.Match().InInterface(dataplanedefs.BPFOutDev)),
+		preBPFFlow,
+	)
+	for _, prefix := range rulesConfig.WorkloadIfacePrefixes {
+		iface := prefix + iptables.Wildcard
+		if rulesConfig.EndpointToHostAction == "ACCEPT" {
+			input = append(input, accept(iptables.Match().
+				InInterface(iface).
+				MarkMatchesWithMask(tcdefs.MarkSeen, tcdefs.MarkSeenMask)))
+		}
+		// Our nftables table has already checked that the workload is known, and the seen mark.
+		forward = append(forward,
+			accept(iptables.Match().OutInterface(iface)),
+			accept(iptables.Match().InInterface(iface)),
+		)
+	}
+	if rulesConfig.EndpointToHostAction != "ACCEPT" {
+		iptablesRenderer := rules.NewRenderer(rulesConfig, false)
+		input = append(input, iptablesRenderer.FilterInputChainAllowWG(ipVersion, rulesConfig, iptables.Actions().Allow())...)
+	}
+	return input, forward
 }
 
 // setUpIptablesBPFEarly that need to be written asap
@@ -3058,7 +3135,10 @@ func (d *InternalDataplane) apply() {
 		runTable(t.Apply)
 	}
 
-	// Sweep the tables we're no longer programming, for whatever a previous Felix left in them.
+	iptablesWG.Wait()
+
+	// Sweep the tables we're no longer programming, for whatever a previous Felix left in them. Ours
+	// go first: hostFilterTables' accepts rely on the drops in them.
 	for _, t := range d.cleanupTables {
 		runTable(t.CleanUp)
 	}
