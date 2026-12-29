@@ -18,9 +18,8 @@
 #   TIGERA_BOT_PAT            write calico-private token              (Job B)
 #   SLACK_MERGE_CAT_TOKEN + SLACK_NOTIFY_MAP   author DM              (Job B)
 #   ALERT_SLACK_CHANNEL (var)  channel id for escalation/hold/failure alerts (Job B)
-#   MERGE_CAT_REF (var)        tigera/merge-queue-bot branch or tag (not a SHA)
-#                             for the hold check (default master; read with
-#                             TIGERA_BOT_PAT_READONLY)
+#   MERGE_CAT_SHA (env)        tigera/merge-queue-bot commit for the hold check
+#                             (pinned here; read with TIGERA_BOT_PAT_READONLY)
 
 name: Auto-pick OSS PR into Enterprise
 
@@ -36,6 +35,11 @@ on:
         description: "Number of the merged master PR to pick into Enterprise"
         required: true
         type: string
+      skip_hold:
+        description: "Pick even if it depends on earlier unmerged picks"
+        required: false
+        type: boolean
+        default: false
 
 # Least privilege: every target write (push, gh pr create, labels) uses
 # TIGERA_BOT_PAT in Job B; github.token is read-only here (source reads, the
@@ -103,6 +107,7 @@ jobs:
       export: ${{ steps.export.outputs.export }}
       artifact: ${{ steps.encrypt.outputs.artifact }}
       hold: ${{ steps.deps.outputs.hold }}
+      deps_error: ${{ steps.deps.outcome == 'failure' || steps.deps.outputs.deps_error == 'true' }}
     steps:
       # Fetch the vendored scripts without checking out the (large) repo; the
       # enterprise clone happens into the workspace root, so the scripts live
@@ -153,9 +158,9 @@ jobs:
         run: bash "$RUNNER_TEMP/oss-pick.sh" pick
 
       # 1a. A conflict may wait on an earlier unmerged pick; hold=true skips the
-      #     agent. Errors leave hold unset.
+      #     agent. On an error the pick goes on and Job B alerts (deps_error).
       - name: Set up Go for merge-cat
-        if: steps.pick.outputs.outcome == 'conflict'
+        if: steps.pick.outputs.outcome == 'conflict' && inputs.skip_hold != true
         continue-on-error: true
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -164,10 +169,11 @@ jobs:
 
       - name: Check unmerged dependencies
         id: deps
-        if: steps.pick.outputs.outcome == 'conflict'
+        if: steps.pick.outputs.outcome == 'conflict' && inputs.skip_hold != true
         continue-on-error: true
         env:
-          MERGE_CAT_REF: ${{ vars.MERGE_CAT_REF || 'master' }}
+          LOG_KEY: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
+          MERGE_CAT_SHA: "39ef302c389cc295710d3cfde87f4e7b1a924bcd"
           TRIGGERED_BY_ACTION: ee-pick-deps
           TRIGGER_MERGE_SHA: ${{ steps.resolve.outputs.sha }}
           BOT_GITHUB_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
@@ -181,23 +187,43 @@ jobs:
           # Both clones keep the token in .git/config, and the agent runs next on this runner.
           trap 'rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*' EXIT
           export CONFLICTED_FILES="${PICK_CONFLICTS_FILE:-$RUNNER_TEMP/pick-conflicts}"
-          git clone --quiet --depth 1 --branch "$MERGE_CAT_REF" \
-            "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" \
-            "$RUNNER_TEMP/merge-cat"
+          git init -q "$RUNNER_TEMP/merge-cat"
+          git -C "$RUNNER_TEMP/merge-cat" fetch -q --depth 1 \
+            "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" "$MERGE_CAT_SHA"
+          git -C "$RUNNER_TEMP/merge-cat" checkout -q FETCH_HEAD
           # merge-cat clones Enterprise next to its build directory, i.e. RUNNER_TEMP/calico-enterprise.
           cd "$RUNNER_TEMP/merge-cat"
           go build -o merge-queue-bot .
           # Its stdout, stderr and waits_on name Enterprise PRs, and this log is public.
           # No GITHUB_ENV/GITHUB_PATH: the binary must not change later steps.
           GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null ./merge-queue-bot \
-            > /dev/null 2> "$RUNNER_TEMP/merge-cat.log"
+            > /dev/null 2> "$RUNNER_TEMP/merge-cat.log" || true
           hold="$(sed -n 's/^hold=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
-          echo "hold check: hold=${hold:-unset}"
+          failed="$(sed -n 's/^error=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          case "$hold" in true|false) ;; *) failed=true ;; esac
+          echo "hold check: hold=${hold:-unset} error=${failed:-false}"
+          echo "Merge Cat API calls: $(sed -n 's/^api_calls=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
           echo "hold=${hold}" >> "$GITHUB_OUTPUT"
+          echo "deps_error=${failed:-false}" >> "$GITHUB_OUTPUT"
+          # The log names Enterprise PRs, so it is kept only encrypted.
+          if [ "$failed" = "true" ]; then
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 \
+              -o "$RUNNER_TEMP/hold-check-log.gpg" "$RUNNER_TEMP/merge-cat.log" <<<"$LOG_KEY"
+          fi
           # Shipped to Job B only inside the encrypted pick artifact.
           if [ "$hold" = "true" ]; then
             sed -n 's/^waits_on=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1 > "$RUNNER_TEMP/waits-on.json"
           fi
+
+      - name: Upload the encrypted hold-check log
+        if: steps.deps.outputs.deps_error == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hold-check-log-${{ github.run_id }}
+          path: ${{ runner.temp }}/hold-check-log.gpg
+          retention-days: 7
+          if-no-files-found: ignore
 
       # Belt and braces for the trap above: a killed step may skip it.
       - name: Remove merge-cat clones
@@ -269,6 +295,8 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_TOKEN }}
           github_token: ${{ github.token }}
+          # Released holds are re-picked by the sweep with github.token.
+          allowed_bots: github-actions
           # A prefix rule like Bash(git log:*) bypasses Claude Code's read-only
           # check, which refuses write/exec flags (--output, -c, --ext-diff).
           claude_args: |
@@ -534,14 +562,14 @@ jobs:
     needs: pick
     if: always() && needs.pick.result != 'skipped' && needs.pick.result != 'cancelled'
     runs-on: ubuntu-latest
-    # issues: write only to label a held source PR, with github.token.
+    # pull-requests and issues: write only to label a held source PR, with github.token.
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write
       issues: write
     env:
       # Common, NON-secret values. github.token is read-only here apart from
-      # issues: write (the held label). The Slack BOT
+      # labelling the held source PR. The Slack BOT
       # TOKEN is deliberately NOT job-wide: it stays per-notify step. (There is no
       # Claude step in this job, but keeping the pattern avoids a future slip.)
       GH_TOKEN: ${{ github.token }}
@@ -636,6 +664,7 @@ jobs:
       # Held: the pick waits on earlier unmerged picks. Label the source PR so the
       # hold is visible; soft, so the DM still goes out.
       - name: Label held
+        id: label
         if: needs.pick.outputs.hold == 'true'
         continue-on-error: true
         env:
@@ -643,7 +672,7 @@ jobs:
         run: gh api "repos/${SOURCE_REPO}/issues/${PR}/labels" -f 'labels[]=ee-pick-held' > /dev/null
 
       - name: Notify author of hold on Slack
-        if: always() && needs.pick.outputs.hold == 'true'
+        if: always() && needs.pick.outputs.hold == 'true' && steps.label.outcome == 'success'
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
           ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
@@ -654,6 +683,35 @@ jobs:
           WAITS_ON_FILE: /tmp/pick-export/waits-on.json
           EE_REPO: ${{ env.TARGET_REPO }}
         run: node "$RUNNER_TEMP/notify-slack.js"
+
+      # Without the label the sweep never releases the PR, so say so.
+      - name: Notify author that the hold could not be recorded
+        if: always() && needs.pick.outputs.hold == 'true' && steps.label.outcome != 'success'
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
+          ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
+          AUTHOR_LOGIN: ${{ needs.pick.outputs.owner }}
+          SRC_PR: ${{ needs.pick.outputs.pr }}
+          MODE: escalated
+          ESCALATION_REASON: >-
+            it depends on earlier unmerged picks, but the held label could not be added, so
+            it will not be picked automatically. Once they merge, run the auto-pick workflow
+            for this PR, or pick it by hand
+        run: node "$RUNNER_TEMP/notify-slack.js"
+
+      - name: Alert that the hold check failed
+        if: always() && needs.pick.outputs.deps_error == 'true'
+        continue-on-error: true
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
+          ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
+          SRC_PR: ${{ needs.pick.outputs.pr }}
+        run: |
+          [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$ALERT_CHANNEL" ] || exit 0
+          text="#${SRC_PR}: the hold check failed, so the pick went on without it. The encrypted log is attached to <${RUN_URL}|the run>."
+          jq -n --arg c "$ALERT_CHANNEL" --arg t "$text" '{channel: $c, text: $t}' |
+            curl -sS -o /dev/null -X POST https://slack.com/api/chat.postMessage \
+              -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" -H "Content-Type: application/json; charset=utf-8" --data @-
 
       # Nothing to pick (superseded / empty): informational DM to the author
       # only, not the errors channel. A re-run whose pick PR already exists

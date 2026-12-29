@@ -4,27 +4,37 @@ name: EE pick held sweep
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    # Every 30 minutes, off the busy :00 and :30. Merge Cat runs only after a pick merged.
+    - cron: "7,37 * * * *"
+    # A full run every 3 hours, whatever happened.
+    - cron: "17 */3 * * *"
 
 permissions:
   contents: read
   issues: write
+  pull-requests: write
   actions: write
 
 concurrency:
   group: ee-pick-held-sweep
   cancel-in-progress: false
 
+env:
+  MERGE_CAT_SHA: "39ef302c389cc295710d3cfde87f4e7b1a924bcd"
+  FULL_RUN_CRON: "17 */3 * * *"
+  ENT_FULL_REPO: tigera/calico-private
+
 jobs:
   sweep:
     if: github.repository == 'projectcalico/calico'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Look for held PRs
         id: any
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
         run: |
           # A failed lookup runs the sweep anyway, so no held PR is skipped.
           if ! count="$(gh api -X GET search/issues -f q="repo:$REPO is:pr label:ee-pick-held" --jq .total_count)"; then
@@ -38,8 +48,52 @@ jobs:
             echo "found=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set up Go for merge-cat
+      # A held PR can only be released after a pick merges, so a timer run with
+      # no merge since the last hour skips the Merge Cat run.
+      - name: Decide whether Merge Cat must run
+        id: need
         if: steps.any.outputs.found == 'true'
+        env:
+          EE_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          why=""
+          if [ "$EVENT" != "schedule" ]; then
+            why="started by hand or by a merged pick"
+          elif [ "$SCHEDULE" = "$FULL_RUN_CRON" ]; then
+            why="full run every 3 hours"
+          elif [ "$(gh run list -R "$REPO" --workflow ee-pick-held-sweep.yml --status completed --limit 1 \
+                     --json conclusion --jq '.[0].conclusion // ""')" = "failure" ]; then
+            why="the previous sweep failed"
+          else
+            since="$(date -u -d '60 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+            merged=0
+            for page in 1 2 3 4 5; do
+              if ! body="$(GH_TOKEN="$EE_TOKEN" gh api "repos/$ENT_FULL_REPO/pulls?state=closed&base=master&sort=updated&direction=desc&per_page=100&page=$page")"; then
+                merged=unknown
+                break
+              fi
+              merged=$((merged + $(jq --arg s "$since" '[.[] | select(.merged_at != null and .merged_at >= $s and any(.labels[]; .name == "merge-oss-cherry-pick"))] | length' <<<"$body")))
+              [ "$(jq --arg s "$since" 'length == 100 and (.[-1].updated_at >= $s)' <<<"$body")" = "true" ] || break
+            done
+            if [ "$merged" = "unknown" ]; then
+              why="could not check for merged picks"
+            elif [ "$merged" -gt 0 ]; then
+              why="$merged pick(s) merged in the last hour"
+            fi
+          fi
+          if [ -n "$why" ]; then
+            echo "Merge Cat runs: $why"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No pick merged in the last hour; Merge Cat skipped."
+            echo "- Merge Cat skipped: no pick merged in the last hour" >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Go for merge-cat
+        if: steps.need.outputs.run == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.24"
@@ -47,11 +101,11 @@ jobs:
 
       - name: Find releasable held PRs
         id: find
-        if: steps.any.outputs.found == 'true'
+        if: steps.need.outputs.run == 'true'
         env:
-          MERGE_CAT_REF: ${{ vars.MERGE_CAT_REF || 'master' }}
           TRIGGERED_BY_ACTION: ee-pick-release
           BOT_GITHUB_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
+          LOG_KEY: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
           ENT_OWNER: tigera
           ENT_REPO: calico-private
           ENT_REPO_URL: https://github.com/tigera/calico-private.git
@@ -60,20 +114,42 @@ jobs:
           OSS_REPO_URL: https://github.com/projectcalico/calico.git
         run: |
           trap 'rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*' EXIT
-          git clone --quiet --depth 1 --branch "$MERGE_CAT_REF" \
-            "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" \
-            "$RUNNER_TEMP/merge-cat"
+          errors=0
+          git init -q "$RUNNER_TEMP/merge-cat"
+          git -C "$RUNNER_TEMP/merge-cat" fetch -q --depth 1 \
+            "https://x-access-token:${BOT_GITHUB_TOKEN}@github.com/tigera/merge-queue-bot.git" "$MERGE_CAT_SHA"
+          git -C "$RUNNER_TEMP/merge-cat" checkout -q FETCH_HEAD
           # merge-cat clones Enterprise next to its build directory, i.e. RUNNER_TEMP/calico-enterprise.
           cd "$RUNNER_TEMP/merge-cat"
           go build -o merge-queue-bot .
           # Its stdout and stderr name Enterprise PRs, and this log is public.
           # No GITHUB_ENV/GITHUB_PATH: the binary must not change later steps.
           GITHUB_OUTPUT="$RUNNER_TEMP/merge-cat.out" GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null ./merge-queue-bot \
-            > /dev/null 2> "$RUNNER_TEMP/merge-cat.log"
+            > /dev/null 2> "$RUNNER_TEMP/merge-cat.log" || true
           release="$(sed -n 's/^release=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
           unlabel="$(sed -n 's/^unlabel=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          errors="$(sed -n 's/^errors=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          [ -n "$release" ] || errors=1
           echo "release=${release:-[]}" >> "$GITHUB_OUTPUT"
           echo "unlabel=${unlabel:-[]}" >> "$GITHUB_OUTPUT"
+          echo "errors=${errors:-1}" >> "$GITHUB_OUTPUT"
+          echo "Merge Cat errors: ${errors:-1}"
+          echo "Merge Cat API calls: $(sed -n 's/^api_calls=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
+          # The log names Enterprise PRs, so it is kept only encrypted.
+          if [ "${errors:-1}" != "0" ]; then
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 \
+              -o "$RUNNER_TEMP/sweep-log.gpg" "$RUNNER_TEMP/merge-cat.log" <<<"$LOG_KEY"
+          fi
+
+      - name: Upload the encrypted Merge Cat log
+        if: steps.find.outputs.errors != '' && steps.find.outputs.errors != '0'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sweep-log-${{ github.run_id }}
+          path: ${{ runner.temp }}/sweep-log.gpg
+          retention-days: 7
+          if-no-files-found: ignore
 
       # Belt and braces for the trap above: a killed step may skip it.
       - name: Remove merge-cat clones
@@ -81,10 +157,9 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/merge-cat" "$RUNNER_TEMP/calico-enterprise" "$RUNNER_TEMP"/merge-cat.*
 
       - name: Unlabel and release
-        if: steps.any.outputs.found == 'true'
+        id: release
+        if: steps.need.outputs.run == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           RELEASE: ${{ steps.find.outputs.release }}
           UNLABEL: ${{ steps.find.outputs.unlabel }}
         run: |
@@ -95,6 +170,7 @@ jobs:
               echo "label removal failed for #$1" >&2
               return 1
             fi
+            gh api -X DELETE "repos/$REPO/issues/$1/labels/ee-pick-held-alerted" > /dev/null 2>&1 || true
           }
           # Bad JSON fails the step; anything but a plain PR number is dropped.
           prs() {
@@ -108,18 +184,24 @@ jobs:
           n_release=0
           n_failed=0
           for n in $unlabel_prs; do
-            drop_label "$n" > /dev/null
+            if ! drop_label "$n" > /dev/null; then
+              n_failed=$((n_failed + 1))
+              continue
+            fi
             echo "unlabelled #$n"
             n_unlabel=$((n_unlabel + 1))
           done
           for n in $release_prs; do
+            if ! dropped="$(drop_label "$n")"; then
+              n_failed=$((n_failed + 1))
+              continue
+            fi
             # Gone means another sweep already released this PR.
-            dropped="$(drop_label "$n")"
             if [ "$dropped" = "gone" ]; then
               echo "skipped #$n: already released"
               continue
             fi
-            if ! gh workflow run auto-pick-oss-to-enterprise.yml --ref master -f pr="$n"; then
+            if ! gh workflow run auto-pick-oss-to-enterprise.yml -R "$REPO" --ref master -f pr="$n"; then
               # Put the label back so the next sweep retries this PR.
               gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held' > /dev/null ||
                 echo "::error::could not re-add ee-pick-held to #$n"
@@ -134,6 +216,74 @@ jobs:
             echo "### EE pick held sweep"
             echo "- released: $n_release"
             echo "- unlabelled only: $n_unlabel"
-            echo "- dispatch failed: $n_failed"
+            echo "- label or dispatch failed: $n_failed"
           } >> "$GITHUB_STEP_SUMMARY"
-          [ "$n_failed" -eq 0 ]
+          echo "failed=$n_failed" >> "$GITHUB_OUTPUT"
+
+      # A hold has no natural end if its dependency never merges: alert once
+      # after HOLD_ALERT_MINUTES, then re-pick without the hold after HOLD_REPICK_MINUTES.
+      - name: Check how long PRs have been held
+        id: age
+        if: always() && steps.any.outputs.found == 'true'
+        env:
+          ALERT_AFTER: ${{ vars.HOLD_ALERT_MINUTES || '1440' }}
+          REPICK_AFTER: ${{ vars.HOLD_REPICK_MINUTES || '4320' }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
+          ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
+        run: |
+          alert() {
+            [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$ALERT_CHANNEL" ] || return 0
+            jq -n --arg c "$ALERT_CHANNEL" --arg t "$1" '{channel: $c, text: $t}' |
+              curl -sS -o /dev/null -X POST https://slack.com/api/chat.postMessage \
+                -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" -H "Content-Type: application/json; charset=utf-8" --data @-
+          }
+          now="$(date -u +%s)"
+          n_alert=0
+          n_repick=0
+          for n in $(gh api -X GET search/issues -f q="repo:$REPO is:pr label:ee-pick-held" --jq '.items[].number'); do
+            # The search index can lag, so read the labels directly.
+            labels="$(gh api "repos/$REPO/issues/$n/labels" --jq '[.[].name] | join(",")')" || continue
+            case ",$labels," in *",ee-pick-held,"*) ;; *) continue ;; esac
+            since="$(gh api "repos/$REPO/issues/$n/events" --paginate \
+              --jq '.[] | select(.event == "labeled" and .label.name == "ee-pick-held") | .created_at' | tail -n 1)"
+            [ -n "$since" ] || continue
+            age=$(( (now - $(date -u -d "$since" +%s)) / 60 ))
+            url="${{ github.server_url }}/$REPO/pull/$n"
+            if [ "$age" -ge "$REPICK_AFTER" ]; then
+              gh api -X DELETE "repos/$REPO/issues/$n/labels/ee-pick-held" > /dev/null 2>&1 || true
+              gh api -X DELETE "repos/$REPO/issues/$n/labels/ee-pick-held-alerted" > /dev/null 2>&1 || true
+              if gh workflow run auto-pick-oss-to-enterprise.yml -R "$REPO" --ref master -f pr="$n" -f skip_hold=true; then
+                alert "<$url|#$n> was held for $age minutes; picking it now without waiting. <$RUN_URL|See the sweep>."
+                n_repick=$((n_repick + 1))
+              else
+                gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held' > /dev/null || true
+                echo "::warning::re-pick of #$n failed"
+              fi
+            elif [ "$age" -ge "$ALERT_AFTER" ]; then
+              case ",$labels," in *",ee-pick-held-alerted,"*) continue ;; esac
+              gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held-alerted' > /dev/null || true
+              alert "<$url|#$n> has been held for $age minutes. Its dependencies have not merged; check them or pick it by hand. <$RUN_URL|See the sweep>."
+              n_alert=$((n_alert + 1))
+            fi
+          done
+          {
+            echo "- long holds alerted: $n_alert"
+            echo "- re-picked without the hold: $n_repick"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Alert and fail on errors
+        if: always() && steps.any.outputs.found == 'true' && ((steps.find.outputs.errors != '' && steps.find.outputs.errors != '0') || (steps.release.outputs.failed != '' && steps.release.outputs.failed != '0') || steps.find.outcome == 'failure' || steps.release.outcome == 'failure')
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
+          ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
+          ERRORS: ${{ steps.find.outputs.errors }}
+          FAILED: ${{ steps.release.outputs.failed }}
+        run: |
+          text="The held-pick sweep had errors (Merge Cat: ${ERRORS:-did not finish}, label or dispatch: ${FAILED:-0}). Held PRs may not be released. The encrypted Merge Cat log is attached to <${RUN_URL}|the run>."
+          if [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$ALERT_CHANNEL" ]; then
+            jq -n --arg c "$ALERT_CHANNEL" --arg t "$text" '{channel: $c, text: $t}' |
+              curl -sS -o /dev/null -X POST https://slack.com/api/chat.postMessage \
+                -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" -H "Content-Type: application/json; charset=utf-8" --data @-
+          fi
+          echo "::error::$text"
+          exit 1
