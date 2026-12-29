@@ -506,9 +506,14 @@ nextIP:
 				// If the route we want is already there then most likely it's programmed by Felix, so we ignore it,
 				// and we return an error if none of the routes match the route we're trying to program.
 				logrus.WithFields(logrus.Fields{"route": route, "scope": route.Scope}).Debug("Constructed route")
+				isIPv6 := route.Dst.IP.To4() == nil
 				for _, r := range routes {
 					logrus.WithFields(logrus.Fields{"interface": hostVeth.Attrs().Name, "route": r, "scope": r.Scope}).Debug("Routes for the interface")
-					if r.LinkIndex == route.LinkIndex && r.Dst.IP.Equal(route.Dst.IP) && r.Scope == route.Scope {
+
+					// The kernel ignores the scope of IPv6 routes and always reports them as
+					// global, so the scope only distinguishes IPv4 routes.
+					scopeMatches := isIPv6 || r.Scope == route.Scope
+					if r.LinkIndex == route.LinkIndex && r.Dst.IP.Equal(route.Dst.IP) && scopeMatches {
 						// Route was already present on the host.
 						logrus.WithFields(logrus.Fields{"interface": hostVeth.Attrs().Name}).Infof("CNI skipping add route. Route already exists")
 						continue nextIP

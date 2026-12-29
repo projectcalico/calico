@@ -238,8 +238,8 @@ func TestRoutePriorityFromFile(t *testing.T) {
 }
 
 // TestSetupRoutesIntegration checks that host-side routes get the priority that Felix will
-// use, and that a route Felix has already programmed doesn't stop the plugin from adding
-// routes for the pod's other IPs.  Requires root.
+// use, and that a route Felix has already programmed, for either IP family, doesn't stop the
+// plugin from adding routes for the pod's other IPs.  Requires root.
 func TestSetupRoutesIntegration(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("integration test requires root (unshare netns); run as root or skip the package explicitly")
@@ -250,8 +250,16 @@ func TestSetupRoutesIntegration(t *testing.T) {
 	v6 := net.IPNet{IP: net.ParseIP("fd00::2"), Mask: net.CIDRMask(128, 128)}
 	result := &cniv1.Result{IPs: []*cniv1.IPConfig{{Address: v4}, {Address: v6}}}
 
-	for _, preExisting := range []bool{false, true} {
-		t.Run(fmt.Sprintf("v4-route-pre-existing=%v", preExisting), func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		preExisting *net.IPNet
+		priority    int
+	}{
+		{"no-pre-existing-route", nil, 0},
+		{"v4-route-pre-existing", &v4, priorities.IPv4},
+		{"v6-route-pre-existing", &v6, priorities.IPv6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			hostNS, err := ns.TempNetNS()
 			if err != nil {
 				t.Fatalf("TempNetNS: %v", err)
@@ -275,13 +283,13 @@ func TestSetupRoutesIntegration(t *testing.T) {
 				if err := netlink.LinkSetUp(link); err != nil {
 					return fmt.Errorf("set link up: %w", err)
 				}
-				if preExisting {
-					// As if Felix had already programmed the IPv4 route.
+				if tc.preExisting != nil {
+					// As if Felix had already programmed the route.
 					if err := netlink.RouteAdd(&netlink.Route{
 						LinkIndex: link.Attrs().Index,
 						Scope:     netlink.SCOPE_LINK,
-						Dst:       &v4,
-						Priority:  priorities.IPv4,
+						Dst:       tc.preExisting,
+						Priority:  tc.priority,
 					}); err != nil {
 						return fmt.Errorf("pre-add route: %w", err)
 					}
