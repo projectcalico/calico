@@ -15,27 +15,22 @@
 package hashreleaseserver
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"net/http"
 	"net/url"
-	"path/filepath"
-	"strings"
-	"time"
 
-	"cloud.google.com/go/storage"
 	"github.com/sirupsen/logrus"
 
+	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
-const (
-	baseDomain = "hashrelease.tools.tigera.net"
+const baseDomain = "hashrelease.tools.tigera.net"
 
-	releaseLibFileName = "all-releases"
-)
+// buildDomain is the domain each hashrelease gets a host under.
+var buildDomain = defaults.ProductCode + "." + baseDomain
 
 type Hashrelease struct {
 	// Name is the name of the hashrelease.
@@ -51,6 +46,9 @@ type Hashrelease struct {
 
 	// Stream is the version the hashrelease is for (e.g master, v3.19)
 	Stream string `yaml:"stream"`
+
+	// Branch is the branch the hashrelease was built from
+	Branch string `yaml:"branch,omitempty"`
 
 	// ProductVersion is the product version in the hashrelease
 	ProductVersion string `yaml:"version"`
@@ -79,7 +77,7 @@ func (h *Hashrelease) URL(elem ...string) string {
 }
 
 func HashreleaseURL(name string, elem ...string) string {
-	u := &url.URL{Scheme: "https", Host: name + "." + baseDomain}
+	u := &url.URL{Scheme: "https", Host: name + "." + buildDomain}
 	// JoinPath with no elements still adds a "/".
 	if len(elem) > 0 {
 		u = u.JoinPath(elem...)
@@ -87,135 +85,31 @@ func HashreleaseURL(name string, elem ...string) string {
 	return u.String()
 }
 
-// Uploading the content is the caller's, not this.
-func Record(productCode string, h *Hashrelease, cfg *Config) error {
-	logrus.WithFields(logrus.Fields{
-		"hashrelease": h.Name,
-		"latest":      h.Latest,
-	}).Info("Recording hashrelease")
-
-	if err := addToHashreleaseLibrary(*h, cfg); err != nil {
-		logrus.WithError(err).Error("failed to add hashrelease to library")
-		return err
-	}
-
-	if h.Latest {
-		if err := setHashreleaseAsLatest(*h, productCode, cfg); err != nil {
-			// Being unreachable as "latest" is not worth failing a publish over.
-			logrus.WithError(err).Error("failed to set hashrelease as latest")
-		}
-	}
-
-	return nil
-}
-
 func HasHashrelease(hash string, cfg *Config) (bool, error) {
 	logrus.WithField("hash", hash).Debug("Checking if hashrelease exists")
-	bucket, err := cfg.Bucket()
-	if err != nil {
-		logrus.WithError(err).Error("Failed to get bucket handler for hashrelease server")
-		return false, fmt.Errorf("failed to get bucket handler for hashrelease server: %w", err)
+	var list struct {
+		Items []hashrelease `json:"items"`
 	}
-	reader, err := bucket.Object(releaseLibFileName).NewReader(context.Background())
-	if err != nil {
-		if errors.Is(err, storage.ErrObjectNotExist) {
-			logrus.Debug("Hashrelease library does not exist")
-			return false, nil // No hashreleases published yet
-		}
-		logrus.WithError(err).Error("Failed to read hashrelease library from bucket")
-		return false, fmt.Errorf("failed to read hashrelease library from bucket: %w", err)
+	q := url.Values{"hash": {hash}, "status": {statusPublished}, "limit": {"1"}}
+	if err := cfg.callAPI(context.Background(), http.MethodGet, "/hashreleases?"+q.Encode(), nil, &list); err != nil {
+		return false, err
 	}
-	defer func() { _ = reader.Close() }()
-	scanner := bufio.NewScanner(reader)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.Contains(line, hash) {
-			logrus.WithField("hash", hash).Debug("Found hashrelease in library")
-			return true, nil
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		logrus.WithError(err).Error("Failed to scan hashrelease library")
-		return false, fmt.Errorf("failed to scan hashrelease library: %w", err)
-	}
-	return false, nil
+	return len(list.Items) > 0, nil
 }
 
-// setHashreleaseAsLatest sets the hashrelease as the latest for the stream
-func setHashreleaseAsLatest(rel Hashrelease, productCode string, cfg *Config) error {
-	logrus.WithFields(logrus.Fields{
-		"hashrelease": rel.Name,
-		"stream":      rel.Stream,
-		"productCode": productCode,
-	}).Info("Setting hashrelease as latest for stream")
-	content := rel.URL() + "/"
-	relFilePath := filepath.Join("latest-"+productCode, rel.Stream+".txt")
-	bucket, err := cfg.Bucket()
-	if err != nil {
-		logrus.WithError(err).Error("Failed to get bucket handler for hashrelease server")
-		return fmt.Errorf("failed to get bucket handler for hashrelease publishing: %w", err)
+func setLatest(ctx context.Context, h *Hashrelease, cfg *Config) error {
+	err := cfg.callAPI(ctx, http.MethodPut, "/latest", map[string]string{"hashrelease": h.Name}, nil)
+	refused, ok := errors.AsType[*apiError](err)
+	if !ok {
+		return err
 	}
-	if err := updateBucketTextFile(bucket, relFilePath, content, false); err != nil {
-		logrus.WithError(err).Errorf("Failed to write to latest hashrelease file for %s %s in bucket", productCode, rel.Stream)
-		return fmt.Errorf("failed to update latest hashrelease file in bucket: %w", err)
+	switch refused.Type {
+	case problemLatestNotDescendant:
+		logrus.WithError(err).WithField("hashrelease", h.Name).Warn("Not setting as latest hashrelease: older than the current latest")
+		return nil
+	case problemLatestChanged:
+		return fmt.Errorf("latest changed while setting %s, try again: %w", h.Name, err)
+	default:
+		return err
 	}
-	return nil
-}
-
-func addToHashreleaseLibrary(rel Hashrelease, cfg *Config) error {
-	logrus.WithField("hashrelease", rel.Name).WithField("hash", rel.Hash).Info("Adding hashrelease to library")
-	content := fmt.Sprintf("%s - %s ", rel.Hash, rel.Note)
-	bucket, err := cfg.Bucket()
-	if err != nil {
-		// For now if we can't get the bucket, do not fail the operation
-		logrus.WithError(err).Error("Failed to get bucket for hashrelease server")
-		return fmt.Errorf("failed to get bucket for hashrelease publishing: %w", err)
-	}
-	if err := updateBucketTextFile(bucket, releaseLibFileName, content, true); err != nil {
-		logrus.WithError(err).Error("Failed to write to hashrelease library in bucket")
-		return fmt.Errorf("failed to update hashrelease library in bucket: %w", err)
-	}
-	return nil
-}
-
-func updateBucketTextFile(bucket *storage.BucketHandle, filePath, content string, appendContent bool) error {
-	ctx := context.Background()
-	obj := bucket.Object(filePath)
-	w := obj.NewWriter(ctx)
-	w.ContentType = "text/plain"
-	w.CacheControl = "no-cache"
-	w.Metadata = map[string]string{
-		"updated-by": "hashreleaseserver",
-		"updated-at": time.Now().Format(time.RFC3339),
-	}
-	defer func() {
-		if err := w.Close(); err != nil {
-			logrus.WithError(err).Errorf("Failed to close writer for bucket: %s", filePath)
-		}
-	}()
-	// If the file already exists and we are not appending, we will overwrite it
-	updatedContent := content
-	if appendContent {
-		// If we are appending, we need to read the existing content first
-		existingReader, err := obj.NewReader(ctx)
-		if err != nil {
-			if !errors.Is(err, storage.ErrObjectNotExist) {
-				logrus.WithError(err).Errorf("Failed to read existing content from bucket: %s", filePath)
-				return fmt.Errorf("failed to read existing content from bucket %s: %w", filePath, err)
-			}
-		} else {
-			defer func() { _ = existingReader.Close() }()
-			existingContent, err := io.ReadAll(existingReader)
-			if err != nil {
-				logrus.WithError(err).Errorf("Failed to read existing content from bucket: %s", filePath)
-				return fmt.Errorf("failed to read existing content from bucket %s: %w", filePath, err)
-			}
-			updatedContent = strings.TrimRight(string(existingContent), "\n") + "\n" + content + "\n"
-		}
-	}
-	if _, err := w.Write([]byte(updatedContent)); err != nil {
-		logrus.WithError(err).Errorf("Failed to write content to bucket: %s", filePath)
-		return fmt.Errorf("failed to write content to bucket %s: %w", filePath, err)
-	}
-	return nil
 }

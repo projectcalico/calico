@@ -76,7 +76,7 @@ st: st/hashrelease st/release
 
 # st tests the release flow, not the build, and one arch exercises every step.
 st/hashrelease: export ARCHS ?= $(ARCH)
-st/hashrelease: var-require-all-HASHRELEASE_SERVER_BUCKET
+st/hashrelease: var-require-all-HASHRELEASE_SERVER_BUCKET-HASHRELEASE_API_URL
 	PLAN=true $(MAKE) hashrelease
 	LOCAL=true BRANCH_CHECK=false $(MAKE) hashrelease
 

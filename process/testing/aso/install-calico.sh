@@ -96,7 +96,7 @@ if [[ ${HASH_RELEASE} == 'true' && ${RELEASE_STREAM} != 'local' && ${RELEASE_STR
     if [ ${PRODUCT} == 'calient' ]; then
       URL_HASH="https://latest-cnx.hashrelease.tools.tigera.net/${RELEASE_STREAM}.txt"
     else
-      URL_HASH="https://latest-os.hashrelease.tools.tigera.net/${RELEASE_STREAM}.txt"
+      URL_HASH="https://latest.os.hashrelease.tools.tigera.net/${RELEASE_STREAM}.txt"
     fi
     RELEASE_BASE_URL=$(curl -fsS ${URL_HASH})
 fi

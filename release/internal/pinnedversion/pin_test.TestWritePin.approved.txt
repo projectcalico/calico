@@ -1,5 +1,5 @@
 - title: v3.31.0
-  manifest_url: https://test-release.hashrelease.tools.tigera.net
+  manifest_url: [hashrelease URL]
   release_name: test-release
   note: test-release - generated at [Date1] using release-v3.31 release branch
   branch: release-v3.31

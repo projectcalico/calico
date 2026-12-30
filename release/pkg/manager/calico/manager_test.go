@@ -522,16 +522,16 @@ func TestPublishPlan(t *testing.T) {
 	const missing = "missing hashrelease server configuration"
 	for _, tc := range []struct {
 		name     string
-		bucket   string
+		config   hashreleaseserver.Config
 		validate bool
 		wantErr  bool
 	}{
-		{name: "no bucket", validate: true, wantErr: true},
-		{name: "a bucket", bucket: "hashreleases", validate: true},
-		{name: "no bucket without validation", wantErr: true},
+		{name: "no server", validate: true, wantErr: true},
+		{name: "a server", config: hashreleaseserver.Config{BucketName: "builds", APIURL: "https://api.test"}, validate: true},
+		{name: "no server without validation", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashrelease: hashreleaseserver.Hashrelease{Name: "hr"}, hashreleaseConfig: hashreleaseserver.Config{BucketName: tc.bucket}}
+			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashrelease: hashreleaseserver.Hashrelease{Name: "hr"}, hashreleaseConfig: tc.config}
 			err := hashreleaseCheck(r)
 			if tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), missing) {
@@ -2448,9 +2448,9 @@ func TestPublishNodes(t *testing.T) {
 		}
 	})
 
-	t.Run("a hashrelease ends with the hashrelease upload", func(t *testing.T) {
+	t.Run("a hashrelease ends by setting latest", func(t *testing.T) {
 		r := &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}
-		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, hashreleaseserver.PublishStep}
+		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, hashreleaseserver.PublishStep, hashreleaseserver.LatestStep}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
 		}
@@ -3046,7 +3046,7 @@ func TestChartsMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "https://hr.hashrelease.tools.tigera.net/charts"; got.Index != want {
+		if want := hashreleaseserver.HashreleaseURL("hr", charts.DirName); got.Index != want {
 			t.Errorf("index = %q, want %q", got.Index, want)
 		}
 	})

@@ -246,6 +246,7 @@ func TestValidateHashreleasePublishFlags(t *testing.T) {
 		{name: "latest locally in a local run", args: []string{"--local"}},
 		{name: "latest locally in a plan", args: []string{"--plan"}},
 		{name: "not latest locally", args: []string{"--latest=false"}},
+		{name: "no API address", args: []string{"--ci", "--hashrelease-api-url="}, wantErr: true},
 		{name: "latest with a custom registry in a local run", args: []string{"--local", "--registry", "example.com/calico"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,6 +255,7 @@ func TestValidateHashreleasePublishFlags(t *testing.T) {
 					&cli.BoolWithInverseFlag{Name: publishHashreleaseFlag.Name, Value: true},
 					&cli.StringSliceFlag{Name: skipFlagName},
 					&cli.StringFlag{Name: hashreleaseServerBucketFlag.Name, Value: "bucket"},
+					&cli.StringFlag{Name: hashreleaseAPIURLFlag.Name, Value: "https://api.test"},
 					&cli.BoolFlag{Name: latestFlag.Name, Value: true},
 					&cli.StringSliceFlag{Name: registryFlag.Name},
 					&cli.BoolFlag{Name: ciFlag.Name},

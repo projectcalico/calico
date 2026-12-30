@@ -53,6 +53,7 @@ steps:
           - name: argoci-hashrelease-publisher.json
             as: HASHRELEASE_PUBLISHER_KEY
             localFile: /root/secrets/hashrelease-publisher.json
+          - name: HASHRELEASE_API_URL
     env:
       - name: HASHRELEASE_SERVER_BUCKET
         value: hashreleaseserver-static

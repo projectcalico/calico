@@ -15,7 +15,7 @@
 # install first, but test the uplevel one.
 e2e_hashrelease_url() {
   local stream="${UPLEVEL_RELEASE_STREAM:-${RELEASE_STREAM}}"
-  curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${stream}.txt"
+  curl --retry 9 --retry-all-errors -fsS "https://latest.os.hashrelease.tools.tigera.net/${stream}.txt"
 }
 
 # e2e_fetch_config unpacks a hashrelease's e2e config archive into

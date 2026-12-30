@@ -366,8 +366,8 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 	// CI conditional checks.
 	if c.Bool(ciFlag.Name) {
 		if !hashreleaseServerConfig(c).Valid() {
-			return fmt.Errorf("missing hashrelease publishing configuration, ensure --%s is set",
-				hashreleaseServerBucketFlag.Name)
+			return fmt.Errorf("missing hashrelease publishing configuration, ensure --%s and --%s are set",
+				hashreleaseServerBucketFlag.Name, hashreleaseAPIURLFlag.Name)
 		}
 	} else {
 		// If building images, log a warning if no registry is specified.
@@ -410,8 +410,8 @@ var validateHashreleasePublishFlags = func(c *cli.Command) error {
 	if publishingHashrelease(c) {
 		//  check that hashrelease server configuration is set.
 		if !hashreleaseServerConfig(c).Valid() {
-			return fmt.Errorf("missing hashrelease publishing configuration, ensure --%s is set",
-				hashreleaseServerBucketFlag.Name)
+			return fmt.Errorf("missing hashrelease publishing configuration, ensure --%s and --%s are set",
+				hashreleaseServerBucketFlag.Name, hashreleaseAPIURLFlag.Name)
 		}
 		if err := checkImageScanning(c); err != nil {
 			return err
@@ -459,6 +459,7 @@ func ciJobURL(c *cli.Command) string {
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
 	return &hashreleaseserver.Config{
 		BucketName: c.String(hashreleaseServerBucketFlag.Name),
+		APIURL:     c.String(hashreleaseAPIURLFlag.Name),
 	}
 }
 
