@@ -15,12 +15,24 @@
 package outputs
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	approvals "github.com/approvals/go-approval-tests"
+	"github.com/google/go-github/v53/github"
+
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func TestOutputReleaseNotes(t *testing.T) {
@@ -33,10 +45,17 @@ func TestOutputReleaseNotes(t *testing.T) {
 			URL:  "https://github.com/projectcalico/calico/pull/123",
 		},
 		{
-			ID:   456,
+			ID:    456,
+			Note:  "A test bug fix release note.",
+			Repo:  "calico",
+			URL:   "https://github.com/projectcalico/calico/pull/456",
+			IsBug: true,
+		},
+		{
+			ID:   789,
 			Note: "Another test release note.",
 			Repo: "calico",
-			URL:  "https://github.com/projectcalico/calico/pull/456",
+			URL:  "https://github.com/projectcalico/calico/pull/789",
 		},
 	}, outputFilePath); err != nil {
 		t.Fatalf("Failed to output release notes: %v", err)
@@ -48,6 +67,114 @@ func TestOutputReleaseNotes(t *testing.T) {
 	dateRegex := regexp.MustCompile(`\b\d{2} [A-Za-z]{3} \d{4}\b`)
 	approvals.VerifyString(t, string(relNotes),
 		approvals.Options().AddScrubber(approvals.CreateRegexScrubber(dateRegex, "[Date]")))
+}
+
+func TestExtractReleaseNoteFromIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "single line",
+			body: "```release-note\nFixed a thing.\n```",
+			want: []string{"Fixed a thing."},
+		},
+		{
+			name: "word-wrapped note is joined",
+			body: "```release-note\nFixed a thing that\nwraps onto two lines.\n```",
+			want: []string{"Fixed a thing that wraps onto two lines."},
+		},
+		{
+			name: "bulleted notes with CRLF are split",
+			body: "```release-note\r\n* First fix.\r\n* Second fix.\r\n- Third fix.\r\n+ Fourth fix.\r\n```\r\n",
+			want: []string{"First fix.", "Second fix.", "Third fix.", "Fourth fix."},
+		},
+		{
+			name: "wrapped bullet continuation is joined",
+			body: "```release-note\n- First fix that\n  wraps.\n\n- Second fix.\n```",
+			want: []string{"First fix that wraps.", "Second fix."},
+		},
+		{
+			name: "a hyphen inside a line is not a bullet",
+			body: "```release-note\n-1 is now valid - really.\n```",
+			want: []string{"-1 is now valid - really."},
+		},
+		{
+			name: "multiple blocks",
+			body: "```release-note\nOne.\n```\ntext\n```release-note\nTwo.\n```",
+			want: []string{"One.", "Two."},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := extractReleaseNoteFromIssue(&github.Issue{Body: &tc.body})
+			if err != nil {
+				t.Fatalf("extractReleaseNoteFromIssue: %v", err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The first repo's milestone is on a later page, and the second repo's is not.
+func TestReleaseNotesForAShippedRelease(t *testing.T) {
+	milestone := fmt.Sprintf(`[{"number": 7, "title": "%s v3.30.1", "state": "closed"}]`, defaults.ProductName)
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/milestones", func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		onPage := page == "" || page == "1"
+		if r.PathValue("repo") == repos[0] {
+			if onPage {
+				w.Header().Set("Link", fmt.Sprintf(`<%s%s?page=2>; rel="next"`, srv.URL, r.URL.Path))
+			}
+			onPage = page == "2"
+		}
+		if !onPage || r.URL.Query().Get("state") != "all" {
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
+		_, _ = io.WriteString(w, milestone)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/issues", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]*github.Issue{
+			{
+				Number:           github.Int(1),
+				State:            github.String("closed"),
+				Body:             github.String("```release-note\nFixed " + r.PathValue("repo") + ".\n```"),
+				Labels:           []*github.Label{{Name: github.String(releaseNoteRequiredLabel)}, {Name: github.String(bugLabel)}},
+				PullRequestLinks: &github.PullRequestLinks{},
+			},
+		})
+	})
+	client := github.NewClient(srv.Client())
+	base, err := url.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.BaseURL = base
+	ver, err := version.New("v3.30.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path, err := ReleaseNotes(client, defaults.ProjectCalicoOrg, "", t.TempDir(), ver)
+	if err != nil {
+		t.Fatalf("ReleaseNotes: %v", err)
+	}
+	notes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bugs, _, _ := strings.Cut(string(notes), "#### Other changes")
+	for _, repo := range repos {
+		if want := "- Fixed " + repo + "."; !strings.Contains(bugs, want) {
+			t.Errorf("bug fixes do not list %q:\n%s", want, notes)
+		}
+	}
 }
 
 func TestCheckReleaseNotes(t *testing.T) {

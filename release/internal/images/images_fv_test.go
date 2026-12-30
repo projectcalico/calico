@@ -37,10 +37,9 @@ func TestImagesFromMake(t *testing.T) {
 			want    []string
 			wantErr bool
 		}{
-			{name: "one dir", dirs: []string{"cmd/calico"}, want: []string{"calico"}},
 			{name: "a dir with a windows image", dirs: []string{"node"}, want: []string{"node", "node-windows"}},
 			{name: "a dir with no windows image", dirs: []string{"whisker"}, want: []string{"whisker"}},
-			{name: "several dirs", dirs: []string{"whisker", "cmd/calico"}, want: []string{"whisker", "calico"}},
+			{name: "several dirs", dirs: []string{"whisker", "node"}, want: []string{"whisker", "node", "node-windows"}},
 			{name: "a dir with no images", dirs: []string{"api"}, wantErr: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

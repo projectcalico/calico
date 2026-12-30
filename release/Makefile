@@ -39,7 +39,7 @@ UT_RUN             := $(DOCKER_GO_BUILD) $(NO_GIT_DIR) $(GOTESTSUM)
 FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(NO_GIT_DIR) $(GOTESTSUM)
 
 # Each test layer runs only the relevant tests for that layer.
-UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*'))))
+UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*' -not -path './tmp/*'))))
 FV_TEST_PACKAGES   := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*_fv_test.go'))))
 
 # FV Images and required tools for functional verification tests
@@ -84,17 +84,6 @@ st/release:
 	PLAN=true $(MAKE) -C ../ release release-publish
 
 ###############################################################################
-# Checks
-###############################################################################
-# bin/release tracks only release/ sources, so rebuild it to pick up the operator's
-# component list. Clearing MAKEFLAGS keeps an outer -C's -w directory lines out of
-# the parsed image list.
-.PHONY: check-operator-images
-check-operator-images:
-	@$(MAKE) --no-print-directory --always-make bin/release
-	@MAKEFLAGS= bin/release images check-operator
-
-###############################################################################
 # CI/CD
 ###############################################################################
 .PHONY: ci
@@ -113,7 +102,7 @@ hashrelease: hashrelease-build hashrelease-publish
 hashrelease-build: bin/release
 	@bin/release hashrelease build
 
-hashrelease-publish: bin/release ../bin/helm
+hashrelease-publish: bin/release ../bin/helm bin/crane
 	@bin/release hashrelease publish
 
 # Ensures gotestsum is in the bin dir relative to repo root

@@ -23,6 +23,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/plan"
+	"github.com/projectcalico/calico/release/internal/registry"
 )
 
 // requiredOpts returns the bare-minimum opts needed for NewManager to pass
@@ -70,26 +71,48 @@ func TestNewManager(t *testing.T) {
 		}
 	})
 
-	t.Run("an operator with nothing to do is off", func(t *testing.T) {
-		m, err := NewManager(append(requiredOpts(), WithOperator(operator.Driver{}))...)
+	op := operator.Operator{Image: operator.Image, Registry: registry.DefaultOperatorRegistry, Version: "v1.44.0"}
+	do := func() error { return nil }
+	t.Run("an operator left out keeps its identity", func(t *testing.T) {
+		m, err := NewManager(append(requiredOpts(), WithOperator(operator.Driver{Operator: op, Skip: true}))...)
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
-		if m.operator.Do != nil {
+		if !m.operator.Skip {
 			t.Error("operator is on")
+		}
+		if m.operator.Operator != op {
+			t.Errorf("operator = %+v, want %+v", m.operator.Operator, op)
 		}
 	})
 
+	for _, tc := range []struct {
+		name    string
+		driver  operator.Driver
+		wantErr string
+	}{
+		{"an operator needs an image", operator.Driver{Operator: operator.Operator{Registry: op.Registry}}, "operator image cannot be blank"},
+		{"an operator needs a registry", operator.Driver{Operator: operator.Operator{Image: op.Image}}, "operator registry cannot be blank"},
+		{"an operator needs something to run", operator.Driver{Operator: op}, "nothing to run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewManager(append(requiredOpts(), WithOperator(tc.driver))...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("NewManager() error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+
 	skip := map[string]bool{operator.Step: true, images.Step: true}
 	m, err := NewManager(append(requiredOpts(),
-		WithOperator(operator.Driver{Do: func() error { return nil }}),
+		WithOperator(operator.Driver{Operator: op, Do: do}),
 		WithPlanOptions(plan.Options{Skip: skip}),
 	)...)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Run("skipping the operator keeps it configured", func(t *testing.T) {
-		if m.operator.Do == nil {
+		if m.operator.Skip {
 			t.Error("operator is no longer configured")
 		}
 	})
