@@ -27,7 +27,6 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/version"
@@ -143,9 +142,13 @@ func calicoComponents(cfg Config, branchName, productVer string) (map[string]reg
 	if cfg.ReleaseBranchPrefix == "" {
 		return nil, fmt.Errorf("release branch prefix is required to generate a pin")
 	}
-	networkingCalico := defaults.Branch
-	if _, ok := branch.ParseReleaseBranch(cfg.ReleaseBranchPrefix, branchName); ok {
-		networkingCalico = branchName
+	networkingCalico := branchName
+	if branch.IsBuildBranch(branchName) {
+		v, err := version.New(productVer)
+		if err != nil {
+			return nil, fmt.Errorf("product version: %w", err)
+		}
+		networkingCalico = branch.ReleaseBranch(cfg.ReleaseBranchPrefix, v)
 	}
 	components := map[string]registry.Component{
 		apiComponentName:              {Version: productVer},

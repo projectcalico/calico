@@ -24,6 +24,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/outputs"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
 )
@@ -72,8 +73,24 @@ func Narrow(variants []Variant, names []string) []Variant {
 	return out
 }
 
+// Driver is a run's operator step.
 type Driver struct {
+	// Skip leaves the operator out of the release. A step on the plan's skip
+	// list is still in it, published by an earlier run.
+	Skip bool
+
 	Preflight, Do, Verify func() error
+}
+
+func (d Driver) Node() plan.Node {
+	return plan.Node{
+		Name:      Step,
+		When:      func() bool { return !d.Skip },
+		Preflight: d.Preflight,
+		// A plan rejects a node with a nil Do, even one that is off.
+		Do:     func() error { return d.Do() },
+		Verify: d.Verify,
+	}
 }
 
 type Operator struct {
