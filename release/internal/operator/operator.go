@@ -18,34 +18,42 @@ package operator
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
-	"slices"
+	"os"
 	"strings"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/outputs"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 const (
+	Repo         = "operator"
+	DevTagSuffix = "0.dev"
+
+	// Image is the operator's image path within its registry.
+	Image = defaults.TigeraOrg + "/" + registry.OperatorImage
+
+	// ComponentName names the operator's repo when it is pinned.
+	ComponentName = "operator"
+
 	Step        = "operator"
 	buildStep   = Step + "-build"
-	branchStep  = Step + "-publish-branch"
 	PublishStep = Step + "-publish"
 	ResolveStep = Step + "-resolve"
 )
 
+// Both run the operator branch's own release tool. Its release-build target
+// only builds a tagged checkout, so it cannot build a hashrelease.
 const (
-	buildTarget   = "release-build"
+	buildTarget   = "release"
 	publishTarget = "release-publish"
-
-	branchTagTarget = "retag-build-images-with-registries push-images-to-registries push-manifests"
 )
 
 const standardVariant = "standard"
-
-const DirName = "operator"
 
 var Variants = func() []Variant {
 	return []Variant{{Name: standardVariant}}
@@ -59,55 +67,46 @@ type Variant struct {
 	Env []string
 }
 
-func Narrow(variants []Variant, names []string) []Variant {
-	if len(names) == 0 {
-		return variants
-	}
-	out := make([]Variant, 0, len(variants))
-	for _, v := range variants {
-		if slices.Contains(names, v.Name) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
+// Driver is a run's operator, and its step when the run includes it.
 type Driver struct {
+	Operator
+
+	// Skip leaves the operator out of the release. A step on the plan's skip
+	// list is still in it, published by an earlier run.
+	Skip bool
+
 	Preflight, Do, Verify func() error
 }
 
-type Operator struct {
+func (d Driver) Node() plan.Node {
+	return plan.Node{
+		Name:      Step,
+		When:      func() bool { return !d.Skip },
+		Preflight: d.Preflight,
+		// A plan rejects a node with a nil Do, even one that is off.
+		Do:     func() error { return d.Do() },
+		Verify: d.Verify,
+	}
+}
+
+type Product struct {
 	RepoRoot string
-
-	Version string
-
-	Image string
-
-	// The first names the image in the pin file and the release output.
-	Registries []string
-
-	ProductVersion string
-
-	ProductRegistry string
+	Registry string
+	Version  string
 }
 
-func Registry(o Operator) string {
-	if len(o.Registries) == 0 {
-		return ""
-	}
-	return o.Registries[0]
-}
+type Operator struct {
+	Dir      string
+	Version  string
+	Image    string
+	Registry string
 
-func Dir(o Operator) string {
-	if o.RepoRoot == "" {
-		return ""
-	}
-	return filepath.Join(o.RepoRoot, DirName)
+	Product Product
 }
 
 func Component(o Operator, v Variant) registry.Component {
 	return registry.Component{
-		Registry: Registry(o),
+		Registry: o.Registry,
 		Image:    image(o, v),
 		Version:  o.Version,
 	}
@@ -122,8 +121,10 @@ func image(o Operator, v Variant) string {
 
 func validate(o Operator) error {
 	var errs []error
-	if Dir(o) == "" {
-		errs = append(errs, fmt.Errorf("no repository root specified"))
+	if o.Dir == "" {
+		errs = append(errs, fmt.Errorf("no operator checkout specified"))
+	} else if _, err := os.Stat(o.Dir); err != nil {
+		errs = append(errs, fmt.Errorf("operator checkout: %w", err))
 	}
 	if o.Version == "" {
 		errs = append(errs, fmt.Errorf("no version specified"))
@@ -136,15 +137,15 @@ func validate(o Operator) error {
 func validateBuild(hashrelease bool) func(Operator) error {
 	return func(o Operator) error {
 		errs := []error{validate(o), validateImage(o)}
-		if reg := Registry(o); reg != "" {
-			if _, _, err := registryParts(reg); err != nil {
-				errs = append(errs, fmt.Errorf("operator registry: %w", err))
-			}
+		// The operator's release tool takes the image's first segment as the
+		// path the built operator pulls its own init image from.
+		if path, name, _ := strings.Cut(o.Image, "/"); o.Image != "" && (path == "" || name == "" || strings.Contains(name, "/")) {
+			errs = append(errs, fmt.Errorf("operator image %q must be one path segment and a name, as in %s", o.Image, Image))
 		}
-		if o.ProductRegistry == "" {
+		if o.Product.Registry == "" {
 			errs = append(errs, fmt.Errorf("no product registry specified"))
 		}
-		if hashrelease && o.ProductVersion == "" {
+		if hashrelease && o.Product.Version == "" {
 			errs = append(errs, fmt.Errorf("hashrelease requires the product version to be specified"))
 		}
 		return errors.Join(errs...)
@@ -166,24 +167,13 @@ var validatePublish = func(o Operator) error {
 	return errors.Join(errs...)
 }
 
-// The branch chain retags local images under IMAGETAG, so it needs the image
-// and its registries but never the version.
-var validateBranch = func(o Operator) error {
-	var errs []error
-	if Dir(o) == "" {
-		errs = append(errs, fmt.Errorf("no repository root specified"))
-	}
-	errs = append(errs, validateImage(o))
-	return errors.Join(errs...)
-}
-
 func validateImage(o Operator) error {
 	var errs []error
 	if o.Image == "" {
 		errs = append(errs, fmt.Errorf("no operator image specified"))
 	}
-	if len(o.Registries) == 0 || slices.Contains(o.Registries, "") {
-		errs = append(errs, fmt.Errorf("no operator registries specified"))
+	if o.Registry == "" {
+		errs = append(errs, fmt.Errorf("no operator registry specified"))
 	}
 	return errors.Join(errs...)
 }
@@ -337,4 +327,17 @@ func Metadata(recordsDir string, c registry.Component, d outputs.Digests) (outpu
 		return outputs.Component{}, err
 	}
 	return outputs.Component{Version: c.Version, Image: ref, Digest: digest}, nil
+}
+
+// DetermineVersion is the operator's next release, from the describe of its checkout in dir.
+func DetermineVersion(runner command.CommandRunner, dir, devTagSuffix string) (version.Version, error) {
+	describe, err := command.Git(runner).In(dir).Version(true)
+	if err != nil {
+		return version.Version{}, fmt.Errorf("operator git version: %w", err)
+	}
+	v, err := version.New(describe)
+	if err != nil {
+		return version.Version{}, fmt.Errorf("parse operator git version: %w", err)
+	}
+	return version.DetermineReleaseVersion(v, devTagSuffix)
 }

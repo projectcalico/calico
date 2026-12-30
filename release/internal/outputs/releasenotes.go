@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -40,8 +41,8 @@ const ReleaseNotesStep = "release-notes"
 
 const (
 	releaseNoteRequiredLabel = "release-note-required"
+	bugLabel                 = "kind/bug"
 	closedState              = issueState("closed")
-	openState                = issueState("open")
 	allState                 = issueState("all")
 )
 
@@ -51,6 +52,7 @@ var (
 	repos               = []string{defaults.CalicoRepoName, defaults.BirdRepoName}
 	newlinePattern      = regexp.MustCompile(`\r\n|[\r\n\v\f\x{0085}\x{2028}\x{2029}]`)
 	releaseNotePattern  = regexp.MustCompile("(?s)```release-note\\s(.*?)\\s```")
+	bulletPattern       = regexp.MustCompile(`^[-*+]\s+`)
 )
 
 type issueState string
@@ -62,6 +64,7 @@ type ReleaseNoteIssueData struct {
 	Repo   string
 	URL    string
 	Author string
+	IsBug  bool
 }
 
 // ReleaseNoteData represents the data for release notes
@@ -114,9 +117,7 @@ func prIssuesByRepo(client *github.Client, owner, repo string, opts *github.Issu
 
 // extractReleaseNoteFromIssue extracts release notes from an issue.
 // It looks for the release note block in the issue body and returns the content
-// between the start and end markers. To make RNs more readable, replace newlines
-// with spaces rather than breaking it into multiple RNs (in case someone word-wraps
-// their RNs).
+// between the start and end markers.
 func extractReleaseNoteFromIssue(issue *github.Issue) ([]string, error) {
 	body := issue.GetBody()
 	matches := releaseNotePattern.FindAllStringSubmatch(body, -1)
@@ -126,12 +127,33 @@ func extractReleaseNoteFromIssue(issue *github.Issue) ([]string, error) {
 	var notes []string
 	for _, match := range matches {
 		if len(match) > 1 {
-			releaseNoteText := strings.TrimSpace(match[1])
-			releaseNoteText = newlinePattern.ReplaceAllString(releaseNoteText, " ")
-			notes = append(notes, releaseNoteText)
+			notes = append(notes, splitReleaseNoteBlock(match[1])...)
 		}
 	}
 	return notes, nil
+}
+
+// splitReleaseNoteBlock returns one note per bullet, or the whole block when it
+// has none. Other lines join the note before them, since authors wrap long notes.
+func splitReleaseNoteBlock(text string) []string {
+	var notes []string
+	for _, line := range newlinePattern.Split(text, -1) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		bullet := bulletPattern.FindString(line)
+		if bullet != "" || len(notes) == 0 {
+			notes = append(notes, strings.TrimPrefix(line, bullet))
+			continue
+		}
+		notes[len(notes)-1] += " " + line
+	}
+	return notes
+}
+
+func hasLabel(issue *github.Issue, name string) bool {
+	return slices.ContainsFunc(issue.Labels, func(l *github.Label) bool { return l.GetName() == name })
 }
 
 // extractReleaseNote extracts release notes from a list of issues
@@ -158,6 +180,7 @@ func extractReleaseNote(repo string, issues []*github.Issue) ([]*ReleaseNoteIssu
 				Repo:   repo,
 				URL:    issue.GetHTMLURL(),
 				Author: issue.GetUser().GetLogin(),
+				IsBug:  hasLabel(issue, bugLabel),
 			}
 			issueDataList = append(issueDataList, issueData)
 		}
@@ -180,9 +203,13 @@ func outputReleaseNotes(issueDataList []*ReleaseNoteIssueData, outputFilePath st
 	}
 	logrus.Debug("Generating release notes from template")
 	date := time.Now().Format("02 Jan 2006")
-	data := &ReleaseNoteData{
-		Date:         date,
-		OtherChanges: issueDataList,
+	data := &ReleaseNoteData{Date: date}
+	for _, issueData := range issueDataList {
+		if issueData.IsBug {
+			data.BugFixes = append(data.BugFixes, issueData)
+		} else {
+			data.OtherChanges = append(data.OtherChanges, issueData)
+		}
 	}
 	releaseNotedFile, err := os.Create(outputFilePath)
 	if err != nil {
@@ -214,12 +241,12 @@ func ReleaseNotes(githubClient *github.Client, owner, repoRootDir, outputDir str
 	logrus.Infof("Generating release notes for %s", ver.String())
 	milestone := ver.Milestone(defaults.ProductName)
 	releaseNoteDataList := []*ReleaseNoteIssueData{}
-	opts := &github.MilestoneListOptions{
-		State: string(openState),
-	}
 	prIssues := []*github.Issue{}
 	for _, repo := range repos {
-		milestoneNumber, err := milestoneNumber(githubClient, owner, repo, milestone, opts)
+		milestoneNumber, err := milestoneNumber(githubClient, owner, repo, milestone, &github.MilestoneListOptions{
+			// A shipped release's milestone is closed.
+			State: string(allState),
+		})
 		if err != nil {
 			logrus.WithError(err).Warnf("Failed to retrieve milestone for %s", repo)
 			continue
@@ -238,12 +265,8 @@ func ReleaseNotes(githubClient *github.Client, owner, repoRootDir, outputDir str
 		prIssues = append(prIssues, prIssuesByRepo...)
 		closedReleaseNoteIssues := []*github.Issue{}
 		for _, issue := range prIssuesByRepo {
-			if issue.GetState() == string(closedState) {
-				for _, label := range issue.Labels {
-					if label.GetName() == releaseNoteRequiredLabel {
-						closedReleaseNoteIssues = append(closedReleaseNoteIssues, issue)
-					}
-				}
+			if issue.GetState() == string(closedState) && hasLabel(issue, releaseNoteRequiredLabel) {
+				closedReleaseNoteIssues = append(closedReleaseNoteIssues, issue)
 			}
 		}
 		relNoteDataList, err := extractReleaseNote(repo, closedReleaseNoteIssues)

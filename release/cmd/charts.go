@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
@@ -36,10 +37,8 @@ func chartsCommand(cfg *Config) *cli.Command {
 	}
 }
 
-var chartsBuildFlags = []cli.Flag{
-	registryFlag, operatorRegistryFlag,
-	helmIndexFlag(envBuildHelmIndex), hashreleaseFlag, releaseBranchPrefixFlag,
-}
+var chartsBuildFlags = append(slices.Clone(standaloneHashreleaseFlags),
+	registryFlag, helmIndexFlag(envBuildHelmIndex))
 
 var chartsBuildAction = func(cfg *Config) func(context.Context, *cli.Command) error {
 	return func(_ context.Context, c *cli.Command) error {
@@ -87,7 +86,8 @@ var chartsPublishAction = func(cfg *Config) func(context.Context, *cli.Command) 
 		if err != nil {
 			return err
 		}
-		return charts.Publish(*chart, registries, records, confirm,
+		return charts.Publish(
+			*chart, registries, records, confirm,
 			charts.WithRunner(commandRunner),
 			charts.WithLogsDir(cfg.LogsDir),
 			charts.WithResolver(registryDigestResolver),

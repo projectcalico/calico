@@ -339,6 +339,14 @@ func TestHashreleaseValidate(t *testing.T) {
 		}
 	})
 
+	t.Run("takes the operator image from the pin", func(t *testing.T) {
+		pin := newPin()
+		pin.Operator.Registry, pin.Operator.Image = "example.com", "mine/operator"
+		if r := run(t, pin); !r.ran("-operator-registry=example.com", "-operator-image=mine/operator") {
+			t.Errorf("want the pinned operator registry and image, ran: %v", r.args())
+		}
+	})
+
 	t.Run("checks no flannel when the pin has none", func(t *testing.T) {
 		pin := newPin()
 		delete(pin.Components, pinnedversion.FlannelComponentName)

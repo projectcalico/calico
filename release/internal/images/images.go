@@ -80,6 +80,12 @@ var (
 		"node",
 	}
 
+	// archived maps each image in the release archive to its tar, by directory.
+	archived = map[string]map[string]string{
+		"cmd/calico": {"calico": "calico.tar"},
+		"node":       {"node": "calico-node.tar"},
+	}
+
 	BuildVariants = []Variant{
 		{
 			Name:        StandardVariant,
