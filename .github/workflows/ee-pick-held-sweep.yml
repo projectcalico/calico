@@ -173,7 +173,6 @@ jobs:
               echo "label removal failed for #$1" >&2
               return 1
             fi
-            gh api -X DELETE "repos/$REPO/issues/$1/labels/ee-pick-held-alerted" > /dev/null 2>&1 || true
           }
           # Bad JSON fails the step; anything but a plain PR number is dropped.
           prs() {
@@ -222,43 +221,6 @@ jobs:
             echo "- label or dispatch failed: $n_failed"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "failed=$n_failed" >> "$GITHUB_OUTPUT"
-
-      # A hold has no natural end if its dependency never merges: alert once
-      # after HOLD_ALERT_MINUTES.
-      - name: Check how long PRs have been held
-        id: age
-        if: always() && steps.any.outputs.found == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ALERT_AFTER: ${{ vars.HOLD_ALERT_MINUTES || '1440' }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
-          ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
-        run: |
-          alert() {
-            [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$ALERT_CHANNEL" ] || return 0
-            jq -n --arg c "$ALERT_CHANNEL" --arg t "$1" '{channel: $c, text: $t}' |
-              curl -sS -o /dev/null -X POST https://slack.com/api/chat.postMessage \
-                -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" -H "Content-Type: application/json; charset=utf-8" --data @-
-          }
-          now="$(date -u +%s)"
-          n_alert=0
-          for n in $(gh api -X GET search/issues -f q="repo:$REPO is:pr label:ee-pick-held" --jq '.items[].number'); do
-            # The search index can lag, so read the labels directly.
-            labels="$(gh api "repos/$REPO/issues/$n/labels" --jq '[.[].name] | join(",")')" || continue
-            case ",$labels," in *",ee-pick-held,"*) ;; *) continue ;; esac
-            since="$(gh api "repos/$REPO/issues/$n/events" --paginate \
-              --jq '.[] | select(.event == "labeled" and .label.name == "ee-pick-held") | .created_at' | tail -n 1)"
-            [ -n "$since" ] || continue
-            age=$(( (now - $(date -u -d "$since" +%s)) / 60 ))
-            url="${{ github.server_url }}/$REPO/pull/$n"
-            if [ "$age" -ge "$ALERT_AFTER" ]; then
-              case ",$labels," in *",ee-pick-held-alerted,"*) continue ;; esac
-              gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held-alerted' > /dev/null || true
-              alert "<$url|#$n> has been held for $age minutes. Its dependencies have not merged; check them or pick it by hand. <$RUN_URL|See the sweep>."
-              n_alert=$((n_alert + 1))
-            fi
-          done
-          echo "- long holds alerted: $n_alert" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Alert and fail on errors
         if: always() && steps.any.outputs.found == 'true' && ((steps.find.outputs.errors != '' && steps.find.outputs.errors != '0') || (steps.release.outputs.failed != '' && steps.release.outputs.failed != '0') || steps.find.outcome == 'failure' || steps.release.outcome == 'failure')
