@@ -247,6 +247,7 @@ type Config struct {
 	BPFHostNetworkedNAT                string
 	BPFNodePortDSREnabled              bool
 	BPFDSROptoutCIDRs                  []string
+	BPFNodePortCrossSubnetEncap        bool
 	BPFPSNATPorts                      numorstring.Port
 	BPFMapSizeRoute                    int
 	BPFMapSizeConntrack                int

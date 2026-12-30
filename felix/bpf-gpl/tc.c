@@ -873,6 +873,7 @@ enum do_nat_res {
 	NAT_DENY,
 	NAT_ALLOW,
 	NAT_ENCAP_ALLOW,
+	NAT_DIRECT_ALLOW,
 	NAT_ICMP_TOO_BIG,
 };
 
@@ -995,6 +996,16 @@ static CALI_BPF_INLINE enum do_nat_res do_nat(struct cali_tc_ctx *ctx,
 			if (encap_needed && ct_result_np_node(STATE->ct_result)) {
 				CALI_DEBUG("CT says encap to node " IP_FMT "", debug_ip(STATE->ct_result.tun_ip));
 				STATE->ip_dst = STATE->ct_result.tun_ip;
+
+				__u32 direct = CALI_F_FROM_HEP && !inner_icmp ?
+					np_direct_ifindex(ctx, &STATE->ip_dst) : CT_INVALID_IFINDEX;
+
+				if (direct != CT_INVALID_IFINDEX) {
+					CALI_DEBUG("Node is on the same L2, no encap");
+					STATE->ct_result.ifindex_fwd = direct;
+					*seen_mark = CALI_SKB_MARK_BYPASS_FWD;
+					return NAT_DIRECT_ALLOW;
+				}
 			} else {
 				encap_needed = false;
 			}
@@ -1346,6 +1357,9 @@ static CALI_BPF_INLINE void post_nat(struct cali_tc_ctx *ctx,
 				rc = CALI_RES_REDIR_IFINDEX;
 			}
 
+			goto encap_allow;
+		case NAT_DIRECT_ALLOW:
+			rc = CALI_RES_REDIR_NODE;
 			goto encap_allow;
 		default:
 			goto deny;

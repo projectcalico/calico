@@ -158,7 +158,10 @@ static CALI_BPF_INLINE void ct_leg_repoint(struct calico_ct_leg *leg, __u32 ifin
 	}
 }
 struct calico_ct_value {
-	__u64 rst_seen;
+	union {
+		__u64 rst_seen;
+		__u64 udp_tunneled_since; /* UDP only, see ct_udp_node_knows() */
+	};
 	__u64 last_seen;	// 8
 	// type/flags/flags3/flags4 are overlaid with type_flags_word so the
 	// close-path connlimit decrement can claim CONNLIMIT_DEC with a single

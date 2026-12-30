@@ -120,6 +120,9 @@
 #define CALI_RES_REDIR_IFINDEX	109 /* packet should be sent straight to
 				     * state->ct_result->ifindex_fwd
 				     */
+#define CALI_RES_REDIR_NODE	110 /* packet should be sent as it is to the node state->ip_dst,
+				     * which is a neighbour on ct_result.ifindex_fwd
+				     */
 #if CALI_RES_REDIR_BACK <= TC_ACT_VALUE_MAX
 #error CALI_RES_ values need to be increased above TC_ACT_VALUE_MAX
 #endif
@@ -352,6 +355,7 @@ extern const volatile struct cali_tc_preamble_globals __globals;
  * endpoint is ever one, which keeps it out of the workload programs. */
 #define IFACE_ENCAPS (CALI_F_HEP && (GLOBAL_FLAGS & CALI_GLOBALS_IFACE_ENCAPS))
 #define FLOWLOGS_ENABLED (GLOBAL_FLAGS & CALI_GLOBALS_FLOWLOGS_ENABLED)
+#define NP_CROSS_SUBNET_ENCAP (CALI_F_DSR && (GLOBAL_FLAGS & CALI_GLOBALS_NP_CROSS_SUBNET_ENCAP))
 #define INGRESS_PACKET_RATE_CONFIGURED (GLOBAL_FLAGS & CALI_GLOBALS_INGRESS_PACKET_RATE_CONFIGURED)
 #define EGRESS_PACKET_RATE_CONFIGURED (GLOBAL_FLAGS & CALI_GLOBALS_EGRESS_PACKET_RATE_CONFIGURED)
 #define WORKLOAD_SRC_SPOOFING_CONFIGURED (GLOBAL_FLAGS & CALI_GLOBALS_WORKLOAD_SRC_SPOOFING_CONFIGURED)

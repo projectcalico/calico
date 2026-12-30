@@ -1644,6 +1644,16 @@ var routeUpdateRemoteHost = types.RouteUpdate{
 	DstNodeIp:   remoteHostIP.String(),
 }
 
+// RouteUpdate expected for the remote host if the local host has an IP and prefix length that cover it.
+var routeUpdateRemoteHostSameSubnet = types.RouteUpdate{
+	Types:       proto.RouteType_REMOTE_HOST,
+	IpPoolType:  proto.IPPoolType_NONE,
+	Dst:         remoteHostIP.String() + "/32",
+	DstNodeName: remoteHostname,
+	DstNodeIp:   remoteHostIP.String(),
+	SameSubnet:  true,
+}
+
 // RouteUpdate expected for the second remote host.
 var routeUpdateRemoteHost2 = types.RouteUpdate{
 	Types:       proto.RouteType_REMOTE_HOST,
@@ -1811,6 +1821,12 @@ var vxlanWithBlockRoutes = []types.RouteUpdate{
 		NatOutgoing: true,
 	},
 }
+
+// As vxlanWithBlockRoutes but with the remote host in the local host's subnet.
+var vxlanWithBlockRoutesSameSubnet = append(
+	[]types.RouteUpdate{routeUpdateIPPoolVXLAN, routeUpdateRemoteHostSameSubnet},
+	vxlanWithBlockRoutes[2:]...,
+)
 
 var (
 	remoteNodeResKey  = ResourceKey{Name: remoteHostname, Kind: internalapi.KindNode}
@@ -2214,6 +2230,36 @@ var vxlanLocalBlockWithBorrowsNodeRes = vxlanLocalBlockWithBorrows.withKVUpdates
 		Hostname: localHostname,
 		Ipv4Addr: localHostIPWithPrefix,
 	},
+).withRoutes(
+	routeUpdateIPPoolVXLAN,
+	routeUpdateRemoteHostSameSubnet,
+	types.RouteUpdate{
+		Types:       proto.RouteType_LOCAL_HOST,
+		IpPoolType:  proto.IPPoolType_NONE,
+		Dst:         localHostIP.String() + "/32",
+		DstNodeName: localHostname,
+		DstNodeIp:   localHostIP.String(),
+	},
+	// Single route for the block.
+	types.RouteUpdate{
+		Types:       proto.RouteType_LOCAL_WORKLOAD,
+		IpPoolType:  proto.IPPoolType_VXLAN,
+		Dst:         "10.0.0.0/29",
+		DstNodeName: localHostname,
+		DstNodeIp:   localHostIP.String(),
+		NatOutgoing: true,
+	},
+	types.RouteUpdate{
+		// Route for the borrowed IP - this is marked remote because the pod is hosted on a remote node,
+		// but also marked as local because it's borrowed from a block on the local node.
+		Types:       proto.RouteType_REMOTE_WORKLOAD | proto.RouteType_LOCAL_WORKLOAD,
+		IpPoolType:  proto.IPPoolType_VXLAN,
+		Dst:         "10.0.0.2/32",
+		DstNodeName: remoteHostname,
+		DstNodeIp:   remoteHostIP.String(),
+		NatOutgoing: true,
+		Borrowed:    true,
+	},
 ).withName("VXLAN local with borrows (node resources)")
 
 // As vxlanLocalBlockWithBorrowsNodeRes using the cross-subnet version of the IP pool.
@@ -2222,7 +2268,7 @@ var vxlanLocalBlockWithBorrowsCrossSubnetNodeRes = vxlanLocalBlockWithBorrowsNod
 	KVPair{Key: ipPoolKey, Value: &ipPoolWithVXLANCrossSubnet},
 ).withRoutes(
 	routeUpdateIPPoolVXLANCrossSubnet,
-	routeUpdateRemoteHost,
+	routeUpdateRemoteHostSameSubnet,
 	types.RouteUpdate{
 		Types:       proto.RouteType_LOCAL_HOST,
 		IpPoolType:  proto.IPPoolType_NONE,
@@ -2972,7 +3018,7 @@ var nodesWithMoreIPs = vxlanWithBlock.withKVUpdates(
 ).withRoutes(nodesWithMoreIPsRoutes...).
 	withName("routes for nodes with more IPs")
 
-var nodesWithMoreIPsRoutes = append(vxlanWithBlockRoutes[0:len(vxlanWithBlockRoutes):len(vxlanWithBlockRoutes) /* force copy */],
+var nodesWithMoreIPsRoutes = append(vxlanWithBlockRoutesSameSubnet[0:len(vxlanWithBlockRoutesSameSubnet):len(vxlanWithBlockRoutesSameSubnet) /* force copy */],
 	types.RouteUpdate{
 		Types:       proto.RouteType_REMOTE_HOST,
 		Dst:         "1.2.3.4/32",
@@ -3077,7 +3123,7 @@ var nodesWithDifferentAddressTypes = nodesWithMoreIPs.withKVUpdates(
 	})...,
 ).withName("routes for nodes with more IPs some of them unexpected/invalid")
 
-var nodesWithMoreIPsRoutesDeletedExtras = append(vxlanWithBlockRoutes[0:len(vxlanWithBlockRoutes):len(vxlanWithBlockRoutes) /* force copy */],
+var nodesWithMoreIPsRoutesDeletedExtras = append(vxlanWithBlockRoutesSameSubnet[0:len(vxlanWithBlockRoutesSameSubnet):len(vxlanWithBlockRoutesSameSubnet) /* force copy */],
 	types.RouteUpdate{
 		Types:       proto.RouteType_LOCAL_HOST,
 		Dst:         localHostIP.String() + "/32",

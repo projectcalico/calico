@@ -540,6 +540,13 @@ type FelixConfigurationSpecApplyConfiguration struct {
 	// is sent directly from the remote node.  In "DSR" mode, the remote node appears to use the IP of the ingress
 	// node; this requires a permissive L2 network.  [Default: Tunnel]
 	BPFExternalServiceMode *string `json:"bpfExternalServiceMode,omitempty"`
+	// BPFExternalServiceVXLANMode in BPF mode, controls when request traffic of external services is tunneled to
+	// a remote node.  If set to "Always", it is always tunneled.  If set to "CrossSubnet", only the start of a
+	// connection is tunneled to a node in the same subnet; the packets that follow are forwarded to that node as
+	// they are and may use the full MTU.  This requires an L2 network between nodes of a subnet that lets a node send
+	// packets with a source IP that is not its own.  TCP and UDP only.  "CrossSubnet" has no effect unless
+	// BPFExternalServiceMode is set to "DSR", nor for clients in BPFDSROptoutCIDRs.  [Default: Always]
+	BPFExternalServiceVXLANMode *projectcalicov3.BPFExternalServiceVXLANMode `json:"bpfExternalServiceVXLANMode,omitempty"`
 	// BPFDSROptoutCIDRs is a list of CIDRs which are excluded from DSR. That is, clients
 	// in those CIDRs will access service node ports as if BPFExternalServiceMode was set to
 	// Tunnel.
@@ -1836,6 +1843,14 @@ func (b *FelixConfigurationSpecApplyConfiguration) WithBPFHostNetworkedNATWithou
 // If called multiple times, the BPFExternalServiceMode field is set to the value of the last call.
 func (b *FelixConfigurationSpecApplyConfiguration) WithBPFExternalServiceMode(value string) *FelixConfigurationSpecApplyConfiguration {
 	b.BPFExternalServiceMode = &value
+	return b
+}
+
+// WithBPFExternalServiceVXLANMode sets the BPFExternalServiceVXLANMode field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the BPFExternalServiceVXLANMode field is set to the value of the last call.
+func (b *FelixConfigurationSpecApplyConfiguration) WithBPFExternalServiceVXLANMode(value projectcalicov3.BPFExternalServiceVXLANMode) *FelixConfigurationSpecApplyConfiguration {
+	b.BPFExternalServiceVXLANMode = &value
 	return b
 }
 

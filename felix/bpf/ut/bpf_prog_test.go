@@ -925,6 +925,9 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 				if topts.natOutExcludeHosts {
 					globals.Flags |= libbpf.GlobalsNATOutgoingExcludeHosts
 				}
+				if topts.npCrossSubnetEncap {
+					globals.Flags |= libbpf.GlobalsNPCrossSubnetEncap
+				}
 				if topts.ifaceEncaps {
 					globals.Flags |= libbpf.GlobalsIfaceEncaps
 				}
@@ -1339,6 +1342,7 @@ type testOpts struct {
 	ipv6                          bool
 	objname                       string
 	flowLogsEnabled               bool
+	npCrossSubnetEncap            bool
 	natOutExcludeHosts            bool
 	ifaceEncaps                   bool
 	ingressQoSPacketRate          bool
@@ -1423,6 +1427,12 @@ func withFromHost() testOption {
 func withIPv6() testOption {
 	return func(o *testOpts) {
 		o.ipv6 = true
+	}
+}
+
+func withNPCrossSubnetEncap() testOption {
+	return func(o *testOpts) {
+		o.npCrossSubnetEncap = true
 	}
 }
 

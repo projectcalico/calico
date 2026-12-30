@@ -2024,6 +2024,25 @@ node; this requires a permissive L2 network.
 | Default value (YAML) | `Tunnel` |
 | Notes | Required. | 
 
+### `BPFExternalServiceVXLANMode` (config file) / `bpfExternalServiceVXLANMode` (YAML)
+
+In BPF mode, controls when request traffic of external services is tunneled to
+a remote node. If set to "Always", it is always tunneled. If set to "CrossSubnet", only the start of a
+connection is tunneled to a node in the same subnet; the packets that follow are forwarded to that node as
+they are and may use the full MTU. This requires an L2 network between nodes of a subnet that lets a node send
+packets with a source IP that is not its own. TCP and UDP only. "CrossSubnet" has no effect unless
+BPFExternalServiceMode is set to "DSR", nor for clients in BPFDSROptoutCIDRs.
+
+| Detail |   |
+| --- | --- |
+| Environment variable | `FELIX_BPFExternalServiceVXLANMode` |
+| Encoding (env var/config file) | One of: <code>Always</code>, <code>CrossSubnet</code> |
+| Default value (above encoding) | `Always` |
+| `FelixConfiguration` field | `bpfExternalServiceVXLANMode` (YAML) `BPFExternalServiceVXLANMode` (Go API) |
+| `FelixConfiguration` schema | One of: <code>"Always"</code>, <code>"CrossSubnet"</code>. |
+| Default value (YAML) | `Always` |
+| Notes | Required. | 
+
 ### `BPFForceTrackPacketsFromIfaces` (config file) / `bpfForceTrackPacketsFromIfaces` (YAML)
 
 In BPF mode, forces traffic from these interfaces

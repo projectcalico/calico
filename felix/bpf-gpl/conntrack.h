@@ -928,6 +928,27 @@ static CALI_BPF_INLINE void ct_leg_validate_fwd(struct cali_tc_ctx *ctx,
 			CALI_CT_LEG_TUNNEL | CALI_CT_LEG_PINNED | CALI_CT_LEG_CHECKED);
 }
 
+#define UDP_TUNNEL_NS	(2 * 1000000000ll)
+
+/* ct_udp_node_knows reports whether the backend's node can be trusted to have
+ * an entry for this UDP flow that we forward to it. Its replies bypass us, so
+ * nothing confirms it. Assume it after UDP_TUNNEL_NS of packets that went
+ * through the tunnel, each of which would have created the entry. A pause as
+ * long starts over, well before the entry can expire there.
+ */
+static CALI_BPF_INLINE bool ct_udp_node_knows(struct calico_ct_value *tracking_v, __u64 now)
+{
+	/* Signed: another CPU may have stored a time after our now. */
+	__s64 idle = now - tracking_v->last_seen;
+
+	if (!tracking_v->udp_tunneled_since || idle > UDP_TUNNEL_NS) {
+		tracking_v->udp_tunneled_since = now;
+		return false;
+	}
+
+	return (__s64)(now - tracking_v->udp_tunneled_since) > UDP_TUNNEL_NS;
+}
+
 static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_ctx *ctx)
 {
 	struct ct_lookup_ctx ct_lookup_ctx = {
@@ -1102,6 +1123,26 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			ct_recycle(tracking_v, &v->nat_rev_key);
 			cali_ct_delete_elem(&k);
 			goto out_lookup_fail;
+		}
+
+		if (CALI_F_FROM_HEP && NP_CROSS_SUBNET_ENCAP &&
+				ct_ctx->proto == IPPROTO_UDP && !related &&
+				(ct_value_get_flags(tracking_v) & CALI_CT_FLAG_DSR_FWD)) {
+			if (ip_void(ctx->state->tun_ip)) {
+				if (ct_udp_node_knows(tracking_v, now)) {
+					ctx->state->flags |= CALI_ST_UDP_NODE_KNOWS;
+				}
+			} else if (ip_equal(ct_ctx->src, tracking_v->orig_sip) &&
+					ct_ctx->sport == tracking_v->orig_sport) {
+				/* A node we forward this flow to returned the
+				 * client's packet. It lost the flow and picked a
+				 * backend here, so the flow is ours now.
+				 */
+				CALI_CT_DEBUG("Forwarded flow came back, NEW flow.");
+				cali_ct_delete_elem(&v->nat_rev_key);
+				cali_ct_delete_elem(&k);
+				goto out_lookup_fail;
+			}
 		}
 
 		// Record timestamp.

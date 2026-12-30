@@ -124,6 +124,14 @@ const (
 	BPFHostNetworkedNATDisabled BPFHostNetworkedNATType = "Disabled"
 )
 
+// +kubebuilder:validation:Enum=Always;CrossSubnet
+type BPFExternalServiceVXLANMode string
+
+const (
+	BPFExternalServiceVXLANModeAlways      BPFExternalServiceVXLANMode = "Always"
+	BPFExternalServiceVXLANModeCrossSubnet BPFExternalServiceVXLANMode = "CrossSubnet"
+)
+
 // +kubebuilder:validation:Enum=TCP;Enabled;Disabled
 type BPFConnectTimeLBType string
 
@@ -994,6 +1002,14 @@ type FelixConfigurationSpec struct {
 	// node; this requires a permissive L2 network.  [Default: Tunnel]
 	// +kubebuilder:validation:Pattern=`^(?i)(Tunnel|DSR)?$`
 	BPFExternalServiceMode string `json:"bpfExternalServiceMode,omitempty"`
+
+	// BPFExternalServiceVXLANMode in BPF mode, controls when request traffic of external services is tunneled to
+	// a remote node.  If set to "Always", it is always tunneled.  If set to "CrossSubnet", only the start of a
+	// connection is tunneled to a node in the same subnet; the packets that follow are forwarded to that node as
+	// they are and may use the full MTU.  This requires an L2 network between nodes of a subnet that lets a node send
+	// packets with a source IP that is not its own.  TCP and UDP only.  "CrossSubnet" has no effect unless
+	// BPFExternalServiceMode is set to "DSR", nor for clients in BPFDSROptoutCIDRs.  [Default: Always]
+	BPFExternalServiceVXLANMode *BPFExternalServiceVXLANMode `json:"bpfExternalServiceVXLANMode,omitempty" validate:"omitempty,oneof=Always CrossSubnet"`
 
 	// BPFDSROptoutCIDRs is a list of CIDRs which are excluded from DSR. That is, clients
 	// in those CIDRs will access service node ports as if BPFExternalServiceMode was set to

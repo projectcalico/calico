@@ -3871,6 +3871,13 @@ func schema_pkg_apis_projectcalico_v3_FelixConfigurationSpec(ref common.Referenc
 							Format:      "",
 						},
 					},
+					"bpfExternalServiceVXLANMode": {
+						SchemaProps: spec.SchemaProps{
+							Description: "BPFExternalServiceVXLANMode in BPF mode, controls when request traffic of external services is tunneled to a remote node.  If set to \"Always\", it is always tunneled.  If set to \"CrossSubnet\", only the start of a connection is tunneled to a node in the same subnet; the packets that follow are forwarded to that node as they are and may use the full MTU.  This requires an L2 network between nodes of a subnet that lets a node send packets with a source IP that is not its own.  TCP and UDP only.  \"CrossSubnet\" has no effect unless BPFExternalServiceMode is set to \"DSR\", nor for clients in BPFDSROptoutCIDRs.  [Default: Always]",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"bpfDSROptoutCIDRs": {
 						SchemaProps: spec.SchemaProps{
 							Description: "BPFDSROptoutCIDRs is a list of CIDRs which are excluded from DSR. That is, clients in those CIDRs will access service node ports as if BPFExternalServiceMode was set to Tunnel.",
