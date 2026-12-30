@@ -19,6 +19,21 @@ cd "${BZ_HOME}" 2>/dev/null || echo "[WARN] could not cd to BZ_HOME=${BZ_HOME}"
 # variable, falling back to CI_EXIT_CODE then 0.
 CI_EXIT_CODE=${CI_STEP_EXIT_CODE:-${CI_EXIT_CODE:-0}}
 
+# Where the HCP stages hand the hosting cluster to each other; see
+# .argoci/design/hcp.md.
+HCP_BLOB="gs://${GS_BUCKET}/${ARGO_WORKFLOW_NAME}/hcp/${HOSTING_CLUSTER}/hosting-bzhome.tgz"
+HCP_KUBECONFIG="gs://${GS_BUCKET}/${ARGO_WORKFLOW_NAME}/hcp/${HOSTING_CLUSTER}/hosting-kubeconfig"
+
+# The hosted stage needs only the kubeconfig; destroy-hosting needs the whole
+# BZ_HOME for its terraform state.
+push_hosting_state() {
+  echo "[INFO] hcp: pushing hosting state to ${HCP_BLOB}"
+  ( set -o pipefail; tar czf - -C "${BZ_HOME}" . | gsutil cp - "${HCP_BLOB}" ) \
+    || echo "[WARN] hcp: hosting-state push failed"
+  gsutil cp "${BZ_LOCAL_DIR}/kubeconfig" "${HCP_KUBECONFIG}" \
+    || echo "[WARN] hcp: hosting-kubeconfig push failed"
+}
+
 # bz is Go, which restores SIGTERM's default even though this shell ignores it,
 # so the repeated SIGTERMs of a stop kill whatever bz is running. Its own session
 # keeps them off.
@@ -28,10 +43,15 @@ destroy_cluster() {
     return 0
   fi
   echo "[INFO] destroying cluster ${CLUSTER_NAME}"
+  local destroy_rc=0
   if command -v setsid >/dev/null 2>&1; then
-    setsid --wait bz destroy |& tee "${BZ_LOGS_DIR}/destroy.log" || true
+    setsid --wait bz destroy |& tee "${BZ_LOGS_DIR}/destroy.log" || destroy_rc=$?
   else
-    bz destroy |& tee "${BZ_LOGS_DIR}/destroy.log" || true
+    bz destroy |& tee "${BZ_LOGS_DIR}/destroy.log" || destroy_rc=$?
+  fi
+  # Kept on a failed destroy, so the cluster can still be torn down from them.
+  if [[ "${HCP_STAGE:-}" == "destroy-hosting" && "${destroy_rc}" == "0" ]]; then
+    gsutil rm "${HCP_BLOB}" "${HCP_KUBECONFIG}" || true
   fi
   if [[ -f "${BZ_LOGS_DIR}/destroy.log" ]]; then
     artifact push job "${BZ_LOGS_DIR}/destroy.log" -d logs/destroy.log -f || true
@@ -154,8 +174,14 @@ if [[ "${_sandcat_fallback}" == "true" && -f "${_sandcat_report}" ]]; then
 fi
 
 # Last otherwise, so the logs above are pushed even when destroy hangs.
+# setup-hosting leaves its cluster up for the later stages. A stopped run has no
+# later stages, so it was already destroyed above.
 if [[ "${stopped}" == "false" ]]; then
-  destroy_cluster
+  if [[ "${HCP_STAGE:-}" == "setup-hosting" ]]; then
+    push_hosting_state
+  else
+    destroy_cluster
+  fi
 fi
 publish_vpp_logs
 
