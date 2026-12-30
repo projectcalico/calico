@@ -1,7 +1,7 @@
-# .argoci — OSS Calico e2e on ArgoCI
+# .argoci — OSS Calico on ArgoCI
 
 This directory carries everything ArgoCI needs to run the OSS Calico e2e suites,
-migrated off Semaphore's scheduled e2e builds.
+migrated off Semaphore's scheduled e2e builds, and the release jobs.
 
 ## Contents
 
@@ -18,6 +18,11 @@ migrated off Semaphore's scheduled e2e builds.
   exception to the mirroring is `cron/e2e-openstack.yaml` (the weekly
   Calico-for-OpenStack e2e tests), which is new here rather than migrated
   from one of this repo's Semaphore pipelines.
+- `config.yaml` + `ciworkflow.yaml` — a workflow that runs on every PR and merge.
+  It builds nothing: a promotion can only start from a run.
+- `promotions/*.yaml` + `modules/promotions/*.yaml` — the release jobs, with
+  their scripts in `scripts/release/`. `cron/hashrelease.yaml` runs the
+  hashrelease one on weeknights.
 
 These crons and scripts are maintained **by hand** going forward: edit the
 YAML (or the scripts) directly to change a suite's jobs, env, or schedule.

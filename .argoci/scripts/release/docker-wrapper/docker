@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Docker keeps one login per host; the operator is in another quay.io organization.
+case "${1:-}" in
+  push | manifest)
+    for arg in "$@"; do
+      case "${arg}" in
+        quay.io/tigera/operator[:@]*)
+          exec "${REAL_DOCKER}" --config "${OPERATOR_DOCKER_CONFIG}" "$@"
+          ;;
+      esac
+    done
+    ;;
+esac
+exec "${REAL_DOCKER}" "$@"

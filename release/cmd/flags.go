@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,13 +20,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/defaults"
-	"github.com/projectcalico/calico/release/internal/utils"
-	"github.com/projectcalico/calico/release/pkg/manager/operator"
+	"github.com/projectcalico/calico/release/internal/github"
+	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/operator"
 )
 
 var globalFlags = append([]cli.Flag{debugFlag}, append(ciFlags, slackFlags...)...)
@@ -72,7 +73,7 @@ var (
 		Category: gitCategory,
 		Usage:    "The GitHub organization to use for the release",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("ORGANIZATION"), defaults.MK(defaults.KeyOrganization)),
-		Value:    utils.ProjectCalicoOrg,
+		Value:    defaults.Builtin(defaults.KeyOrganization),
 	}
 	repoFlagName = "repo"
 	repoFlag     = &cli.StringFlag{
@@ -80,7 +81,7 @@ var (
 		Category: gitCategory,
 		Usage:    "The GitHub repository to use for the release",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("GIT_REPO"), defaults.MK(defaults.KeyGitRepo)),
-		Value:    utils.CalicoRepoName,
+		Value:    defaults.Builtin(defaults.KeyGitRepo),
 	}
 	repoRemoteFlagName = "remote"
 	repoRemoteFlag     = &cli.StringFlag{
@@ -88,7 +89,7 @@ var (
 		Category: gitCategory,
 		Usage:    "The remote for the git repository",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("GIT_REMOTE"), defaults.MK(defaults.KeyGitRemote)),
-		Value:    utils.DefaultRemote,
+		Value:    defaults.Builtin(defaults.KeyGitRemote),
 	}
 
 	// Branch/Tag flags are flags used for branch & tag management
@@ -98,7 +99,7 @@ var (
 		Category: gitCategory,
 		Usage:    "The stardard prefix used to denote release branches",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("RELEASE_BRANCH_PREFIX"), defaults.MK(defaults.KeyReleaseBranchPrefix)),
-		Value:    utils.DefaultReleaseBranchPrefix,
+		Value:    defaults.Builtin(defaults.KeyReleaseBranchPrefix),
 	}
 	devTagSuffixFlagName = "dev-tag-suffix"
 	devTagSuffixFlag     = &cli.StringFlag{
@@ -106,30 +107,23 @@ var (
 		Category: gitCategory,
 		Usage:    "The suffix used to denote development tags",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("DEV_TAG_SUFFIX"), defaults.MK(defaults.KeyDevTagSuffix)),
-		Value:    utils.DefaultDevTagSuffix,
+		Value:    defaults.Builtin(defaults.KeyDevTagSuffix),
 	}
 	versionFlag = &cli.StringFlag{
 		Name:     "version",
 		Category: gitCategory,
-		Usage:    "The Calico version to use (e.g. v3.32.5). If not set, it is determined from git",
+		Usage:    "The release version, such as v3.32.5. Read from git when unset",
 		Sources:  cli.EnvVars("VERSION"),
-		Action: func(_ context.Context, c *cli.Command, s string) error {
-			if _, err := semver.NewVersion(strings.TrimPrefix(s, "v")); err != nil {
-				return fmt.Errorf("invalid --version: %w", err)
-			}
-			return nil
-		},
 	}
-	baseBranchFlag = &cli.StringFlag{
-		Name:     "base-branch",
+	mainBranchFlag = &cli.StringFlag{
+		Name:     "main-branch",
 		Category: gitCategory,
-		Aliases:  []string{"base", "main-branch"},
-		Usage:    "The base branch to cut the release branch from",
-		Sources:  cli.EnvVars("RELEASE_BRANCH_BASE"),
-		Value:    utils.DefaultBranch,
+		Usage:    "The main/default branch for the repo",
+		Sources:  cli.EnvVars("MAIN_BRANCH"),
+		Value:    defaults.Branch,
 		Action: func(_ context.Context, c *cli.Command, str string) error {
-			if str != utils.DefaultBranch {
-				logrus.Warnf("The new branch will be created from %s which is not the default branch %s", str, utils.DefaultBranch)
+			if str != defaults.Branch {
+				logrus.Warnf("The new branch will be created from %s which is not the default branch %s", str, defaults.Branch)
 			}
 			return nil
 		},
@@ -140,9 +134,45 @@ var (
 var (
 	localFlag = &cli.BoolFlag{
 		Name:    "local",
-		Usage:   "Run all actions locally without remote changes",
+		Usage:   "Run local actions as normal and remote changes as dry runs",
 		Sources: cli.EnvVars("LOCAL"),
 		Value:   false,
+	}
+	planFlag = &cli.BoolFlag{
+		Name:     "plan",
+		Category: stepControlCategory,
+		Sources:  cli.EnvVars("PLAN"),
+		Usage:    "Print what each step would do without acting.",
+	}
+	skipFlagName = "skip"
+	skipFlag     = func(validSteps []string) *cli.StringSliceFlag {
+		return &cli.StringSliceFlag{
+			Name:     skipFlagName,
+			Category: stepControlCategory,
+			Sources:  cli.EnvVars("SKIP_STEPS"),
+			Usage:    "Step names to skip. Valid: " + strings.Join(validSteps, ", "),
+			Action: func(_ context.Context, _ *cli.Command, vals []string) error {
+				if validSteps == nil { // no validations to run
+					return nil
+				}
+				unknown := []string{}
+				for _, v := range vals {
+					if !slices.Contains(validSteps, v) {
+						unknown = append(unknown, v)
+					}
+				}
+				if len(unknown) > 0 {
+					return fmt.Errorf("unknown --skip steps %q; valid steps: %s", unknown, strings.Join(validSteps, ", "))
+				}
+				return nil
+			},
+		}
+	}
+	forceFlag = &cli.BoolFlag{
+		Name:     "force",
+		Category: stepControlCategory,
+		Usage:    "Ignore safety check and force the action to proceed",
+		Sources:  cli.EnvVars("FORCE"),
 	}
 )
 
@@ -195,7 +225,7 @@ var (
 		Sources:  cli.EnvVars("HELM_REGISTRIES"),
 	}
 
-	archOptions = []string{"amd64", "arm64", "ppc64le", "s390x"}
+	archOptions = defaults.Architectures
 	archFlag    = &cli.StringSliceFlag{
 		Name:     "architecture",
 		Category: containerImageCategory,
@@ -208,6 +238,50 @@ var (
 				if !slices.Contains(archOptions, arch) {
 					return fmt.Errorf("invalid architecture %s", arch)
 				}
+			}
+			return nil
+		},
+	}
+
+	// fromRegistryFlag and fromTagFlag publish by retagging images that are
+	// already published, instead of pushing a fresh build.
+	fromRegistryFlag = &cli.StringFlag{
+		Name:     "from-registry",
+		Category: containerImageCategory,
+		Usage:    "Publish by retagging the images already in this registry.",
+		Sources:  cli.EnvVars("FROM_REGISTRY"),
+	}
+	fromTagFlag = &cli.StringFlag{
+		Name:     "from-tag",
+		Category: containerImageCategory,
+		Usage:    "The tag to retag from. Required with --from-registry.",
+		Sources:  cli.EnvVars("FROM_TAG"),
+	}
+	skipDevImageRetagFlag = &cli.BoolFlag{
+		Name:     "skip-dev-image-retag",
+		Category: containerImageCategory,
+		Usage:    "Leave the dev tag in place when retagging.",
+		Sources:  cli.EnvVars("SKIP_DEV_IMAGE_RETAG"),
+	}
+
+	// imageReleaseDirsFlag limits a run to some of the directories that ship
+	// images.
+	imageReleaseDirsFlag = &cli.StringSliceFlag{
+		Name:     "image-release-dir",
+		Category: containerImageCategory,
+		Usage:    "Limit image building and publishing to these directories. Repeat for multiple directories.",
+		Sources:  cli.EnvVars("IMAGE_RELEASE_DIRS"),
+		Action: func(_ context.Context, c *cli.Command, dirs []string) error {
+			// Build and publish cover different directories; accept either.
+			valid := append(images.VariantDirs(images.BuildVariants), images.VariantDirs(images.PublishVariants)...)
+			var invalid []string
+			for _, dir := range dirs {
+				if !slices.Contains(valid, dir) {
+					invalid = append(invalid, dir)
+				}
+			}
+			if len(invalid) > 0 {
+				return fmt.Errorf("invalid image release dirs specified: %s", strings.Join(invalid, ", "))
 			}
 			return nil
 		},
@@ -231,137 +305,129 @@ var (
 
 // Operator flags are flags used to interact with Tigera operator repository
 var (
-	// operatorGitFlags resolve the operator's org/repo/branch. Required on any
-	// command that calls calico.WithOperatorGit or operator.Clone.
-	operatorGitFlags = []cli.Flag{operatorOrgFlag, operatorRepoFlag, operatorBranchFlag}
+	operatorGitFlags = []cli.Flag{
+		operatorRemoteFlag, operatorOrgFlag, operatorRepoFlag,
+		operatorBranchFlag, operatorDevTagSuffixFlag,
+	}
+	// The operator's own release needs this release's tag and images, so a
+	// release leaves it out by default.
+	operatorBuildCommandFlags = func(hashrelease bool) []cli.Flag {
+		return append(
+			slices.Clone(operatorGitFlags),
+			operatorRegistryFlag, operatorImageFlag,
+			operatorFlag(hashrelease, envBuildOperator, envReleaseOperator),
+		)
+	}
+	operatorPublishCommandFlags = func(hashrelease bool) []cli.Flag {
+		return append(
+			slices.Clone(operatorGitFlags),
+			operatorRegistryFlag, operatorImageFlag,
+			operatorFlag(hashrelease, envPublishOperator, envReleaseOperator),
+		)
+	}
 
-	operatorBuildCommandFlags = append(slices.Clone(operatorGitFlags),
-		operatorReleaseBranchPrefixFlag,
-		operatorRegistryFlag, operatorImageFlag,
-		operatorFlag(envBuildOperator, envReleaseOperator),
-	)
-
-	operatorPublishCommandFlags = append(slices.Clone(operatorGitFlags),
-		operatorFlag(envPublishOperator, envReleaseOperator),
-	)
-
-	// Operator git flags
-	operatorOrgFlagName = "operator-org"
-	operatorOrgFlag     = &cli.StringFlag{
-		Name:     operatorOrgFlagName,
+	operatorOrgFlag = &cli.StringFlag{
+		Name:     "operator-org",
 		Category: operatorCategory,
-		Usage:    "The GitHub organization to use for Tigera operator release",
+		Usage:    "The GitHub organization of the operator repository",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_ORGANIZATION"), defaults.MK(defaults.KeyOperatorOrganization)),
-		Value:    operator.DefaultOrg,
+		Value:    defaults.TigeraOrg,
 	}
-	operatorRepoFlagName = "operator-repo"
-	operatorRepoFlag     = &cli.StringFlag{
-		Name:     operatorRepoFlagName,
+	operatorRepoFlag = &cli.StringFlag{
+		Name:     "operator-repo",
 		Category: operatorCategory,
-		Usage:    "The GitHub repository to use for Tigera operator release",
+		Usage:    "The GitHub repository of the operator",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_GIT_REPO"), defaults.MK(defaults.KeyOperatorGitRepo)),
-		Value:    operator.DefaultRepoName,
+		Value:    operator.Repo,
 	}
-	// Branch/Tag management flags
-	operatorBranchFlagName = "operator-branch"
-	operatorBranchFlag     = &cli.StringFlag{
-		Name:     operatorBranchFlagName,
+	operatorBranchFlag = &cli.StringFlag{
+		Name:     "operator-branch",
 		Category: operatorCategory,
-		Usage:    "The branch to use for Tigera operator release",
+		Usage:    "The operator branch to build from",
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_BRANCH"), defaults.MK(defaults.KeyOperatorBranch)),
-		Value:    operator.DefaultBranch,
 	}
-	operatorReleaseBranchPrefixFlag = &cli.StringFlag{
-		Name:     "operator-release-branch-prefix",
+	operatorDevTagSuffixFlag = &cli.StringFlag{
+		Name:     "operator-dev-tag-suffix",
 		Category: operatorCategory,
-		Usage:    "The stardard prefix used to denote Tigera operator release branches",
-		Sources:  cli.EnvVars("OPERATOR_RELEASE_BRANCH_PREFIX"),
-		Value:    operator.DefaultReleaseBranchPrefix,
+		Usage:    "The dev tag suffix for the operator",
+		Sources:  cli.EnvVars("OPERATOR_DEV_TAG_SUFFIX"),
+		Value:    operator.DevTagSuffix,
 	}
+	operatorRemoteFlag = &cli.StringFlag{
+		Name:     "operator-remote",
+		Category: operatorCategory,
+		Usage:    "The remote for the operator repository",
+		Sources:  cli.EnvVars("OPERATOR_REMOTE"),
+		Value:    defaults.Builtin(defaults.KeyGitRemote),
+	}
+
 	// Container image flags
 	operatorRegistryFlag = &cli.StringFlag{
 		Name:     "operator-registry",
 		Category: operatorCategory,
-		Usage:    "The registry to use for Tigera operator release",
+		Usage:    "The registry to use for operator. If not set, the default registry will be used.",
 		Sources:  cli.EnvVars("OPERATOR_REGISTRY"),
-		Value:    operator.DefaultRegistry,
 	}
 	operatorImageFlag = &cli.StringFlag{
 		Name:     "operator-image",
 		Category: operatorCategory,
-		Usage:    "The image name to use for Tigera operator release",
+		Usage:    "The operator's image path within its registry. If not set, the default image will be used.",
 		Sources:  cli.EnvVars("OPERATOR_IMAGE"),
-		Value:    operator.DefaultImage,
 	}
 
-	operatorFlagName   = "operator"
-	envBuildOperator   = "BUILD_OPERATOR"
-	envPublishOperator = "PUBLISH_OPERATOR"
-	envReleaseOperator = "RELEASE_OPERATOR"
-	operatorFlag       = func(envVars ...string) *cli.BoolWithInverseFlag {
+	operatorFlagName    = "operator"
+	envBuildOperator    = "BUILD_OPERATOR"
+	envPublishOperator  = "PUBLISH_OPERATOR"
+	envReleaseOperator  = "RELEASE_OPERATOR"
+	envValidateOperator = "VALIDATE_OPERATOR"
+	operatorFlag        = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
 		return &cli.BoolWithInverseFlag{
 			Name:     operatorFlagName,
 			Category: operatorCategory,
 			Usage:    "Include Tigera operator in the release steps",
 			Sources:  cli.EnvVars(envVars...),
-			Value:    true,
+			Value:    value,
 		}
 	}
 )
 
 // External flags are flags used to interact with external services
 var (
-	// CI flags for interacting with CI services (Semaphore)
-	ciFlags     = []cli.Flag{ciFlag, ciBaseURLFlag, ciJobIDFlag, ciPipelineIDFlag, ciTokenFlag}
-	semaphoreCI = "semaphore"
-	ciFlag      = &cli.BoolFlag{
+	// CI flags for interacting with CI services
+	ciFlags = []cli.Flag{ciFlag, ciBaseURLFlag, ciJobIDFlag}
+	ciFlag  = &cli.BoolFlag{
 		Name:     "ci",
 		Category: ciCategory,
 		Usage:    "Run in a continuous integration (CI) environment",
 		Sources:  cli.EnvVars("CI"),
 		Value:    false,
-		Action: func(_ context.Context, c *cli.Command, b bool) error {
-			if b && (c.String(ciBaseURLFlag.Name) == "" || c.String(ciJobIDFlag.Name) == "") {
-				return fmt.Errorf("CI requires %s and %s flags to be set", ciBaseURLFlag.Name, ciJobIDFlag.Name)
-			}
-			return nil
-		},
 	}
-	ciBaseURLFlag = &cli.StringFlag{
+	ciBaseURLFlag = &cliext.URLFlag{
 		Name:     "ci-url",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: ciCategory,
-		Usage:    fmt.Sprintf("The URL for accesing %s CI", semaphoreCI),
-		Sources:  cli.EnvVars("SEMAPHORE_ORGANIZATION_URL"),
+		Usage:    "The CI base URL, used to build links to CI jobs. Without --ci-job-id, the link to the run itself.",
+		Sources:  cli.EnvVars("SEMAPHORE_ORGANIZATION_URL", "CI_WORKFLOW_URL"),
 	}
 	ciJobIDFlag = &cli.StringFlag{
 		Name:     "ci-job-id",
 		Category: ciCategory,
-		Usage:    fmt.Sprintf("The job ID for the %s CI job", semaphoreCI),
+		Usage:    "The CI job ID for the run",
 		Sources:  cli.EnvVars("SEMAPHORE_JOB_ID"),
-	}
-	ciPipelineIDFlag = &cli.StringFlag{
-		Name:     "ci-pipeline-id",
-		Category: ciCategory,
-		Usage:    fmt.Sprintf("The pipeline ID for the %s CI pipeline", semaphoreCI),
-		Sources:  cli.EnvVars("SEMAPHORE_PIPELINE_ID"),
-	}
-	ciTokenFlag = &cli.StringFlag{
-		Name:     "ci-token",
-		Category: ciCategory,
-		Usage:    fmt.Sprintf("The token for interacting with %s API", semaphoreCI),
-		Sources:  cli.EnvVars("SEMAPHORE_API_TOKEN"),
 	}
 
 	// Slack flags for posting messages to Slack
 	slackFlags     = []cli.Flag{slackTokenFlag, slackChannelFlag, notifyFlag}
 	slackTokenFlag = &cli.StringFlag{
 		Name:     "slack-token",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: slackCategory,
 		Usage:    "The Slack token to use for posting messages",
 		Sources:  cli.EnvVars("SLACK_API_TOKEN"),
 	}
 	slackChannelFlag = &cli.StringFlag{
 		Name:     "slack-channel",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: slackCategory,
 		Usage:    "The Slack channel to post messages",
 		Sources:  cli.EnvVars("SLACK_CHANNEL"),
@@ -391,14 +457,16 @@ var (
 		imageScannerTokenFlag,
 		imageScannerSelectFlag,
 	}
-	imageScannerAPIFlag = &cli.StringFlag{
+	imageScannerAPIFlag = &cliext.URLFlag{
 		Name:     "image-scanner-api",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The URL for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNER_API"),
 	}
 	imageScannerTokenFlag = &cli.StringFlag{
 		Name:     "image-scanner-token",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The token for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNING_TOKEN"),
@@ -418,36 +486,36 @@ var (
 		Sources:  cli.EnvVars("RELEASE_IMAGE_SCAN"),
 		Value:    true,
 		Action: func(_ context.Context, c *cli.Command, b bool) error {
-			logrus.WithField(imageScanFlagName, b).Info("Image scanning configuration")
-			if b && !imageScanningAPIConfig(c).Valid() {
-				if !c.Bool(ciFlag.Name) {
-					logrus.Warn("Image scanning configuration is incomplete")
-				}
-				return fmt.Errorf("invalid configuration for image scanning. Either set --%s and --%s or set --%s", imageScannerAPIFlag.Name, imageScannerTokenFlag.Name, inverseFlagName(imageScanFlagName))
-			}
-			return nil
-		},
-	}
-
-	// GitHub API flags
-	githubTokenFlag = &cli.StringFlag{
-		Name:    "github-token",
-		Usage:   "The GitHub token to use when interacting with the GitHub API",
-		Sources: cli.EnvVars("GITHUB_TOKEN", "GH_TOKEN"),
-		Action: func(_ context.Context, c *cli.Command, s string) error {
-			if s == "" {
-				if c.Bool(ciFlag.Name) {
-					return fmt.Errorf("GitHub token is required")
-				}
-				logrus.Warn("This command requires a GitHub token")
-			}
-			return nil
+			return checkImageScanning(c)
 		},
 	}
 )
 
+// Scanning is on by default, and a flag's Action runs only when the flag is set.
+func checkImageScanning(c *cli.Command) error {
+	if !c.Bool(imageScanFlagName) || c.Bool(localFlag.Name) {
+		return nil
+	}
+	if err := imageScanningAPIConfig(c).Valid(); err != nil {
+		return fmt.Errorf("image scanning: %w (set --%s and --%s, or --%s)", err,
+			imageScannerAPIFlag.Name, imageScannerTokenFlag.Name, inverseFlagName(imageScanFlagName))
+	}
+	return nil
+}
+
 // Hashrelease specific flags.
 var (
+	standaloneHashreleaseFlags = append(
+		slices.Clone(operatorGitFlags),
+		hashreleaseFlag, releaseBranchPrefixFlag,
+		operatorRegistryFlag, operatorImageFlag,
+	)
+	hashreleaseFlag = &cli.BoolFlag{
+		Name:     "hashrelease",
+		Category: stepControlCategory,
+		Usage:    "Indicates that the release is a hashrelease",
+		Sources:  cli.EnvVars("HASHRELEASE"),
+	}
 
 	// Hashrelease server configuration flags.
 	hashreleaseServerFlags = []cli.Flag{hashreleaseServerBucketFlag}
@@ -518,11 +586,13 @@ const (
 	envReleaseNotes       = "RELEASE_NOTES"
 
 	// Publish-only.
-	envPublishGitRefLegacy  = "PUBLISH_GIT_TAG"
-	envPublishGitRef        = "PUBLISH_GIT_REF"
-	envReleaseGitRef        = "RELEASE_GIT_REF"
-	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
-	envReleaseGithubRelease = "RELEASE_GITHUB_RELEASE"
+	envPublishGitRefLegacy   = "PUBLISH_GIT_TAG"
+	envPublishGitRef         = "PUBLISH_GIT_REF"
+	envReleaseGitRef         = "RELEASE_GIT_REF"
+	envCreateGithubRelease   = "CREATE_GITHUB_RELEASE"
+	envReleaseGithubCreate   = "RELEASE_GITHUB_CREATE"
+	envDraftGithubRelease    = "DRAFT_GITHUB_RELEASE"
+	envValidateGithubRelease = "VALIDATE_GITHUB_RELEASE"
 )
 
 var (
@@ -534,12 +604,11 @@ var (
 			archiveImagesFlag(!hashrelease, envArchiveImages, envBuildArchiveImages, envReleaseArchiveImages),
 			binariesFlag,
 			helmChartsFlag(envBuildCharts, envReleaseCharts),
-			helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex),
 			tarballFlag,
 			windowsArchiveFlag(envBuildWindowsArchive, envReleaseWindowsArchive),
 		}
 		if hashrelease {
-			f = append(f, e2eBinariesFlag, releaseNotesFlag)
+			f = append(f, helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex), releaseNotesFlag, e2eBinariesFlag)
 		}
 		return f
 	}
@@ -552,9 +621,9 @@ var (
 			return f
 		}
 		return append(f,
-			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
-			githubReleaseFlag)
+			createGithubReleaseFlag,
+			draftGithubReleaseFlag)
 	}
 
 	imagesFlag = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
@@ -642,6 +711,18 @@ var (
 		Usage:    "Generate release notes",
 		Sources:  cli.EnvVars(envBuildReleaseNotes, envReleaseNotes),
 		Value:    true,
+		Action: func(_ context.Context, c *cli.Command, b bool) error {
+			if !b || !c.Bool(validationFlag.Name) {
+				return nil
+			}
+			if c.String(orgFlag.Name) != defaults.ProjectCalicoOrg || c.String(repoFlag.Name) != defaults.CalicoRepoName {
+				return fmt.Errorf("release notes can only be generated from %s/%s", defaults.ProjectCalicoOrg, defaults.CalicoRepoName)
+			}
+			if !github.Authenticated(commandRunner) {
+				return fmt.Errorf("release notes need GitHub authentication")
+			}
+			return nil
+		},
 	}
 	manifestsFlag = &cli.BoolWithInverseFlag{
 		Name:     "manifests",
@@ -680,19 +761,33 @@ var (
 		Sources:  cli.EnvVars(envPublishGitRefLegacy, envPublishGitRef, envReleaseGitRef),
 		Value:    true,
 	}
-	githubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "github-release",
+	draftGithubReleaseFlag = &cli.BoolWithInverseFlag{
+		Name:     "draft-github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish the GitHub release",
-		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithubRelease),
+		Usage:    "Leave the GitHub release as a draft; the inverse publishes it",
+		Sources:  cli.EnvVars(envDraftGithubRelease),
 		Value:    true,
-		Action: func(_ context.Context, c *cli.Command, b bool) error {
-			if b && c.String(githubTokenFlag.Name) == "" {
-				return fmt.Errorf("GitHub token is required to publish release")
-			}
-			return nil
-		},
 	}
+	githubReleaseFlag = func(usage string, envVars ...string) *cli.BoolWithInverseFlag {
+		return &cli.BoolWithInverseFlag{
+			Name:     "github-release",
+			Category: stepControlCategory,
+			Usage:    usage,
+			Sources:  cli.EnvVars(envVars...),
+			Value:    true,
+			Action: func(_ context.Context, _ *cli.Command, b bool) error {
+				if !b {
+					return nil
+				}
+				if !github.Authenticated(commandRunner) {
+					return fmt.Errorf("the GitHub release needs GitHub authentication")
+				}
+				return nil
+			},
+		}
+	}
+	createGithubReleaseFlag   = githubReleaseFlag("Create the GitHub release", envCreateGithubRelease, envReleaseGithubCreate)
+	validateGithubReleaseFlag = githubReleaseFlag("Check the published GitHub release", envValidateGithubRelease)
 )
 
 func inverseFlagName(name string) string {
