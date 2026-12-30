@@ -280,7 +280,12 @@ jobs:
           FAILED: ${{ steps.release.outputs.failed }}
         run: |
           text="The held-pick sweep had errors (Merge Cat: ${ERRORS:-did not finish}, label or dispatch: ${FAILED:-0}). Held PRs may not be released. The encrypted Merge Cat log is attached to <${RUN_URL}|the run>."
-          if [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$ALERT_CHANNEL" ]; then
+          # Post once per outage: skip Slack when the previous sweep already failed.
+          prev="$(gh run list -R "$REPO" --workflow ee-pick-held-sweep.yml --status completed --limit 1 \
+                    --json conclusion --jq '.[0].conclusion // ""' || echo unknown)"
+          if [ "$prev" = "failure" ]; then
+            echo "Previous sweep also failed; not alerting Slack again."
+          elif [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$ALERT_CHANNEL" ]; then
             jq -n --arg c "$ALERT_CHANNEL" --arg t "$text" '{channel: $c, text: $t}' |
               curl -sS -o /dev/null -X POST https://slack.com/api/chat.postMessage \
                 -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" -H "Content-Type: application/json; charset=utf-8" --data @-
