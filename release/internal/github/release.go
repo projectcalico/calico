@@ -292,7 +292,8 @@ type Milestone struct {
 // GetMilestone returns ver's milestone, open or closed.
 func GetMilestone(ctx context.Context, svc MilestoneService, repo Repo, ver version.Version) (Milestone, error) {
 	title := ver.Milestone(defaults.ProductName)
-	opts := &github.MilestoneListOptions{State: string(MilestoneAll), PerPage: pageSize}
+	opts := &github.MilestoneListOptions{State: string(MilestoneAll)}
+	opts.PerPage = pageSize
 	for {
 		page, resp, err := svc.ListMilestones(ctx, repo.Owner, repo.Name, opts)
 		if err != nil {
