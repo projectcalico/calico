@@ -36,14 +36,13 @@ import (
 func TestUpload(t *testing.T) {
 	opts := func(bucket string) UploadOptions {
 		return UploadOptions{
-			Source:      "/out",
-			Release:     &Hashrelease{Name: "hr", Hash: "abc"},
-			Config:      &Config{BucketName: bucket},
-			ProductCode: "calico",
+			Source:  "/out",
+			Release: &Hashrelease{Name: "hr", Hash: "abc"},
+			Config:  &Config{BucketName: bucket, APIURL: "https://api.test"},
 		}
 	}
 
-	t.Run("mirrors the tree to the hashrelease's folder", func(t *testing.T) {
+	t.Run("adds the tree to the hashrelease's folder", func(t *testing.T) {
 		u := Upload(opts("hashreleases"), "checksums")
 		if u.Name != PublishStep || u.Source != "/out" || u.Skip {
 			t.Errorf("upload = %q from %q, skip %v", u.Name, u.Source, u.Skip)
@@ -55,29 +54,17 @@ func TestUpload(t *testing.T) {
 		if !ok {
 			t.Fatalf("handler is %T, want Server", u.Handler)
 		}
-		if got, want := s.URL.String(), "gs://hashreleases/hr/"; got != want {
+		if got, want := s.URL.String(), "gs://hashreleases/hr/artifacts/"; got != want {
 			t.Errorf("bucket URL = %q, want %q", got, want)
 		}
-		if !s.Sync {
-			t.Error("the upload does not mirror the tree")
+		if s.Sync || !s.CreateOnly {
+			t.Errorf("Sync = %v, CreateOnly = %v, want an upload that never lists or deletes", s.Sync, s.CreateOnly)
 		}
 		if got, want := s.Name(), "hr hashrelease"; got != want {
 			t.Errorf("Name = %q, want %q", got, want)
 		}
 		if u.Verify == nil {
 			t.Error("the upload has no Verify")
-		}
-	})
-
-	t.Run("adds to the build's own folder when there is an API", func(t *testing.T) {
-		o := opts("builds/os")
-		o.Config.APIURL = "https://api.test"
-		s := Upload(o).Handler.(Server)
-		if got, want := s.URL.String(), "gs://builds/os/hr/artifacts/"; got != want {
-			t.Errorf("bucket URL = %q, want %q", got, want)
-		}
-		if s.Sync || !s.CreateOnly {
-			t.Errorf("Sync = %v, CreateOnly = %v, want an upload that never lists or deletes", s.Sync, s.CreateOnly)
 		}
 	})
 
@@ -196,26 +183,28 @@ func TestServerValidate(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		bucket  string
+		api     string
 		source  string
 		release string
 		wantErr string
 	}{
-		{name: "a bucket and a source", bucket: "hashreleases", source: "/out", release: "hr"},
-		{name: "no bucket", source: "/out", release: "hr", wantErr: missing},
-		{name: "no source", bucket: "hashreleases", release: "hr", wantErr: "has no source"},
-		{name: "no hashrelease name", bucket: "hashreleases", source: "/out", wantErr: "no hashrelease name"},
-		{name: "name is .", bucket: "hashreleases", source: "/out", release: ".", wantErr: "must not be"},
-		{name: "name is ..", bucket: "hashreleases", source: "/out", release: "..", wantErr: "must not be"},
-		{name: "name is /", bucket: "hashreleases", source: "/out", release: "/", wantErr: "must not be"},
-		{name: "name climbs back to the root", bucket: "hashreleases", source: "/out", release: "a/..", wantErr: "must not be"},
-		{name: "name climbs into another folder", bucket: "hashreleases", source: "/out", release: "../x", wantErr: "must not be"},
-		{name: "name with dots inside", bucket: "hashreleases", source: "/out", release: "v3..30"},
+		{name: "a bucket and a source", bucket: "hashreleases", api: "https://api.test", source: "/out", release: "hr"},
+		{name: "no API", bucket: "hashreleases", source: "/out", release: "hr", wantErr: missing},
+		{name: "no bucket", api: "https://api.test", source: "/out", release: "hr", wantErr: missing},
+		{name: "no source", bucket: "hashreleases", api: "https://api.test", release: "hr", wantErr: "has no source"},
+		{name: "no hashrelease name", bucket: "hashreleases", api: "https://api.test", source: "/out", wantErr: "no hashrelease name"},
+		{name: "name is .", bucket: "hashreleases", api: "https://api.test", source: "/out", release: ".", wantErr: "must not be"},
+		{name: "name is ..", bucket: "hashreleases", api: "https://api.test", source: "/out", release: "..", wantErr: "must not be"},
+		{name: "name is /", bucket: "hashreleases", api: "https://api.test", source: "/out", release: "/", wantErr: "must not be"},
+		{name: "name climbs back to the root", bucket: "hashreleases", api: "https://api.test", source: "/out", release: "a/..", wantErr: "must not be"},
+		{name: "name climbs into another folder", bucket: "hashreleases", api: "https://api.test", source: "/out", release: "../x", wantErr: "must not be"},
+		{name: "name with dots inside", bucket: "hashreleases", api: "https://api.test", source: "/out", release: "v3..30"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := Upload(UploadOptions{
 				Source:  tc.source,
 				Release: &Hashrelease{Name: tc.release},
-				Config:  &Config{BucketName: tc.bucket},
+				Config:  &Config{BucketName: tc.bucket, APIURL: tc.api},
 			})
 			err := u.Handler.(distribution.Validator).Validate(u)
 			switch {

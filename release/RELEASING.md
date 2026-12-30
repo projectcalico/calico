@@ -301,7 +301,7 @@ variables shown beside it. The ones a hashrelease run most often needs:
   branch.
 - `--no-publish-to-hashrelease-server`: the server is on by default. Add this
   unless you are publishing to it, which also needs
-  `--hashrelease-server-bucket`.
+  `--hashrelease-server-bucket` and `--hashrelease-api-url`.
 - `--no-latest`: publishing to the hashrelease server marks the hashrelease as
   latest by default. Only CI may do that, so add this when you publish to the
   server yourself.

@@ -94,4 +94,36 @@ func TestAuthTransport(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a failed login is tried again, with a timeout", func(t *testing.T) {
+		logins := 0
+		client := &http.Client{Transport: &AuthTransport{
+			Base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+			}),
+			Domain: "builds.test",
+			findCredentials: func(ctx context.Context, _ ...string) (*google.Credentials, error) {
+				if login, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); !ok || login.Timeout == 0 {
+					t.Error("the login has no timeout")
+				}
+				switch logins++; logins {
+				case 1:
+					return nil, errors.New("token server unavailable")
+				case 2:
+					return person(nil), nil
+				}
+				return person(map[string]any{"id_token": "id"}), nil
+			},
+		}}
+		for _, login := range []string{"missing", "expired"} {
+			if _, err := client.Get(buildURL); err == nil {
+				t.Fatalf("the request succeeded with a login that is %s", login)
+			}
+		}
+		resp, err := client.Get(buildURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	})
 }

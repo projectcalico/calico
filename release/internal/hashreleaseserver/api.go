@@ -103,7 +103,7 @@ func (s *Config) callAPI(ctx context.Context, method, path string, in, out any) 
 	return nil
 }
 
-func (s *Config) recordBuild(ctx context.Context, h *Hashrelease, repository, commit string) error {
+func (s *Config) record(ctx context.Context, h *Hashrelease, repository, commit string) error {
 	return s.callAPI(ctx, http.MethodPut, "/hashreleases/"+url.PathEscape(h.Name), hashrelease{
 		Stream:          h.Stream,
 		Variant:         h.Stream,
@@ -117,18 +117,6 @@ func (s *Config) recordBuild(ctx context.Context, h *Hashrelease, repository, co
 	}, nil)
 }
 
-func (s *Config) hasBuild(ctx context.Context, hash string) (bool, error) {
-	var list struct {
-		Items []hashrelease `json:"items"`
-	}
-	q := url.Values{"hash": {hash}, "status": {statusPublished}, "limit": {"1"}}
-	if err := s.callAPI(ctx, http.MethodGet, "/hashreleases?"+q.Encode(), nil, &list); err != nil {
-		return false, err
-	}
-	// A server that doesn't know the hash filter ignores it and lists every build.
-	return len(list.Items) > 0 && list.Items[0].Hash == hash, nil
-}
-
 // AuthAudience is the audience a service account mints its ID token for.
 const AuthAudience = "https://" + baseDomain
 
@@ -140,26 +128,41 @@ type AuthTransport struct {
 
 	findCredentials func(ctx context.Context, scopes ...string) (*google.Credentials, error)
 	newTokens       func(ctx context.Context, audience string, opts ...idtoken.ClientOption) (oauth2.TokenSource, error)
-	once            sync.Once
+	mu              sync.Mutex
 	tokens          oauth2.TokenSource
-	err             error
 }
 
 func (a *AuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" || !strings.HasSuffix(req.URL.Hostname(), "."+a.Domain) {
 		return a.Base.RoundTrip(req)
 	}
-	a.once.Do(func() { a.tokens, a.err = a.tokenSource(context.Background()) })
-	if a.err != nil {
-		return nil, fmt.Errorf("ID token source for %s: %w", AuthAudience, a.err)
-	}
-	token, err := a.tokens.Token()
+	token, err := a.idToken()
 	if err != nil {
 		return nil, fmt.Errorf("ID token for %s: %w", AuthAudience, err)
 	}
 	req = req.Clone(req.Context())
 	token.SetAuthHeader(req)
 	return a.Base.RoundTrip(req)
+}
+
+func (a *AuthTransport) idToken() (*oauth2.Token, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.tokens == nil {
+		// The request's own timeout does not cover the login.
+		ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: 30 * time.Second})
+		tokens, err := a.tokenSource(ctx)
+		if err != nil {
+			return nil, err
+		}
+		a.tokens = tokens
+	}
+	token, err := a.tokens.Token()
+	if err != nil {
+		// Only a new source reads a new login.
+		a.tokens = nil
+	}
+	return token, err
 }
 
 func (a *AuthTransport) tokenSource(ctx context.Context) (oauth2.TokenSource, error) {

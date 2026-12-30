@@ -16,96 +16,14 @@ package hashreleaseserver
 
 import (
 	"context"
-	"encoding/json"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
-	"cloud.google.com/go/storage"
 	"github.com/google/go-cmp/cmp"
-	"google.golang.org/api/option"
 )
-
-func TestRecordWritesUncachedFiles(t *testing.T) {
-	var mu sync.Mutex
-	cacheControl := map[string]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			http.NotFound(w, r)
-			return
-		}
-		name, cc, err := uploadedObject(r)
-		if err != nil {
-			t.Errorf("parse upload: %v", err)
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		cacheControl[name] = cc
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"bucket": "test-bucket", "name": name})
-	}))
-	t.Cleanup(srv.Close)
-
-	client, err := storage.NewClient(context.Background(),
-		option.WithEndpoint(srv.URL+"/storage/v1/"),
-		option.WithoutAuthentication(),
-	)
-	if err != nil {
-		t.Fatalf("storage client: %v", err)
-	}
-	cfg := &Config{BucketName: "test-bucket", gcsClient: client}
-
-	rel := &Hashrelease{Name: "2026-12-11-master-test", Hash: "v1.0.0-test", Stream: "master", Latest: true}
-	if err := Record(rel, cfg); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := setLatest(context.Background(), "calico", rel, cfg); err != nil {
-		t.Fatalf("setLatest: %v", err)
-	}
-
-	for _, name := range []string{releaseLibFileName, "latest-calico/master.txt"} {
-		got, ok := cacheControl[name]
-		if !ok {
-			t.Errorf("%s was not written; wrote %v", name, cacheControl)
-			continue
-		}
-		if got != "no-cache" {
-			t.Errorf("%s Cache-Control = %q, want %q", name, got, "no-cache")
-		}
-	}
-}
-
-// uploadedObject reads the object name and Cache-Control from a GCS
-// multipart upload, whose first part is the object's JSON metadata.
-func uploadedObject(r *http.Request) (string, string, error) {
-	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil {
-		return "", "", err
-	}
-	part, err := multipart.NewReader(r.Body, params["boundary"]).NextPart()
-	if err != nil {
-		return "", "", err
-	}
-	body, err := io.ReadAll(part)
-	if err != nil {
-		return "", "", err
-	}
-	var attrs struct {
-		Name         string `json:"name"`
-		CacheControl string `json:"cacheControl"`
-	}
-	if err := json.NewDecoder(strings.NewReader(string(body))).Decode(&attrs); err != nil {
-		return "", "", err
-	}
-	return attrs.Name, attrs.CacheControl, nil
-}
 
 type reply struct {
 	status int
@@ -149,7 +67,6 @@ func TestHasHashrelease(t *testing.T) {
 	}{
 		{name: "a build of the hash", reply: reply{http.StatusOK, `{"items":[{"hash":"v1 v3"}]}`}, want: true},
 		{name: "no build", reply: reply{http.StatusOK, `{"items":[]}`}},
-		{name: "a server that ignores the filter", reply: reply{http.StatusOK, `{"items":[{"hash":"other"}]}`}},
 		{name: "a failed lookup", reply: reply{http.StatusInternalServerError, "down"}, wantErr: "500 Internal Server Error: down"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,7 +98,7 @@ func TestSetLatest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, got := fakeAPI(t, tc.reply)
-			checkErr(t, setLatest(context.Background(), "calico", &Hashrelease{Name: "hr"}, cfg), tc.wantErr)
+			checkErr(t, setLatest(context.Background(), &Hashrelease{Name: "hr"}, cfg), tc.wantErr)
 			if diff := cmp.Diff([]string{put}, *got); diff != "" {
 				t.Errorf("requests (-want +got):\n%s", diff)
 			}
