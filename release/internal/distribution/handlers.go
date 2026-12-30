@@ -59,7 +59,9 @@ type bucket struct {
 // S3Handler points at elem under bucket. The bucket may carry a key prefix,
 // as in "bucket/prefix".
 func S3Handler(profile, bucket string, dryRun bool, elem ...string) S3 {
-	return S3{URL: bucketURL(s3Scheme, bucket, elem...), Profile: profile, DryRun: dryRun}
+	s := S3{Profile: profile}
+	s.URL, s.DryRun = bucketURL(s3Scheme, bucket, elem...), dryRun
+	return s
 }
 
 type S3 struct {
