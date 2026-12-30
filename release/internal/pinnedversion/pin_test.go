@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -81,7 +82,8 @@ func TestWritePin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading pinned version file: %v", err)
 	}
-	approvals.VerifyString(t, string(content), approvals.Options().WithScrubber(dateApprovalScrubber))
+	got := strings.ReplaceAll(string(content), hashreleaseserver.HashreleaseURL(p.ReleaseName), "[hashrelease URL]")
+	approvals.VerifyString(t, got, approvals.Options().WithScrubber(dateApprovalScrubber))
 }
 
 func TestWriteCreatesDir(t *testing.T) {
