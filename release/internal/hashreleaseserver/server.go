@@ -28,6 +28,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/sirupsen/logrus"
 
+	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -36,6 +37,9 @@ const (
 
 	releaseLibFileName = "all-releases"
 )
+
+// buildDomain is the domain each hashrelease gets a host under.
+var buildDomain = defaults.ProductCode + "." + baseDomain
 
 type Hashrelease struct {
 	// Name is the name of the hashrelease.
@@ -79,7 +83,7 @@ func (h *Hashrelease) URL(elem ...string) string {
 }
 
 func HashreleaseURL(name string, elem ...string) string {
-	u := &url.URL{Scheme: "https", Host: name + "." + baseDomain}
+	u := &url.URL{Scheme: "https", Host: name + "." + buildDomain}
 	// JoinPath with no elements still adds a "/".
 	if len(elem) > 0 {
 		u = u.JoinPath(elem...)

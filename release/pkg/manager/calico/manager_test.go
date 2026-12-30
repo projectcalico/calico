@@ -3046,7 +3046,7 @@ func TestChartsMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "https://hr.hashrelease.tools.tigera.net/charts"; got.Index != want {
+		if want := hashreleaseserver.HashreleaseURL("hr", charts.DirName); got.Index != want {
 			t.Errorf("index = %q, want %q", got.Index, want)
 		}
 	})
