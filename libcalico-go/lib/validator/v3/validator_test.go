@@ -2717,6 +2717,9 @@ func init() {
 		// BPF CTLB config check
 		Entry("should accept a valid BPFHostNetworkedNATWithoutCTLB value 'Disabled'", api.FelixConfigurationSpec{BPFHostNetworkedNATWithoutCTLB: &bpfHostNetworkedNatDisabled}, true),
 		Entry("should accept a valid BPFHostNetworkedNATWithoutCTLB value 'Enabled'", api.FelixConfigurationSpec{BPFHostNetworkedNATWithoutCTLB: &bpfHostNetworkedNatEnabled}, true),
+		Entry("should accept a valid BPFExternalServiceVXLANMode value 'Always'", api.FelixConfigurationSpec{BPFExternalServiceVXLANMode: ptr.To(api.BPFExternalServiceVXLANModeAlways)}, true),
+		Entry("should accept a valid BPFExternalServiceVXLANMode value 'CrossSubnet'", api.FelixConfigurationSpec{BPFExternalServiceVXLANMode: ptr.To(api.BPFExternalServiceVXLANModeCrossSubnet)}, true),
+		Entry("should reject an invalid BPFExternalServiceVXLANMode value 'Never'", api.FelixConfigurationSpec{BPFExternalServiceVXLANMode: ptr.To(api.BPFExternalServiceVXLANMode("Never"))}, false),
 		Entry("should accept a valid BPFConnectTimeLoadBalancing value 'Enabled'", api.FelixConfigurationSpec{BPFConnectTimeLoadBalancing: &bpfConnectTimeLBEnabled}, true),
 		Entry("should accept a valid BPFConnectTimeLoadBalancing value 'Disabled'", api.FelixConfigurationSpec{BPFConnectTimeLoadBalancing: &bpfConnectTimeLBDisabled}, true),
 		Entry("should accept a valid BPFConnectTimeLoadBalancing value 'TCP'", api.FelixConfigurationSpec{BPFConnectTimeLoadBalancing: &bpfConnectTimeLBTCP}, true),

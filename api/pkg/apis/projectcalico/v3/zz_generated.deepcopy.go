@@ -1819,6 +1819,11 @@ func (in *FelixConfigurationSpec) DeepCopyInto(out *FelixConfigurationSpec) {
 		*out = new(BPFHostNetworkedNATType)
 		**out = **in
 	}
+	if in.BPFExternalServiceVXLANMode != nil {
+		in, out := &in.BPFExternalServiceVXLANMode, &out.BPFExternalServiceVXLANMode
+		*out = new(BPFExternalServiceVXLANMode)
+		**out = **in
+	}
 	if in.BPFDSROptoutCIDRs != nil {
 		in, out := &in.BPFDSROptoutCIDRs, &out.BPFDSROptoutCIDRs
 		*out = new([]string)

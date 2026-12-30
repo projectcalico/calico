@@ -885,6 +885,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: bpfExternalServiceMode
       type:
         scalar: string
+    - name: bpfExternalServiceVXLANMode
+      type:
+        scalar: string
     - name: bpfForceTrackPacketsFromIfaces
       type:
         list:
