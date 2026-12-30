@@ -744,7 +744,8 @@ get_ports:
 static CALI_BPF_INLINE void ct_tcp_entry_update(struct cali_tc_ctx *ctx,
 						struct tcphdr *tcp_header,
 						struct calico_ct_leg *src_to_dst,
-						struct calico_ct_leg *dst_to_src)
+						struct calico_ct_leg *dst_to_src,
+						__u32 ifindex)
 {
 	if (tcp_header->fin) {
 		CALI_CT_VERB("FIN seen, marking CT entry.");
@@ -755,7 +756,16 @@ static CALI_BPF_INLINE void ct_tcp_entry_update(struct cali_tc_ctx *ctx,
 	 * a new attempt, e.g. a new socket that got the same source port after the first SYN went
 	 * unanswered, and the SYN-ACK or RST that answers it ACKs the new ISN. A retransmit carries
 	 * the ISN already stored, so it changes nothing. Once a SYN-ACK has matched, the ISN is
-	 * kept. The store is branch-free (see ct_bit) and relies on x ^ (x ^ y) == y, since
+	 * kept.
+	 *
+	 * Toward the host, only a SYN that arrived on the opener leg's recorded interface may
+	 * change the ISN. A SYN from another interface goes through the RPF check further down
+	 * and may be dropped, e.g. a pod spoofing another pod's address; it must not change the
+	 * stored ISN. A SYN on the recorded interface skips that check, so it is never dropped
+	 * by it. (The refresh cannot simply run after the RPF check: there it costs too many
+	 * verifier instructions on kernel 6.1.)
+	 *
+	 * The store is branch-free (see ct_bit) and relies on x ^ (x ^ y) == y, since
 	 * x ^ x == 0. When refresh is 1, -refresh is all ones, the mask keeps seqno ^ seq, and
 	 * seqno ^ (seqno ^ seq) is seq. When refresh is 0, the mask is zero and seqno ^ 0 is
 	 * seqno, unchanged.
@@ -763,6 +773,10 @@ static CALI_BPF_INLINE void ct_tcp_entry_update(struct cali_tc_ctx *ctx,
 	if (tcp_header->syn && !tcp_header->ack) {
 		__u32 refresh = ct_bit(src_to_dst->bits_word, CALI_CT_LEG_OPENER) &
 			(ct_bit(dst_to_src->bits_word, CALI_CT_LEG_SYN_SEEN) ^ 1);
+
+		if (CALI_F_TO_HOST && src_to_dst->ifindex != ifindex) {
+			refresh = 0;
+		}
 
 		src_to_dst->seqno ^= (src_to_dst->seqno ^ tcp_header->seq) & -refresh;
 	}
@@ -1385,6 +1399,14 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 		}
 	}
 
+	/* host_ifindex fallback for netkit: skb->ifindex is the peer there;
+	 * we want to compare against the host-side primary that src_to_dst
+	 * stores.
+	 */
+	__u32 ifindex = CALI_F_TO_HOST
+		? (ctx->globals->data.host_ifindex ? ctx->globals->data.host_ifindex : ctx->skb->ifindex)
+		: skb_ingress_ifindex(ctx->skb);
+
 	if (tcp_header && !related) {
 		if (ret_from_tun) {
 			/* we returned from tunnel, we are after SNAT, unlike
@@ -1425,7 +1447,7 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 				__sync_fetch_and_and(&v->type_flags_word, ~(__u32)CALI_CT_FLAG_CONNLIMIT_DEC);
 			}
 		}
-		ct_tcp_entry_update(ctx, tcp_header, src_to_dst, dst_to_src);
+		ct_tcp_entry_update(ctx, tcp_header, src_to_dst, dst_to_src, ifindex);
 
 		/* Decrement connlimit counter when a TCP connection closes. Both
 		 * FINs means both endpoints agreed, which one party cannot forge;
@@ -1439,14 +1461,6 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			qos_connlimit_decrement_for_ct(tracking_v);
 		}
 	}
-
-	/* host_ifindex fallback for netkit: skb->ifindex is the peer there;
-	 * we want to compare against the host-side primary that src_to_dst
-	 * stores.
-	 */
-	__u32 ifindex = CALI_F_TO_HOST
-		? (ctx->globals->data.host_ifindex ? ctx->globals->data.host_ifindex : ctx->skb->ifindex)
-		: skb_ingress_ifindex(ctx->skb);
 
 	if (src_to_dst->ifindex != ifindex) {
 		// Conntrack entry records a different ingress interface than the one the
