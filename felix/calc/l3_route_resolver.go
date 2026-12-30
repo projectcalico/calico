@@ -568,6 +568,9 @@ func (c *L3RouteResolver) visitAllRoutes(trie *ip.CIDRTrie, v func(route nodenam
 		} else if len(ri.Blocks) > 0 {
 			// From IPAM.
 			nnr.nodeName = ri.Blocks[0].NodeName
+		} else if len(ri.Host.NodeNames) > 0 {
+			// The node's own IP.
+			nnr.nodeName = ri.Host.NodeNames[0]
 		} else {
 			// No host associated with route.
 			return true
@@ -886,7 +889,10 @@ func (c *L3RouteResolver) flush() {
 				}
 			}
 		}
-		rt.SameSubnet = poolAllowsCrossSubnet && c.nodeInOurSubnet(rt.DstNodeName, ipFamily)
+		// For workloads, the pool decides whether the subnet matters. A node's IP has no pool. Only its main
+		// IP counts, its other addresses can be in any subnet.
+		isNodeIP := rt.Types == proto.RouteType_REMOTE_HOST && cidr.Addr().String() == rt.DstNodeIp
+		rt.SameSubnet = (poolAllowsCrossSubnet || isNodeIP) && c.nodeInOurSubnet(rt.DstNodeName, ipFamily)
 
 		if rt.Dst != emptyV4Addr.AsCIDR().String() && rt.Dst != emptyV6Addr.AsCIDR().String() {
 			// Skip sending a route for an empty CIDR

@@ -376,6 +376,59 @@ var _ = Describe("L3RouteResolver", func() {
 		})
 	})
 
+	Describe("same subnet flag of a node's IP", func() {
+		var l3RR *L3RouteResolver
+		var sent map[string]*proto.RouteUpdate
+
+		// setLocal puts the local node into the subnets of the near (1) or the far (2) node.
+		setLocal := func(i string) {
+			l3RR.onNodeUpdate("local-host", &l3rrNodeInfo{
+				V4Addr: ip.FromString("10.0." + i + ".1").(ip.V4Addr),
+				V4CIDR: ip.MustParseCIDROrIP("10.0." + i + ".0/24").(ip.V4CIDR),
+				V6Addr: ip.FromString("fd00:" + i + "::1").(ip.V6Addr),
+				V6CIDR: ip.MustParseCIDROrIP("fd00:" + i + "::/64").(ip.V6CIDR),
+			})
+			l3RR.flush()
+		}
+
+		BeforeEach(func() {
+			sent = map[string]*proto.RouteUpdate{}
+			l3RR = NewL3RouteResolver("local-host", routeRecorder(sent), "CalicoIPAM")
+			l3RR.OnAlive = func() {}
+			for name, i := range map[string]string{"near": "1", "far": "2"} {
+				l3RR.onNodeUpdate(name, &l3rrNodeInfo{
+					V4Addr:    ip.FromString("10.0." + i + ".2").(ip.V4Addr),
+					V6Addr:    ip.FromString("fd00:" + i + "::2").(ip.V6Addr),
+					Addresses: []ip.Addr{ip.FromString("10.0.1.10" + i)},
+				})
+			}
+			l3RR.flush()
+		})
+
+		It("should follow the local node's CIDR without any IP pool", func() {
+			Expect(sent["10.0.1.2/32"].SameSubnet).To(BeFalse(), "our CIDR isn't known yet")
+
+			setLocal("1")
+			Expect(sent["10.0.1.2/32"].SameSubnet).To(BeTrue())
+			Expect(sent["fd00:1::2/128"].SameSubnet).To(BeTrue())
+			Expect(sent["10.0.2.2/32"].SameSubnet).To(BeFalse())
+			Expect(sent["fd00:2::2/128"].SameSubnet).To(BeFalse())
+
+			setLocal("2")
+			Expect(sent["10.0.1.2/32"].SameSubnet).To(BeFalse())
+			Expect(sent["fd00:1::2/128"].SameSubnet).To(BeFalse())
+			Expect(sent["10.0.2.2/32"].SameSubnet).To(BeTrue())
+			Expect(sent["fd00:2::2/128"].SameSubnet).To(BeTrue())
+		})
+
+		It("should not be set on a node's additional addresses", func() {
+			setLocal("1")
+			Expect(sent).To(HaveKey("10.0.1.101/32"))
+			Expect(sent["10.0.1.101/32"].SameSubnet).To(BeFalse())
+			Expect(sent["10.0.1.102/32"].SameSubnet).To(BeFalse())
+		})
+	})
+
 	Describe("host IP within IPAM block", func() {
 		var l3RR *L3RouteResolver
 		var eventBuf rtEventsMock
@@ -659,6 +712,17 @@ var _ = Describe("L3RouteResolver", func() {
 		})
 	})
 })
+
+// routeRecorder keeps the latest route for each destination.
+type routeRecorder map[string]*proto.RouteUpdate
+
+func (r routeRecorder) OnRouteUpdate(update *proto.RouteUpdate) {
+	r[update.Dst] = update
+}
+
+func (r routeRecorder) OnRouteRemove(dst string) {
+	delete(r, dst)
+}
 
 type rtEventsMock chan any
 
