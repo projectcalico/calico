@@ -5,6 +5,8 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -58,6 +60,7 @@ func buildSimpleService() (svc *v1.Service, ep *discoveryv1.EndpointSlice) {
 		AddressType: discoveryv1.AddressType(v1.IPv4Protocol),
 		ObjectMeta:  meta,
 	}
+	ep.Name = svc.Name + "-x7k2p"
 	return
 }
 
@@ -78,6 +81,7 @@ func buildSimpleService2() (svc *v1.Service, ep *discoveryv1.EndpointSlice) {
 		AddressType: discoveryv1.AddressType(v1.IPv4Protocol),
 		ObjectMeta:  meta,
 	}
+	ep.Name = svc.Name + "-x7k2p"
 	return
 }
 
@@ -103,6 +107,7 @@ func buildSimpleService3() (svc *v1.Service, ep *discoveryv1.EndpointSlice) {
 		AddressType: discoveryv1.AddressType(v1.IPv4Protocol),
 		ObjectMeta:  meta,
 	}
+	ep.Name = svc.Name + "-x7k2p"
 	return
 }
 
@@ -123,7 +128,24 @@ func buildSimpleService4() (svc *v1.Service, ep *discoveryv1.EndpointSlice) {
 		AddressType: discoveryv1.AddressType(v1.IPv4Protocol),
 		ObjectMeta:  meta,
 	}
+	ep.Name = svc.Name + "-x7k2p"
 	return
+}
+
+// hookedIndexer runs a callback straight after the first indexed read.  Concurrent reads don't wait
+// for the callback, as they would with a sync.Once, because that would hide races.
+type hookedIndexer struct {
+	cache.Indexer
+	hooked       atomic.Bool
+	afterByIndex func()
+}
+
+func (h *hookedIndexer) ByIndex(indexName, indexedValue string) ([]any, error) {
+	objs, err := h.Indexer.ByIndex(indexName, indexedValue)
+	if h.hooked.CompareAndSwap(false, true) {
+		h.afterByIndex()
+	}
+	return objs, err
 }
 
 var _ = Describe("RouteGenerator", func() {
@@ -171,17 +193,6 @@ var _ = Describe("RouteGenerator", func() {
 			},
 		}
 		rg.client.watcherCond = sync.NewCond(&rg.client.cacheLock)
-	})
-	Describe("getServiceForEndpoints", func() {
-		It("should get corresponding service for endpoints", func() {
-			// getServiceForEndpoints
-			svc, ep := buildSimpleService()
-			err := rg.svcIndexer.Add(svc)
-			Expect(err).NotTo(HaveOccurred())
-			fetchedSvc, key := rg.getServiceForEndpoints(ep)
-			Expect(fetchedSvc.ObjectMeta).To(Equal(svc.ObjectMeta))
-			Expect(key).To(Equal("foo/bar"))
-		})
 	})
 	Describe("getEndpointsForService", func() {
 		It("should get corresponding endpoints for service", func() {
@@ -231,32 +242,36 @@ var _ = Describe("RouteGenerator", func() {
 		})
 	})
 
-	Describe("(un)setRouteForSvc", func() {
-		Context("svc = svc, ep = nil", func() {
+	Describe("setting and unsetting routes", func() {
+		Context("on a service event", func() {
 			It("should set and unset routes for a service", func() {
 				svc, ep := buildSimpleService()
 				addEndpointSubset(ep, rg.nodeName, "1.1.1.1")
 
+				Expect(rg.svcIndexer.Add(svc)).NotTo(HaveOccurred())
 				err := rg.epIndexer.Add(ep)
 				Expect(err).NotTo(HaveOccurred())
-				rg.setRouteForSvc(svc, nil)
+				rg.onSvcAdd(svc)
 				_, err = fmt.Fprintln(GinkgoWriter, rg.svcRouteMap)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(rg.svcRouteMap["foo/bar"]).To(Equal(expectedSvcRouteMap))
-				rg.unsetRouteForSvc(ep)
+				Expect(rg.epIndexer.Delete(ep)).NotTo(HaveOccurred())
+				rg.onEPDelete(ep)
 				Expect(rg.svcRouteMap["foo/bar"]).To(BeEmpty())
 			})
 		})
-		Context("svc = nil, ep = ep", func() {
+		Context("on an endpointslice event", func() {
 			It("should set an unset routes for a service", func() {
 				svc, ep := buildSimpleService()
 				addEndpointSubset(ep, rg.nodeName, "1.1.1.111")
 
+				Expect(rg.epIndexer.Add(ep)).NotTo(HaveOccurred())
 				err := rg.svcIndexer.Add(svc)
 				Expect(err).NotTo(HaveOccurred())
-				rg.setRouteForSvc(nil, ep)
+				rg.onEPAdd(ep)
 				Expect(rg.svcRouteMap["foo/bar"]).To(Equal(expectedSvcRouteMap))
-				rg.unsetRouteForSvc(ep)
+				Expect(rg.epIndexer.Delete(ep)).NotTo(HaveOccurred())
+				rg.onEPDelete(ep)
 				Expect(rg.svcRouteMap["foo/bar"]).To(BeEmpty())
 			})
 		})
@@ -320,6 +335,94 @@ var _ = Describe("RouteGenerator", func() {
 			Expect(rg.epIndexer.Add(sliceB)).NotTo(HaveOccurred())
 			rg.onEPUpdate(nil, sliceB)
 			Expect(rg.svcRouteMap["foo/bar"]).To(BeEmpty())
+		})
+
+		It("keeps advertising when one slice is deleted but another has a ready local endpoint", func() {
+			Expect(rg.epIndexer.Delete(sliceB)).NotTo(HaveOccurred())
+			rg.onEPDelete(sliceB)
+			Expect(rg.svcRouteMap["foo/bar"]).To(Equal(expectedSvcRouteMap))
+		})
+
+		It("withdraws when the only slice with a ready local endpoint is deleted", func() {
+			sliceB.Endpoints[0].NodeName = new("other-node")
+			Expect(rg.epIndexer.Update(sliceB)).NotTo(HaveOccurred())
+			rg.onEPUpdate(nil, sliceB)
+			Expect(rg.svcRouteMap["foo/bar"]).To(Equal(expectedSvcRouteMap))
+
+			Expect(rg.epIndexer.Delete(sliceA)).NotTo(HaveOccurred())
+			rg.onEPDelete(sliceA)
+			Expect(rg.svcRouteMap).To(BeEmpty())
+			Expect(rg.client.cache).To(BeEmpty())
+		})
+
+		It("withdraws when the last slices are deleted, including via a tombstone", func() {
+			Expect(rg.epIndexer.Delete(sliceA)).NotTo(HaveOccurred())
+			rg.onEPDelete(sliceA)
+			Expect(rg.epIndexer.Delete(sliceB)).NotTo(HaveOccurred())
+			rg.onEPDelete(cache.DeletedFinalStateUnknown{Key: "foo/bar-b", Obj: sliceB})
+			Expect(rg.svcRouteMap).To(BeEmpty())
+			Expect(rg.client.cache).To(BeEmpty())
+		})
+
+		It("withdraws on resync if the service has no slices", func() {
+			Expect(rg.epIndexer.Delete(sliceA)).NotTo(HaveOccurred())
+			Expect(rg.epIndexer.Delete(sliceB)).NotTo(HaveOccurred())
+			rg.resyncKnownRoutes()
+			Expect(rg.svcRouteMap).To(BeEmpty())
+			Expect(rg.client.cache).To(BeEmpty())
+		})
+
+		It("does not re-advertise from stale slices when a resync races with a slice update", func() {
+			Expect(rg.epIndexer.Delete(sliceB)).NotTo(HaveOccurred())
+			rg.onEPDelete(sliceB)
+
+			// Once the resync has read the slices, but before it acts on them, move the endpoint away.
+			done := make(chan struct{})
+			indexer := rg.epIndexer.(cache.Indexer)
+			rg.epIndexer = &hookedIndexer{Indexer: indexer, afterByIndex: func() {
+				go func() {
+					defer GinkgoRecover()
+					defer close(done)
+					moved := sliceA.DeepCopy()
+					moved.Endpoints[0].NodeName = new("other-node")
+					Expect(indexer.Update(moved)).NotTo(HaveOccurred())
+					rg.onEPUpdate(sliceA, moved)
+				}()
+
+				// The update may legitimately have to wait for the resync to finish.
+				select {
+				case <-done:
+				case <-time.After(200 * time.Millisecond):
+				}
+			}}
+			rg.resyncKnownRoutes()
+			Eventually(done).Should(BeClosed())
+			Expect(rg.svcRouteMap).To(BeEmpty())
+			Expect(rg.client.cache).To(BeEmpty())
+		})
+
+		It("withdraws an IP that the service lists more than once", func() {
+			svc.Spec.Type = v1.ServiceTypeLoadBalancer
+			svc.Spec.ExternalIPs = []string{externalIP3}
+			svc.Status.LoadBalancer.Ingress = []v1.LoadBalancerIngress{{IP: externalIP3}}
+			rg.client.onExternalIPsUpdate([]string{externalIP3 + "/32"})
+			rg.client.onLoadBalancerIPsUpdate([]string{externalIP3 + "/32"})
+			rg.onSvcDelete(svc)
+			rg.onSvcAdd(svc)
+			route := externalIP3 + "/32"
+			cacheKey := "/calico/staticroutes/" + externalIP3 + "-32"
+			Expect(rg.svcRouteMap["foo/bar"]).To(HaveKey(route))
+			Expect(rg.client.cache).To(HaveKeyWithValue(cacheKey, route))
+			Expect(rg.routeAdvertisementRefCount[route]).To(Equal(1))
+
+			for _, slice := range []*discoveryv1.EndpointSlice{sliceA, sliceB} {
+				slice.Endpoints = nil
+				Expect(rg.epIndexer.Update(slice)).NotTo(HaveOccurred())
+				rg.onEPUpdate(nil, slice)
+			}
+			Expect(rg.svcRouteMap).To(BeEmpty())
+			Expect(rg.routeAdvertisementRefCount).To(BeEmpty())
+			Expect(rg.client.cache).NotTo(HaveKey(cacheKey))
 		})
 	})
 
@@ -603,6 +706,7 @@ var _ = Describe("RouteGenerator", func() {
 				Expect(rg.client.cache["/calico/staticroutes/172.217.3.5-32"]).To(Equal("172.217.3.5/32"))
 
 				// delete
+				Expect(rg.epIndexer.Delete(ep)).NotTo(HaveOccurred())
 				rg.onEPDelete(ep)
 				Expect(rg.client.cacheRevision).To(Equal(initRevision + 6))
 				Expect(rg.svcRouteMap).ToNot(HaveKey("foo/bar"))
