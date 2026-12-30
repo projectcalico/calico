@@ -79,33 +79,27 @@ func WithVersion(ver string) Option {
 	}
 }
 
-// WithOperator builds or publishes the operator in the step after the plan's
-// checks. A nil Do leaves the operator off.
+// WithOperator names the release's operator, and builds or publishes it in the
+// step after the plan's checks when the run includes it.
 func WithOperator(o operator.Driver) Option {
 	return func(r *CalicoManager) error {
-		r.operator = o
-		return nil
-	}
-}
-
-func WithOperatorImage(registry, image, version string) Option {
-	return func(r *CalicoManager) error {
-		if image == "" {
+		if o.Image == "" {
 			return fmt.Errorf("operator image cannot be blank")
 		}
-		if registry == "" {
+		if o.Registry == "" {
 			return fmt.Errorf("operator registry cannot be blank")
 		}
-		r.operatorImage = image
-		r.operatorVersion = version
-		r.operatorRegistry = registry
+		if !o.Skip && o.Do == nil {
+			return fmt.Errorf("the operator has nothing to run and is not skipped")
+		}
+		r.operator = o
 		return nil
 	}
 }
 
 func WithOperatorVersion(version string) Option {
 	return func(r *CalicoManager) error {
-		r.operatorVersion = version
+		r.operator.Version = version
 		return nil
 	}
 }
@@ -273,13 +267,6 @@ func WithImageScanning(scanning bool, cfg imagescanner.Config) Option {
 	return func(r *CalicoManager) error {
 		r.imageScanning = scanning
 		r.imageScanningConfig = cfg
-		return nil
-	}
-}
-
-func WithReleaseImages(list func() ([]string, error)) Option {
-	return func(r *CalicoManager) error {
-		r.releaseImages = list
 		return nil
 	}
 }

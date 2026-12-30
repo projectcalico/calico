@@ -29,6 +29,12 @@ const (
 	ImageTag      = "IMAGETAG"
 	Arches        = "ARCHES"
 
+	// The operator's own release tool reads these.
+	OperatorArches = "ARCHS"
+	OperatorImage  = "IMAGE_NAME"
+	Hashrelease    = "HASHRELEASE"
+	CalicoDir      = "CALICO_DIR"
+
 	// DevRegistries is the destination when pushing and the source when
 	// retagging, so its meaning depends on ImageOnly.
 	DevRegistries = "DEV_REGISTRIES"
@@ -47,11 +53,9 @@ const (
 	OperatorImageOverride    = "OPERATOR_IMAGE_OVERRIDE"
 	Registry                 = "REGISTRY"
 
-	CalicoRegistry        = "CALICO_REGISTRY"
-	CalicoImagePath       = "CALICO_IMAGE_PATH"
-	CalicoVersion         = "CALICO_VERSION"
-	OperatorImageRegistry = "OPERATOR_IMAGE_REGISTRY"
-	OperatorImagePath     = "OPERATOR_IMAGE_PATH"
+	CalicoRegistry  = "CALICO_REGISTRY"
+	CalicoImagePath = "CALICO_IMAGE_PATH"
+	CalicoVersion   = "CALICO_VERSION"
 
 	ChartDestination = "CHART_DESTINATION"
 	TZ               = "TZ" // TZ fixes the timezone helm stamps index entries with.

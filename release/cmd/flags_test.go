@@ -306,36 +306,34 @@ func TestEnvVarPrecedence(t *testing.T) {
 	}
 }
 
-func TestPublishGithubReleaseFlag(t *testing.T) {
+func TestDraftGithubReleaseFlag(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		env  string
 		args []string
 		want bool
 	}{
-		{name: "publishes by default", want: true},
-		{name: "env keeps a draft", env: "false", want: false},
-		{name: "inverse flag keeps a draft", args: []string{"--no-publish-github-release"}, want: false},
-		{name: "flag publishes over the env", env: "false", args: []string{"--publish-github-release"}, want: true},
+		{name: "drafts by default", want: true},
+		{name: "env publishes", env: "false", want: false},
+		{name: "inverse flag publishes over the env", env: "true", args: []string{"--no-draft-github-release"}, want: false},
+		{name: "flag drafts over the env", env: "false", args: []string{"--draft-github-release"}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, env := range []string{envPublishGithubRelease, envReleaseGithubPublish} {
-				t.Setenv(env, "")
-				if err := os.Unsetenv(env); err != nil {
-					t.Fatal(err)
-				}
+			t.Setenv(envDraftGithubRelease, "")
+			if err := os.Unsetenv(envDraftGithubRelease); err != nil {
+				t.Fatal(err)
 			}
 			if tc.env != "" {
-				t.Setenv(envPublishGithubRelease, tc.env)
+				t.Setenv(envDraftGithubRelease, tc.env)
 			}
 			var got bool
 			// A flag keeps its state after one run.
-			fresh := *publishGithubReleaseFlag
+			fresh := *draftGithubReleaseFlag
 			cmd := &cli.Command{
 				Name:  "test",
 				Flags: []cli.Flag{&fresh},
 				Action: func(_ context.Context, c *cli.Command) error {
-					got = c.Bool(publishGithubReleaseFlag.Name)
+					got = c.Bool(draftGithubReleaseFlag.Name)
 					return nil
 				},
 			}
@@ -343,7 +341,7 @@ func TestPublishGithubReleaseFlag(t *testing.T) {
 				t.Fatalf("run: %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("publish = %t, want %t", got, tc.want)
+				t.Errorf("draft = %t, want %t", got, tc.want)
 			}
 		})
 	}

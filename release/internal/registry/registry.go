@@ -27,11 +27,7 @@ var DefaultCalicoRegistries = []string{
 	"us.gcr.io/projectcalico-org",
 }
 
-var DefaultOperatorRegistry = DefaultProductRegistry
-
-// DefaultOperatorRegistries are the registries the operator image publishes to. It
-// ships alongside the other Calico component images, but is not mirrored to GCR.
-var DefaultOperatorRegistries = []string{DefaultOperatorRegistry, "docker.io/calico"}
+var DefaultOperatorRegistry = "quay.io"
 
 var DefaultHelmRegistries = []string{
 	"quay.io/calico/charts",

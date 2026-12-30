@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,9 +31,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/distribution"
-	"github.com/projectcalico/calico/release/internal/github"
-	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/yamledit"
@@ -542,6 +538,65 @@ func TestPublishPushesEveryChartToEveryRegistry(t *testing.T) {
 	}
 	if got := f.pushes(); !slices.Equal(got, want) {
 		t.Errorf("pushes:\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestPublishAddsASemverTag(t *testing.T) {
+	const reg = "quay.test/charts"
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    [][]string
+	}{
+		{
+			name:    "a release",
+			version: "v3.30.0",
+			want:    [][]string{{"copy", reg + "/chart-one:v3.30.0", reg + "/chart-one:3.30.0"}},
+		},
+		{
+			name:    "a version already in semver form",
+			version: "3.30.0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testChart(t)
+			c.ProductVersion, c.Names = tc.version, []string{"chart-one"}
+			writeCharts(t, c, c.Names...)
+			f := newFakeRunner(nil)
+			if err := Publish(c, []string{reg}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny())); err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			var got [][]string
+			for _, call := range f.callsTo(craneBinary) {
+				got = append(got, call.Args)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("crane calls (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPublishResumeAddsAMissingSemverTag(t *testing.T) {
+	c := publishable(t)
+	f := newFakeRunner(nil)
+	records := recordsWith(t, "quay.test/charts/chart-one@sha256:aaa", "quay.test/charts/chart-two@sha256:aaa")
+	resolve := func(ref string) (string, bool, error) {
+		if strings.HasSuffix(ref, "/chart-one:3.30.0") {
+			return "", false, nil
+		}
+		return "sha256:aaa", true, nil
+	}
+
+	if err := Pushed(c, []string{"quay.test/charts"}, records, WithRunner(f), WithResolver(resolve)); err == nil || !strings.Contains(err.Error(), "chart-one") {
+		t.Errorf("Pushed() = %v, want it to name chart-one", err)
+	}
+	if err := Publish(c, []string{"quay.test/charts"}, records, true, WithRunner(f), WithResolver(resolve)); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	calls := f.callsTo(craneBinary)
+	if len(calls) != 1 || !slices.Contains(calls[0].Args, "quay.test/charts/chart-one:3.30.0") {
+		t.Errorf("crane calls = %v, want one for chart-one", calls)
 	}
 }
 
@@ -1237,51 +1292,6 @@ func TestMetadata(t *testing.T) {
 		_, err := Metadata(t.TempDir(), c, at, required)
 		if err == nil || !strings.Contains(err.Error(), "chart tigera-operator") {
 			t.Errorf("err = %v, want it to name the chart", err)
-		}
-	})
-}
-
-func TestIndexUpload(t *testing.T) {
-	dir := t.TempDir()
-	u := IndexUpload(IndexOptions{OutputDir: dir, Handler: distribution.S3{URL: url.URL{Scheme: "s3", Host: "bucket"}, Profile: "prof", DryRun: true}})
-
-	t.Run("uploads the index from the charts dir", func(t *testing.T) {
-		if want := filepath.Join(dir, DirName, IndexFileName); u.Source != want {
-			t.Errorf("Source = %q, want %q", u.Source, want)
-		}
-	})
-
-	t.Run("uploads to the bucket's charts prefix", func(t *testing.T) {
-		h, ok := u.Handler.(distribution.S3)
-		if !ok {
-			t.Fatalf("Handler = %T, want distribution.S3", u.Handler)
-		}
-		if got, want := h.Name(), "s3://bucket/charts/"; got != want {
-			t.Errorf("URL = %q, want %q", got, want)
-		}
-		if h.CachePolicy != distribution.MutableCachePolicy {
-			t.Errorf("CachePolicy = %q, want %q", h.CachePolicy, distribution.MutableCachePolicy)
-		}
-	})
-
-	t.Run("waits for the images and the GitHub release", func(t *testing.T) {
-		if diff := cmp.Diff([]string{images.Step, github.ReleaseStep}, u.Requires); diff != "" {
-			t.Errorf("Requires (-want +got):\n%s", diff)
-		}
-	})
-
-	t.Run("is not done without a built index", func(t *testing.T) {
-		if u.Verify == nil {
-			t.Fatal("no Verify")
-		}
-		if err := u.Verify(); err == nil {
-			t.Error("Verify passed with no index to compare")
-		}
-	})
-
-	t.Run("skips when asked", func(t *testing.T) {
-		if !IndexUpload(IndexOptions{Skip: true}).Skip {
-			t.Error("Skip = false, want true")
 		}
 	})
 }

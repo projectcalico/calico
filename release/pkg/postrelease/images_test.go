@@ -72,6 +72,7 @@ func TestImages(t *testing.T) {
 
 	t.Run("metadata", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease && downloadURL == "", actionRelease, actionHashrelease)
 		var want []string
 		for _, img := range imgs {
 			want = append(want, fmt.Sprintf("%s/%s:%s", registries[0], img.name, img.version))
@@ -143,7 +144,7 @@ func TestOperator(t *testing.T) {
 func fqOperatorImage(t testing.TB) string {
 	t.Helper()
 	checkVersion(t, operatorVersion)
-	return fmt.Sprintf("%s/%s:%s", operatorRegistry, registry.OperatorImage, operatorVersion)
+	return fmt.Sprintf("%s/%s:%s", operatorRegistry, operatorImage, operatorVersion)
 }
 
 // checkImage reports a missing image without stopping, so the caller's other
