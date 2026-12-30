@@ -40,14 +40,12 @@ var (
 )
 
 type UploadOptions struct {
-	// Source is the whole output tree; the server mirrors it.
+	// Source is the whole output tree.
 	Source string
 
 	Release *Hashrelease
 
 	Config *Config
-
-	ProductCode string
 
 	// Repo and Git are where the hashrelease was built from.
 	Repo github.Repo
@@ -58,16 +56,12 @@ type UploadOptions struct {
 	DryRun bool
 }
 
-// Upload mirrors the output tree to the hashrelease's folder. requires names
+// Upload copies the output tree to the hashrelease's folder. requires names
 // the steps that write into Source; metadata always does.
 func Upload(o UploadOptions, requires ...string) distribution.Upload {
-	folder := []string{o.Release.Name}
-	if o.Config.APIURL != "" {
-		folder = append(folder, "artifacts")
-	}
-	bucket := distribution.GCSHandler(o.Config.BucketName, o.DryRun, folder...)
-	bucket.Sync = o.Config.APIURL == ""
-	bucket.CreateOnly = !bucket.Sync
+	bucket := distribution.GCSHandler(o.Config.BucketName, o.DryRun, o.Release.Name, "artifacts")
+	bucket.Sync = false
+	bucket.CreateOnly = true
 	requires = slices.Clone(requires)
 	return distribution.Upload{
 		Name:     PublishStep,
@@ -101,7 +95,7 @@ func Latest(o UploadOptions) distribution.Upload {
 				logrus.WithField("hashrelease", o.Release.Name).Info("Dry run, not setting hashrelease as latest")
 				return nil
 			}
-			return setLatest(context.Background(), o.ProductCode, o.Release, o.Config)
+			return setLatest(context.Background(), o.Release, o.Config)
 		}},
 	}
 }
@@ -129,21 +123,18 @@ func (s Server) Publish(ctx context.Context, src string) error {
 		logrus.WithField("hashrelease", s.Release.Name).Info("Dry run, not recording hashrelease")
 		return nil
 	}
-	if s.Config.APIURL == "" {
-		return Record(s.Release, s.Config)
-	}
 	// The version names the commit that was built, where HEAD can have moved since.
 	commit, err := s.Git.Resolve(s.Release.ProductVersion + "^{commit}")
 	if err != nil {
 		return err
 	}
-	return s.Config.recordBuild(ctx, s.Release, s.Repo.FullName(), commit)
+	return s.Config.record(ctx, s.Release, s.Repo.FullName(), commit)
 }
 
 func (s Server) Validate(u distribution.Upload) error {
 	var errs []error
-	// The name is the bucket prefix, and the sync deletes whatever else is
-	// under it: a name that resolves to the root or another folder wipes it.
+	// The name is the build's folder, and files added to another build's folder
+	// can't be removed.
 	switch n := s.Release.Name; {
 	case n == "":
 		errs = append(errs, fmt.Errorf("no hashrelease name"))

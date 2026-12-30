@@ -103,7 +103,7 @@ func (s *Config) callAPI(ctx context.Context, method, path string, in, out any) 
 	return nil
 }
 
-func (s *Config) recordBuild(ctx context.Context, h *Hashrelease, repository, commit string) error {
+func (s *Config) record(ctx context.Context, h *Hashrelease, repository, commit string) error {
 	return s.callAPI(ctx, http.MethodPut, "/hashreleases/"+url.PathEscape(h.Name), hashrelease{
 		Stream:          h.Stream,
 		Variant:         h.Stream,
@@ -115,18 +115,6 @@ func (s *Config) recordBuild(ctx context.Context, h *Hashrelease, repository, co
 		Commit:          commit,
 		Hash:            h.Hash,
 	}, nil)
-}
-
-func (s *Config) hasBuild(ctx context.Context, hash string) (bool, error) {
-	var list struct {
-		Items []hashrelease `json:"items"`
-	}
-	q := url.Values{"hash": {hash}, "status": {statusPublished}, "limit": {"1"}}
-	if err := s.callAPI(ctx, http.MethodGet, "/hashreleases?"+q.Encode(), nil, &list); err != nil {
-		return false, err
-	}
-	// A server that doesn't know the hash filter ignores it and lists every build.
-	return len(list.Items) > 0 && list.Items[0].Hash == hash, nil
 }
 
 // AuthAudience is the audience a service account mints its ID token for.

@@ -33,6 +33,8 @@ includes:
             localFile: /root/secrets/gcp-sa.json
             env: false
           - name: HASHRELEASE_SERVER_BUCKET
+      - name: argoci-hashrelease-publisher
+        keys:
           - name: HASHRELEASE_API_URL
       - iss-image-scanning
       - releasebot-slack

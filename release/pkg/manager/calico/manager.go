@@ -799,14 +799,13 @@ func (r *CalicoManager) modifyHelmChartsValues(calicoVersion, operatorVersion st
 
 func (r *CalicoManager) hashreleaseUploads(requires ...string) []distribution.Upload {
 	opts := hashreleaseserver.UploadOptions{
-		Source:      r.uploadDir(),
-		Release:     &r.hashrelease,
-		Config:      &r.hashreleaseConfig,
-		ProductCode: r.productCode,
-		Repo:        r.repo,
-		Git:         command.Git(r.runner).In(r.repoRoot),
-		Skip:        !r.publishHashrelease,
-		DryRun:      r.planOptions.Local,
+		Source:  r.uploadDir(),
+		Release: &r.hashrelease,
+		Config:  &r.hashreleaseConfig,
+		Repo:    r.repo,
+		Git:     command.Git(r.runner).In(r.repoRoot),
+		Skip:    !r.publishHashrelease,
+		DryRun:  r.planOptions.Local,
 	}
 	return []distribution.Upload{hashreleaseserver.Upload(opts, requires...), hashreleaseserver.Latest(opts)}
 }

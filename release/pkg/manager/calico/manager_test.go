@@ -522,16 +522,16 @@ func TestPublishPlan(t *testing.T) {
 	const missing = "missing hashrelease server configuration"
 	for _, tc := range []struct {
 		name     string
-		bucket   string
+		config   hashreleaseserver.Config
 		validate bool
 		wantErr  bool
 	}{
-		{name: "no bucket", validate: true, wantErr: true},
-		{name: "a bucket", bucket: "hashreleases", validate: true},
-		{name: "no bucket without validation", wantErr: true},
+		{name: "no server", validate: true, wantErr: true},
+		{name: "a server", config: hashreleaseserver.Config{BucketName: "builds", APIURL: "https://api.test"}, validate: true},
+		{name: "no server without validation", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashrelease: hashreleaseserver.Hashrelease{Name: "hr"}, hashreleaseConfig: hashreleaseserver.Config{BucketName: tc.bucket}}
+			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashrelease: hashreleaseserver.Hashrelease{Name: "hr"}, hashreleaseConfig: tc.config}
 			err := hashreleaseCheck(r)
 			if tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), missing) {
