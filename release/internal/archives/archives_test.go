@@ -289,13 +289,13 @@ func stagedFiles(t *testing.T, dir string) []string {
 }
 
 // windowsFixture's runner creates the made files where make would, defaulting
-// to the archive.
+// to the archive and the install script.
 func windowsFixture(t *testing.T, made ...string) (Archive, *command.Recorder) {
 	t.Helper()
 	root := t.TempDir()
 	w := testWindowsArchive(root, testOutputDir(t))
 	if len(made) == 0 {
-		made = []string{WindowsFileName(testVersion)}
+		made = []string{WindowsFileName(testVersion), WindowsScript}
 	}
 	dist := filepath.Join(root, windowsComponent, windowsDistDir)
 	return w, &command.Recorder{Reply: func(command.Call) (string, error) {
@@ -312,13 +312,100 @@ func windowsFixture(t *testing.T, made ...string) (Archive, *command.Recorder) {
 	}}
 }
 
-func TestBuildWindowsPlacesTheArchiveInTheOutputDir(t *testing.T) {
-	w, runner := windowsFixture(t)
-	if err := BuildWindows(w, WithRunner(runner)); err != nil {
-		t.Fatalf("BuildWindows() = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(WindowsDir(w.OutputDir), WindowsFileName(testVersion))); err != nil {
-		t.Error(err)
+// An option that only implements WindowsOption must still reach the verb.
+// WithRunner and WithLogsDir satisfy both interfaces, so they would pass even
+// if applyTo had no Windows arm.
+type windowsOnlyOption func(*settings) error
+
+func (f windowsOnlyOption) applyWindows(s *settings) error { return f(s) }
+
+func TestBuildWindows(t *testing.T) {
+	t.Run("places both files in the output dir", func(t *testing.T) {
+		w, runner := windowsFixture(t)
+		if err := BuildWindows(w, WithRunner(runner)); err != nil {
+			t.Fatalf("BuildWindows() = %v", err)
+		}
+		for dir, name := range map[string]string{
+			WindowsDir(w.OutputDir):       WindowsFileName(testVersion),
+			WindowsScriptDir(w.OutputDir): WindowsScript,
+		} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("runs both targets", func(t *testing.T) {
+		w, runner := windowsFixture(t)
+		if err := BuildWindows(w, WithRunner(runner)); err != nil {
+			t.Fatalf("BuildWindows() = %v", err)
+		}
+		for _, target := range []string{windowsArchiveTarget, windowsScriptTarget} {
+			var ran bool
+			for _, c := range runner.Calls() {
+				if slices.Contains(c.Args, target) {
+					ran = true
+				}
+			}
+			if !ran {
+				t.Errorf("did not run %q, ran: %v", target, runner.Calls())
+			}
+		}
+	})
+
+	t.Run("clears a stale install script", func(t *testing.T) {
+		// The runner only writes the archive, so anything left is the stale file.
+		w, runner := windowsFixture(t, WindowsFileName(testVersion))
+		stale := filepath.Join(w.RepoRoot, windowsComponent, windowsScriptTarget)
+		if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := BuildWindows(w, WithRunner(runner)); err == nil {
+			t.Error("BuildWindows() = nil, want an error when the script was not rebuilt")
+		}
+		if _, err := os.Stat(stale); !os.IsNotExist(err) {
+			t.Error("the stale install script survived")
+		}
+	})
+
+	t.Run("applies a Windows-only option", func(t *testing.T) {
+		var applied bool
+		opt := windowsOnlyOption(func(*settings) error {
+			applied = true
+			return nil
+		})
+		w, runner := windowsFixture(t)
+		if err := BuildWindows(w, WithRunner(runner), opt); err != nil {
+			t.Fatalf("BuildWindows() = %v", err)
+		}
+		if !applied {
+			t.Error("a Windows-only option was not applied")
+		}
+	})
+
+	out := testOutputDir(t)
+	// The message is asserted, not just that it failed: without a repo root the
+	// build fails anyway, so "an error" would pass with no validation at all.
+	for name, tc := range map[string]struct {
+		archive Archive
+		want    string
+	}{
+		"no repo root":  {Archive{Version: testVersion, OutputDir: out}, "no repository root"},
+		"no version":    {Archive{RepoRoot: t.TempDir(), OutputDir: out}, "no version"},
+		"no output dir": {Archive{RepoRoot: t.TempDir(), Version: testVersion}, "no output directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := BuildWindows(tc.archive)
+			if err == nil {
+				t.Fatalf("BuildWindows() = nil, want an error for %s", name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("BuildWindows() = %q, want it to mention %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -342,15 +429,18 @@ func TestBuilt(t *testing.T) {
 func TestWindowsBuilt(t *testing.T) {
 	a := Archive{Version: testVersion, OutputDir: t.TempDir()}
 	zip := filepath.Join(WindowsDir(a.OutputDir), WindowsFileName(testVersion))
+	script := filepath.Join(WindowsScriptDir(a.OutputDir), WindowsScript)
 
-	t.Run("fails before the archive is written", func(t *testing.T) {
-		if err := WindowsBuilt(a); err == nil {
-			t.Error("WindowsBuilt() = nil, want an error")
+	t.Run("fails without the install script", func(t *testing.T) {
+		writeFile(t, zip)
+		err := WindowsBuilt(a)
+		if err == nil || !strings.Contains(err.Error(), WindowsScript) {
+			t.Errorf("WindowsBuilt() = %v, want it to name %s", err, WindowsScript)
 		}
 	})
 
-	t.Run("passes once the archive is on disk", func(t *testing.T) {
-		writeFile(t, zip)
+	t.Run("passes once both files are on disk", func(t *testing.T) {
+		writeFile(t, script)
 		if err := WindowsBuilt(a); err != nil {
 			t.Errorf("WindowsBuilt() = %v", err)
 		}
@@ -364,67 +454,5 @@ func writeFile(t *testing.T, path string) {
 	}
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestBuildWindowsRunsTheArchiveTarget(t *testing.T) {
-	w, runner := windowsFixture(t)
-	if err := BuildWindows(w, WithRunner(runner)); err != nil {
-		t.Fatalf("BuildWindows() = %v", err)
-	}
-	var ran bool
-	for _, c := range runner.Calls() {
-		if slices.Contains(c.Args, windowsArchiveTarget) {
-			ran = true
-		}
-	}
-	if !ran {
-		t.Errorf("did not run %q, ran: %v", windowsArchiveTarget, runner.Calls())
-	}
-}
-
-// An option that only implements WindowsOption must still reach the verb.
-// WithRunner and WithLogsDir satisfy both interfaces, so they would pass even
-// if applyTo had no Windows arm.
-type windowsOnlyOption func(*settings) error
-
-func (f windowsOnlyOption) applyWindows(s *settings) error { return f(s) }
-
-func TestWindowsOnlyOptionsAreApplied(t *testing.T) {
-	var applied bool
-	opt := windowsOnlyOption(func(*settings) error {
-		applied = true
-		return nil
-	})
-	w, runner := windowsFixture(t)
-	if err := BuildWindows(w, WithRunner(runner), opt); err != nil {
-		t.Fatalf("BuildWindows() = %v", err)
-	}
-	if !applied {
-		t.Error("a Windows-only option was not applied")
-	}
-}
-
-func TestBuildWindowsValidates(t *testing.T) {
-	out := testOutputDir(t)
-	// The message is asserted, not just that it failed: without a repo root the
-	// build fails anyway, so "an error" would pass with no validation at all.
-	for name, tc := range map[string]struct {
-		archive Archive
-		want    string
-	}{
-		"no repo root":  {Archive{Version: testVersion, OutputDir: out}, "no repository root"},
-		"no version":    {Archive{RepoRoot: t.TempDir(), OutputDir: out}, "no version"},
-		"no output dir": {Archive{RepoRoot: t.TempDir(), Version: testVersion}, "no output directory"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := BuildWindows(tc.archive)
-			if err == nil {
-				t.Fatalf("BuildWindows() = nil, want an error for %s", name)
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("BuildWindows() = %q, want it to mention %q", err, tc.want)
-			}
-		})
 	}
 }
