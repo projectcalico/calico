@@ -21,8 +21,6 @@ CALICO_BASE_VER=ubi9-1796761400
 COREDNS_VERSION=1.5.2
 DOCKER_DIND_VERSION=28.5.2
 ETCD_VERSION=v3.5.36
-GHR_VERSION=v0.18.3
-GITHUB_CLI_VERSION=2.94.0
 HELM_VERSION=v3.21.1
 # KINDEST_NODE_VERSION is the Kubernetes version of the KIND cluster used in
 # tests, and is deliberately held behind K8S_VERSION: the KubeVirt

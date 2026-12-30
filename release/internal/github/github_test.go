@@ -37,7 +37,6 @@ func TestRepo(t *testing.T) {
 		{"release downloads", r.DownloadURL("v3.30.0"), "https://github.com/projectcalico/calico/releases/download/v3.30.0"},
 		{"an artifact", r.DownloadURL("v3.30.0", "SHA256SUMS"), "https://github.com/projectcalico/calico/releases/download/v3.30.0/SHA256SUMS"},
 		{"a file on a branch", r.BlobURL("release-v3.30", "release-notes/v3.30.0-release-notes.md"), "https://github.com/projectcalico/calico/blob/release-v3.30/release-notes/v3.30.0-release-notes.md"},
-		{"open PRs from a branch", r.OpenPRsURL("prep"), "https://github.com/projectcalico/calico/pulls?q=is%3Aopen+head%3Aprep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.got != tc.want {

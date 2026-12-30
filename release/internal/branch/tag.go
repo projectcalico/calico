@@ -19,12 +19,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 // tagRefPrefix marks a cut source that is a tag rather than a branch.
@@ -40,23 +43,67 @@ func TagSource(tagName string) string {
 	return tagRefPrefix + tagName
 }
 
-// checkTagOnRemote verifies tagName exists locally and on remote at the same
-// commit. Under report (plan mode) a mismatch is a warning; a failed remote
-// query is always an error.
-func checkTagOnRemote(g command.GitRunner, tagName, remote string, report bool) error {
+// CheckTagPushed fails unless remote has the local tag, at the same commit. Git
+// works from the local tag, so one that differs names the wrong commit.
+func CheckTagPushed(g command.GitRunner, tagName, remote string) error {
 	out, err := lsRemoteTag(g, tagName, remote)
 	if err != nil {
 		return err
 	}
-	problem := tagMismatch(g, tagName, remote, out)
-	if problem == nil {
-		return nil
+	return tagMismatch(g, tagName, remote, out)
+}
+
+var devTagNumberRe = regexp.MustCompile(`\d+`)
+
+// nextDevTag returns the first dev tag for ver that remote does not have,
+// counting up from the number in suffix. A pushed tag never moves.
+func nextDevTag(g command.GitRunner, remote string, ver version.Version, suffix string) (string, error) {
+	suffix = strings.TrimPrefix(suffix, "-")
+	at := devTagNumberRe.FindStringIndex(suffix)
+	if at == nil {
+		return "", fmt.Errorf("dev tag suffix %q has no number", suffix)
 	}
-	if report {
-		logrus.Warnf("%v; a cut will error unless resolved", problem)
-		return nil
+	n, err := strconv.Atoi(suffix[at[0]:at[1]])
+	if err != nil {
+		return "", fmt.Errorf("dev tag suffix %q: %w", suffix, err)
 	}
-	return problem
+	for ; ; n++ {
+		tagName := fmt.Sprintf("%s-%s%d%s", ver, suffix[:at[0]], n, suffix[at[1]:])
+		out, err := lsRemoteTag(g, tagName, remote)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(out) == "" {
+			return tagName, nil
+		}
+	}
+}
+
+// RequireDevTag fails unless HEAD's newest dev tag stands for ver, the version
+// branch name is at. Between the two, a build would be named for the wrong release.
+func RequireDevTag(g command.GitRunner, name string, ver version.Version, suffix string) error {
+	tagged, tag, err := newestDevTag(g, name, "HEAD", suffix)
+	if err != nil {
+		return err
+	}
+	if tagged.String() != ver.String() {
+		return fmt.Errorf("%s is at %s, but its newest dev tag is %s; run the branch cut again to tag it", name, ver, tag)
+	}
+	return nil
+}
+
+// newestDevTag returns the newest tag on rev, a commit of branch name, and the
+// version it stands for.
+func newestDevTag(g command.GitRunner, name, rev, suffix string) (version.Version, string, error) {
+	tag, err := g.LatestTag(rev)
+	if err != nil {
+		return version.Version{}, "", fmt.Errorf("determining %s dev tag: %w", name, err)
+	}
+	ver, err := version.DevTagVersion(tag, suffix)
+	if err != nil {
+		return version.Version{}, tag, fmt.Errorf("newest tag on %s: %w", name, err)
+	}
+	return ver, tag, nil
 }
 
 // lsRemoteTag lists tagName on remote, or nothing when the remote lacks it.
@@ -88,7 +135,7 @@ func tagMismatch(g command.GitRunner, tagName, remote, lsRemote string) error {
 	}
 	got := cmp.Or(commits[ref+"^{}"], commits[ref])
 	if got == "" {
-		return fmt.Errorf("tag mismatch: %s is not on %s; only a released tag can be cut from", tagName, remote)
+		return fmt.Errorf("tag mismatch: %s is not on %s", tagName, remote)
 	}
 	if got != want {
 		return fmt.Errorf("tag mismatch: local tag %s (%s) does not match %s (%s)", tagName, want, remote, got)
@@ -100,6 +147,14 @@ func tagMismatch(g command.GitRunner, tagName, remote, lsRemote string) error {
 // one on another commit is an error.
 func TagAtHEAD(g command.GitRunner, tagName string) (bool, error) {
 	return tagAt(g, tagName, "HEAD")
+}
+
+func requireTagAt(g command.GitRunner, tagName, rev string) error {
+	ok, err := tagAt(g, tagName, rev)
+	if err == nil && !ok {
+		err = fmt.Errorf("no tag %s", tagName)
+	}
+	return err
 }
 
 func tagAt(g command.GitRunner, tagName, rev string) (bool, error) {
@@ -138,9 +193,9 @@ func TagCommit(commit string) TagOption {
 	return func(s *tagSpec) { s.commit = commit }
 }
 
-// MoveTag lets a tag on another commit move to the target.
+// moveTag lets a tag on another commit move to the target.
 // Only a tag that was never pushed is safe to move.
-func MoveTag() TagOption {
+func moveTag() TagOption {
 	return func(s *tagSpec) { s.move = true }
 }
 
@@ -198,7 +253,7 @@ type PushTagOptions struct {
 }
 
 func TagUpload(o PushTagOptions) distribution.Upload {
-	t := TagPush{
+	t := tagPush{
 		Tag:    o.Tag,
 		Remote: o.Remote,
 		DryRun: o.DryRun,
@@ -217,19 +272,19 @@ func TagUpload(o PushTagOptions) distribution.Upload {
 	}
 }
 
-var _ distribution.Validator = TagPush{}
+var _ distribution.Validator = tagPush{}
 
-// TagPush pushes a local tag to a remote.
-type TagPush struct {
+// tagPush pushes a local tag to a remote.
+type tagPush struct {
 	Tag    string
 	Remote string
 	DryRun bool
 	git    command.GitRunner
 }
 
-func (t TagPush) Name() string { return "git tag" }
+func (t tagPush) Name() string { return "git tag" }
 
-func (t TagPush) Validate(distribution.Upload) error {
+func (t tagPush) Validate(distribution.Upload) error {
 	var errs []error
 	if t.Remote == "" {
 		errs = append(errs, fmt.Errorf("no git remote for tag %s", t.Tag))
@@ -242,20 +297,11 @@ func (t TagPush) Validate(distribution.Upload) error {
 }
 
 // Pushed fails unless the remote has the tag at the local tag's commit.
-func (t TagPush) Pushed() error {
-	out, err := lsRemoteTag(t.git, t.Tag, t.Remote)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(out) == "" {
-		return fmt.Errorf("tag %s is not on %s", t.Tag, t.Remote)
-	}
-	return tagMismatch(t.git, t.Tag, t.Remote, out)
-}
+func (t tagPush) Pushed() error { return CheckTagPushed(t.git, t.Tag, t.Remote) }
 
 // Publish skips a tag the remote already has at the same commit, so a rerun
 // succeeds, and fails on one at a different commit.
-func (t TagPush) Publish(context.Context, string) error {
+func (t tagPush) Publish(context.Context, string) error {
 	out, err := lsRemoteTag(t.git, t.Tag, t.Remote)
 	if err != nil {
 		return err

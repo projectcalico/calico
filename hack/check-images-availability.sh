@@ -42,13 +42,13 @@ CALICO_VERSION="${PRODUCT_VERSION:-$defaultCalicoVersion}"
 echo "Using REGISTRY: $REGISTRY"
 echo "Using CALICO_VERSION: $CALICO_VERSION"
 
-# A branch-named version is a moving tag that exists only where a publish job
-# has pushed it, so a miss is expected rather than a failure.
-RELEASE_BRANCH_PREFIX="${RELEASE_BRANCH_PREFIX:-release}"
-BRANCH_TAG=0
-if [[ "$CALICO_VERSION" == "${RELEASE_BRANCH_PREFIX}-"* || "$CALICO_VERSION" == "master" ]]; then
-  BRANCH_TAG=1
-  echo "⚠️  $CALICO_VERSION is a branch tag; missing images tagged with it will warn, not fail."
+# The chart names a version before it is released, so its images are only
+# required once its tag exists.
+RELEASED=0
+if git -C "$SCRIPT_DIR" rev-parse -q --verify "refs/tags/$CALICO_VERSION" >/dev/null; then
+  RELEASED=1
+else
+  echo "⚠️  $CALICO_VERSION is not tagged; missing images tagged with it will warn, not fail."
 fi
 
 #########################################
@@ -119,11 +119,11 @@ while IFS= read -r image; do
   done
 
   if [ "$success" -ne 1 ]; then
-    # Only an authoritative "not found" is an unpublished branch tag. Auth
+    # Only an authoritative "not found" is an unreleased image. Auth
     # failures and outages must stay fatal or an unreachable registry passes.
-    if [ "$BRANCH_TAG" -eq 1 ] && [[ "$image" == *":$CALICO_VERSION" ]] \
+    if [ "$RELEASED" -eq 0 ] && [[ "$image" == *":$CALICO_VERSION" ]] \
       && [[ "$last_err" == *MANIFEST_UNKNOWN* || "$last_err" == *NAME_UNKNOWN* || "$last_err" == *"404 Not Found"* ]]; then
-      echo "⚠️  NOT FOUND after 3 attempts (branch tag, not fatal): $image"
+      echo "⚠️  NOT FOUND after 3 attempts (not released, not fatal): $image"
       WARNED_IMAGES+=("$image")
     else
       echo "❌ NOT FOUND after 3 attempts: $image"
@@ -139,7 +139,7 @@ done <<< "$manifest_images"
 #########################################
 if [ "${#WARNED_IMAGES[@]}" -gt 0 ]; then
   echo ""
-  echo "⚠️  Not published under the $CALICO_VERSION branch tag (the Push * promotions write it):"
+  echo "⚠️  Not published, as $CALICO_VERSION is not released:"
   for img in "${WARNED_IMAGES[@]}"; do
     echo "   ⚠️  $img"
   done
@@ -153,7 +153,7 @@ if [ "$FAILED" -eq 1 ]; then
   done
   exit 1
 elif [ "${#WARNED_IMAGES[@]}" -gt 0 ]; then
-  echo "✅ All images from manifests are available. The images listed above carry a branch tag, which only a Push * promotion writes, so they may lag the branch or be absent."
+  echo "✅ All images from manifests are available. The images listed above belong to the unreleased $CALICO_VERSION."
 else
   echo "✅ All images from manifests are available!"
 fi

@@ -19,8 +19,10 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func manifestsCommand(cfg *Config) *cli.Command {
@@ -71,8 +73,8 @@ func firstRegistry(c *cli.Command) string {
 	return ""
 }
 
-// A hashrelease takes its versions from the pin; a release reads them back out
-// of the manifests already in the tree.
+// A hashrelease takes its versions from the pin; a release reads them
+// from the chart values.
 var pinnedManifests = func(cfg *Config, c *cli.Command, pin pinned) (*manifests.Manifests, error) {
 	if c.Bool(hashreleaseFlag.Name) {
 		p, err := pin(cfg, c)
@@ -91,7 +93,7 @@ var pinnedManifests = func(cfg *Config, c *cli.Command, pin pinned) (*manifests.
 			OutputDir: h.Source,
 		}, nil
 	}
-	ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	ver, operatorVer, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
 	if err != nil {
 		return nil, err
 	}

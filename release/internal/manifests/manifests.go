@@ -29,9 +29,10 @@ import (
 )
 
 const (
-	Step       = "manifests"
-	buildStep  = Step + "-build"
-	assertStep = Step + "-assert-versions"
+	Step         = "manifests"
+	buildStep    = Step + "-build"
+	assertStep   = Step + "-assert-versions"
+	generateStep = Step + "-generate"
 )
 
 const (

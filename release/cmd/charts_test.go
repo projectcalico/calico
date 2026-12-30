@@ -39,7 +39,7 @@ import (
 // replaces these rather than the assertions, so the suite is shared rather
 // than rewritten.
 var (
-	// The product version, as the manifests carry it.
+	// The product version, as the chart values name it.
 	chartsCLITestVersion = "v3.30.0"
 
 	// The version in a chart's file name. A product that qualifies its charts

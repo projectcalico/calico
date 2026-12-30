@@ -31,8 +31,8 @@ import (
 	"github.com/snowzach/rotatefilehook"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
@@ -192,15 +192,15 @@ func pinLoader(pc pinnedversion.Config, c *cli.Command) pinnedversion.Loader {
 }
 
 // A generated pin versions the operator like the product; a release takes the
-// operator's own version from the manifests.
+// operator's own version from the chart values.
 func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
 	pin, err := loadPin(cfg, c)
 	if err != nil {
 		return nil, err
 	}
-	_, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	_, operatorVer, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
 	if err != nil {
-		return nil, fmt.Errorf("operator version from manifests: %w", err)
+		return nil, fmt.Errorf("operator version: %w", err)
 	}
 	pin.Operator.Version = operatorVer.String()
 	return pin, nil
@@ -219,9 +219,9 @@ var releaseVersion = func(cfg *Config, c *cli.Command) (*version.Version, error)
 		}
 		return &ver, nil
 	}
-	ver, _, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
 	if err != nil {
-		return nil, fmt.Errorf("version from manifest: %w", err)
+		return nil, fmt.Errorf("release version: %w", err)
 	}
 	return &ver, nil
 }

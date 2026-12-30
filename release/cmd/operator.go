@@ -20,9 +20,10 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
-	"github.com/projectcalico/calico/release/internal/manifests"
+	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func operatorCommand(cfg *Config) *cli.Command {
@@ -129,7 +130,7 @@ var operatorVariants = func(_ *cli.Command) []operator.Variant {
 }
 
 // A hashrelease takes its versions from the pin, a release from the
-// manifests in the tree.
+// chart values.
 var operatorFor = func(cfg *Config, c *cli.Command, pin pinned) (*operator.Operator, error) {
 	if c.Bool(hashreleaseFlag.Name) {
 		p, err := pin(cfg, c)
@@ -143,7 +144,7 @@ var operatorFor = func(cfg *Config, c *cli.Command, pin pinned) (*operator.Opera
 }
 
 var releaseOperator = func(cfg *Config, c *cli.Command) (*operator.Operator, error) {
-	ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	ver, operatorVer, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
 	if err != nil {
 		return nil, err
 	}

@@ -92,11 +92,6 @@ func (r Repo) BlobURL(ref, path string) string {
 	return r.URL("blob", ref, path)
 }
 
-// OpenPRsURL lists the open pull requests from a head branch.
-func (r Repo) OpenPRsURL(head string) string {
-	return r.URL("pulls") + "?q=" + url.QueryEscape("is:open head:"+head)
-}
-
 type authTransport struct {
 	next   http.RoundTripper
 	runner command.CommandRunner

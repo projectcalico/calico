@@ -31,7 +31,11 @@ with the version being released and `release-vX.Y` with its release branch.
 ## Cut the release branch
 
 Once per minor version, ahead of its `vX.Y.0` release. This creates
-`release-vX.Y` from `master`, plus the dev tags for the next releases.
+`release-vX.Y` from `master`. It also tags the commit that moves `master` on to
+`vX.Y+1.0`, and opens a PR for it.
+
+Opening that PR needs write access to `projectcalico/calico`, through
+`gh auth login` or a token in `GITHUB_TOKEN`.
 
 1. **Run:** see what the cut will do, without acting.
 
@@ -41,19 +45,39 @@ Once per minor version, ahead of its `vX.Y.0` release. This creates
    release/bin/release branch cut --plan
    ```
 
-   **Check:** the plan names `release-vX.Y` and the dev tags you expect.
+   **Check:** the plan lists the steps from `create-derived` to `open-bump-pr`.
 2. **Run:** cut the branch.
 
    ```sh
    make create-release-branch
    ```
 
-   **Check:** `git ls-remote --heads origin release-vX.Y` prints the new branch.
+   **Check:** `git ls-remote origin release-vX.Y 'vX.Y+1.0-*'` prints the new
+   branch and the dev tag, and a PR that sets `master` to `vX.Y+1.0` is open.
 
-   **If it fails:** run it again. Each step checks whether its effect already
-   exists and skips it if so. To skip a step on purpose, pass `--skip <step>` to
-   `release/bin/release branch cut`; `--help` lists the step names.
-3. **Run (Manual):** on the [milestones
+   **If it fails:** fix the cause, run `git switch -f master`, then run it again.
+   Work that is already on the remote is not repeated. To skip a step on purpose,
+   pass `--skip <step>` to `release/bin/release branch cut`; `--help` lists the
+   step names.
+3. **Run (Manual):** approve the PR. It merges by itself once its checks pass.
+   Merge it soon: until then, `master` and `release-vX.Y` hold the same version.
+   Don't squash it, since the dev tag is on its commit.
+
+   **Check:** this prints the dev tag. The cut is finished.
+
+   ```sh
+   git checkout master && git pull --tags origin master
+   git tag --merged master 'vX.Y+1.0-*'
+   ```
+
+   **If it prints nothing:** the PR was squashed, so its tag is not on `master`.
+   Run `make create-release-branch` once more. It tags `master` with the next dev
+   tag and does nothing else.
+
+   > [!WARNING]
+   > Don't run the cut again once the tag is on `master`. That would cut
+   > `release-vX.Y+1`.
+4. **Run (Manual):** on the [milestones
    page](https://github.com/projectcalico/calico/milestones), create
    `Calico vX.Y+1.0`. Move the open PRs from `Calico vX.Y.0` into it. Leave
    `Calico vX.Y.0` open.
