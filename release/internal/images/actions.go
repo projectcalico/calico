@@ -17,6 +17,7 @@ package images
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,33 +66,75 @@ func Built(repoRoot, version string, variants []Variant, opts ...BuildOption) er
 }
 
 func (s settings) unitBuilt(u unit) (bool, error) {
-	names, err := s.imageNames(u)
+	refs, err := s.builtRefs(u)
 	if err != nil {
 		return false, err
-	}
-	tags, err := s.unitTags(u)
-	if err != nil {
-		return false, err
-	}
-	if len(s.Arches) > 0 && !slices.Contains(tags, tags[0]+"-amd64") {
-		// Only an amd64 build gets the bare version tag, which unitTags lists first.
-		tags = tags[1:]
 	}
 	var missing []string
-	for _, reg := range s.Registries {
-		for _, name := range names {
-			for _, tag := range tags {
-				ref := fmt.Sprintf("%s/%s:%s", reg, name, tag)
-				if _, err := s.docker([]string{"image", "inspect", "--format", "{{.Id}}", ref}); err != nil {
-					missing = append(missing, ref)
-				}
-			}
+	for _, ref := range refs {
+		if _, err := s.docker([]string{"image", "inspect", "--format", "{{.Id}}", ref}); err != nil {
+			missing = append(missing, ref)
 		}
 	}
 	if len(missing) > 0 {
 		return false, s.Errorf("%w", &MissingError{Images: missing})
 	}
 	return true, nil
+}
+
+// builtRefs is the images a build of u leaves in the local store.
+func (s settings) builtRefs(u unit) ([]string, error) {
+	names, err := s.imageNames(u)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := s.unitTags(u)
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Arches) > 0 && !slices.Contains(tags, tags[0]+"-amd64") {
+		// Only an amd64 build gets the bare version tag, which unitTags lists first.
+		tags = tags[1:]
+	}
+	var refs []string
+	for _, reg := range s.Registries {
+		for _, name := range names {
+			for _, tag := range tags {
+				refs = append(refs, fmt.Sprintf("%s/%s:%s", reg, name, tag))
+			}
+		}
+	}
+	return refs, nil
+}
+
+// CanPublish checks the version label of the images a publish pushes: a tag
+// can name an image built for another version.
+func CanPublish(repoRoot, version string, variants []Variant, opts ...PublishOption) error {
+	s, err := newSettings(PublishStep, repoRoot, version, StandardVariants(variants), opts)
+	if err != nil {
+		return err
+	}
+	_, err = steps.Go(s.units(s.env()), s.unitVersion)
+	return err
+}
+
+func (s settings) unitVersion(u unit) (bool, error) {
+	refs, err := s.builtRefs(u)
+	if err != nil {
+		return false, err
+	}
+	var errs []error
+	for _, ref := range refs {
+		out, err := s.docker([]string{"image", "inspect", "--format", `{{ index .Config.Labels "org.opencontainers.image.version" }}`, ref})
+		if err != nil {
+			errs = append(errs, s.Errorf("get version from image %s: %w", ref, err))
+			continue
+		}
+		if !strings.Contains(out, s.Version) {
+			errs = append(errs, s.Errorf("version does not match for image %s", ref))
+		}
+	}
+	return len(errs) == 0, errors.Join(errs...)
 }
 
 // Archive returns a contributor per image directory, so the release archive
@@ -108,7 +151,9 @@ func Archive(repoRoot, version string, imageDirs []string, opts ...ArchiveOption
 	units := s.units(s.env())
 	out := make([]archives.Contributor, 0, len(units))
 	for _, u := range units {
-		out = append(out, archiver{s: s, u: u})
+		if len(archived[u.dir]) > 0 {
+			out = append(out, archiver{s: s, u: u})
+		}
 	}
 	return out, nil
 }
@@ -135,17 +180,10 @@ func (a archiver) Contribute(dir string) error {
 	}
 	// Images come from the first registry: an archive holds one copy, whichever
 	// registry it is pulled from.
-	return saveUnit(s, a.u, s.Registries[0], dest)
-}
-
-func saveUnit(s settings, u unit, reg, dest string) error {
-	names, err := s.imageNames(u)
-	if err != nil {
-		return s.Errorf("%w", err)
-	}
-	for _, name := range names {
-		image := fmt.Sprintf("%s/%s:%s", reg, name, s.Version)
-		if err := save(s, image, filepath.Join(dest, name+".tar")); err != nil {
+	tars := archived[a.u.dir]
+	for _, name := range slices.Sorted(maps.Keys(tars)) {
+		image := fmt.Sprintf("%s/%s:%s", s.Registries[0], name, s.Version)
+		if err := save(s, image, filepath.Join(dest, tars[name])); err != nil {
 			return s.Errorf("%w", err)
 		}
 	}

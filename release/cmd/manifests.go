@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
@@ -37,10 +38,8 @@ var manifestsSubcommands = func(cfg *Config) []*cli.Command {
 	}
 }
 
-var manifestsBuildFlags = []cli.Flag{
-	registryFlag, operatorRegistryFlag,
-	ocpBundleFlag, hashreleaseFlag, releaseBranchPrefixFlag,
-}
+var manifestsBuildFlags = append(slices.Clone(standaloneHashreleaseFlags),
+	registryFlag, ocpBundleFlag)
 
 var manifestsBuildAction = func(cfg *Config) func(context.Context, *cli.Command) error {
 	return func(_ context.Context, c *cli.Command) error {
@@ -100,8 +99,8 @@ var pinnedManifests = func(cfg *Config, c *cli.Command, pin pinned) (*manifests.
 		Version:  ver.String(),
 		Operator: registry.Component{
 			Version:  operatorVer.String(),
-			Image:    registry.OperatorImage,
-			Registry: operatorRegistries(c)[0],
+			Image:    operatorImage(c),
+			Registry: operatorRegistry(c),
 		},
 		Registry:  firstRegistry(c),
 		OutputDir: releaseOutputDir(cfg.RepoRootDir, ver.String()),

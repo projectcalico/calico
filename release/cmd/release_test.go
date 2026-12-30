@@ -16,69 +16,96 @@ package main
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
 
-	"github.com/projectcalico/calico/release/internal/operator"
+	"github.com/projectcalico/calico/release/internal/command"
 )
 
-func TestBuildStepFlags(t *testing.T) {
+func TestReleaseNotesVersion(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		hashrelease bool
+		name    string
+		args    []string
+		want    string
+		wantErr bool
 	}{
-		{name: "a release does not offer release notes", hashrelease: false},
-		{name: "a hashrelease offers release notes", hashrelease: true},
+		{name: "the next release from git", want: "v3.30.1"},
+		{name: "the version it is given", args: []string{"--version", "v3.29.4"}, want: "v3.29.4"},
+		{name: "a given version without the v", args: []string{"--version", "3.29.4"}, want: "v3.29.4"},
+		{name: "not a version", args: []string{"--version", "latest"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := slices.Contains(buildStepFlags(tc.hashrelease), cli.Flag(releaseNotesFlag))
-			if got != tc.hashrelease {
-				t.Errorf("--%s offered = %v, want %v", releaseNotesFlag.Name, got, tc.hashrelease)
+			prev := commandRunner
+			commandRunner = &command.Recorder{Reply: func(command.Call) (string, error) {
+				return "v3.30.1-0.dev-12-gabcdef123456", nil
+			}}
+			t.Cleanup(func() { commandRunner = prev })
+
+			var got string
+			var err error
+			cmd := &cli.Command{
+				Flags: freshFlags([]cli.Flag{devTagSuffixFlag, versionFlag}),
+				Action: func(_ context.Context, c *cli.Command) error {
+					v, verErr := releaseNotesVersion(c)
+					got, err = v.String(), verErr
+					return nil
+				},
+			}
+			if runErr := cmd.Run(context.Background(), append([]string{"notes", "--dev-tag-suffix", "0.dev"}, tc.args...)); runErr != nil {
+				t.Fatal(runErr)
+			}
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("releaseNotesVersion() = %q, %v, want %q, error %v", got, err, tc.want, tc.wantErr)
 			}
 		})
 	}
 }
 
-func TestOperatorSteps(t *testing.T) {
+func TestReleaseValidate(t *testing.T) {
+	root := fakeRepo(t, "v3.30.0")
 	for _, tc := range []struct {
-		name      string
-		args      []string
-		wantOn    bool
-		wantCheck bool
+		name string
+		args []string
+		want []string
 	}{
-		{name: "the operator on gives its steps and its checks", wantOn: true, wantCheck: true},
-		{name: "the operator off gives none of them", args: []string{"--no-operator"}},
-		{name: "validation off drops the publish check", args: []string{"--no-validation"}, wantOn: true},
+		{
+			name: "checks the default operator image",
+			want: []string{"-operator-registry=quay.io", "-operator-image=tigera/operator"},
+		},
+		{
+			name: "checks the operator image it is given",
+			args: []string{"--operator-registry", "example.com", "--operator-image", "mine/operator"},
+			want: []string{"-operator-registry=example.com", "-operator-image=mine/operator"},
+		},
+		{
+			name: "checks everything by default",
+			want: []string{"-skip-operator=false", "-skip-github-release=false"},
+		},
+		{
+			name: "skips an operator that is not released yet",
+			args: []string{"--no-operator"},
+			want: []string{"-skip-operator=true", "-skip-github-release=false"},
+		},
+		{
+			name: "skips a draft GitHub release",
+			args: []string{"--no-github-release"},
+			want: []string{"-skip-operator=false", "-skip-github-release=true"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var build, publish, published, canPublish func() error
-			c := &cli.Command{
-				Name:  "build",
-				Flags: append([]cli.Flag{operatorFlag()}, freshFlags([]cli.Flag{validationFlag})...),
-				Action: func(_ context.Context, c *cli.Command) error {
-					build = operatorBuild(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
-					publish = operatorPublish(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
-					published = operatorVerifyPublish(c, operator.Operator{}, operatorVariants(c), t.TempDir())
-					canPublish = operatorCanPublish(c, operator.Operator{})
-					return nil
-				},
+			r := newFakeRunner()
+			prev := commandRunner
+			commandRunner = r
+			t.Cleanup(func() { commandRunner = prev })
+
+			cmd := releaseValidationSubCommand(&Config{RepoRootDir: root})
+			cmd.Flags = freshFlags(cmd.Flags)
+			if err := cmd.Run(context.Background(), append([]string{"validate"}, tc.args...)); err != nil {
+				t.Fatalf("validate: %v", err)
 			}
-			if err := c.Run(context.Background(), append([]string{"build"}, tc.args...)); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if (build != nil) != tc.wantOn {
-				t.Errorf("build step on = %v, want %v", build != nil, tc.wantOn)
-			}
-			if (publish != nil) != tc.wantOn {
-				t.Errorf("publish step on = %v, want %v", publish != nil, tc.wantOn)
-			}
-			if (published != nil) != tc.wantOn {
-				t.Errorf("done check on = %v, want %v", published != nil, tc.wantOn)
-			}
-			if (canPublish != nil) != tc.wantCheck {
-				t.Errorf("publish check on = %v, want %v", canPublish != nil, tc.wantCheck)
+			if !r.ranExactly(tc.want...) {
+				t.Errorf("want %v, ran: %v", tc.want, r.args())
 			}
 		})
 	}

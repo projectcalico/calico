@@ -144,19 +144,33 @@ func freshFlags(flags []cli.Flag) []cli.Flag {
 	for _, f := range flags {
 		switch v := f.(type) {
 		case *cli.StringFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		case *cli.StringSliceFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		case *cli.BoolFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
+		case *cli.BoolWithInverseFlag:
+			out = append(out, &cli.BoolWithInverseFlag{
+				Name: v.Name, Category: v.Category, Usage: v.Usage, Sources: v.Sources,
+				Value: v.Value, Aliases: v.Aliases, Action: v.Action,
+			})
 		default:
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// A struct copy would keep that a flag was set but not its value, so the copy
+// would read neither its environment variable nor metadata.mk.
+func freshFlag[T any, C any, V cli.ValueCreator[T, C]](f *cli.FlagBase[T, C, V]) *cli.FlagBase[T, C, V] {
+	return &cli.FlagBase[T, C, V]{
+		Name: f.Name, Category: f.Category, DefaultText: f.DefaultText, Usage: f.Usage, HideDefault: f.HideDefault,
+		Sources: f.Sources, Required: f.Required, Hidden: f.Hidden, Local: f.Local,
+		Value: f.Value, Destination: f.Destination, Aliases: f.Aliases, TakesFile: f.TakesFile,
+		Action: f.Action, Config: f.Config, OnlyOnce: f.OnlyOnce,
+		Validator: f.Validator, ValidateDefaults: f.ValidateDefaults,
+	}
 }
 
 func containsAll(args, want []string) bool {
@@ -184,7 +198,7 @@ var fakeRepo = func(t *testing.T, version string) string {
 		}
 	}
 	write(filepath.Join("ocp", "02-tigera-operator.yaml"), "          image: quay.io/calico/calico:"+version+"\n")
-	write("tigera-operator.yaml", "          image: quay.io/calico/operator:"+version+"\n")
+	write("tigera-operator.yaml", "          image: quay.io/tigera/operator:"+version+"\n")
 	writeChartValues(t, root)
 	return root
 }
@@ -193,7 +207,7 @@ var fakeRepo = func(t *testing.T, version string) string {
 // its edits target, so a fixture missing one fails the way the real tree would.
 var fakeChartValues = map[string]string{
 	"tigera-operator": `tigeraOperator:
-  image: calico/operator
+  image: tigera/operator
   version: master
   registry: quay.io
 calicoctl:
@@ -232,7 +246,6 @@ func TestHashreleaseBuilds(t *testing.T) {
 			name  string
 			flags []cli.Flag
 		}{
-			{name: "operator", flags: operatorBuildFlags},
 			{name: "manifests", flags: manifestsBuildFlags},
 			{name: "charts", flags: chartsBuildFlags},
 		} {
@@ -241,7 +254,7 @@ func TestHashreleaseBuilds(t *testing.T) {
 				cmd := &cli.Command{
 					Flags: freshFlags(tc.flags),
 					Action: func(_ context.Context, c *cli.Command) error {
-						got = pinConfig(&Config{RepoRootDir: "/repo"}, c)
+						got = pinConfig(&Config{RepoRootDir: "/repo", TmpDir: t.TempDir()}, c)
 						return nil
 					},
 				}
@@ -345,20 +358,20 @@ func TestRecordsDir(t *testing.T) {
 func TestPinForRelease(t *testing.T) {
 	root := fakeRepo(t, "v3.30.0")
 	operatorManifest := filepath.Join(root, "manifests", "tigera-operator.yaml")
-	if err := os.WriteFile(operatorManifest, []byte("          image: quay.io/calico/operator:v1.38.0\n"), 0o644); err != nil {
+	if err := os.WriteFile(operatorManifest, []byte("          image: quay.io/tigera/operator:v1.38.0\n"), 0o644); err != nil {
 		t.Fatalf("write operator manifest: %v", err)
 	}
-	prev := loadPin
-	t.Cleanup(func() { loadPin = prev })
+	prev := generatePin
+	t.Cleanup(func() { generatePin = prev })
 
 	t.Run("takes the operator version from the manifests", func(t *testing.T) {
-		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
+		generatePin = func(pinnedversion.Config, *cli.Command) (*pinnedversion.Pin, error) {
 			return &pinnedversion.Pin{
 				ProductVersion: "v3.30.0",
 				Operator:       registry.Component{Image: registry.OperatorImage, Version: "v3.30.0"},
 			}, nil
 		}
-		pin, err := pinForRelease(&Config{RepoRootDir: root}, nil)
+		pin, err := pinForRelease(&Config{RepoRootDir: root}, &cli.Command{})
 		if err != nil {
 			t.Fatalf("pinForRelease: %v", err)
 		}
@@ -367,10 +380,58 @@ func TestPinForRelease(t *testing.T) {
 		}
 	})
 
+	t.Run("takes the product version from the manifests", func(t *testing.T) {
+		const described = "v3.30.0-0-g0123456789ab"
+		generatePin = func(pinnedversion.Config, *cli.Command) (*pinnedversion.Pin, error) {
+			return &pinnedversion.Pin{
+				ProductVersion: described,
+				Components: map[string]registry.Component{
+					"node":    {Version: described},
+					"flannel": {Image: "coreos/flannel", Registry: "quay.io", Version: "v0.12.0"},
+				},
+			}, nil
+		}
+		pin, err := pinForRelease(&Config{RepoRootDir: root}, &cli.Command{})
+		if err != nil {
+			t.Fatalf("pinForRelease: %v", err)
+		}
+		if pin.ProductVersion != "v3.30.0" {
+			t.Errorf("product version = %q, want the manifests' v3.30.0", pin.ProductVersion)
+		}
+		want := map[string]registry.Component{
+			"node":    {Version: "v3.30.0"},
+			"flannel": {Image: "coreos/flannel", Registry: "quay.io", Version: "v0.12.0"},
+		}
+		if diff := cmp.Diff(want, pin.Components); diff != "" {
+			t.Errorf("components (-want +got):\n%s", diff)
+		}
+	})
+
 	t.Run("fails when the manifests name no operator", func(t *testing.T) {
-		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) { return &pinnedversion.Pin{}, nil }
-		if _, err := pinForRelease(&Config{RepoRootDir: t.TempDir()}, nil); err == nil {
+		generatePin = func(pinnedversion.Config, *cli.Command) (*pinnedversion.Pin, error) { return &pinnedversion.Pin{}, nil }
+		if _, err := pinForRelease(&Config{RepoRootDir: t.TempDir()}, &cli.Command{}); err == nil {
 			t.Error("pinForRelease succeeded without manifests")
+		}
+	})
+
+	t.Run("leaves the operator checkout at its tag", func(t *testing.T) {
+		var got pinnedversion.Config
+		generatePin = func(pc pinnedversion.Config, _ *cli.Command) (*pinnedversion.Pin, error) {
+			got = pc
+			return &pinnedversion.Pin{}, nil
+		}
+		cmd := &cli.Command{
+			Flags: freshFlags(releasePublishFlags()),
+			Action: func(_ context.Context, c *cli.Command) error {
+				_, err := pinForRelease(&Config{RepoRootDir: root}, c)
+				return err
+			},
+		}
+		if err := cmd.Run(context.Background(), []string{"publish", "--operator"}); err != nil {
+			t.Fatalf("pinForRelease: %v", err)
+		}
+		if len(got.Repos) != 0 {
+			t.Errorf("pin clones %+v, want nothing", got.Repos)
 		}
 	})
 }
@@ -380,9 +441,11 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 		Action:           "release",
 		RepoRoot:         "/repo",
 		HelmRelease:      "1",
+		OperatorVersion:  "v1.38.0",
 		Images:           []string{"node", "cni"},
 		Registries:       []string{"quay.io/calico", "docker.io/calico"},
-		OperatorRegistry: "quay.io/tigera",
+		OperatorRegistry: "quay.io",
+		OperatorImage:    "tigera/operator",
 		HelmRegistries:   []string{"quay.io/calico/charts"},
 	}
 	t.Run("runs only the checks' own package", func(t *testing.T) {
@@ -394,6 +457,19 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 			t.Errorf("args %v: want package . and not ./...", args)
 		}
 	})
+	t.Run("passes each skip", func(t *testing.T) {
+		p := base
+		p.SkipImages, p.SkipOperator, p.SkipCharts, p.SkipGitHubRelease = true, true, true, true
+		args, err := p.args()
+		if err != nil {
+			t.Fatalf("args: %v", err)
+		}
+		for _, want := range []string{"-skip-images=true", "-skip-operator=true", "-skip-charts=true", "-skip-github-release=true"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("args %v: missing %s", args, want)
+			}
+		}
+	})
 	t.Run("passes the action and each run registry", func(t *testing.T) {
 		p := base
 		p.Registries = []string{"example.com/custom"}
@@ -401,7 +477,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("args: %v", err)
 		}
-		for _, want := range []string{"-action=release", "-repo-root=/repo", "-helm-release=1", "-images=node,cni", "-registry=example.com/custom", "-operator-registry=quay.io/tigera", "-helm-registry=quay.io/calico/charts"} {
+		for _, want := range []string{"-action=release", "-repo-root=/repo", "-helm-release=1", "-images=node,cni", "-registry=example.com/custom", "-operator-version=v1.38.0", "-operator-registry=quay.io", "-operator-image=tigera/operator", "-helm-registry=quay.io/calico/charts"} {
 			if !slices.Contains(args, want) {
 				t.Errorf("args %v: missing %s", args, want)
 			}
@@ -412,7 +488,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 	})
 	t.Run("rejects the operator in the image list", func(t *testing.T) {
 		p := base
-		p.Images = []string{"node", "operator"}
+		p.Images = []string{"node", registry.OperatorImage}
 		if _, err := p.args(); err == nil {
 			t.Error("args: want an error for the operator image")
 		}
@@ -428,7 +504,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 
 func TestImagesToCheck(t *testing.T) {
 	const productVer = "v3.31.0-1-gabc"
-	op := operator.Operator{Version: "v1.40.0-1-gdef", Image: registry.OperatorImage, Registries: []string{"quay.io/calico"}}
+	op := operator.Operator{Version: "v1.40.0-1-gdef", Image: registry.OperatorImage, Registry: "quay.io/calico"}
 	orig := operator.Variants
 	t.Cleanup(func() { operator.Variants = orig })
 	operator.Variants = func() []operator.Variant { return []operator.Variant{{Name: "standard"}} }

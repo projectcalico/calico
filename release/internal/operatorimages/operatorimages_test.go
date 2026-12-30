@@ -15,55 +15,9 @@
 package operatorimages
 
 import (
-	"slices"
 	"strings"
 	"testing"
 )
-
-func TestCheckAcceptsEveryDeployedImage(t *testing.T) {
-	if err := Check(deployed()); err != nil {
-		t.Fatalf("Check(deployed()): %v", err)
-	}
-}
-
-func TestCheckNamesTheUndeployedImages(t *testing.T) {
-	err := Check([]string{"node", "new-thing", "another-thing"})
-	if err == nil {
-		t.Fatal("Check: want an error for images the operator does not deploy")
-	}
-	for _, img := range []string{"new-thing", "another-thing"} {
-		if !strings.Contains(err.Error(), img) {
-			t.Errorf("Check error %q does not name %s", err, img)
-		}
-	}
-}
-
-func TestCheckSkipsExceptions(t *testing.T) {
-	orig := notDeployed
-	notDeployed = map[string]string{"new-thing": "not deployed by the operator"}
-	t.Cleanup(func() {
-		notDeployed = orig
-	})
-	if err := Check([]string{"node", "new-thing"}); err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-}
-
-func TestMissingReportsEachImageOnce(t *testing.T) {
-	got := missing([]string{"new-thing", "node", "new-thing"}, []string{"node"})
-	if !slices.Equal(got, []string{"new-thing"}) {
-		t.Errorf("missing = %v, want [new-thing]", got)
-	}
-}
-
-func TestDeployedIncludesTheOperatorItself(t *testing.T) {
-	got := deployed()
-	for _, img := range []string{"calico", "node", "operator"} {
-		if !slices.Contains(got, img) {
-			t.Errorf("deployed() does not name %s", img)
-		}
-	}
-}
 
 func TestCheckPrinted(t *testing.T) {
 	registries := []string{"quay.io/calico", "docker.io/calico/"}
