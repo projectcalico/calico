@@ -104,15 +104,19 @@ func uploadedObject(r *http.Request) (string, string, error) {
 }
 
 func TestHashreleaseURL(t *testing.T) {
+	orig := buildDomain
+	t.Cleanup(func() { buildDomain = orig })
+	buildDomain = "builds.test"
+
 	for _, tc := range []struct {
 		name string
 		elem []string
 		want string
 	}{
-		{name: "bare", want: "https://hr.hashrelease.tools.tigera.net"},
-		{name: "one path", elem: []string{"charts"}, want: "https://hr.hashrelease.tools.tigera.net/charts"},
-		{name: "nested paths", elem: []string{"files", "release.tgz"}, want: "https://hr.hashrelease.tools.tigera.net/files/release.tgz"},
-		{name: "a trailing slash stays", elem: []string{"charts/"}, want: "https://hr.hashrelease.tools.tigera.net/charts/"},
+		{name: "bare", want: "https://hr.builds.test"},
+		{name: "one path", elem: []string{"charts"}, want: "https://hr.builds.test/charts"},
+		{name: "nested paths", elem: []string{"files", "release.tgz"}, want: "https://hr.builds.test/files/release.tgz"},
+		{name: "a trailing slash stays", elem: []string{"charts/"}, want: "https://hr.builds.test/charts/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := HashreleaseURL("hr", tc.elem...); got != tc.want {
