@@ -25,15 +25,7 @@ import (
 
 func TestOutputReleaseNotes(t *testing.T) {
 	outputFilePath := filepath.Join(t.TempDir(), "release-notes.md")
-	bugFixes := []*ReleaseNoteIssueData{
-		{
-			ID:   789,
-			Note: "This is a test bug fix.",
-			Repo: "calico",
-			URL:  "https://github.com/projectcalico/calico/pull/789",
-		},
-	}
-	otherChanges := []*ReleaseNoteIssueData{
+	if err := outputReleaseNotes([]*ReleaseNoteIssueData{
 		{
 			ID:   123,
 			Note: "This is a test release note.",
@@ -46,8 +38,7 @@ func TestOutputReleaseNotes(t *testing.T) {
 			Repo: "calico",
 			URL:  "https://github.com/projectcalico/calico/pull/456",
 		},
-	}
-	if err := outputReleaseNotes(bugFixes, otherChanges, outputFilePath); err != nil {
+	}, outputFilePath); err != nil {
 		t.Fatalf("Failed to output release notes: %v", err)
 	}
 	relNotes, err := os.ReadFile(outputFilePath)
@@ -57,4 +48,32 @@ func TestOutputReleaseNotes(t *testing.T) {
 	dateRegex := regexp.MustCompile(`\b\d{2} [A-Za-z]{3} \d{4}\b`)
 	approvals.VerifyString(t, string(relNotes),
 		approvals.Options().AddScrubber(approvals.CreateRegexScrubber(dateRegex, "[Date]")))
+}
+
+func TestCheckReleaseNotes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(t *testing.T, name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "present", path: write(t, "notes.md", "notes")},
+		{name: "missing", path: filepath.Join(dir, "missing.md"), wantErr: true},
+		{name: "empty", path: write(t, "empty.md", ""), wantErr: true},
+		{name: "a directory", path: dir, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckReleaseNotes(tc.path); (err != nil) != tc.wantErr {
+				t.Errorf("CheckReleaseNotes(%s) = %v, want error %v", tc.path, err, tc.wantErr)
+			}
+		})
+	}
 }
