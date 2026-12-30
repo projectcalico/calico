@@ -399,6 +399,7 @@ type InternalDataplane struct {
 	vxlanParentIfaceCV6 chan string
 	vxlanManager        *vxlanManager
 	vxlanManagerV6      *vxlanManager
+	tunnelCTRepointer   *bpfconntrack.TunnelIfaceRepointer
 	vxlanFDBs           []*vxlanfdb.VXLANFDB
 
 	linkAddrsManagers []linkaddrs.Interface
@@ -544,6 +545,16 @@ func legacyIPTablesCleanupTables(
 		tables = append(tables, iptables.NewTable(name, ipVersion, rulesdefs.RuleHashPrefix, featureDetector, tableOptions))
 	}
 	return tables
+}
+
+// legacyIPSetsCleanup returns an IPSets that sweeps the kernel IP sets iptables mode left behind.
+// Without the ip_set module there can be none to sweep, and every `ipset list` would fail until the
+// retry loop panics; some distros ship the module only in an optional package.
+func legacyIPSetsCleanup(ipVersionConfig *ipsets.IPVersionConfig, recorder logrusr.OpRecorder) []dpsets.IPSetsDataplane {
+	if !environment.IPSetModuleLoaded() {
+		return nil
+	}
+	return []dpsets.IPSetsDataplane{ipsets.NewIPSets(ipVersionConfig, recorder)}
 }
 
 func NewIntDataplaneDriver(config Config) *InternalDataplane {
@@ -757,7 +768,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		rawTableV4 = rawTableV4NFT
 		filterTableV4 = filterTableV4NFT
 		ipSetsV4 = nftablesV4RootTable
-		cleanupIPSets = append(cleanupIPSets, ipsets.NewIPSets(config.RulesConfig.IPSetConfigV4, dp.loopSummarizer))
+		cleanupIPSets = append(cleanupIPSets, legacyIPSetsCleanup(config.RulesConfig.IPSetConfigV4, dp.loopSummarizer)...)
 	} else {
 		// Enable iptables.
 		mangleTableV4 = mangleTableV4IPT
@@ -900,11 +911,15 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 	if config.BPFEnabled && dataplaneFeatures.VXLANVNIFilter {
 		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithVNIFilter(bpfOverlayTunnelID(&config.RulesConfig)))
 	}
+	if config.BPFEnabled {
+		dp.tunnelCTRepointer = bpfconntrack.NewTunnelIfaceRepointer(bpfconntrack.TunnelIfindexDir)
+		bpfVXLANOpts = append(bpfVXLANOpts, vxlanMgrWithTunnelIfindexCallback(dp.tunnelCTRepointer.OnTunnelIfindex))
+	}
 
 	if config.RulesConfig.VXLANEnabled {
 		var fdbOpts []vxlanfdb.Option
 		if config.BPFEnabled {
-			fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly())
+			fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly(), vxlanfdb.WithHostIPNeighbours())
 		}
 		vxlanFDB := vxlanfdb.New(netlink.FAMILY_V4, dataplanedefs.VXLANIfaceNameV4, featureDetector, config.NetlinkTimeout, fdbOpts...)
 		dp.vxlanFDBs = append(dp.vxlanFDBs, vxlanFDB)
@@ -1136,6 +1151,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 				ipSetIDAllocatorV6.ReserveWellKnownID(rules.IPSetIDAllIstioWEPs, bpfipsets.AllIstioWEPsID)
 			}
 			conntrackScannerV6, workloadRemoveChanV6 = startBPFDataplaneComponents(proto.IPVersion_IPV6, bpfMaps.V6, ipSetIDAllocatorV6, &config, ipsetsManagerV6, dp, kernelLockdownConfidentiality)
+		}
+		if dp.tunnelCTRepointer != nil {
+			dp.tunnelCTRepointer.Start()
 		}
 
 		workloadIfaceRegex := regexp.MustCompile(strings.Join(interfaceRegexes, "|"))
@@ -1382,7 +1400,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 	)
 	dp.RegisterManager(epManager)
 	dp.endpointsSourceV4 = epManager
-	dp.liveMigrationMonitor.registerListener(epManager)
+	dp.liveMigrationMonitor.registerLiveMigrationListener(epManager)
 	if mainTablePolV4 != nil {
 		mainTablePolV4.IsWorkloadBGPPeerIface = epManager.ifaceIsForLocalBGPPeer
 	}
@@ -1453,6 +1471,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		dp.loopSummarizer,
 		featureDetector,
 	)
+	if dp.tunnelCTRepointer != nil {
+		cryptoRouteTableWireguard.SetOnIfindex(dp.tunnelCTRepointer.OnTunnelIfindex)
+	}
 	dp.wireguardManager = newWireguardManager(cryptoRouteTableWireguard, config, 4)
 	dp.RegisterManager(dp.wireguardManager) // IPv4
 
@@ -1484,7 +1505,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			natTableV6 = natTableV6NFT
 			rawTableV6 = rawTableV6NFT
 			ipSetsV6 = nftablesV6RootTable
-			cleanupIPSets = append(cleanupIPSets, ipsets.NewIPSets(config.RulesConfig.IPSetConfigV6, dp.loopSummarizer))
+			cleanupIPSets = append(cleanupIPSets, legacyIPSetsCleanup(config.RulesConfig.IPSetConfigV6, dp.loopSummarizer)...)
 		} else {
 			// Enable iptables.
 			mangleTableV6 = mangleTableV6IPT
@@ -1519,7 +1540,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 				if dp.vxlanManager != nil {
 					vxlanMgrOps = append(vxlanMgrOps, vxlanMgrWithDualStack())
 				}
-				fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly())
+				fdbOpts = append(fdbOpts, vxlanfdb.WithNeighUpdatesOnly(), vxlanfdb.WithHostIPNeighbours())
 				go cleanUpVXLANDevice(dataplanedefs.VXLANIfaceNameV6)
 			}
 			vxlanFDBV6 := vxlanfdb.New(netlink.FAMILY_V6, vxlanName, featureDetector, config.NetlinkTimeout, fdbOpts...)
@@ -1624,7 +1645,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			nil, // arpMaps
 		)
 		dp.RegisterManager(epManagerV6)
-		dp.liveMigrationMonitor.registerListener(epManagerV6)
+		dp.liveMigrationMonitor.registerLiveMigrationListener(epManagerV6)
 		if mainTablePolV6 != nil {
 			mainTablePolV6.IsWorkloadBGPPeerIface = epManagerV6.ifaceIsForLocalBGPPeer
 		}
@@ -1657,6 +1678,9 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			},
 			dp.loopSummarizer,
 			featureDetector)
+		if dp.tunnelCTRepointer != nil {
+			cryptoRouteTableWireguardV6.SetOnIfindex(dp.tunnelCTRepointer.OnTunnelIfindex)
+		}
 		dp.wireguardManagerV6 = newWireguardManager(cryptoRouteTableWireguardV6, config, 6)
 		dp.RegisterManager(dp.wireguardManagerV6)
 	}
@@ -2276,6 +2300,18 @@ func (d *InternalDataplane) setUpIptablesBPF() {
 					Comment: []string{"Accept forwarded packets from flows that pre-date BPF."},
 				},
 			)
+			if !rulesConfig.DisableConntrackInvalid {
+				// Matches the iptables dataplane's INVALID drop, e.g. an ICMP error for an unknown flow.
+				fwdRules = append(fwdRules,
+					generictables.Rule{
+						Match: d.newMatch().
+							MarkMatchesWithMask(tcdefs.MarkSeenFallThrough, tcdefs.MarkSeenFallThroughMask).
+							ConntrackState("INVALID"),
+						Action:  d.ruleRenderer.IptablesFilterDenyAction(),
+						Comment: []string{"Drop forwarded packets of flows unknown to Linux conntrack."},
+					},
+				)
+			}
 		}
 
 		t.InsertOrAppendRules("INPUT", inputRules)
@@ -2618,6 +2654,12 @@ func (d *InternalDataplane) loopUpdatingDataplane() {
 					).Info("Completed first update to dataplane.")
 					d.loopSummarizer.RecordOperation("first-update")
 					d.doneFirstApply = true
+					// Programs are loaded and attached now, so a replaced tunnel device is back within one apply.
+					for _, m := range []*vxlanManager{d.vxlanManager, d.vxlanManagerV6} {
+						if m != nil {
+							m.routeMgr.allowVNIFilterRecreate()
+						}
+					}
 					if d.config.PostInSyncCallback != nil {
 						d.config.PostInSyncCallback()
 					}
@@ -3249,6 +3291,10 @@ func startBPFDataplaneComponents(
 	bpfCleaner, err := bpfconntrack.NewBPFProgCleaner(int(ipFamily), config.BPFConntrackTimeouts, ctLogLevel)
 	if err != nil {
 		log.Errorf("error creating the bpf cleaner %v", err)
+	}
+	// The cleaner's loaded object also holds the repoint program; the scanner below keeps using it for expiry.
+	if rp, ok := bpfCleaner.(bpfconntrack.IfindexRepointer); ok && dp.tunnelCTRepointer != nil {
+		dp.tunnelCTRepointer.AddFamily(int(ipFamily), rp)
 	}
 
 	workloadRemoveChan := make(chan string, 1000)

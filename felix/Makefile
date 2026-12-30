@@ -174,7 +174,11 @@ else
 LIBBPF_BUILD = $(DOCKER_RUN) $(if $(GITHUB_TOKEN),-e GITHUB_TOKEN) $(CALICO_BUILD)
 endif
 
+ifeq ($(NATIVE_GO_BUILD),true)
+DOCKER_GO_BUILD_CGO=env CGO_ENABLED=1 $(if $(CROSS_CC),CC="$(CROSS_CC)") CGO_LDFLAGS=$(CGO_LDFLAGS) CGO_CFLAGS=$(CGO_CFLAGS)
+else
 DOCKER_GO_BUILD_CGO=$(DOCKER_RUN) -e CGO_ENABLED=1 $(if $(CROSS_CC),-e CC="$(CROSS_CC)") -e CGO_LDFLAGS=$(CGO_LDFLAGS) -e CGO_CFLAGS=$(CGO_CFLAGS) $(CALICO_BUILD)
+endif
 
 bin/calico-felix-$(ARCH): $(LIBBPF_A) $(SRC_FILES)
 	@echo Building felix for $(ARCH) on $(BUILDARCH)
@@ -190,8 +194,7 @@ bin/calico-felix-race-$(ARCH):  $(LIBBPF_A) $(SRC_FILES) ../go.mod
 
 # Generate the protobuf bindings for go. The proto/felixbackend.pb.go file is included in SRC_FILES
 protobuf proto/felixbackend.pb.go: proto/felixbackend.proto
-	$(DOCKER_RUN) -v $(CURDIR)/proto:/proto:rw \
-		$(CALICO_BUILD) sh -c 'protoc --proto_path=/proto --go_out=/proto --go-grpc_out=. --go_opt=paths=source_relative felixbackend.proto'
+	$(DOCKER_GO_BUILD) sh -c 'protoc --proto_path=proto --go_out=proto --go-grpc_out=. --go_opt=paths=source_relative felixbackend.proto'
 	# Make sure the generated code won't cause a static-checks failure.
 	$(MAKE) fix-changed
 
@@ -427,6 +430,7 @@ fv-no-prereqs:
 	  PRIVATE_KEY=`pwd`/private.key \
 	  GINKGO_ARGS='$(GINKGO_ARGS)' \
 	  GINKGO_FOCUS="$(GINKGO_FOCUS)" \
+	  GINKGO_SKIP="$(GINKGO_SKIP)" \
 	  ARCH=$(ARCH) \
 	  FELIX_FV_ENABLE_BPF="$(FELIX_FV_ENABLE_BPF)" \
 	  FELIX_FV_NFTABLES="$(FELIX_FV_NFTABLES)" \
@@ -643,20 +647,27 @@ ut-bpf-no-prereqs:
 		--privileged \
 		-e RUN_AS_ROOT=true \
 		$(CALICO_BUILD) bash -o pipefail -c ' \
-		mount bpffs /sys/fs/bpf -t bpf && \
-		cd /go/src/$(PACKAGE_NAME)/bpf/ && \
-		BPF_FORCE_REAL_LIB=true ../bin/bpf.test -test.v=test2json -test.run "$(FOCUS)" |& \
-		gotestsum --format $(GOTESTSUM_FORMAT) --junitfile ../report/felix_bpf.xml --raw-command -- go tool test2json -t -p $(PACKAGE_NAME)/bpf'
+		hack/run-ut-bpf bpf "$(FOCUS)" |& \
+		gotestsum --format $(GOTESTSUM_FORMAT) --junitfile report/felix_bpf.xml --raw-command -- go tool test2json -t -p $(PACKAGE_NAME)/bpf'
 	$(DOCKER_RUN_PRIV_NET) \
 		--privileged \
 		-e RUN_AS_ROOT=true \
 		-v `pwd`:/code \
 		-v `pwd`/bpf-gpl/bin:/usr/lib/calico/bpf \
 		$(CALICO_BUILD) bash -o pipefail -c ' \
-		mount bpffs /sys/fs/bpf -t bpf && \
-		cd /go/src/$(PACKAGE_NAME)/bpf/ut && \
-		../../bin/bpf_ut.test -test.v=test2json -test.run "$(FOCUS)" |& \
-		gotestsum --format $(GOTESTSUM_FORMAT) --junitfile ../../report/felix_bpf_ut.xml --raw-command -- go tool test2json -t -p $(PACKAGE_NAME)/bpf/ut'
+		hack/run-ut-bpf ut "$(FOCUS)" |& \
+		gotestsum --format $(GOTESTSUM_FORMAT) --junitfile report/felix_bpf_ut.xml --raw-command -- go tool test2json -t -p $(PACKAGE_NAME)/bpf/ut'
+
+## Run the BPF unit tests in QEMU VMs, one per kernel in hack/bpf-kernels/kernels.list.
+## KERNELS=6.6,6.12 (names or image:tag@sha256), SUITE=load|full, PARALLEL=1.
+## JUnit and console logs land in report/kernels/<kernel>/.
+.PHONY: ut-bpf-kernels
+ut-bpf-kernels: ut-bpf-prereqs
+	CALICO_BUILD=$(CALICO_BUILD) KERNELS=$(KERNELS) SUITE=$(SUITE) PARALLEL=$(PARALLEL) \
+		DEADLINE=$(DEADLINE) VM_MEM=$(VM_MEM) VM_CPU=$(VM_CPU) \
+		JITHARDEN=$(JITHARDEN) EXPECT_NETKIT=$(EXPECT_NETKIT) MEMSAMPLE=$(MEMSAMPLE) FOCUS='$(FOCUS)' \
+		hack/bpf-kernels/ut-bpf-kernels
+	$(DOCKER_RUN) $(CALICO_BUILD) hack/bpf-kernels/report report/kernels
 
 .PHONY: bench-bpf
 bench-bpf:  $(LIBBPF_A) bin/bpf_ut.test bin/bpf.test build-bpf

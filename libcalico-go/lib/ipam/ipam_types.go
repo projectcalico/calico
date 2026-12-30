@@ -16,6 +16,7 @@ package ipam
 
 import (
 	"fmt"
+	"math/big"
 	"net"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
@@ -190,7 +191,8 @@ type BlockUtilization struct {
 //
 // The counts cover the whole pool CIDR, including space that no allocation block
 // has been carved from yet, so Capacity is not the sum of the blocks' capacities.
-// The other fields mean the same as in BlockUtilization.
+// The other fields mean the same as in BlockUtilization.  The pool-wide counts
+// are big.Ints because an IPv6 pool of /64 or larger overflows an int.
 type PoolUtilization struct {
 	// This pool's name.
 	Name string
@@ -200,7 +202,7 @@ type PoolUtilization struct {
 
 	// Number of possible IPs in this pool. A pool nested inside this one is counted here too, so totals summed across
 	// pools double count it.
-	Capacity int
+	Capacity *big.Int
 
 	// Number of allocated IPs in this pool, whether or not they are also reserved.
 	InUse int
@@ -209,11 +211,11 @@ type PoolUtilization struct {
 	Cooling int
 
 	// Number of reserved IPs in this pool, whether or not they are also allocated.
-	Reserved int
+	Reserved *big.Int
 
 	// Number of IPs in this pool that are neither allocated nor reserved. Like Capacity, it covers any nested pool's
 	// space, so a nested pool's allocations read as free here.
-	Free int
+	Free *big.Int
 
 	// Utilization for each of this pool's blocks.
 	Blocks []BlockUtilization

@@ -43,8 +43,10 @@ from eventlet.semaphore import Semaphore
 import netaddr
 
 from neutron.agent.dhcp.agent import DhcpAgent
+from neutron.agent.dhcp.agent import NetworkCache
 from neutron.agent.dhcp_agent import register_options
 from neutron.agent.linux import dhcp
+from neutron.agent.linux import external_process
 from neutron.common import config as common_config
 from neutron.conf.agent import common as config
 
@@ -1026,6 +1028,18 @@ class CalicoDhcpAgent(DhcpAgent):
         # Override the DHCP driver class - networking-calico's
         # DnsmasqRouted class.
         self.dhcp_driver_cls = DnsmasqRouted
+
+        # From Neutron 2026.1, DhcpAgent creates its network cache, process monitor and
+        # DHCP version in init_host() instead of in __init__.  We can't call
+        # init_host(), because it also creates a real RPC client and resyncs from the
+        # Neutron server, so create the ones that we use here, as __init__ used to.
+        if not hasattr(self, "cache"):
+            self.cache = NetworkCache()
+            self._process_monitor = external_process.ProcessMonitor(
+                config=self.conf, resource_type="dhcp"
+            )
+            self.dhcp_version = self.dhcp_driver_cls.check_version()
+            self._populate_networks_cache()
 
         # Override the RPC plugin (i.e. proxy to the Neutron database)
         # with a fake plugin.  The DHCP driver code calls when it

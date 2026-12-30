@@ -27,6 +27,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -37,9 +39,9 @@ import (
 // DOCS_URL: https://docs.tigera.io/calico/latest/network-policy/policy-tiers/
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Policy),
-	describe.WithFeature("Tiered-Policy"),
-	describe.WithWindows(),
+	describe.Covers(area.TieredPolicy),
+	describe.Requires(capability.PolicyTiers),
+	describe.Covers(area.Windows),
 	"Tiered policy tests",
 	func() {
 		var cli ctrlclient.Client

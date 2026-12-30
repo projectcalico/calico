@@ -189,6 +189,27 @@ func TestFlatten(t *testing.T) {
 	}))
 }
 
+func TestFlattenPassWithNotNets(t *testing.T) {
+	RegisterTestingT(t)
+
+	// How a pass rule with notNets: [10.0.0.0/8] is rendered.
+	passAllBut10Slash8 := &hns.ACLPolicy{
+		Action:          policysets.ActionPass,
+		RemoteAddresses: "0.0.0.0/5,8.0.0.0/7,11.0.0.0/8,12.0.0.0/6,16.0.0.0/4,32.0.0.0/3,64.0.0.0/2,128.0.0.0/1",
+	}
+	Expect(flattenTiers([][]*hns.ACLPolicy{
+		{passAllBut10Slash8},
+		{
+			{Action: hns.Allow, RemoteAddresses: "10.0.0.0/7"},
+			{Action: hns.Allow, RemoteAddresses: "10.1.0.0/16"},
+		},
+	})).To(Equal([]*hns.ACLPolicy{
+		// Only the part of 10.0.0.0/7 outside the excluded 10.0.0.0/8 passes;
+		// 10.1.0.0/16 lies entirely inside it, so that rule is dropped.
+		{Action: hns.Allow, RemoteAddresses: "11.0.0.0/8"},
+	}))
+}
+
 func TestReWritePriority(t *testing.T) {
 	RegisterTestingT(t)
 

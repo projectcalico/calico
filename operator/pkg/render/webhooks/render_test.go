@@ -37,6 +37,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/dns"
 	rtest "github.com/projectcalico/calico/operator/pkg/render/common/test"
 	"github.com/projectcalico/calico/operator/pkg/render/webhooks"
+	"github.com/projectcalico/calico/webhooks/pkg/validation"
 )
 
 var _ = Describe("Webhooks rendering tests", func() {
@@ -92,7 +93,7 @@ var _ = Describe("Webhooks rendering tests", func() {
 
 		rtest.ExpectResources(resources, expectedResources)
 
-		// Verify the Calico (non-enterprise) variant uses the combined calico/calico image with Command set.
+		// The webhooks run from the combined calico image, selected by Command.
 		dep := rtest.GetResource(resources, webhooks.WebhooksName, common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
 		Expect(dep.Spec.Template.Spec.Containers).To(HaveLen(1))
 		Expect(dep.Spec.Template.Spec.Containers[0].Image).To(Equal(
@@ -122,14 +123,35 @@ var _ = Describe("Webhooks rendering tests", func() {
 			Verbs:     []string{"list", "watch", "update"},
 		}))
 
-		// The audit-logging webhook targets the Enterprise-only /audit endpoint, so it must not
-		// be registered on Calico OSS.
+		// The audit-logging webhook is not registered by the core render.
 		vwc, err := rtest.GetResourceOfType[*admissionregistrationv1.ValidatingWebhookConfiguration](resources, "api.projectcalico.org", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(vwc.Webhooks).To(ConsistOf(
 			HaveField("Name", "tiered-rbac.api.projectcalico.org"),
 			HaveField("Name", "cluster-info.api.projectcalico.org"),
+			HaveField("Name", "validation.api.projectcalico.org"),
 		))
+	})
+
+	It("should validate IPPools and BGPPeers at admission, failing open", func() {
+		component := webhooks.Component(cfg)
+		Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+		resources, _ := component.Objects()
+
+		vwc, err := rtest.GetResourceOfType[*admissionregistrationv1.ValidatingWebhookConfiguration](resources, "api.projectcalico.org", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(vwc.Webhooks).To(ContainElement(And(
+			HaveField("Name", "validation.api.projectcalico.org"),
+			// Ignore so that bootstrapping the default IPPool never waits on the webhook pod.
+			HaveField("FailurePolicy", HaveValue(Equal(admissionregistrationv1.Ignore))),
+			HaveField("ClientConfig.Service.Path", HaveValue(Equal("/validate"))),
+			// Delete is left out, so a pool with a bad selector can always be removed.
+			HaveField("Rules", ConsistOf(And(
+				HaveField("Operations", ConsistOf(admissionregistrationv1.Create, admissionregistrationv1.Update)),
+				// The rule must list exactly the kinds the webhook decodes, or writes are skipped or let through unchecked.
+				HaveField("Rule.Resources", ConsistOf(validation.Resources())),
+			))),
+		)))
 	})
 
 	It("should not include UISettingsGroup rule for Calico", func() {

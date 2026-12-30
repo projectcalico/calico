@@ -17,6 +17,7 @@ package render_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -71,7 +72,7 @@ var _ = Describe("Node rendering tests", func() {
 			var defaultInstance *operatorv1.InstallationSpec
 			var typhaNodeTLS *render.TyphaNodeTLS
 			var k8sServiceEp k8sapi.ServiceEndpoint
-			one := intstr.FromInt(1)
+			one := intstr.FromInt32(1)
 			defaultNumExpectedResources := 10
 			const defaultClusterDomain = "svc.cluster.local"
 			var defaultMode int32 = 420
@@ -231,6 +232,26 @@ var _ = Describe("Node rendering tests", func() {
 					APIGroups: []string{"projectcalico.org"},
 					Resources: []string{"cniannotations"},
 					Verbs:     []string{"write"},
+				}))
+
+				// The CNI plugin may read ClusterInformation but never write it, since flipping
+				// datastoreReady locks the cluster and the CNI token is on every node's disk.
+				Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+					Resources: []string{"clusterinformations"},
+					Verbs:     []string{"get"},
+				}))
+				for _, rule := range cniRole.Rules {
+					if slices.Contains(rule.Resources, "clusterinformations") {
+						Expect(rule.Verbs).To(ConsistOf("get"))
+					}
+				}
+
+				// The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+				Expect(cniRole.Rules).To(ContainElement(rbacv1.PolicyRule{
+					APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+					Resources: []string{"felixconfigurations"},
+					Verbs:     []string{"get"},
 				}))
 
 				// The permission protect-cni-annotations.projectcalico.org checks for on the AWS VPC CNI's
@@ -400,7 +421,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -499,6 +520,7 @@ var _ = Describe("Node rendering tests", func() {
     {
       "type": "portmap",
       "snat": true,
+      "backend": "nftables",
       "capabilities": {
         "portMappings": true
       }
@@ -596,7 +618,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -891,7 +913,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1029,7 +1051,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1302,7 +1324,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1437,7 +1459,7 @@ var _ = Describe("Node rendering tests", func() {
 							},
 						},
 					},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/usr", Type: &dirMustExist}}},
 				}
 				Expect(ds.Spec.Template.Spec.Volumes).To(ConsistOf(expectedVols))
 
@@ -1531,7 +1553,7 @@ var _ = Describe("Node rendering tests", func() {
 					{Name: "var-log-calico", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/log/calico", Type: &dirOrCreate}}},
 					{Name: "cni-plugins-stage", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 					{Name: "policysync", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/run/nodeagent", Type: &dirOrCreate}}},
-					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/etc/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", Type: &dirOrCreate}}},
+					{Name: "flexvol-driver-host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/etc/kubernetes", Type: &dirMustExist}}},
 					{Name: "sys-fs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs", Type: &dirOrCreate}}},
 					{Name: "bpffs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/bpf", Type: &dirMustExist}}},
 					{Name: "nodeproc", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/proc"}}},
@@ -1852,7 +1874,6 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			It("should not enable prometheus metrics if NodeMetricsPort is nil", func() {
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = nil
 
 				component := render.Node(&cfg)
@@ -1867,20 +1888,96 @@ var _ = Describe("Node rendering tests", func() {
 				ds := dsResource.(*appsv1.DaemonSet)
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(notExpectedEnvVar))
 
-				// The reporter port env is added by the enterprise node modifier, not the
-				// base render, so it should be absent here.
+				// The reporter port env is not part of the base render.
 				expected := corev1.EnvVar{Name: "FELIX_PROMETHEUSREPORTERPORT"}
 				Expect(ds.Spec.Template.Spec.Containers[0].Env).ToNot(ContainElement(expected))
 			})
 
+			Context("metrics Service", func() {
+				// renderMetricsService returns the rendered Service, or nil, and whether the
+				// component queued one for deletion.
+				renderMetricsService := func() (*corev1.Service, bool) {
+					component := render.Node(&cfg)
+					Expect(component.ResolveImages(nil)).To(BeNil())
+					resources, toDelete := component.Objects()
+					created := rtest.GetResource(resources, "calico-node-metrics", "calico-system", "", "v1", "Service")
+					deleted := rtest.GetResource(toDelete, "calico-node-metrics", "calico-system", "", "v1", "Service")
+					if created == nil {
+						return nil, deleted != nil
+					}
+					svc, ok := created.(*corev1.Service)
+					Expect(ok).To(BeTrue())
+					return svc, deleted != nil
+				}
+
+				felixPortOnly := func(port int) []corev1.ServicePort {
+					return []corev1.ServicePort{{
+						Name:       "felix-metrics-port",
+						Port:       int32(port),
+						TargetPort: intstr.FromInt32(int32(port)),
+						Protocol:   corev1.ProtocolTCP,
+					}}
+				}
+
+				BeforeEach(func() {
+					defaultInstance.NodeMetricsPort = nil
+				})
+
+				It("should render only Felix's port, from FelixConfiguration, when metrics are on", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(deleted).To(BeFalse())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(9092)))
+					Expect(svc.Spec.ClusterIP).To(Equal("None"))
+					Expect(svc.Spec.Selector).To(Equal(map[string]string{"k8s-app": "calico-node"}))
+				})
+
+				It("should use the default Felix port when FelixConfiguration enables metrics without one", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(true)
+
+					svc, _ := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(render.DefaultFelixMetricsPort)))
+				})
+
+				It("should let NodeMetricsPort turn metrics on and win over FelixConfiguration's port", func() {
+					defaultInstance.NodeMetricsPort = ptr.To(int32(1234))
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).NotTo(BeNil())
+					Expect(deleted).To(BeFalse())
+					Expect(svc.Spec.Ports).To(Equal(felixPortOnly(1234)))
+				})
+
+				It("should delete the Service when Felix metrics are off", func() {
+					svc, deleted := renderMetricsService()
+					Expect(svc).To(BeNil())
+					Expect(deleted).To(BeTrue())
+				})
+
+				It("should delete the Service when FelixConfiguration disables metrics explicitly", func() {
+					cfg.FelixConfiguration.Spec.PrometheusMetricsEnabled = ptr.To(false)
+					cfg.FelixConfiguration.Spec.PrometheusMetricsPort = ptr.To(9092)
+
+					svc, deleted := renderMetricsService()
+					Expect(svc).To(BeNil())
+					Expect(deleted).To(BeTrue())
+				})
+			})
+
 			It("should set FELIX_PROMETHEUSMETRICSPORT with a custom value if NodeMetricsPort is set", func() {
 				var nodeMetricsPort int32 = 1234
-				defaultInstance.Variant = operatorv1.CalicoEnterprise
 				defaultInstance.NodeMetricsPort = &nodeMetricsPort
 				component := render.Node(&cfg)
 				Expect(component.ResolveImages(nil)).To(BeNil())
 				resources, _ := component.Objects()
-				Expect(len(resources)).To(Equal(defaultNumExpectedResources))
+
+				// NodeMetricsPort turns Felix metrics on, which adds the metrics Service.
+				Expect(len(resources)).To(Equal(defaultNumExpectedResources + 1))
 
 				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
 				Expect(dsResource).ToNot(BeNil())
@@ -1925,9 +2022,9 @@ var _ = Describe("Node rendering tests", func() {
 				}
 			})
 
-			DescribeTable("should replace an installed FlexVolume driver in the provider's plugin dir if FlexVolumePath is None",
-				func(provider operatorv1.Provider, root, target string) {
-					defaultInstance.FlexVolumePath = "None"
+			DescribeTable("should remove a FlexVolume driver from the default and the configured plugin dirs",
+				func(provider operatorv1.Provider, flexVolumePath, defaultRoot, defaultDriverDir, customPluginDir string) {
+					defaultInstance.FlexVolumePath = flexVolumePath
 					defaultInstance.KubernetesProvider = provider
 					component := render.Node(&cfg)
 					Expect(component.ResolveImages(nil)).To(BeNil())
@@ -1937,23 +2034,69 @@ var _ = Describe("Node rendering tests", func() {
 					Expect(dsResource).ToNot(BeNil())
 					ds := dsResource.(*appsv1.DaemonSet)
 
+					// A driver directory itself must never be the hostPath: mounting it would create it.
+					dirMustExist := corev1.HostPathDirectory
+					expectedCommand := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall", "--host-root", "/host/flexvol-driver-host"}
+					if customPluginDir != "" {
+						expectedCommand = append(expectedCommand, "--host-root", "/host/flexvol-driver-custom-host")
+					}
+					expectedCommand = append(expectedCommand, "--target", defaultDriverDir, "--target", defaultDriverDir+"nodeagent~uds")
+					expectedMounts := []corev1.VolumeMount{{MountPath: "/host/flexvol-driver-host", Name: "flexvol-driver-host"}}
+					expectedVolumes := []corev1.Volume{{
+						Name:         "flexvol-driver-host",
+						VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: defaultRoot, Type: &dirMustExist}},
+					}}
+					if customPluginDir != "" {
+						dirOrCreate := corev1.HostPathDirectoryOrCreate
+						expectedCommand = append(expectedCommand,
+							"--target", "/host/flexvol-driver-custom-host/nodeagent~uds",
+							"--target", "/host/flexvol-driver-custom-host/nodeagent~udsnodeagent~uds",
+						)
+						expectedMounts = append(expectedMounts, corev1.VolumeMount{MountPath: "/host/flexvol-driver-custom-host", Name: "flexvol-driver-custom-host"})
+						expectedVolumes = append(expectedVolumes, corev1.Volume{
+							Name:         "flexvol-driver-custom-host",
+							VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: customPluginDir, Type: &dirOrCreate}},
+						})
+					}
+
 					fv := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
 					Expect(fv).NotTo(BeNil())
-					Expect(fv.Command).To(Equal([]string{components.CalicoBinaryPath, "component", "flexvol", "install", "--if-present", "--target", target}))
-					Expect(fv.VolumeMounts).To(Equal([]corev1.VolumeMount{{MountPath: "/host/driver", Name: "flexvol-driver-host"}}))
-
-					dirMustExist := corev1.HostPathDirectory
-					Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(corev1.Volume{
-						Name:         "flexvol-driver-host",
-						VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: root, Type: &dirMustExist}},
-					}))
+					Expect(fv.Command).To(Equal(expectedCommand))
+					Expect(fv.VolumeMounts).To(Equal(expectedMounts))
+					for _, volume := range expectedVolumes {
+						Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(volume))
+					}
+					if customPluginDir == "" {
+						Expect(ds.Spec.Template.Spec.Volumes).NotTo(ContainElement(HaveField("Name", "flexvol-driver-custom-host")))
+					}
 				},
-				Entry("default", operatorv1.ProviderNone, "/usr", "/host/driver/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds/uds"),
-				Entry("OpenShift", operatorv1.ProviderOpenShift, "/etc/kubernetes", "/host/driver/kubelet-plugins/volume/exec/nodeagent~uds/uds"),
-				Entry("GKE", operatorv1.ProviderGKE, "/home/kubernetes", "/host/driver/flexvolume/nodeagent~uds/uds"),
-				Entry("AKS", operatorv1.ProviderAKS, "/etc/kubernetes", "/host/driver/volumeplugins/nodeagent~uds/uds"),
-				Entry("RKE2", operatorv1.ProviderRKE2, "/var/lib/kubelet", "/host/driver/volumeplugins/nodeagent~uds/uds"),
+				Entry("None, default provider", operatorv1.ProviderNone, "None", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", ""),
+				Entry("None, OpenShift", operatorv1.ProviderOpenShift, "None", "/etc/kubernetes", "/host/flexvol-driver-host/kubelet-plugins/volume/exec/nodeagent~uds", ""),
+				Entry("None, GKE", operatorv1.ProviderGKE, "None", "/home/kubernetes", "/host/flexvol-driver-host/flexvolume/nodeagent~uds", ""),
+				Entry("None, AKS", operatorv1.ProviderAKS, "None", "/etc/kubernetes", "/host/flexvol-driver-host/volumeplugins/nodeagent~uds", ""),
+				Entry("None, RKE2", operatorv1.ProviderRKE2, "None", "/var/lib/kubelet", "/host/flexvol-driver-host/volumeplugins/nodeagent~uds", ""),
+				Entry("provider default path", operatorv1.ProviderGKE, "/home/kubernetes/flexvolume/", "/home/kubernetes", "/host/flexvol-driver-host/flexvolume/nodeagent~uds", ""),
+				Entry("migrated default driver dir", operatorv1.ProviderNone, "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", ""),
+				Entry("custom path", operatorv1.ProviderNone, "/opt/custom/plugins/", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/opt/custom/plugins"),
+				Entry("migrated custom driver dir", operatorv1.ProviderNone, "/opt/custom/plugins/nodeagent~uds", "/usr", "/host/flexvol-driver-host/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds", "/opt/custom/plugins"),
 			)
+
+			It("should leave the FlexVolume plugin dirs alone when the driver cleanup is disabled", func() {
+				cleanupDisabled := operatorv1.FlexVolumeDriverCleanupDisabled
+				defaultInstance.FlexVolumeDriverCleanup = &cleanupDisabled
+				defaultInstance.FlexVolumePath = "/opt/custom/plugins/"
+				component := render.Node(&cfg)
+				Expect(component.ResolveImages(nil)).To(BeNil())
+				resources, _ := component.Objects()
+
+				dsResource := rtest.GetResource(resources, "calico-node", "calico-system", "apps", "v1", "DaemonSet")
+				Expect(dsResource).ToNot(BeNil())
+				ds := dsResource.(*appsv1.DaemonSet)
+
+				Expect(rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")).To(BeNil())
+				Expect(ds.Spec.Template.Spec.Volumes).NotTo(ContainElement(HaveField("Name", HavePrefix("flexvol-driver"))))
+				verifyInitContainers(ds, defaultInstance)
+			})
 
 			It("should omit the cni-plugins init container when CNI.InstallMode is CalicoOnly", func() {
 				mode := operatorv1.CNIInstallModeCalicoOnly
@@ -1984,7 +2127,7 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			It("should render MaxUnavailable if a custom value was set", func() {
-				two := intstr.FromInt(2)
+				two := intstr.FromInt32(2)
 				defaultInstance.NodeUpdateStrategy.RollingUpdate.MaxUnavailable = &two
 				component := render.Node(&cfg)
 				Expect(component.ResolveImages(nil)).To(BeNil())
@@ -2019,6 +2162,26 @@ var _ = Describe("Node rendering tests", func() {
 					}))
 				}
 			})
+
+			DescribeTable("should render the nftables backend for portmap when the dataplane uses nftables", func(dataplane operatorv1.LinuxDataplaneOption) {
+				defaultInstance.CalicoNetwork.LinuxDataplane = &dataplane
+
+				component := render.Node(&cfg)
+				Expect(component.ResolveImages(nil)).To(BeNil())
+				resources, _ := component.Objects()
+				cniCmResource := rtest.GetResource(resources, "cni-config", "calico-system", "", "v1", "ConfigMap")
+				Expect(cniCmResource).ToNot(BeNil())
+
+				var config cniNetworkConfig
+				cniCm := cniCmResource.(*corev1.ConfigMap)
+				Expect(json.Unmarshal([]byte(cniCm.Data["config"]), &config)).NotTo(HaveOccurred())
+				Expect(config.Plugins).To(HaveLen(2))
+				Expect(config.Plugins[1].Type).To(Equal("portmap"))
+				Expect(config.Plugins[1].Backend).To(Equal("nftables"))
+			},
+				Entry("with the nftables dataplane", operatorv1.LinuxDataplaneNftables),
+				Entry("with the BPF dataplane", operatorv1.LinuxDataplaneBPF),
+			)
 
 			It("should render cni config without portmap when HostPorts disabled", func() {
 				expectedResources := []struct {
@@ -2768,16 +2931,12 @@ var _ = Describe("Node rendering tests", func() {
 			})
 
 			DescribeTable("test node probes",
-				func(isOpenshift, isEnterprise bool, bgpOption operatorv1.BGPOption) {
+				func(isOpenshift bool, bgpOption operatorv1.BGPOption) {
 					if isOpenshift {
 						defaultInstance.KubernetesProvider = operatorv1.ProviderOpenShift
 						defaultCNIConfDir, defaultCNIBinDir := render.DefaultCNIDirectories(defaultInstance.KubernetesProvider)
 						defaultInstance.CNI.ConfDir, defaultInstance.CNI.BinDir = &defaultCNIConfDir, &defaultCNIBinDir
 						cfg.FelixConfiguration = &v3.FelixConfiguration{Spec: v3.FelixConfigurationSpec{HealthPort: ptr.To(9199)}}
-					}
-
-					if isEnterprise {
-						defaultInstance.Variant = operatorv1.CalicoEnterprise
 					}
 
 					defaultInstance.CalicoNetwork.BGP = &bgpOption
@@ -2792,14 +2951,10 @@ var _ = Describe("Node rendering tests", func() {
 					verifyProbesAndLifecycle(ds, isOpenshift)
 				},
 
-				Entry("k8s Calico OS no BGP", false, false, operatorv1.BGPDisabled),
-				Entry("k8s Calico OS w/ BGP", false, false, operatorv1.BGPEnabled),
-				Entry("k8s Enterprise no BGP", false, true, operatorv1.BGPDisabled),
-				Entry("k8s Enterprise w/ BGP", false, true, operatorv1.BGPEnabled),
-				Entry("OCP Calico OS no BGP", true, false, operatorv1.BGPDisabled),
-				Entry("OCP Calico OSS w/ BGP", true, false, operatorv1.BGPEnabled),
-				Entry("OCP Enterprise no BGP", true, true, operatorv1.BGPDisabled),
-				Entry("OCP Enterprise w/ BGP", true, true, operatorv1.BGPEnabled),
+				Entry("k8s Calico OS no BGP", false, operatorv1.BGPDisabled),
+				Entry("k8s Calico OS w/ BGP", false, operatorv1.BGPEnabled),
+				Entry("OCP Calico OS no BGP", true, operatorv1.BGPDisabled),
+				Entry("OCP Calico OSS w/ BGP", true, operatorv1.BGPEnabled),
 			)
 
 			Context("With VPP dataplane", func() {
@@ -3139,14 +3294,14 @@ func verifyProbesAndLifecycle(ds *appsv1.DaemonSet, isOpenshift bool) {
 			HTTPGet: &corev1.HTTPGetAction{
 				Host: "localhost",
 				Path: "/liveness",
-				Port: intstr.FromInt(9099),
+				Port: intstr.FromInt32(9099),
 			},
 		},
 		TimeoutSeconds: 10,
 	}
 
 	if isOpenshift {
-		expectedLiveness.HTTPGet.Port = intstr.FromInt(9199)
+		expectedLiveness.HTTPGet.Port = intstr.FromInt32(9199)
 	}
 
 	var found bool
@@ -3162,9 +3317,7 @@ func verifyProbesAndLifecycle(ds *appsv1.DaemonSet, isOpenshift bool) {
 	}
 	ExpectWithOffset(1, found).To(BeTrue())
 
-	// The base render produces the same readiness command for all variants; the
-	// enterprise --bgp-metrics-ready check is added by the node modifier and is
-	// covered in the enterprise package tests.
+	// The base render produces the same readiness command for every configuration.
 	var expectedReadinessCmd []string
 	if bgp {
 		expectedReadinessCmd = []string{"/usr/bin/calico", "component", "node", "health", "--bird-ready", "--felix-ready"}
@@ -3235,8 +3388,9 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 	if instance.CertificateManagement != nil {
 		numInitContainers++
 	}
-	// FlexVolume adds an additional FlexVolume init container.
-	numInitContainers++
+	if instance.FlexVolumeDriverCleanupEnabled() {
+		numInitContainers++
+	}
 	Expect(ds.Spec.Template.Spec.InitContainers).To(HaveLen(numInitContainers))
 
 	// Verify the key/cert init container is correct when certificate management is enabled.
@@ -3284,11 +3438,6 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 					},
 				},
 			},
-		}
-		if instance.Variant.IsEnterprise() {
-			if instance.CalicoNetwork != nil && instance.CalicoNetwork.MultiInterfaceMode != nil {
-				expectedCNIEnv = append(expectedCNIEnv, corev1.EnvVar{Name: "MULTI_INTERFACE_MODE", Value: instance.CalicoNetwork.MultiInterfaceMode.Value()})
-			}
 		}
 		Expect(cniContainer.Env).To(ConsistOf(expectedCNIEnv))
 		expectedCNIVolumeMounts := []corev1.VolumeMount{
@@ -3359,13 +3508,14 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		}))
 
-	// Verify the Flex volume container image.
 	flexvolContainer := rtest.GetContainer(ds.Spec.Template.Spec.InitContainers, "flexvol-driver")
+	if !instance.FlexVolumeDriverCleanupEnabled() {
+		Expect(flexvolContainer).To(BeNil())
+		return
+	}
 	Expect(flexvolContainer).NotTo(BeNil())
 	Expect(flexvolContainer.Image).To(Equal(fmt.Sprintf("quay.io/%s%s:%s", components.CalicoImagePath, components.ComponentCalico.Image, components.ComponentCalico.Version)))
-	if instance.FlexVolumePath != "None" {
-		Expect(flexvolContainer.Command).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "install", "--target", "/host/driver/uds"}))
-	}
+	verifyFlexVolumeCommand(ds, flexvolContainer)
 
 	Expect(*flexvolContainer.SecurityContext.AllowPrivilegeEscalation).To(BeTrue())
 	Expect(*flexvolContainer.SecurityContext.Privileged).To(BeTrue())
@@ -3381,6 +3531,46 @@ func verifyInitContainers(ds *appsv1.DaemonSet, instance *operatorv1.Installatio
 		&corev1.SeccompProfile{
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		}))
+}
+
+// verifyFlexVolumeCommand checks that the cleanup only names driver directories on host directories that it mounts,
+// and that it covers both driver directories under every mount.
+func verifyFlexVolumeCommand(ds *appsv1.DaemonSet, flexvolContainer *corev1.Container) {
+	Expect(len(flexvolContainer.Command)).To(BeNumerically(">", 4))
+	Expect(flexvolContainer.Command[:4]).To(Equal([]string{"/usr/bin/calico", "component", "flexvol", "uninstall"}))
+	flagArgs := flexvolContainer.Command[4:]
+	Expect(len(flagArgs) % 2).To(BeZero())
+
+	var hostRoots, targets []string
+	for i := 0; i < len(flagArgs); i += 2 {
+		switch flagArgs[i] {
+		case "--host-root":
+			hostRoots = append(hostRoots, flagArgs[i+1])
+		case "--target":
+			targets = append(targets, flagArgs[i+1])
+		default:
+			Fail(fmt.Sprintf("unexpected flag %q in %v", flagArgs[i], flexvolContainer.Command))
+		}
+	}
+
+	Expect(flexvolContainer.VolumeMounts).NotTo(BeEmpty())
+	var mountPaths []string
+	targetsUnderMounts := 0
+	for _, mount := range flexvolContainer.VolumeMounts {
+		mountPaths = append(mountPaths, mount.MountPath)
+		Expect(ds.Spec.Template.Spec.Volumes).To(ContainElement(HaveField("Name", mount.Name)))
+
+		var driverDirNames []string
+		for _, target := range targets {
+			if strings.HasPrefix(target, mount.MountPath+"/") {
+				driverDirNames = append(driverDirNames, target[strings.LastIndex(target, "/")+1:])
+			}
+		}
+		Expect(driverDirNames).To(ConsistOf("nodeagent~uds", "nodeagent~udsnodeagent~uds"), "targets under %s", mount.MountPath)
+		targetsUnderMounts += len(driverDirNames)
+	}
+	Expect(hostRoots).To(ConsistOf(mountPaths))
+	Expect(targets).To(HaveLen(targetsUnderMounts))
 }
 
 var _ = Describe("Node CNI address family selection", func() {
@@ -3483,5 +3673,7 @@ type cniNetworkConfig struct {
 }
 
 type cniPluginConfig struct {
-	IPAM map[string]any `json:"ipam"`
+	Type    string         `json:"type"`
+	Backend string         `json:"backend"`
+	IPAM    map[string]any `json:"ipam"`
 }

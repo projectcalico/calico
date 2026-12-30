@@ -14,6 +14,7 @@ package calico
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
@@ -33,12 +36,11 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("IPPool"),
-	describe.WithCategory(describe.Operator),
-	describe.RequiresOperator(),
+	describe.Covers(area.IPPool),
+	describe.Requires(capability.Operator),
 
 	// Validation on non-Calico CNI clusters forces IP pools to use the 'all()' node selector.
-	describe.RequiresCalicoCNI(),
+	describe.Requires(capability.CalicoCNI),
 
 	// Mutates the default Installation, which every other spec shares.
 	describe.WithSerial(),
@@ -97,6 +99,9 @@ var _ = describe.CalicoDescribe(
 			}
 			Expect(newCIDR).NotTo(BeEmpty(), "Unable to find a free CIDR for the test")
 
+			// The operator's defaulted pools are absent from the spec, so declare them too or the update deletes them.
+			originalPools := slices.Clone(installation.Status.Computed.CalicoNetwork.IPPools)
+
 			// Add an IP pool to the installation.
 			poolName := "test-pool"
 			newPool := operatorv1.IPPool{
@@ -104,10 +109,11 @@ var _ = describe.CalicoDescribe(
 				CIDR: newCIDR,
 				// Use a dummy node selector to ensure we don't allocate real IPs.
 				NodeSelector: "!all()",
-			}
 
-			// The operator's defaulted pools are absent from the spec, so declare them too or the update deletes them.
-			originalPools := slices.Clone(installation.Status.Computed.CalicoNetwork.IPPools)
+				// Felix restarts whenever the set of pool encapsulations changes, even for a pool no node
+				// selects. Matching an existing pool keeps the next serial spec off a restarting dataplane.
+				Encapsulation: ipv4PoolEncapsulation(originalPools),
+			}
 			desiredPools := append(slices.Clone(originalPools), newPool)
 
 			restore, err := utils.ConfigureWithCleanup(cli, ctrlclient.ObjectKey{Name: "default"}, &operatorv1.Installation{}, func(i *operatorv1.Installation) {
@@ -194,3 +200,16 @@ var _ = describe.CalicoDescribe(
 			}).ShouldNot(HaveOccurred())
 		})
 	})
+
+// ipv4PoolEncapsulation returns the encapsulation of the first IPv4 pool, for a new IPv4 pool that must
+// not change which encapsulations the cluster uses. It returns "" when there is no IPv4 pool, which
+// lets the operator pick its default.
+func ipv4PoolEncapsulation(pools []operatorv1.IPPool) operatorv1.EncapsulationType {
+	for _, pool := range pools {
+		addr, _, err := net.ParseCIDR(pool.CIDR)
+		if err == nil && addr.To4() != nil {
+			return pool.Encapsulation
+		}
+	}
+	return ""
+}

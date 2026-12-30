@@ -15,8 +15,10 @@
 package networking
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	//nolint:staticcheck // Ignore ST1001: should not use dot imports
@@ -33,11 +35,48 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
 	"github.com/projectcalico/calico/e2e/pkg/utils/conncheck"
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 )
+
+// hepServerPort is where servers listen. RKE2 ingress holds port 80, and OpenShift pods can't bind it
+// as non-root. OpenShift on AWS only opens 9000-9999 between nodes, so use a free port there.
+const hepServerPort = 9876
+
+// wireGuardDevices returns the WireGuard device for each IP family Felix encrypts. With Calico CNI,
+// pod traffic between nodes leaves on that device instead of the pool's tunnel, so host endpoint
+// policy has to sit there to see it. A cluster with no default FelixConfiguration has no WireGuard.
+func wireGuardDevices(cli ctrlclient.Client) map[utils.IPFamily]string {
+	devices := map[utils.IPFamily]string{}
+
+	// A provider CNI routes pods itself, and AKS with its own CNI passes these specs without the swap.
+	if cfg := utils.InstallationConfig(cli); cfg != nil && cfg.CNI != nil && cfg.CNI.Type != operatorv1.PluginCalico {
+		return devices
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	felixConfig := &v3.FelixConfiguration{}
+	err := cli.Get(ctx, ctrlclient.ObjectKey{Name: "default"}, felixConfig)
+	if apierrors.IsNotFound(err) {
+		return devices
+	}
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "reading the default FelixConfiguration")
+
+	// Felix names the devices wireguard.cali and wg-v6.cali unless the configuration overrides them.
+	if ptr.Deref(felixConfig.Spec.WireguardEnabled, false) {
+		devices[utils.IPv4] = cmp.Or(felixConfig.Spec.WireguardInterfaceName, "wireguard.cali")
+	}
+	if ptr.Deref(felixConfig.Spec.WireguardEnabledV6, false) {
+		devices[utils.IPv6] = cmp.Or(felixConfig.Spec.WireguardInterfaceNameV6, "wg-v6.cali")
+	}
+	return devices
+}
 
 // hepScenario defines a single host endpoint datapath test scenario.
 type hepScenario struct {
@@ -65,6 +104,22 @@ type hepScenario struct {
 
 	// Only applies to tables-based dataplanes (iptables/nftables).
 	tablesDataplaneOnly bool
+
+	// podCrossNode marks a deny that acts on pod traffic between nodes, which an
+	// encrypted overlay can carry past the host endpoint's interface.
+	podCrossNode bool
+}
+
+// requires names what the cluster needs for the deny to be observable.
+func (s hepScenario) requires(applyOnForward bool) []capability.Capability {
+	applies := s.aofFalsePolicyApplies
+	if applyOnForward {
+		applies = s.aofTruePolicyApplies
+	}
+	if s.podCrossNode && applies {
+		return []capability.Capability{capability.HostEndpointCrossNode}
+	}
+	return nil
 }
 
 // hepScenarioTable defines all HEP test scenarios.
@@ -90,6 +145,7 @@ var hepScenarioTable = []hepScenario{
 		name: "ingress-2-1", srcPod: 2, dstPod: 1,
 		accessType: "podIP", policyDirection: "ingress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod2 → NodePort → pod1 (forwarded via NodePort)
 	{
@@ -112,18 +168,21 @@ var hepScenarioTable = []hepScenario{
 		name: "egress-1-2", srcPod: 1, dstPod: 2,
 		accessType: "podIP", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod1 → clusterIP → pod2 (forwarded)
 	{
 		name: "egress-1C2", srcPod: 1, dstPod: 2,
 		accessType: "clusterIP", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod1 → NodePort → pod2 (forwarded)
 	{
 		name: "egress-1N2", srcPod: 1, dstPod: 2,
 		accessType: "nodePort", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → pod IP → pod2 (host egress)
 	{
@@ -131,6 +190,7 @@ var hepScenarioTable = []hepScenario{
 		srcHostNetworked: true,
 		accessType:       "podIP", policyDirection: "egress",
 		aofFalsePolicyApplies: true, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → clusterIP → pod2 (host egress via service)
 	{
@@ -138,6 +198,7 @@ var hepScenarioTable = []hepScenario{
 		srcHostNetworked: true,
 		accessType:       "clusterIP", policyDirection: "egress",
 		aofFalsePolicyApplies: true, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → NodePort → pod2 (host egress via NodePort)
 	{
@@ -145,6 +206,7 @@ var hepScenarioTable = []hepScenario{
 		srcHostNetworked: true,
 		accessType:       "nodePort", policyDirection: "egress",
 		aofFalsePolicyApplies: true, aofTruePolicyApplies: true,
+		podCrossNode: true,
 	},
 	// pod0* → clusterIP → pod3* (host-to-host via service)
 	{
@@ -166,6 +228,7 @@ var hepScenarioTable = []hepScenario{
 		accessType: "nodePort", policyDirection: "egress",
 		aofFalsePolicyApplies: false, aofTruePolicyApplies: true,
 		tablesDataplaneOnly: true,
+		podCrossNode:        true,
 	},
 	// pod2 → NodePort → pod1 (forwarded, policy never applies for egress)
 	{
@@ -177,9 +240,9 @@ var hepScenarioTable = []hepScenario{
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Host-Protection"),
+	describe.Covers(area.HostProtection),
+	describe.RunsAnywhere(),
 	describe.WithSerial(), // Creates cluster-scoped HEPs and GNPs.
-	describe.WithCategory(describe.Networking),
 	"Host Endpoint Datapath",
 	func() {
 		// Topology:
@@ -220,7 +283,13 @@ var _ = describe.CalicoDescribe(
 			logrus.Infof("HEP nodes: %v families: %v IPs: %v calico: %v", nodeNames, families, nodeIPs, calicoNames)
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
-			encapIfaces = nodes.EncapDevices
+			encapIfaces = maps.Clone(nodes.EncapDevices)
+
+			// WireGuard carries pod traffic between nodes on its own device, ahead of any pool tunnel.
+			// VPP runs WireGuard inside VPP, so there's no Linux device to put a host endpoint on.
+			if !dp.IsVPP() {
+				maps.Copy(encapIfaces, wireGuardDevices(cli))
+			}
 			logrus.Infof("Encap interfaces: %v", encapIfaces)
 		})
 
@@ -279,8 +348,8 @@ var _ = describe.CalicoDescribe(
 			dstNode := nodeNames[podNode[s.dstPod]]
 			serverName := utils.GenerateRandomName("hep-srv")
 			serverOpts := []conncheck.ServerOption{
-				conncheck.WithEchoServer(),
 				conncheck.WithNodePortService(),
+				conncheck.WithPorts(hepServerPort),
 				conncheck.WithServerPodCustomizer(conncheck.WithNodeName(dstNode)),
 			}
 			if s.dstHostNetworked {
@@ -315,9 +384,9 @@ var _ = describe.CalicoDescribe(
 			for _, fam := range families {
 				switch s.accessType {
 				case "podIP":
-					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(80)
+					targets[fam] = conncheck.NewTarget(utils.PodIPFor(server.Pod(), fam), conncheck.TypePodIP, conncheck.TCP, clientIPOpt).Port(hepServerPort)
 				case "clusterIP":
-					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(80)
+					targets[fam] = server.ClusterIPFor(fam, clientIPOpt).Port(hepServerPort)
 					if s.dstHostNetworked {
 						expectSNAT = true
 					}
@@ -476,37 +545,37 @@ var _ = describe.CalicoDescribe(
 			}
 			s := scenario // capture
 			Context(s.name, func() {
-				It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), func() {
+				It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), append(requirements(s.requires(false)), func() {
 					runHEPScenario(s, false)
-				})
+				})...)
 
-				It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), func() {
+				It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), append(requirements(s.requires(true)), func() {
 					runHEPScenario(s, true)
-				})
+				})...)
 			})
 		}
 
 		// Xtables-only scenarios — only valid on iptables/nftables dataplanes.
-		framework.Context("xtables-only", describe.RequiresXtables(), func() {
+		framework.Context("xtables-only", describe.Requires(capability.Xtables), func() {
 			for _, scenario := range hepScenarioTable {
 				if !scenario.tablesDataplaneOnly {
 					continue
 				}
 				s := scenario // capture
 				Context(s.name, func() {
-					It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), func() {
+					It(fmt.Sprintf("ApplyOnForward=false, %s", s.policyDirection), append(requirements(s.requires(false)), func() {
 						if dp.IsBPF() || dp.IsVPP() {
 							Fail("This scenario only applies to xtables-based dataplanes (iptables/nftables)")
 						}
 						runHEPScenario(s, false)
-					})
+					})...)
 
-					It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), func() {
+					It(fmt.Sprintf("ApplyOnForward=true, %s", s.policyDirection), append(requirements(s.requires(true)), func() {
 						if dp.IsBPF() || dp.IsVPP() {
 							Fail("This scenario only applies to xtables-based dataplanes (iptables/nftables)")
 						}
 						runHEPScenario(s, true)
-					})
+					})...)
 				})
 			}
 		})
@@ -555,7 +624,7 @@ func hepBuildGNP(name string, order float64, applyOnForward bool, direction stri
 		Action:   action,
 		Protocol: protocolTCP(),
 		Destination: v3.EntityRule{
-			Ports: []numorstring.Port{numorstring.SinglePort(80)},
+			Ports: []numorstring.Port{numorstring.SinglePort(hepServerPort)},
 		},
 	}
 

@@ -280,6 +280,12 @@ var _ = Describe("Test overrides validation with nil Spec (TyphaDeployment)", fu
 	})
 })
 
+// A container and port name that stand in for ones a variant renders into the API server pod.
+const (
+	extraContainerName = "extra"
+	extraPortName      = "extraport"
+)
+
 var _ = Describe("Test overrides validation (APIServerDeployment - Container.Ports)", func() {
 	var overrides *opv1.APIServerDeployment
 
@@ -295,7 +301,7 @@ var _ = Describe("Test overrides validation (APIServerDeployment - Container.Por
 		}
 	})
 
-	It("should accept custom valid ContainerPorts", func() {
+	It("should accept the apiserver PortName on the apiserver container", func() {
 		overrides.Spec.Template.Spec.Containers = []opv1.APIServerDeploymentContainer{
 			{
 				Name: render.APIServerContainerName,
@@ -306,21 +312,30 @@ var _ = Describe("Test overrides validation (APIServerDeployment - Container.Por
 					},
 				},
 			},
+		}
+		err := ValidateReplicatedPodResourceOverrides(overrides, apiserver.ValidateAPIServerDeploymentContainer, apiserver.ValidateAPIServerDeploymentContainer)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	// A variant may render more containers into the pod and owns their port names, so core
+	// validation accepts any name other than the apiserver's, on any container.
+	It("should leave port names other than the apiserver's to the variant", func() {
+		overrides.Spec.Template.Spec.Containers = []opv1.APIServerDeploymentContainer{
 			{
-				Name: render.TigeraAPIServerQueryServerContainerName,
+				Name: render.APIServerContainerName,
 				Ports: []opv1.APIServerDeploymentContainerPort{
 					{
-						Name:          render.QueryServerPortName,
-						ContainerPort: 2222,
+						Name:          extraPortName,
+						ContainerPort: 1111,
 					},
 				},
 			},
 			{
-				Name: render.L7AdmissionControllerContainerName,
+				Name: extraContainerName,
 				Ports: []opv1.APIServerDeploymentContainerPort{
 					{
-						Name:          render.L7AdmissionControllerPortName,
-						ContainerPort: 3333,
+						Name:          extraPortName,
+						ContainerPort: 2222,
 					},
 				},
 			},
@@ -329,17 +344,10 @@ var _ = Describe("Test overrides validation (APIServerDeployment - Container.Por
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	DescribeTable(
-		"should reject valid PortName in the wrong container",
-		func(c opv1.APIServerDeploymentContainer, expectedErr string) {
-			overrides.Spec.Template.Spec.Containers = []opv1.APIServerDeploymentContainer{c}
-			err := ValidateReplicatedPodResourceOverrides(overrides, apiserver.ValidateAPIServerDeploymentContainer, apiserver.ValidateAPIServerDeploymentContainer)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring(expectedErr))
-		},
-		Entry("apiserver PortName specified in the wrong container",
-			opv1.APIServerDeploymentContainer{
-				Name: string(render.QueryServerPortName),
+	It("should reject the apiserver PortName in the wrong container", func() {
+		overrides.Spec.Template.Spec.Containers = []opv1.APIServerDeploymentContainer{
+			{
+				Name: extraContainerName,
 				Ports: []opv1.APIServerDeploymentContainerPort{
 					{
 						Name:          render.APIServerPortName,
@@ -347,31 +355,9 @@ var _ = Describe("Test overrides validation (APIServerDeployment - Container.Por
 					},
 				},
 			},
-			`spec.Template.Spec.Containers["queryserver"] is invalid: spec.template.spec.containers.ports.name: Invalid value: "apiserver": port name apiserver is not valid for container queryserver`,
-		),
-		Entry("queryserver PortName specified in the wrong container",
-			opv1.APIServerDeploymentContainer{
-				Name: render.APIServerContainerName,
-				Ports: []opv1.APIServerDeploymentContainerPort{
-					{
-						Name:          render.QueryServerPortName,
-						ContainerPort: 1111,
-					},
-				},
-			},
-			`spec.Template.Spec.Containers["calico-apiserver"] is invalid: spec.template.spec.containers.ports.name: Invalid value: "queryserver": port name queryserver is not valid for container calico-apiserver`,
-		),
-		Entry("l7admctrl PortName specified in the wrong container",
-			opv1.APIServerDeploymentContainer{
-				Name: render.APIServerContainerName,
-				Ports: []opv1.APIServerDeploymentContainerPort{
-					{
-						Name:          render.L7AdmissionControllerPortName,
-						ContainerPort: 1111,
-					},
-				},
-			},
-			`spec.Template.Spec.Containers["calico-apiserver"] is invalid: spec.template.spec.containers.ports.name: Invalid value: "l7admctrl": port name l7admctrl is not valid for container calico-apiserver`,
-		),
-	)
+		}
+		err := ValidateReplicatedPodResourceOverrides(overrides, apiserver.ValidateAPIServerDeploymentContainer, apiserver.ValidateAPIServerDeploymentContainer)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring(`spec.Template.Spec.Containers["extra"] is invalid: spec.template.spec.containers.ports.name: Invalid value: "apiserver": port name apiserver is not valid for container extra`))
+	})
 })

@@ -31,6 +31,8 @@ import (
 	e2enode "k8s.io/kubernetes/test/e2e/framework/node"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -41,9 +43,9 @@ import (
 // DOCS_URL:
 // PRECONDITIONS:
 var _ = describe.CalicoDescribe(describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Policy),
 	describe.WithSerial(),
-	describe.WithFeature("AutoHEPs"),
+	describe.Covers(area.AutoHEPs),
+	describe.Requires(capability.AutoHEPs),
 	// Ordered so the slow auto HEP toggle runs once per container, not per spec.
 	ginkgo.Ordered,
 	"auto host endpoint tests",

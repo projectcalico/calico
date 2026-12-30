@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 
+	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
 	"github.com/projectcalico/calico/operator/pkg/components"
 )
 
@@ -47,6 +48,11 @@ type StartupExtension interface {
 	// daemon registers them before any controller renders, so a build serving several
 	// variants ships the images the Installation asked for.
 	Images() components.Build
+
+	// SameVariant reports whether two variant values name the same product, so that
+	// respelling the Installation's variant doesn't restart the operator. An extension
+	// whose product has more than one spelling answers for its own aliases.
+	SameVariant(a, b operatorv1.ProductVariant) bool
 }
 
 // noopStartup runs the core operator's behavior unchanged.
@@ -70,4 +76,9 @@ func (noopStartup) Controllers() []Controller {
 
 func (noopStartup) Images() components.Build {
 	return components.Build{}
+}
+
+// SameVariant treats each variant value as its own product.
+func (noopStartup) SameVariant(a, b operatorv1.ProductVariant) bool {
+	return a == b
 }

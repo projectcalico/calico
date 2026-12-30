@@ -55,6 +55,10 @@ const (
 	// FelixConfiguration does not say.
 	DefaultFelixHealthPort = 9099
 
+	// DefaultFelixMetricsPort is the port Felix serves Prometheus metrics on when
+	// neither the Installation nor FelixConfiguration says.
+	DefaultFelixMetricsPort = 9091
+
 	nodeCniConfigAnnotation   = "hash.operator.tigera.io/cni-config"
 	bgpLayoutHashAnnotation   = "hash.operator.tigera.io/bgp-layout"
 	bgpBindModeHashAnnotation = "hash.operator.tigera.io/bgp-bind-mode"
@@ -80,10 +84,6 @@ const (
 )
 
 var (
-	// NodeBGPReporterPort is the port used by calico/node to report Calico Enterprise BGP metrics.
-	// This is currently not intended to be user configurable.
-	NodeBGPReporterPort int32 = 9900
-
 	NodeTLSSecretName               = "node-certs"
 	NodeTLSSecretNameNonClusterHost = NodeTLSSecretName + TyphaNonClusterHostSuffix
 )
@@ -168,6 +168,22 @@ func felixHealthPort(fc *v3.FelixConfiguration) int {
 	return *fc.Spec.HealthPort
 }
 
+// felixMetricsPort returns the port Felix serves Prometheus metrics on, and whether metrics are
+// enabled. A nodeMetricsPort on the Installation turns metrics on at that port and wins over
+// FelixConfiguration, matching the env vars the node container gets.
+func felixMetricsPort(install *operatorv1.InstallationSpec, fc *v3.FelixConfiguration) (int, bool) {
+	if install.NodeMetricsPort != nil {
+		return int(*install.NodeMetricsPort), true
+	}
+	if fc == nil || fc.Spec.PrometheusMetricsEnabled == nil || !*fc.Spec.PrometheusMetricsEnabled {
+		return 0, false
+	}
+	if fc.Spec.PrometheusMetricsPort != nil {
+		return *fc.Spec.PrometheusMetricsPort, true
+	}
+	return DefaultFelixMetricsPort, true
+}
+
 // felixCgroupV2Path returns the cgroup v2 mount path override, or the empty string.
 func felixCgroupV2Path(fc *v3.FelixConfiguration) string {
 	if fc == nil {
@@ -205,6 +221,29 @@ func (c *nodeComponent) ResolveImages(is *operatorv1.ImageSet) error {
 		return fmt.Errorf("%s", strings.Join(errMsgs, ","))
 	}
 	return nil
+}
+
+// nodeMetricsService creates the headless Service for scraping Felix's Prometheus metrics from
+// calico/node, carrying only Felix's port.
+func (c *nodeComponent) nodeMetricsService(felixPort int) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta: metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      CalicoNodeMetricsService,
+			Namespace: common.CalicoNamespace,
+			Labels:    map[string]string{"k8s-app": CalicoNodeObjectName},
+		},
+		Spec: corev1.ServiceSpec{
+			Selector:  map[string]string{"k8s-app": CalicoNodeObjectName},
+			ClusterIP: "None",
+			Ports: []corev1.ServicePort{{
+				Name:       "felix-metrics-port",
+				Port:       int32(felixPort),
+				TargetPort: intstr.FromInt32(int32(felixPort)),
+				Protocol:   corev1.ProtocolTCP,
+			}},
+		},
+	}
 }
 
 func (c *nodeComponent) NodeConfig() *NodeConfiguration {
@@ -252,6 +291,13 @@ func (c *nodeComponent) ObjectsBeforeOverrides() ([]client.Object, []client.Obje
 		objsToDelete = append(objsToDelete, c.awsVPCAnnotationsRole(), c.awsVPCAnnotationsRoleBinding())
 	} else {
 		objs = append(objs, c.awsVPCAnnotationsRole(), c.awsVPCAnnotationsRoleBinding())
+	}
+
+	// Expose Felix's metrics port through a Service while Felix metrics are on, and delete it when off.
+	if port, enabled := felixMetricsPort(c.cfg.Installation, c.cfg.FelixConfiguration); enabled {
+		objs = append(objs, c.nodeMetricsService(port))
+	} else {
+		objsToDelete = append(objsToDelete, c.nodeMetricsService(port))
 	}
 
 	// These are objects to keep even when we're terminating. They will be deleted by the Kubernetes
@@ -695,11 +741,23 @@ func (c *nodeComponent) cniPluginRole() *rbacv1.ClusterRole {
 					"ipamhandles",
 					"ipamconfigurations",
 					"ipamconfigs",
-					"clusterinformations",
 					"ippools",
 					"ipreservations",
 				},
 				Verbs: []string{"get", "list", "create", "update", "delete"},
+			},
+			{
+				// The CNI plugin only reads ClusterInformation, to check the datastore is ready. It must not
+				// write it, since flipping datastoreReady locks the whole cluster and this token sits on every node.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"clusterinformations"},
+				Verbs:     []string{"get"},
+			},
+			{
+				// The Windows CNI plugin reads NAT outgoing exclusions to program HNS endpoints.
+				APIGroups: []string{"projectcalico.org", "crd.projectcalico.org"},
+				Resources: []string{"felixconfigurations"},
+				Verbs:     []string{"get"},
 			},
 			{
 				// The CNI plugin reads KubeVirt resources for IPAM of KubeVirt workloads.
@@ -834,6 +892,10 @@ func (c *nodeComponent) createPortmapPlugin() map[string]any {
 		"capabilities": map[string]bool{
 			"portMappings": true,
 		},
+	}
+
+	if c.cfg.Installation.IsNftables() {
+		portmapPlugin["backend"] = "nftables"
 	}
 
 	return portmapPlugin
@@ -1028,7 +1090,9 @@ func (c *nodeComponent) nodeDaemonset(cniCfgMap *corev1.ConfigMap) *appsv1.Daemo
 		annotations[bgpLayoutHashAnnotation] = rmeta.AnnotationHash(c.cfg.BGPLayouts.Data)
 	}
 
-	initContainers = append(initContainers, c.flexVolumeContainer())
+	if c.cfg.Installation.FlexVolumeDriverCleanupEnabled() {
+		initContainers = append(initContainers, c.flexVolumeContainer())
+	}
 
 	// Mount the bpf fs for the node container.
 	// This is required for the BPF dataplane, but also for the other dataplanes
@@ -1081,8 +1145,6 @@ func (c *nodeComponent) nodeDaemonset(cniCfgMap *corev1.ConfigMap) *appsv1.Daemo
 		}
 	}
 
-	// Determine the name to use for the calico/node daemonset. For mixed-mode, we run the enterprise DaemonSet
-	// with its own name so as to not conflict.
 	ds := appsv1.DaemonSet{
 		TypeMeta: metav1.TypeMeta{Kind: "DaemonSet", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -1172,16 +1234,10 @@ func (c *nodeComponent) nodeVolumes() []corev1.Volume {
 		volumes = append(volumes, corev1.Volume{Name: "cni-plugins-stage", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	}
 
-	// Create and append flexvolume
-	flexVolumeHostPath := &corev1.HostPathVolumeSource{Path: c.cfg.Installation.FlexVolumePath + "nodeagent~uds", Type: &dirOrCreate}
-	if c.flexVolumeDisabled() {
-		root, _ := flexVolumeRoot(c.cfg.Installation.KubernetesProvider)
-		flexVolumeHostPath = &corev1.HostPathVolumeSource{Path: root, Type: &dirMustExist}
+	if c.cfg.Installation.FlexVolumeDriverCleanupEnabled() {
+		flexVolumes, _, _ := c.flexVolumeDriverLocations()
+		volumes = append(volumes, flexVolumes...)
 	}
-	volumes = append(volumes, corev1.Volume{
-		Name:         "flexvol-driver-host",
-		VolumeSource: corev1.VolumeSource{HostPath: flexVolumeHostPath},
-	})
 	if c.cfg.BirdTemplates != nil {
 		volumes = append(volumes,
 			corev1.Volume{
@@ -1305,9 +1361,12 @@ func (c *nodeComponent) cniPluginsContainer() corev1.Container {
 	}
 }
 
+// flexVolumeDriverDir is kubelet's directory name for the nodeagent/uds FlexVolume driver.
+const flexVolumeDriverDir = "nodeagent~uds"
+
 func DefaultFlexVolumePath(provider operatorv1.Provider) string {
-	root, rel := flexVolumeRoot(provider)
-	return filepath.Join(root, rel) + "/"
+	root, pluginDir := flexVolumeRoot(provider)
+	return filepath.Join(root, pluginDir) + "/"
 }
 
 // The root always exists on that platform, so it can be mounted without kubelet creating it on a read-only /usr.
@@ -1328,28 +1387,64 @@ func flexVolumeRoot(provider operatorv1.Provider) (string, string) {
 	}
 }
 
-func (c *nodeComponent) flexVolumeDisabled() bool {
-	return c.cfg.Installation.FlexVolumePath == "None"
+// flexVolumeDriverLocations returns what the init container needs in order to remove a FlexVolume driver left
+// behind by an earlier release: the host directories to mount, and the driver directories inside those mounts.
+//
+// A driver directory's parent is mounted, not the directory itself, so that the directory can be deleted and so
+// that mounting it never creates it for kubelet to find.
+func (c *nodeComponent) flexVolumeDriverLocations() (volumes []corev1.Volume, mounts []corev1.VolumeMount, driverDirs []string) {
+	addLocation := func(name, hostDir string, hostDirType corev1.HostPathType, pluginDirInVolume string) {
+		mountPath := "/host/" + name
+		volumes = append(volumes, corev1.Volume{
+			Name:         name,
+			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: hostDir, Type: &hostDirType}},
+		})
+		mounts = append(mounts, corev1.VolumeMount{MountPath: mountPath, Name: name})
+		driverDirs = append(driverDirs,
+			filepath.Join(mountPath, pluginDirInVolume, flexVolumeDriverDir),
+			// Where the driver ended up when the configured path already named the driver directory. Kubelet
+			// loads a driver from there too.
+			filepath.Join(mountPath, pluginDirInVolume, flexVolumeDriverDir+flexVolumeDriverDir),
+		)
+	}
+
+	// The provider's default plugin dir is always cleaned, because the configured path may have changed since the
+	// driver was installed.
+	root, pluginDir := flexVolumeRoot(c.cfg.Installation.KubernetesProvider)
+	addLocation("flexvol-driver-host", root, corev1.HostPathDirectory, pluginDir)
+
+	path := filepath.Clean(c.cfg.Installation.FlexVolumePath)
+	// An install migrated from manifests records the driver directory itself, not the plugin dir.
+	if filepath.Base(path) == flexVolumeDriverDir {
+		path = filepath.Dir(path)
+	}
+	if path != "." && path != "None" && path != filepath.Join(root, pluginDir) {
+		// Nothing guarantees that a user-supplied plugin dir exists on every node, and a missing hostPath of type
+		// Directory would stop calico-node from starting. So this one is created where it is missing.
+		addLocation("flexvol-driver-custom-host", path, corev1.HostPathDirectoryOrCreate, "")
+	}
+	return volumes, mounts, driverDirs
 }
 
-// flexVolumeContainer creates the node's init container that installs the Unix Domain Socket to allow Dikastes
-// to communicate with Felix over the Policy Sync API.
+// flexVolumeContainer creates the init container that removes the deprecated FlexVolume driver from the host.
+//
+// Keep this until at least December 2028. It installs nothing, so it can look like dead code, but users may
+// upgrade straight from any release that installed the driver and this is the only thing that removes it.
 func (c *nodeComponent) flexVolumeContainer() corev1.Container {
-	flexVolumeMounts := []corev1.VolumeMount{
-		{MountPath: "/host/driver", Name: "flexvol-driver-host"},
+	_, mounts, driverDirs := c.flexVolumeDriverLocations()
+	command := []string{components.CalicoBinaryPath, "component", "flexvol", "uninstall"}
+	for _, mount := range mounts {
+		command = append(command, "--host-root", mount.MountPath)
 	}
-	command := []string{components.CalicoBinaryPath, "component", "flexvol", "install", "--target", "/host/driver/uds"}
-	if c.flexVolumeDisabled() {
-		_, rel := flexVolumeRoot(c.cfg.Installation.KubernetesProvider)
-		command = []string{components.CalicoBinaryPath, "component", "flexvol", "install", "--if-present", "--target", filepath.Join("/host/driver", rel, "nodeagent~uds", "uds")}
+	for _, driverDir := range driverDirs {
+		command = append(command, "--target", driverDir)
 	}
-
 	return corev1.Container{
 		Name:            "flexvol-driver",
 		Image:           c.calicoImage,
 		Command:         command,
 		SecurityContext: securitycontext.NewRootContext(true),
-		VolumeMounts:    flexVolumeMounts,
+		VolumeMounts:    mounts,
 	}
 }
 
@@ -1496,8 +1591,8 @@ func (c *nodeComponent) nodeVolumeMounts() []corev1.VolumeMount {
 	if c.vppDataplaneEnabled() {
 		nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/usr/local/bin/felix-plugins", Name: "felix-plugins", ReadOnly: true})
 	}
-	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory
-	// and, on the enterprise variant, Felix writes its flow/DNS logs here too.
+
+	// Mount the Calico log directory. The CNI plugin writes to the cni/ subdirectory.
 	nodeVolumeMounts = append(nodeVolumeMounts, corev1.VolumeMount{MountPath: "/var/log/calico", Name: "var-log-calico"})
 
 	if c.cfg.Installation.CNI.Type == operatorv1.PluginCalico {
@@ -1814,7 +1909,7 @@ func (c *nodeComponent) nodeLifecycle() *corev1.Lifecycle {
 // nodeProbes creates calico/node health probes. It returns in order: startupProbe, livenessProbe, readinessProbe
 func (c *nodeComponent) nodeProbes() (*corev1.Probe, *corev1.Probe, *corev1.Probe) {
 	// Determine liveness and readiness configuration for node.
-	livenessPort := intstr.FromInt(felixHealthPort(c.cfg.FelixConfiguration))
+	livenessPort := intstr.FromInt32(int32(felixHealthPort(c.cfg.FelixConfiguration)))
 	var readinessCmd []string
 
 	readinessCmd = []string{components.CalicoBinaryPath, "component", "node", "health", "--bird-ready", "--felix-ready"}

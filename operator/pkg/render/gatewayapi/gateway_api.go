@@ -20,20 +20,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 
 	envoyapi "github.com/envoyproxy/gateway/api/v1alpha1"
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
-	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiextenv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextenv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -49,6 +49,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/components"
 	"github.com/projectcalico/calico/operator/pkg/render"
 	rcomp "github.com/projectcalico/calico/operator/pkg/render/common/components"
+	"github.com/projectcalico/calico/operator/pkg/render/common/helm"
 	rmeta "github.com/projectcalico/calico/operator/pkg/render/common/meta"
 	"github.com/projectcalico/calico/operator/pkg/render/common/networkpolicy"
 	"github.com/projectcalico/calico/operator/pkg/render/common/secret"
@@ -176,14 +177,6 @@ func renderChart(scheme *runtime.Scheme) (*gatewayAPIResources, error) {
 		return nil, fmt.Errorf("failed to load gateway-helm chart: %w", err)
 	}
 
-	actionConfig := new(action.Configuration)
-	helmClient := action.NewInstall(actionConfig)
-	helmClient.DryRun = true
-	helmClient.ClientOnly = true
-	helmClient.IncludeCRDs = true
-	helmClient.Namespace = DeploymentNamespace
-	helmClient.ReleaseName = ReleaseName
-
 	opts := &helmOpts{
 		Config: &helmConfig{EnvoyGateway: &helmEnvoyGateway{
 			Provider: &helmProvider{
@@ -199,7 +192,7 @@ func renderChart(scheme *runtime.Scheme) (*gatewayAPIResources, error) {
 		return nil, fmt.Errorf("failed to convert helm values: %w", err)
 	}
 
-	rel, err := helmClient.Run(chart, values)
+	rel, err := helm.Render(chart, values, ReleaseName, DeploymentNamespace, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render gateway-helm chart: %w", err)
 	}
@@ -470,9 +463,9 @@ func (pr *gatewayAPIImplementationComponent) ObjectsBeforeOverrides() ([]client.
 	// Helm-rendered envoy-gateway controller in calico-system.
 	objs = append(objs, pr.controllerObjects()...)
 
-	// Render each GatewayClass declared on the CR. The controller patches in
-	// the default [{Name: "tigera-gateway-class"}] when Spec.GatewayClasses is
-	// nil, so this loop is the single source of truth for what gets emitted.
+	// Render each GatewayClass declared on the CR. The controller defaults a nil
+	// Spec.GatewayClasses to [{Name: "tigera-gateway-class"}] in memory, so this
+	// loop is the single source of truth for what gets emitted.
 	for i := range pr.cfg.GatewayAPI.Spec.GatewayClasses {
 		className := pr.cfg.GatewayAPI.Spec.GatewayClasses[i].Name
 		proxy := pr.envoyProxyConfig(className, common.CalicoNamespace, pr.cfg.CustomEnvoyProxies[className], &(pr.cfg.GatewayAPI.Spec.GatewayClasses[i]))
@@ -839,15 +832,41 @@ func (pr *gatewayAPIImplementationComponent) envoyProxyConfig(className, ns stri
 	if pr.cfg.TrustedBundle != nil {
 		bundleVolume := pr.cfg.TrustedBundle.Volume()
 		bundleMounts := pr.cfg.TrustedBundle.VolumeMounts(pr.SupportedOSType())
+		// Envoy Gateway reads BackendTLSPolicy wellKnownCACertificates: System from a fixed path.
+		for _, m := range bundleMounts {
+			if m.SubPath == certificatemanagement.RHELRootCertificateBundleName {
+				m.MountPath = "/etc/ssl/certs/ca-certificates.crt"
+				bundleMounts = append(bundleMounts, m)
+				break
+			}
+		}
+		// Envoy Gateway merges container volumeMounts by name, so mounts that share a volume
+		// name collapse to the last one. Give each mount its own volume over the same ConfigMap.
+		bundleVolumes := []corev1.Volume{bundleVolume}
+		for i := 1; i < len(bundleMounts); i++ {
+			v := *bundleVolume.DeepCopy()
+			v.Name = fmt.Sprintf("%s-%d", bundleVolume.Name, i)
+			bundleMounts[i].Name = v.Name
+			bundleVolumes = append(bundleVolumes, v)
+		}
+		// Restart the proxy pods when the bundle changes; subPath mounts never refresh in place.
+		var pod *envoyapi.KubernetesPodSpec
 		if envoyProxy.Spec.Provider.Kubernetes.EnvoyDaemonSet != nil {
 			ds := envoyProxy.Spec.Provider.Kubernetes.EnvoyDaemonSet
-			ds.Pod.Volumes = append(ds.Pod.Volumes, bundleVolume)
 			ds.Container.VolumeMounts = append(ds.Container.VolumeMounts, bundleMounts...)
+			pod = ds.Pod
 		} else {
 			dep := envoyProxy.Spec.Provider.Kubernetes.EnvoyDeployment
-			dep.Pod.Volumes = append(dep.Pod.Volumes, bundleVolume)
 			dep.Container.VolumeMounts = append(dep.Container.VolumeMounts, bundleMounts...)
+			pod = dep.Pod
 		}
+		pod.Volumes = append(pod.Volumes, bundleVolumes...)
+		annotations := maps.Clone(pod.Annotations)
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		maps.Copy(annotations, pr.cfg.TrustedBundle.HashAnnotations())
+		pod.Annotations = annotations
 	}
 
 	return envoyProxy

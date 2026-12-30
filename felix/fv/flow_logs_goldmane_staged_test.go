@@ -331,6 +331,19 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 			// Wait for felix to see and program some expected nflog entries, and for the cluster IP to appear.
 			Eventually(getRuleFunc(tc.Felixes[0], "APE0|gnp/default.ep1-1-allow-all"), "10s", "1s").ShouldNot(HaveOccurred())
 			Eventually(getRuleFunc(tc.Felixes[1], "APE0|gnp/default.ep1-1-allow-all"), "10s", "1s").Should(HaveOccurred())
+			// Felix 1 must enforce every policy its expected flows name before any traffic runs: a packet
+			// that beats a policy update is logged with the older policy set, as an extra flow.
+			for _, prefix := range []string{
+				"API0|np/default/tier1.np1-1",
+				"PPI1|np/default/tier1.np1-1",
+				"PPE0|np/default/tier1.np1-1",
+				"DPE1|np/default/tier1.np1-1",
+				"DPI0|np/default/tier2.np2-4",
+				"DPE0|gnp/tier2.gnp2-2",
+				"API0|np/default/default.np3-3",
+			} {
+				Eventually(getRuleFunc(tc.Felixes[1], prefix), "10s", "1s").ShouldNot(HaveOccurred())
+			}
 			// When policies are programmed, make sure no staged policy is programmed. Staged policies must be skipped.
 			Consistently(func() error {
 				for _, f := range tc.Felixes {
@@ -354,6 +367,12 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 
 			bpfWaitForGlobalNetworkPolicy(tc.Felixes[0], ep1_1.InterfaceName, "ingress", "default.ep1-1-allow-all")
 			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_2.InterfaceName, "ingress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_2.InterfaceName, "ingress", "default", "default.np3-3")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_2.InterfaceName, "egress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_1.InterfaceName, "ingress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_1.InterfaceName, "egress", "default", "tier1.np1-1")
+			bpfWaitForNetworkPolicy(tc.Felixes[1], ep2_3.InterfaceName, "ingress", "default", "tier2.np2-4")
+			bpfWaitForGlobalNetworkPolicy(tc.Felixes[1], ep2_3.InterfaceName, "egress", "tier2.gnp2-2")
 
 			// When policies are programmed, make sure no staged policy is programmed. Staged policies must be skipped.
 			Consistently(func() error {
@@ -1703,6 +1722,72 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 		}
 	}
 
+	// Pending policies are re-evaluated for live flows and the latest verdict replaces the earlier one
+	// in the next flow log, so the staged policy may only change once the round-1 flow has been
+	// exported with its original end-of-tier deny verdict.
+	waitForStagedDenyFlows := func() {
+		flowTester := flowlogs.NewFlowTester(flowlogs.FlowTesterOptions{
+			ExpectLabels:           true,
+			ExpectEnforcedPolicies: true,
+			ExpectPendingPolicies:  true,
+			MatchEnforcedPolicies:  true,
+			MatchPendingPolicies:   true,
+			Includes: []flowlogs.IncludeFilter{
+				flowlogs.IncludeByDestPort(wepPort),
+				flowlogs.IncludeByDestPort(wep2Port),
+			},
+		})
+
+		ep1_1_Meta := endpoint.Metadata{
+			Type:           "wep",
+			Namespace:      "default",
+			Name:           flowlog.FieldNotIncluded,
+			AggregatedName: ep1_1.Name,
+		}
+		ep2_1_Meta := endpoint.Metadata{
+			Type:           "wep",
+			Namespace:      "default",
+			Name:           flowlog.FieldNotIncluded,
+			AggregatedName: ep2_1.Name,
+		}
+
+		aggrTuple := tuple.Make(flowlog.EmptyIP, flowlog.EmptyIP, 6, flowlogs.SourcePortIsNotIncluded, wepPort)
+
+		Eventually(func() error {
+			for ii, reporter := range []flowlog.ReporterType{flowlog.ReporterSrc, flowlog.ReporterDst} {
+				if err := flowTester.PopulateFromFlowLogs(tc.Felixes[ii]); err != nil {
+					return fmt.Errorf("Unable to populate flow tester from flow logs: %v", err)
+				}
+
+				flowTester.CheckFlow(
+					flowlog.FlowLog{
+						FlowMeta: flowlog.FlowMeta{
+							Tuple:      aggrTuple,
+							SrcMeta:    ep1_1_Meta,
+							DstMeta:    ep2_1_Meta,
+							DstService: flowlog.EmptyService,
+							Action:     "allow",
+							Reporter:   reporter,
+						},
+						FlowEnforcedPolicySet: flowlog.FlowPolicySet{
+							"0|tier1|np:default/tier1.np1-1|pass|0": {},
+							"1|__PROFILE__|pro:kns.default|allow|0": {},
+						},
+						FlowPendingPolicySet: flowlog.FlowPolicySet{
+							"0|tier1|np:default/tier1.np1-1|pass|0":   {},
+							"1|tier2|snp:default/tier2.np2-1|deny|-1": {},
+						},
+					},
+				)
+
+				if err := flowTester.Finish(); err != nil {
+					return fmt.Errorf("Staged deny flow not yet reported by Felix[%d]:\n%v", ii, err)
+				}
+			}
+			return nil
+		}, "30s", "1s").ShouldNot(HaveOccurred())
+	}
+
 	It("get expected flow logs with pending policies", func() {
 		// Describe the connectivity that we now expect.
 		// For ep1_1 -> ep2_1 we use the service cluster IP to test service info in the flow log
@@ -1713,6 +1798,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 		cc.CheckConnectivity()
 
 		flowlogs.WaitForConntrackScan(bpfEnabled)
+		waitForStagedDenyFlows()
 
 		// Configured staged allow.
 		configureStagedAllow()
@@ -1872,6 +1958,7 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ goldmane flow log with stag
 		cc.CheckConnectivity()
 
 		flowlogs.WaitForConntrackScan(bpfEnabled)
+		waitForStagedDenyFlows()
 
 		// Configured staged pass.
 		configureStagedPass()

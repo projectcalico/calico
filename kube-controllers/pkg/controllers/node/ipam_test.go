@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -406,6 +407,37 @@ var _ = Describe("IPAM controller UTs", func() {
 		c.onPoolDeleted(poolName)
 		Expect(testutil.CollectAndCount(poolSizeGauge)).To(BeZero())
 		Expect(testutil.CollectAndCount(poolReservedGauge)).To(BeZero())
+	})
+
+	It("should publish IPv6 pool gauges too large for an int", func() {
+		c.Start(stopChan)
+		resume := c.pause()
+		defer resume()
+
+		poolSizeGauge.Reset()
+		poolReservedGauge.Reset()
+		poolName := "big-v6-gauge-test-pool"
+		poolKVP := model.KVPair{
+			Key: model.ResourceKey{Kind: apiv3.KindIPPool, Name: poolName},
+			Value: &apiv3.IPPool{
+				ObjectMeta: metav1.ObjectMeta{Name: poolName},
+				Spec:       apiv3.IPPoolSpec{CIDR: "fd11:1::/48"},
+			},
+		}
+		dataFeed.OnUpdates([]bapi.Update{{KVPair: poolKVP}})
+		c.handleUpdate(poolKVP)
+		dataFeed.OnUpdates([]bapi.Update{{KVPair: model.KVPair{
+			Key: model.ResourceKey{Kind: apiv3.KindIPReservation, Name: "big-v6-reservation"},
+			Value: &apiv3.IPReservation{
+				ObjectMeta: metav1.ObjectMeta{Name: "big-v6-reservation"},
+				Spec:       apiv3.IPReservationSpec{ReservedCIDRs: []string{"fd11:1::/63"}},
+			},
+		}}})
+
+		c.updatePoolMetrics()
+		labels := prometheus.Labels{"ippool": poolName}
+		Expect(testutil.ToFloat64(poolSizeGauge.With(labels))).To(Equal(math.Ldexp(1, 80)))
+		Expect(testutil.ToFloat64(poolReservedGauge.With(labels))).To(Equal(math.Ldexp(1, 65)))
 	})
 
 	It("should keep publishing pool gauges for a Terminating pool until it is gone", func() {

@@ -17,6 +17,7 @@ package intdataplane
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -63,6 +64,9 @@ type vxlanManager struct {
 	mtu             int
 	vniFilter       bool
 
+	// Remote BPF dual-stack nodes have one device, with the IPv4 VTEP MAC.
+	preferV4MAC bool
+
 	// Indicates if configuration has changed since the last apply.
 	vtepsDirty        bool
 	externalNodeCIDRs []string
@@ -78,18 +82,45 @@ type vxlanMgrOption func(m *vxlanManager)
 func vxlanMgrWithDualStack() vxlanMgrOption {
 	return func(m *vxlanManager) {
 		m.routeMgr.maintainIPOnly = true
+		m.preferV4MAC = true
+	}
+}
+
+// vxlanMgrWithTunnelIfindexCallback reports the tunnel device's ifindex so the legs of a replaced device can be repointed.
+func vxlanMgrWithTunnelIfindexCallback(cb func(device string, ifindex int)) vxlanMgrOption {
+	return func(m *vxlanManager) {
+		m.routeMgr.onTunnelIfindex = cb
 	}
 }
 
 // vxlanMgrWithVNIFilter makes the flow-based BPF device accept only Calico's VNIs, so
 // other VXLAN devices can share its port. overlayVNI is the VNI that BPF encapsulates with.
 // BPF decaps the NodePort VNI on host endpoints, so the filter only reserves it.
+// An existing unfiltered device is replaced only after allowVNIFilterRecreate.
 func vxlanMgrWithVNIFilter(overlayVNI uint32) vxlanMgrOption {
 	return func(m *vxlanManager) {
 		m.vniFilter = true
 		m.routeMgr.vniFilterSupported = true
-		m.routeMgr.tunnelVNIs = []uint32{overlayVNI, bpfnat.NodePortVXLANTunnelVNI}
+		m.routeMgr.deferVNIFilterRecreate.Store(true)
+		m.routeMgr.overlayVNIErr = checkBPFOverlayVNI(overlayVNI)
+		if m.routeMgr.overlayVNIErr != nil {
+			m.routeMgr.tunnelVNIs = []uint32{bpfnat.NodePortVXLANTunnelVNI}
+		} else {
+			m.routeMgr.tunnelVNIs = []uint32{overlayVNI, bpfnat.NodePortVXLANTunnelVNI}
+		}
 	}
+}
+
+// checkBPFOverlayVNI returns why overlayVNI can't go in the VNI filter. The overlay VNI is
+// VXLANVNI unless it is the fixed ID shared with IPIP/WireGuard, so the error names VXLANVNI.
+func checkBPFOverlayVNI(overlayVNI uint32) error {
+	switch overlayVNI {
+	case 0:
+		return errors.New("VXLANVNI 0 is not supported by the eBPF dataplane: the kernel's VXLAN VNI filter rejects VNI 0")
+	case bpfnat.NodePortVXLANTunnelVNI:
+		return fmt.Errorf("VXLANVNI %d is reserved by the eBPF dataplane for NodePort forwarding", overlayVNI)
+	}
+	return nil
 }
 
 type VXLANFDB interface {
@@ -176,6 +207,9 @@ func newVXLANManagerWithShims(
 	for _, o := range opts {
 		o(m)
 	}
+	if m.vniFilter && !m.routeMgr.maintainIPOnly {
+		m.routeMgr.registerVNIFilterHealth()
+	}
 
 	m.routeMgr.setTunnelRouteFunc(m.tunnelRoute)
 	m.routeMgr.triggerRouteUpdate()
@@ -255,7 +289,11 @@ func (m *vxlanManager) updateNeighborsAndAllowedSources() {
 	// Collect the L2 neighbors and the VTEPS.
 	var l2routes []vxlanfdb.VTEP
 	for _, u := range m.vtepsByNode {
-		mac, err := parseMacForIPVersion(u, m.ipVersion)
+		macVersion := m.ipVersion
+		if m.preferV4MAC && u.Mac != "" {
+			macVersion = 4
+		}
+		mac, err := parseMacForIPVersion(u, macVersion)
 		if err != nil {
 			// Don't block programming of other VTEPs if somehow we receive one with a bad mac.
 			m.logCtx.WithError(err).Warn("Failed to parse VTEP mac address")

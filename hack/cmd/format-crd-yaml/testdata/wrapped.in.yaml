@@ -1,0 +1,31 @@
+x:
+- message: m
+  reason: FieldValueInvalid
+  rule: 'self.split('':'').all(p, p.matches(''^[0-9]{1,10}$'')
+    && int(p) <= (size(self.split('':'')) == 2 ? 65535 : 4294967295))'
+  deep:
+    deeper:
+      deepest:
+        evenmore:
+          rule: 'self.split('':'').all(p, p.matches(''^[0-9]{1,10}$'')
+            && int(p) <= 65535)'
+y:
+  description: short first
+    second
+  other: w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w end
+    second
+z:
+  a1:
+    a2:
+      a3:
+        a4:
+          a5:
+            a6:
+              a7:
+                a8:
+                  a9:
+                    a10:
+                      a11:
+                        a12:
+                          rule: 'self.split('':'').all(p, p.matches(''^[0-9]{1,10}$'')
+                            && int(p) <= 65535)'

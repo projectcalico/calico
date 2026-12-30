@@ -33,6 +33,7 @@ import (
 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
 	"k8s.io/utils/ptr"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/images"
@@ -40,8 +41,8 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Networking),
-	describe.WithFeature("Pods"),
+	describe.Covers(area.Pods),
+	describe.RunsAnywhere(),
 	"Pod Termination Grace Period",
 	func() {
 		f := utils.NewDefaultFramework("pod-termination")
@@ -187,6 +188,9 @@ var _ = describe.CalicoDescribe(
 						Ports: []networkingv1.NetworkPolicyPort{
 							{Protocol: &protocolTCP, Port: &intstr.IntOrString{Type: intstr.Int, IntVal: int32(targetPort)}},
 							{Protocol: &protocolUDP, Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 53}},
+							// OpenShift's dns-default service maps port 53 to 5353 on the DNS pods,
+							// and policy is evaluated after the service DNAT, so allow 5353 too.
+							{Protocol: &protocolUDP, Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 5353}},
 						},
 					}},
 				},

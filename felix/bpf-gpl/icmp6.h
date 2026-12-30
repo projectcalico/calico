@@ -120,12 +120,12 @@ static CALI_BPF_INLINE int icmp_v6_reply(struct cali_tc_ctx *ctx,
 	__u32 off = (CALI_F_L3 ? 0 : ETH_SIZE) + IP_SIZE;
 
 	for (i = 0; i < 10 && off < len; i++) {
-		int sz = 128;
-		if (off + sz >= len) {
-			sz = len - off;
+		/* 64-bit, so 6.1 verifiers link clang's copies of sz; the barrier keeps the bound checks. */
+		__s64 sz = (__s64)len - off;
+		barrier_var(sz);
+		if (sz <= 128) {
 			__builtin_memset(data, 0, sizeof(data));
-		}
-		if (sz > 128) {
+		} else {
 			sz = 128;
 		}
 		if (sz <= 0) {

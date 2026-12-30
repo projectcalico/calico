@@ -32,8 +32,7 @@ func addFlows(b *AggregationBucket, cache *diachronicCache, n int) {
 	for range n {
 		f := testutils.NewRandomFlow(now.Unix())
 		tf := types.ProtoToFlow(f)
-		cache.add(tf)
-		b.AddFlow(tf)
+		b.AddFlow(cache.add(tf), tf, 0)
 	}
 }
 
@@ -42,18 +41,16 @@ type diachronicCache struct {
 	d map[types.FlowKey]*DiachronicFlow
 }
 
-func (c *diachronicCache) add(f *types.Flow) {
+// add returns the DiachronicFlow for f's key, creating it if this is the first flow for the key.
+func (c *diachronicCache) add(f *types.Flow) *DiachronicFlow {
 	c.Lock()
 	defer c.Unlock()
-	if _, ok := c.d[*f.Key]; !ok {
-		c.d[*f.Key] = NewDiachronicFlow(f.Key, 0)
+	d, ok := c.d[*f.Key]
+	if !ok {
+		d = NewDiachronicFlow(f.Key, 0)
+		c.d[*f.Key] = d
 	}
-}
-
-func (c *diachronicCache) get(key types.FlowKey) *DiachronicFlow {
-	c.Lock()
-	defer c.Unlock()
-	return c.d[key]
+	return d
 }
 
 // setup configures a test. Each call to setup() creates a unique environment for the test to execute within,
@@ -70,7 +67,6 @@ func setup(t *testing.T) (context.Context, *diachronicCache, *AggregationBucket,
 
 	// Create a new Bucket for the test.
 	b := NewAggregationBucket(now, now.Add(15*time.Second))
-	b.lookupFlow = diachronics.get
 
 	return ctx, diachronics, b, func() { cancel() }
 }
@@ -181,8 +177,7 @@ func addNamespacedFlows(b *AggregationBucket, cache *diachronicCache, ns string,
 		f.Key.SourceNamespace = ns
 		f.Key.SourceName = fmt.Sprintf("%s-client-%d", ns, i)
 		tf := types.ProtoToFlow(f)
-		cache.add(tf)
-		b.AddFlow(tf)
+		b.AddFlow(cache.add(tf), tf, 0)
 	}
 }
 

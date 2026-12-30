@@ -30,6 +30,8 @@ import (
 	e2enode "k8s.io/kubernetes/test/e2e/framework/node"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -41,10 +43,9 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("IPAM"),
-	describe.RequiresCalicoIPAM(),
+	describe.Covers(area.IPAM),
+	describe.Requires(capability.CalicoIPAM),
 	describe.WithSerial(), // Modifies global state, so run serially.
-	describe.WithCategory(describe.Networking),
 	"IPAM GC",
 	func() {
 		var cli ctrlclient.Client
@@ -57,12 +58,9 @@ var _ = describe.CalicoDescribe(
 			cli, err = client.New(f.ClientConfig())
 			Expect(err).NotTo(HaveOccurred(), "failed to create controller-runtime client")
 
-			// Verify that the cluster uses Calico IPAM. The Installation resource
-			// provides a definitive answer when available; IP pools serve as a
-			// fallback indicator for manifest-based installs.
 			Expect(utils.UsesCalicoIPAM(cli)).To(BeTrue(), "cluster does not use Calico IPAM; this test requires Calico IPAM")
 
-			// Additionally verify IP pools exist as a sanity check.
+			// Verify IP pools exist as a sanity check.
 			poolList := &v3.IPPoolList{}
 			err = cli.List(context.Background(), poolList)
 			Expect(err).NotTo(HaveOccurred(), "failed to list IP pools")

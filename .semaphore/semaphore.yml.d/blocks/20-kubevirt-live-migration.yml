@@ -12,7 +12,19 @@
       - name: BUILD_CACHE_GROUP
         value: "calico"
       - name: E2E_TEST_CONFIG
-        value: "e2e/config/kind/kubevirt.yaml"
+        value: >-
+          ci-base.yaml
+          suite/kubevirt.yaml
+          quarantine/cal-500-kubevirt-ebgp-external-client.yaml
+          cluster/install/operator.yaml
+          cluster/capability/goldmane.yaml
+          cluster/api/v3-crds.yaml
+          cluster/dataplane/iptables.yaml
+          cluster/cni/calico.yaml
+          cluster/routing/bgp.yaml
+          cluster/platform/kind.yaml
+          cluster/ip-family/dual-stack.yaml
+          cluster/capability/mock-virt.yaml
       # Live migration's route-priority propagation is built on confd and BIRD
       # programming the cluster routes, and IPIP is not going to gain support
       # for Felix-programmed live migration. Pin the mode rather than rely on
@@ -45,7 +57,7 @@
           # Start external BIRD BGP peer container on the KIND Docker network.
           # Tests discover this container via the BIRD_BGPPEER_CONTAINER_NAME env var.
           - export BIRD_BGPPEER_CONTAINER_NAME=bird-bgp-peer
-          - docker run -d --name ${BIRD_BGPPEER_CONTAINER_NAME} --privileged --network kind calico/bird:v0.3.3-211-g9111ec3c
+          - docker run -d --name ${BIRD_BGPPEER_CONTAINER_NAME} --privileged --network kind calico/bird:v0.3.3-228-g4d6cbbeb
           # Run KubeVirt e2e tests
           - .semaphore/run-and-monitor e2e-kubevirt-kind.log make e2e-run KUBECONFIG=$(pwd)/hack/test/kind/kind-kubeconfig.yaml
     epilogue:

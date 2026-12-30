@@ -53,7 +53,7 @@ const (
 
 var emptyLabel = map[string]string{}
 
-var _ = Describe("flannel-migration-controller FV test", Ordered, ContinueOnFailure, func() {
+var _ = Describe("flannel-migration-controller FV test", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd                *containers.Container
 		migrationController *containers.Container

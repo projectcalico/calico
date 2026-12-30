@@ -34,8 +34,13 @@ import (
 func intPtr(i int32) *int32 { return &i }
 
 var (
+	// extended is a variant an extension serves, standing in for any variant but Calico.
+	extended = opv1.ProductVariant("Extended")
 	enabled  = opv1.NetworkPolicyManagementEnabled
 	disabled = opv1.NetworkPolicyManagementDisabled
+
+	flexVolumeDriverCleanupEnabled  = opv1.FlexVolumeDriverCleanupEnabled
+	flexVolumeDriverCleanupDisabled = opv1.FlexVolumeDriverCleanupDisabled
 )
 
 func npSpec(m *opv1.NetworkPolicyManagement) *opv1.NetworkPolicySpec {
@@ -64,7 +69,7 @@ var _ = Describe("Installation merge tests", func() {
 		Entry("Main only set", &opv1.Calico, nil, &opv1.Calico),
 		Entry("Second only set", nil, &opv1.Calico, &opv1.Calico),
 		Entry("Both set equal", &opv1.Calico, &opv1.Calico, &opv1.Calico),
-		Entry("Both set not matching", &opv1.Calico, &opv1.CalicoEnterprise, &opv1.CalicoEnterprise),
+		Entry("Both set not matching", &opv1.Calico, &extended, &extended),
 	)
 
 	DescribeTable("merge Registry", func(main, second, expect string) {
@@ -586,6 +591,19 @@ var _ = Describe("Installation merge tests", func() {
 		Entry("Both set not matching", "pathx", "pathy", "pathy"),
 	)
 
+	DescribeTable("merge FlexVolumeDriverCleanup", func(main, second, expect *opv1.FlexVolumeDriverCleanupType) {
+		m := opv1.InstallationSpec{FlexVolumeDriverCleanup: main}
+		s := opv1.InstallationSpec{FlexVolumeDriverCleanup: second}
+		inst := OverrideInstallationSpec(m, s)
+		Expect(inst.FlexVolumeDriverCleanup).To(Equal(expect))
+	},
+		Entry("Both unset", nil, nil, nil),
+		Entry("Main only set", &flexVolumeDriverCleanupDisabled, nil, &flexVolumeDriverCleanupDisabled),
+		Entry("Second only set", nil, &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled),
+		Entry("Both set equal", &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled),
+		Entry("Both set not matching", &flexVolumeDriverCleanupEnabled, &flexVolumeDriverCleanupDisabled, &flexVolumeDriverCleanupDisabled),
+	)
+
 	DescribeTable("merge CalicoRunHostPath", func(main, second, expect string) {
 		m := opv1.InstallationSpec{}
 		s := opv1.InstallationSpec{}
@@ -624,12 +642,12 @@ var _ = Describe("Installation merge tests", func() {
 		Entry("Both set not matching", "pathx", "pathy", "pathy"),
 	)
 
-	_1 := intstr.FromInt(1)
+	_1 := intstr.FromInt32(1)
 	_roll1 := appsv1.DaemonSetUpdateStrategy{
 		Type:          appsv1.RollingUpdateDaemonSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateDaemonSet{MaxUnavailable: &_1},
 	}
-	_2 := intstr.FromInt(2)
+	_2 := intstr.FromInt32(2)
 	_roll2 := appsv1.DaemonSetUpdateStrategy{
 		Type:          appsv1.RollingUpdateDaemonSetStrategyType,
 		RollingUpdate: &appsv1.RollingUpdateDaemonSet{MaxUnavailable: &_2},

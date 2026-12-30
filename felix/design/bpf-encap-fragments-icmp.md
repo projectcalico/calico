@@ -77,7 +77,9 @@ disjoint VNIs. Sending is not filtered.
 - **Upgrade:** the flag can't be toggled on a live device, so
   `vxlanLinksIncompat` recreates `vxlan.calico` once.
 - **Reconcile:** `ensureVNIFilter` (`route_mgr.go`) sets the exact VNI
-  set on every sync pass, repairing VNIs that other programs remove.
+  set on every sync pass, repairing VNIs that other programs remove. A
+  VNI it can't hold (overlay VNI 0 or `0xca11c0`, or one another device
+  owns) makes Felix non-ready via the `VXLANVNIFilter` health reporter.
 - **Classic devices:** a fixed-VNI device can never share a port with a
   flow-based one; the kernel shares a socket only between devices with
   identical receive flags.
@@ -190,6 +192,12 @@ than pinned to a specific device.
   `bpf_skb_set_tunnel_key` (or equivalent) on a flow-based device;
   the device will not apply anything that does not come in via the
   tunnel key.
+- The inner frame of an overlay packet carries the VTEP MACs. The
+  kernel writes them from a neighbour for each remote node IP on the
+  tunnel device. A `*tables` receiver drops any other inner frame as
+  `PACKET_OTHERHOST`; a BPF receiver accepts it, so BPF-only tests
+  do not catch a regression. In dual-stack, IPv6 shares the device
+  and uses the remote's IPv4 VTEP MAC.
 - Keep the positional arguments to `bpf_tc_set_globals` in
   `felix/bpf/libbpf/libbpf.go` aligned with its signature in
   `felix/bpf/libbpf/libbpf_api.h`. The C global-data struct is
@@ -227,12 +235,16 @@ IPv4-only.
 
 The algorithm:
 
-- If the first fragment arrives first, the defrag program creates a
-  **fragment-forwarding** conntrack entry (`cali_v4_frgfwd`,
-  `FwdMap` in `felix/bpf/ipfrags/map.go`) that records the L4
-  ports and the disposition reached by policy. Subsequent fragments
-  match on `(src_ip, dst_ip, ip_id)` and are allowed through without
-  policy re-evaluation.
+- If the first fragment arrives first, it records a
+  **fragment-forwarding** entry (`cali_v4_frgfwd`, `FwdMap` in
+  `felix/bpf/ipfrags/map.go`) with its L4 ports and mark. Every tc
+  program records and looks up these entries, so fragments the host
+  makes itself (e.g. to a pod's MTU) are covered too. A later fragment
+  matches on `(src_ip, dst_ip, ifindex, ip_id)`, takes the stored ports
+  and goes through conntrack and policy; one without an entry is
+  dropped. Programs other than from-HEP remove the entry on the last
+  fragment, relying on the host emitting fragments in order; from-HEP
+  leaves it to the timer.
   This holds for every protocol, ICMP included. An ICMP error or TCP
   RST that BPF sends in reply clears `CALI_ST_FIRST_FRAG`, so it
   records no entry of its own.

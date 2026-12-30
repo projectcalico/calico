@@ -117,6 +117,7 @@ func expectedProgramCount(programs map[hook.AttachType]hook.Layout) int {
 func runAttachTest(t *testing.T, ipv6Enabled bool) {
 	bpfmaps, err := bpfmap.CreateBPFMaps(ipv6Enabled)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	commonMaps := bpfmaps.CommonMaps
 	programsIng := commonMaps.ProgramsMaps[hook.Ingress].(*hook.ProgramsMap)
@@ -818,6 +819,7 @@ func TestAttachWithMultipleWorkloadUpdate(t *testing.T) {
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	commonMaps := bpfmaps.CommonMaps
 	programsIng := commonMaps.ProgramsMaps[hook.Ingress].(*hook.ProgramsMap)
@@ -1008,6 +1010,7 @@ func TestRepeatedAttach(t *testing.T) {
 	// must be attached to egress.
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	bpfEpMgr, err := newBPFTestEpMgr(
 		&linux.Config{
@@ -1061,6 +1064,7 @@ func TestCTLBAttach(t *testing.T) {
 	testCtlbAttach := func(v4, v6 bool) {
 		bpfmaps, err := bpfmap.CreateBPFMaps(false)
 		Expect(err).NotTo(HaveOccurred())
+		defer bpfmaps.Close()
 
 		commonMaps := bpfmaps.CommonMaps
 		err = nat.InstallConnectTimeLoadBalancer(v4, v6, "", "debug", 60*time.Second, false, commonMaps.CTLBProgramsMaps)
@@ -1146,8 +1150,14 @@ func TestCTLBAttach(t *testing.T) {
 
 func TestAttachInterfaceRecreate(t *testing.T) {
 	RegisterTestingT(t)
+
+	if !tc.IsTcxSupported() {
+		t.Skip("TCX not supported on this kernel")
+	}
+
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	loglevel := "off"
 	bpfEpMgr, err := newBPFTestEpMgr(
@@ -1242,8 +1252,14 @@ func TestAttachInterfaceRecreate(t *testing.T) {
 
 func TestAttachTcx(t *testing.T) {
 	RegisterTestingT(t)
+
+	if !tc.IsTcxSupported() {
+		t.Skip("TCX not supported on this kernel")
+	}
+
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	loglevel := "off"
 	bpfConfig := &linux.Config{
@@ -1370,11 +1386,12 @@ func TestAttachNetkit(t *testing.T) {
 	RegisterTestingT(t)
 
 	if !tc.IsNetkitSupported() {
-		t.Skip("Netkit not supported on this kernel")
+		skipNoNetkit(t)
 	}
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	loglevel := "off"
 	bpfConfig := &linux.Config{
@@ -1459,7 +1476,7 @@ func TestReadyLinkAttachmentIsKept(t *testing.T) {
 		t.Run(tcase.name, func(t *testing.T) {
 			RegisterTestingT(t)
 			if tcase.netkit && !tc.IsNetkitSupported() {
-				t.Skip("Netkit not supported on this kernel")
+				skipNoNetkit(t)
 			}
 			if !tcase.netkit && !tc.IsTcxSupported() {
 				t.Skip("TCX not supported on this kernel")
@@ -1467,6 +1484,7 @@ func TestReadyLinkAttachmentIsKept(t *testing.T) {
 
 			bpfmaps, err := bpfmap.CreateBPFMaps(false)
 			Expect(err).NotTo(HaveOccurred())
+			defer bpfmaps.Close()
 			bpfEpMgr, err := newBPFTestEpMgr(
 				&linux.Config{
 					Hostname:            "uthost",
@@ -1559,6 +1577,7 @@ func TestLogFilters(t *testing.T) {
 
 	bpfmaps, err := bpfmap.CreateBPFMaps(false)
 	Expect(err).NotTo(HaveOccurred())
+	defer bpfmaps.Close()
 
 	commonMaps := bpfmaps.CommonMaps
 
@@ -1715,4 +1734,13 @@ func BenchmarkAttachProgram(b *testing.B) {
 			b.Fatalf("AttachProgram failed: %s", err)
 		}
 	}
+}
+
+// skipNoNetkit skips a netkit test, unless the kernel matrix runner set EXPECT_NETKIT=1.
+func skipNoNetkit(t *testing.T) {
+	t.Helper()
+	if os.Getenv("EXPECT_NETKIT") == "1" {
+		t.Fatal("Netkit not supported on this kernel, but EXPECT_NETKIT=1")
+	}
+	t.Skip("Netkit not supported on this kernel")
 }

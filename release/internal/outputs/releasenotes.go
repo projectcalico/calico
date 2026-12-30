@@ -29,10 +29,8 @@ import (
 	"github.com/google/go-github/v53/github"
 	"github.com/sirupsen/logrus"
 
-	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/fsutil"
-	igithub "github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/version"
 )
 
@@ -201,7 +199,7 @@ func outputReleaseNotes(issueDataList []*ReleaseNoteIssueData, outputFilePath st
 
 // ReleaseNotes generates release notes for a milestone
 // and outputs it to a file in <outputDir>/release-notes/<milestone>-release-notes.md
-func ReleaseNotes(r command.CommandRunner, owner, repoRootDir, outputDir string, ver version.Version) (string, error) {
+func ReleaseNotes(githubClient *github.Client, owner, repoRootDir, outputDir string, ver version.Version) (string, error) {
 	if outputDir == "" && repoRootDir == "" {
 		return "", fmt.Errorf("either outputDir or repoRootDir must be set")
 	}
@@ -215,7 +213,6 @@ func ReleaseNotes(r command.CommandRunner, owner, repoRootDir, outputDir string,
 
 	logrus.Infof("Generating release notes for %s", ver.String())
 	milestone := ver.Milestone(defaults.ProductName)
-	githubClient := igithub.Client(r)
 	releaseNoteDataList := []*ReleaseNoteIssueData{}
 	opts := &github.MilestoneListOptions{
 		State: string(openState),
@@ -282,4 +279,18 @@ func releaseNoteFilePathFromDir(dir, version string) string {
 
 func ReleaseNoteFilePath(repoRootDir, version string) string {
 	return releaseNoteFilePathFromDir(releaseNoteDirPath(repoRootDir), version)
+}
+
+// CheckReleaseNotes fails unless path is a non-empty file.
+func CheckReleaseNotes(path string) error {
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return fmt.Errorf("release notes file is invalid: %w", err)
+	case info.IsDir():
+		return fmt.Errorf("release notes file is invalid: %s is a directory", path)
+	case info.Size() == 0:
+		return fmt.Errorf("release notes file is invalid: %s is empty", path)
+	}
+	return nil
 }

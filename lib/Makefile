@@ -10,7 +10,7 @@ PACKAGE_NAME = github.com/projectcalico/calico/lib
 include ../lib.Makefile
 
 gen-mocks:
-	$(DOCKER_RUN) $(CALICO_BUILD) sh -c 'cd httpmachinery && mockery'
+	$(DOCKER_GO_BUILD) sh -c 'cd httpmachinery && mockery'
 
 gen-files: gen-mocks
 

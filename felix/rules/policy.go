@@ -17,6 +17,7 @@ package rules
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -107,6 +108,39 @@ func (r *DefaultRuleRenderer) ProfileToIptablesChains(profileID *types.ProfileID
 		),
 	}
 	return
+}
+
+// NonFilterTableChains adapts policy and profile chains rendered for the filter table to the raw
+// and mangle tables, which always deny with DROP. iptables only allows REJECT in the filter table,
+// and nftables drops there too for consistency. A chain with no deny rule is returned as is, so
+// every table can share it. A chain with a deny rule is shallow-copied with DROP swapped in.
+func (r *DefaultRuleRenderer) NonFilterTableChains(chains []*generictables.Chain) []*generictables.Chain {
+	filterDeny := r.iptablesFilterDenyAction
+	nonFilterDeny := r.nonFilterTableRenderer.iptablesFilterDenyAction
+
+	// With a DROP deny action the filter chains are already valid in every table.
+	if filterDeny == nonFilterDeny {
+		return chains
+	}
+	isDeny := func(rule generictables.Rule) bool { return rule.Action == filterDeny }
+	out := make([]*generictables.Chain, len(chains))
+	for i, c := range chains {
+		if !slices.ContainsFunc(c.Rules, isDeny) {
+			out[i] = c
+			continue
+		}
+
+		// Clone the rule slice before swapping, because the filter table keeps the original chain.
+		cp := *c
+		cp.Rules = slices.Clone(c.Rules)
+		for j := range cp.Rules {
+			if isDeny(cp.Rules[j]) {
+				cp.Rules[j].Action = nonFilterDeny
+			}
+		}
+		out[i] = &cp
+	}
+	return out
 }
 
 func (r *DefaultRuleRenderer) ProtoRulesToIptablesRules(
@@ -744,7 +778,8 @@ func (r *DefaultRuleRenderer) CombineMatchAndActionsForProtoRule(
 			})
 		}
 
-		// We defer to DropActions() to allow for "sandbox" mode.
+		// We defer to DropActions() to allow for "sandbox" mode. Raw and mangle copies of this chain
+		// find denies by this exact action to swap in DROP, so a deny must stay one rule.
 		rules = append(rules, generictables.Rule{
 			Match:  r.NewMatch(),
 			Action: r.IptablesFilterDenyAction(),

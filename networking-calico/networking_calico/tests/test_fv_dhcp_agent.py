@@ -182,7 +182,7 @@ class TestFVDhcpAgent(unittest.TestCase):
         shutil.rmtree("default.etcd", ignore_errors=True)
         self.etcd = subprocess.Popen(
             [
-                "/usr/local/bin/etcd",
+                shutil.which("etcd") or "/usr/local/bin/etcd",
                 "--advertise-client-urls",
                 "http://127.0.0.1:2379",
                 "--listen-client-urls",
@@ -243,6 +243,11 @@ class TestFVDhcpAgent(unittest.TestCase):
         self.namespace = datamodel_v3.get_namespace(self.region_string)
 
         self.agent = CalicoDhcpAgent()
+
+        # Stop the network cache's cleanup loop at the end, as DhcpAgent.stop() would.
+        # From Neutron 2026.1 it runs in a real, non-daemon thread, which would
+        # otherwise keep the test process from exiting.
+        self.addCleanup(self.agent.cache.cleanup_loop.stop)
 
         # Divert all driver calls to the fake dnsmasq fleet.
         self.fake_fleet = FakeDnsmasqFleet()

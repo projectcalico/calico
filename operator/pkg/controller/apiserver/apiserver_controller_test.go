@@ -434,7 +434,7 @@ var _ = Describe("apiserver controller tests", func() {
 			Expect(policies.Items).To(HaveLen(0))
 		})
 
-		It("should create the cert secrets in the correct namespace when migrating from calico to enterprise", func() {
+		It("should create the cert secrets in the calico-system namespace", func() {
 			Expect(netv1.SchemeBuilder.AddToScheme(scheme)).ShouldNot(HaveOccurred())
 			installation.Spec.Variant = operatorv1.Calico
 			installation.Status.Variant = operatorv1.Calico

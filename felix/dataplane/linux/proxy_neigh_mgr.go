@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -60,6 +61,20 @@ type serviceID struct {
 	Name      string
 }
 
+// lbNode is a node in the LoadBalancer VIP hash ring.
+type lbNode struct {
+	hostname string
+
+	// subnets are the subnets of the node's interfaces, from its Node resource.
+	subnets []net.IPNet
+}
+
+// hasSubnetContaining reports whether any of the node's interface subnets
+// contains ip.
+func (n lbNode) hasSubnetContaining(ip net.IP) bool {
+	return slices.ContainsFunc(n.subnets, func(s net.IPNet) bool { return s.Contains(ip) })
+}
+
 // arpClient abstracts the mdlayher/arp.Client for testing.
 type arpClient interface {
 	Read() (*arp.Packet, *ethernet.Frame, error)
@@ -81,7 +96,7 @@ type ndpConn interface {
 
 type (
 	arpClientFactory func(ifaceName string) (arpClient, net.HardwareAddr, error)
-	ndpConnFactory   func(ifaceName string) (ndpConn, net.HardwareAddr, error)
+	ndpConnFactory   func(ifaceName string) (ndpConn, net.HardwareAddr, netip.Addr, error)
 )
 
 // tickerShim is the minimal slice of *time.Ticker the periodic re-announce loop
@@ -125,9 +140,18 @@ type proxyNeighManager struct {
 	// lbServiceIPs maps service ID to LoadBalancer ingress IP strings.
 	lbServiceIPs map[serviceID][]string
 
-	// nodeRing is a consistent hash ring of the cluster's hostnames, used to
-	// pick the single node that answers ARP/NDP for each LoadBalancer VIP.
-	nodeRing *hashring.Ring[string]
+	// nodeRing is a consistent hash ring of nodes, keyed by hostname, that picks
+	// the node answering for each LoadBalancer VIP.
+	nodeRing *hashring.Ring[lbNode]
+
+	// ownedLBIPs holds the LoadBalancer IPs this node won. electLBIPs recomputes
+	// it when lbElectionDirty is set.
+	ownedLBIPs      []string
+	lbElectionDirty bool
+
+	// unannouncedLBIPs holds the LoadBalancer IPs outside every node's interface
+	// subnets.
+	unannouncedLBIPs set.Set[string]
 
 	// noEncapPools maps IPPool ID to the pool's parsed CIDR.
 	noEncapPools map[string]net.IPNet
@@ -185,14 +209,14 @@ func newProxyNeighManager(dpConfig Config, ipVersion uint8) *proxyNeighManager {
 			return c, ifi.HardwareAddr, nil
 		}
 	} else {
-		nf = func(ifaceName string) (ndpConn, net.HardwareAddr, error) {
+		nf = func(ifaceName string) (ndpConn, net.HardwareAddr, netip.Addr, error) {
 			ifi, err := net.InterfaceByName(ifaceName)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, netip.Addr{}, err
 			}
-			conn, _, err := ndp.Listen(ifi, ndp.LinkLocal)
+			conn, addr, err := ndp.Listen(ifi, ndp.LinkLocal)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, netip.Addr{}, err
 			}
 			// Set the ICMPV6 filter to only deliver Neighbor Solicitations
 			var f ipv6.ICMPFilter
@@ -200,9 +224,9 @@ func newProxyNeighManager(dpConfig Config, ipVersion uint8) *proxyNeighManager {
 			f.Accept(ipv6.ICMPTypeNeighborSolicitation)
 			if err := conn.SetICMPFilter(&f); err != nil {
 				_ = conn.Close()
-				return nil, nil, err
+				return nil, nil, netip.Addr{}, err
 			}
-			return conn, ifi.HardwareAddr, nil
+			return conn, ifi.HardwareAddr, addr, nil
 		}
 	}
 	return newProxyNeighManagerWithShims(dpConfig, ipVersion, nl, af, nf, readDeadlineInterval, dpConfig.LocalSubnetL2ReachabilityRefreshInterval)
@@ -249,7 +273,8 @@ func newProxyNeighManagerWithShims(
 		hostIfaceToCIDRs: make(map[string][]net.IPNet),
 		localWorkloadIPs: make(map[types.WorkloadEndpointID][]string),
 		lbServiceIPs:     make(map[serviceID][]string),
-		nodeRing:         hashring.New[string](hashring.WithReplicas(100)),
+		nodeRing:         hashring.New[lbNode](hashring.WithReplicas(100)),
+		unannouncedLBIPs: set.New[string](),
 		noEncapPools:     make(map[string]net.IPNet),
 		listeners:        make(map[string]*ifaceListener),
 		nlHandle:         nl,
@@ -321,7 +346,7 @@ func (m *proxyNeighManager) OnUpdate(protoBufMsg any) {
 		if v1.ServiceType(msg.Type) != v1.ServiceTypeLoadBalancer {
 			if _, ok := m.lbServiceIPs[svcKey]; ok {
 				delete(m.lbServiceIPs, svcKey)
-				m.dirty = true
+				m.markElectionDirty()
 			}
 			return
 		}
@@ -340,10 +365,10 @@ func (m *proxyNeighManager) OnUpdate(protoBufMsg any) {
 		}).Debug("Proxy neighbor manager received ServiceUpdate")
 		if len(lbIPs) > 0 {
 			m.lbServiceIPs[svcKey] = lbIPs
-			m.dirty = true
+			m.markElectionDirty()
 		} else if _, ok := m.lbServiceIPs[svcKey]; ok {
 			delete(m.lbServiceIPs, svcKey)
-			m.dirty = true
+			m.markElectionDirty()
 		}
 
 	case *proto.ServiceRemove:
@@ -351,34 +376,31 @@ func (m *proxyNeighManager) OnUpdate(protoBufMsg any) {
 		if _, ok := m.lbServiceIPs[svcKey]; ok {
 			logrus.WithField("service", svcKey).Debug("Proxy neighbor manager received ServiceRemove")
 			delete(m.lbServiceIPs, svcKey)
-			m.dirty = true
+			m.markElectionDirty()
 		}
 
 	case *proto.HostMetadataUpdate:
-		// Skip nodes that have no address for this manager's IP version —
-		// they can't host pods/VIPs in our family, so they shouldn't be in
-		// the hash ring.
+		// Nodes that have no address for this manager's IP version can't
+		// host pods/VIPs in our family, so they don't belong in the hash
+		// ring, including a node whose address has just been removed.
 		addr := msg.Ipv4Addr
 		if m.ipVersion == 6 {
 			addr = msg.Ipv6Addr
 		}
 		if addr == "" {
+			m.removeRingNode(msg.Hostname)
 			return
 		}
-		before := m.nodeRing.Len()
-		m.nodeRing.Insert(msg.Hostname, msg.Hostname)
-		if m.nodeRing.Len() != before {
-			logrus.WithField("hostname", msg.Hostname).Debug("Proxy neighbor manager received HostMetadataUpdate")
-			m.dirty = true
-		}
+		node := lbNode{hostname: msg.Hostname, subnets: parseSubnets(msg.InterfaceCidrs)}
+		logrus.WithFields(logrus.Fields{
+			"hostname": msg.Hostname,
+			"subnets":  node.subnets,
+		}).Debug("Proxy neighbor manager received HostMetadataUpdate")
+		m.nodeRing.Insert(msg.Hostname, node)
+		m.markElectionDirty()
 
 	case *proto.HostMetadataRemove:
-		before := m.nodeRing.Len()
-		m.nodeRing.Remove(msg.Hostname)
-		if m.nodeRing.Len() != before {
-			logrus.WithField("hostname", msg.Hostname).Debug("Proxy neighbor manager received HostMetadataRemove")
-			m.dirty = true
-		}
+		m.removeRingNode(msg.Hostname)
 
 	case *proto.IPAMPoolUpdate:
 		pool := msg.GetPool()
@@ -399,15 +421,43 @@ func (m *proxyNeighManager) OnUpdate(protoBufMsg any) {
 		} else {
 			delete(m.noEncapPools, msg.Id)
 		}
-		m.dirty = true
+		m.markElectionDirty()
 
 	case *proto.IPAMPoolRemove:
 		if _, ok := m.noEncapPools[msg.Id]; ok {
 			logrus.WithField("poolID", msg.Id).Debug("Proxy neighbor manager received IPAMPoolRemove")
 			delete(m.noEncapPools, msg.Id)
-			m.dirty = true
+			m.markElectionDirty()
 		}
 	}
+}
+
+// removeRingNode takes hostname out of the hash ring, if it is there.
+func (m *proxyNeighManager) removeRingNode(hostname string) {
+	before := m.nodeRing.Len()
+	m.nodeRing.Remove(hostname)
+	if m.nodeRing.Len() != before {
+		logrus.WithField("hostname", hostname).Debug("Proxy neighbor manager removed node from the hash ring")
+		m.markElectionDirty()
+	}
+}
+
+// markElectionDirty schedules a new LoadBalancer election and a reconcile.
+func (m *proxyNeighManager) markElectionDirty() {
+	m.lbElectionDirty = true
+	m.dirty = true
+}
+
+// parseSubnets returns the subnets of the given CIDRs, skipping any that don't
+// parse.
+func parseSubnets(cidrs []string) []net.IPNet {
+	var subnets []net.IPNet
+	for _, c := range cidrs {
+		if _, subnet, err := net.ParseCIDR(c); err == nil {
+			subnets = append(subnets, *subnet)
+		}
+	}
+	return subnets
 }
 
 func (m *proxyNeighManager) CompleteDeferredWork() error {
@@ -416,10 +466,16 @@ func (m *proxyNeighManager) CompleteDeferredWork() error {
 	}
 	m.dirty = false
 
+	if m.lbElectionDirty {
+		m.ownedLBIPs = m.electLBIPs()
+		m.lbElectionDirty = false
+	}
+
 	logrus.WithFields(logrus.Fields{
 		"numWorkloads":  len(m.localWorkloadIPs),
 		"numHostIfaces": len(m.hostIfaceToCIDRs),
 		"numLBServices": len(m.lbServiceIPs),
+		"numOwnedLBIPs": len(m.ownedLBIPs),
 		"numNodes":      m.nodeRing.Len(),
 	}).Debug("Proxy neighbor manager CompleteDeferredWork")
 
@@ -464,12 +520,22 @@ func (m *proxyNeighManager) buildDesiredState() map[string]set.Set[string] {
 		}
 	}
 
-	// LoadBalancer IPs: hash-based node selection picks one node per IP.
+	// LoadBalancer IPs: the ones this node won the election for.
+	for _, ipStr := range m.ownedLBIPs {
+		m.addMatchingIPs(desiredByIface, net.ParseIP(ipStr))
+	}
+
+	return desiredByIface
+}
+
+// electLBIPs returns the LoadBalancer IPs in no-encap pools that the hash ring
+// assigns to this node.
+func (m *proxyNeighManager) electLBIPs() []string {
+	var owned []string
+	unannounced := set.New[string]()
+	nodeSubnets := m.allNodeSubnets()
 	for _, lbIPs := range m.lbServiceIPs {
 		for _, ipStr := range lbIPs {
-			if !m.selectNodeForIP(ipStr) {
-				continue
-			}
 			lbIP := net.ParseIP(ipStr)
 			if lbIP == nil {
 				continue
@@ -477,11 +543,65 @@ func (m *proxyNeighManager) buildDesiredState() map[string]set.Set[string] {
 			if !m.isInNoEncapPool(lbIP) {
 				continue
 			}
-			m.addMatchingIPs(desiredByIface, lbIP)
+			owner, ok := m.lbIPOwner(ipStr, lbIP, nodeSubnets)
+			if !ok {
+				// No node can answer for it
+				if m.nodeRing.Len() > 0 {
+					unannounced.Add(ipStr)
+				}
+				continue
+			}
+			if owner != m.hostname {
+				continue
+			}
+			logrus.WithField("ip", ipStr).Debug("This node owns the LoadBalancer IP")
+			owned = append(owned, ipStr)
 		}
 	}
+	m.logUnannounced(unannounced)
+	return owned
+}
 
-	return desiredByIface
+// lbIPOwner returns the hash ring's owner of ip among nodes with an interface
+// in its subnet, if any. nodeSubnets holds every node's subnets.
+func (m *proxyNeighManager) lbIPOwner(ipStr string, ip net.IP, nodeSubnets []net.IPNet) (string, bool) {
+	// Skip the ring walk when no node's subnet contains ip.
+	if !slices.ContainsFunc(nodeSubnets, func(s net.IPNet) bool { return s.Contains(ip) }) {
+		return "", false
+	}
+	owner, ok := m.nodeRing.LookupFunc(ipStr, func(node lbNode) bool {
+		return node.hasSubnetContaining(ip)
+	})
+	return owner.hostname, ok
+}
+
+// allNodeSubnets returns the distinct interface subnets of every node in the
+// ring.
+func (m *proxyNeighManager) allNodeSubnets() []net.IPNet {
+	seen := set.New[string]()
+	var subnets []net.IPNet
+	for _, node := range m.nodeRing.All() {
+		for _, s := range node.subnets {
+			key := s.String()
+			if seen.Contains(key) {
+				continue
+			}
+			seen.Add(key)
+			subnets = append(subnets, s)
+		}
+	}
+	return subnets
+}
+
+// logUnannounced logs each IP in ips that wasn't in the previous call's ips,
+// then remembers ips.
+func (m *proxyNeighManager) logUnannounced(ips set.Set[string]) {
+	for ip := range ips.All() {
+		if !m.unannouncedLBIPs.Contains(ip) {
+			logrus.WithField("ip", ip).Info("No node reports an interface in the subnet of this LoadBalancer IP, so no node will answer ARP/NDP for it")
+		}
+	}
+	m.unannouncedLBIPs = ips
 }
 
 // addMatchingIPs adds the IP to the desired set for every host interface whose subnet
@@ -508,8 +628,7 @@ func (m *proxyNeighManager) addMatchingIPs(desiredByIface map[string]set.Set[str
 func (m *proxyNeighManager) reconcileListeners() error {
 	desiredByIface := m.buildDesiredState()
 
-	// Drop listeners that are no longer desired or whose goroutine reported an
-	// unrecoverable socket error.
+	// Drop listeners that are no longer desired or have been marked failed.
 	for ifaceName, l := range m.listeners {
 		if _, desired := desiredByIface[ifaceName]; desired && !l.failed.Load() {
 			continue
@@ -564,13 +683,14 @@ func (m *proxyNeighManager) startListener(ifaceName string) error {
 		l.hwAddr = hwAddr
 		go l.runARPListener()
 	} else {
-		conn, hwAddr, err := m.ndpFactory(ifaceName)
+		conn, hwAddr, boundAddr, err := m.ndpFactory(ifaceName)
 		if err != nil {
 			l.cancel()
 			return err
 		}
 		l.ndpCli = conn
 		l.hwAddr = hwAddr
+		l.boundAddr = boundAddr
 		go l.runNDPListener()
 	}
 
@@ -604,8 +724,9 @@ type ifaceListener struct {
 	// only ever touched by the listener goroutine, so it needs no synchronization.
 	announced set.Set[string]
 
-	arpCli      arpClient // IPv4 only
-	ndpCli      ndpConn   // IPv6 only
+	arpCli      arpClient  // IPv4 only
+	ndpCli      ndpConn    // IPv6 only
+	boundAddr   netip.Addr // IPv6 only: the link-local address ndpCli is bound to
 	hwAddr      net.HardwareAddr
 	readTimeout time.Duration
 
@@ -990,18 +1111,6 @@ func solicitedNodeGroup(ipStr string) (netip.Addr, error) {
 	return ndp.SolicitedNodeMulticast(ip)
 }
 
-// selectNodeForIP reports whether this node is the one the hash ring assigns to
-// answer ARP/NDP for the given LoadBalancer IP. The ring assigns each IP to
-// exactly one live node, spreading VIPs evenly across the cluster.
-func (m *proxyNeighManager) selectNodeForIP(ipStr string) bool {
-	owner, ok := m.nodeRing.Lookup(ipStr)
-	selected := ok && owner == m.hostname
-	if selected {
-		logrus.WithField("ip", ipStr).Debug("This node owns the LoadBalancer IP")
-	}
-	return selected
-}
-
 func (m *proxyNeighManager) isMatchingIPVersion(ipStr string) bool {
 	ip := net.ParseIP(ipStr)
 	if ip == nil {
@@ -1050,6 +1159,7 @@ func (m *proxyNeighManager) refreshHostIface(ifaceName string) {
 		delete(m.hostIfaceToCIDRs, ifaceName)
 		return
 	}
+	m.failListenerIfAddrRemoved(ifaceName, addrs)
 
 	var cidrs []net.IPNet
 	for _, addr := range addrs {
@@ -1069,4 +1179,23 @@ func (m *proxyNeighManager) refreshHostIface(ifaceName string) {
 	} else {
 		delete(m.hostIfaceToCIDRs, ifaceName)
 	}
+}
+
+// failListenerIfAddrRemoved marks ifaceName's NDP listener failed, so it is
+// recreated, when its bound address is missing from addrs or dadfailed.
+func (m *proxyNeighManager) failListenerIfAddrRemoved(ifaceName string, addrs []netlink.Addr) {
+	l, ok := m.listeners[ifaceName]
+	if !ok || m.ipVersion != 6 {
+		return
+	}
+	for _, a := range addrs {
+		if a.IPNet != nil && a.Flags&unix.IFA_F_DADFAILED == 0 && a.IP.Equal(l.boundAddr.AsSlice()) {
+			return
+		}
+	}
+	logrus.WithFields(logrus.Fields{
+		"iface": ifaceName,
+		"addr":  l.boundAddr,
+	}).Info("Proxy NDP listener's bound address was removed or failed DAD; recreating listener")
+	l.failed.Store(true)
 }

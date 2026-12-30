@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package extensions is the seam other product variants (today just Calico
-// Enterprise) use to layer variant-specific behavior onto the core operator's
-// render output, so core code never branches on variant.
+// Package extensions is the seam other product variants use to layer
+// variant-specific behavior onto the core operator's render output, so core
+// code never branches on variant.
 //
 // Extensions holds one extension per controller a variant extends. Each is an
 // interface the variant implements, covering two phases.

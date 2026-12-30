@@ -16,9 +16,11 @@ package policysets
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
+	"go4.org/netipx"
 	googleproto "google.golang.org/protobuf/proto"
 
 	"github.com/projectcalico/calico/felix/dataplane/windows/hns"
@@ -279,11 +281,14 @@ func (s *PolicySets) protoRulesToHnsRules(policyId string, protoRules []*proto.R
 	return
 }
 
-// protoRuleToHnsRules converts a proto rule into equivalent hns rules (one or more resultant rules). For Windows RS3,
-// there are a few limitations to be aware of:
+// protoRuleToHnsRules converts a proto rule into equivalent hns rules (one or more resultant rules).
 //
-// The following types of rules are not supported in this release and will be logged+skipped:
-// Rules with: Negative match criteria, Actions other than 'allow' or 'deny'and ICMP type/codes.
+// The following rules are not supported and will be logged+skipped:
+//   - negative matches other than NotSrcNet/NotDstNet
+//   - the 'log' action
+//   - ICMP type/code matches
+//   - named ports
+//   - service matches combined with NotSrcNet/NotDstNet
 func (s *PolicySets) protoRuleToHnsRules(policyId string, pRule *proto.Rule, isInbound bool, ipPortsPerRule int) ([]*hns.ACLPolicy, error) {
 	log.WithField("policyId", policyId).Debug("protoRuleToHnsRules")
 
@@ -363,6 +368,11 @@ func (s *PolicySets) protoRuleToHnsRules(policyId string, pRule *proto.Rule, isI
 	// DstIpPort sets - these cannot co-exist with other fields, so do them first and short-circuit if set.
 	//
 	if len(ruleCopy.DstIpPortSetIds) > 0 {
+		// This branch renders only the IP+port members, so it would silently drop the exclusion.
+		if len(ruleCopy.NotSrcNet) > 0 || len(ruleCopy.NotDstNet) > 0 {
+			logCxt.Info("Skipping rule because it combines a service match with negated nets (currently unsupported).")
+			return nil, ErrNotSupported
+		}
 		ipsetMembers, err := s.getIPSetAddresses(ruleCopy.DstIpPortSetIds)
 		if err != nil {
 			logCxt.Warn("DstIpPortSetIds could not be resolved, rule will be skipped")
@@ -467,6 +477,19 @@ func (s *PolicySets) protoRuleToHnsRules(policyId string, pRule *proto.Rule, isI
 		}
 	}
 
+	if len(ruleCopy.NotSrcNet) > 0 {
+		var err error
+		srcAddresses, err = excludeNets(srcAddresses, ruleCopy.NotSrcNet)
+		if err != nil {
+			logCxt.WithError(err).Warn("Failed to exclude NotSrcNet, rule will be skipped")
+			return nil, err
+		}
+		if len(srcAddresses) == 0 {
+			logCxt.Debug("NotSrcNet excludes every source address, skipping rule")
+			return nil, ErrRuleIsNoOp
+		}
+	}
+
 	if len(srcAddresses) > 0 {
 		if isInbound {
 			remoteAddresses = srcAddresses
@@ -500,6 +523,19 @@ func (s *PolicySets) protoRuleToHnsRules(policyId string, pRule *proto.Rule, isI
 			}
 		} else {
 			dstAddresses = ipsetAddresses
+		}
+	}
+
+	if len(ruleCopy.NotDstNet) > 0 {
+		var err error
+		dstAddresses, err = excludeNets(dstAddresses, ruleCopy.NotDstNet)
+		if err != nil {
+			logCxt.WithError(err).Warn("Failed to exclude NotDstNet, rule will be skipped")
+			return nil, err
+		}
+		if len(dstAddresses) == 0 {
+			logCxt.Debug("NotDstNet excludes every destination address, skipping rule")
+			return nil, ErrRuleIsNoOp
 		}
 	}
 
@@ -618,10 +654,70 @@ func SplitIPList(ipAddrs []string, chunkSize int) (splits [][]string) {
 	return
 }
 
-func ruleHasNegativeMatches(pRule *proto.Rule) bool {
-	if len(pRule.NotSrcNet) > 0 || len(pRule.NotDstNet) > 0 {
-		return true
+// excludeNets returns the minimal list of CIDRs that covers addrs but none of
+// notNets.  Empty addrs means "any address", as it does in an HNS rule.
+func excludeNets(addrs, notNets []string) ([]string, error) {
+	var b netipx.IPSetBuilder
+	if len(addrs) == 0 {
+		b.AddPrefix(anyAddr())
 	}
+	for _, a := range addrs {
+		p, err := parsePrefixOrAddr(a)
+		if err != nil {
+			return nil, err
+		}
+		b.AddPrefix(p)
+	}
+	for _, n := range notNets {
+		p, err := parsePrefixOrAddr(n)
+		if err != nil {
+			return nil, err
+		}
+		b.RemovePrefix(p)
+	}
+	remaining, err := b.IPSet()
+	if err != nil {
+		return nil, err
+	}
+	prefixes := remaining.Prefixes()
+	if len(prefixes) > largeExclusionPrefixes {
+		// Each scattered excluded IP costs up to ~22 prefixes, which chunking and
+		// tier flattening multiply further into HNS rules.
+		log.WithFields(log.Fields{
+			"numNets":     len(addrs),
+			"numNotNets":  len(notNets),
+			"numPrefixes": len(prefixes),
+		}).Warn("Excluding notNets produced a large number of CIDRs; HNS rule count may be high.")
+	}
+	var out []string
+	for _, p := range prefixes {
+		out = append(out, p.String())
+	}
+	return out, nil
+}
+
+const largeExclusionPrefixes = 1000
+
+func anyAddr() netip.Prefix {
+	if ipVersion == 6 {
+		return netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+	}
+	return netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+}
+
+// parsePrefixOrAddr accepts a bare IP, as found in IP set members, as well as a CIDR.
+func parsePrefixOrAddr(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		return netip.ParsePrefix(s)
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+func ruleHasNegativeMatches(pRule *proto.Rule) bool {
 	if len(pRule.NotSrcPorts) > 0 || len(pRule.NotDstPorts) > 0 {
 		return true
 	}

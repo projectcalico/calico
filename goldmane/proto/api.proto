@@ -354,7 +354,7 @@ enum Reporter {
 message FlowKey {
   // SourceName is the name of the source for this Flow.
   // The value is contextualized by the source_type field:
-  // - For WorkloadEndpoint, this represents a set of pods that share a GenerateName.
+  // - For WorkloadEndpoint, this represents a set of pods that share a GenerateName, or all runs of a CronJob.
   // - For HostEndpoint, this is the host endpoint name.
   // - For NetworkSet, it is the name of the network set.
   // - For Network, this is either "pub" for a public network, or "pvt" for a private network.
@@ -369,7 +369,7 @@ message FlowKey {
 
   // DestName is the name of the destination for this Flow.
   // The value is contextualized by the source_type field:
-  // - For WorkloadEndpoint, this represents a set of pods that share a GenerateName.
+  // - For WorkloadEndpoint, this represents a set of pods that share a GenerateName, or all runs of a CronJob.
   // - For HostEndpoint, this is the host endpoint name.
   // - For NetworkSet, it is the name of the network set.
   // - For Network, this is either "pub" for a public network, or "pvt" for a private network.
@@ -496,8 +496,9 @@ message PolicyHit {
   // RuleIndex is the order of the Rule within the Policy rules.
   int64 rule_index = 7;
 
-  // Trigger indicates the first policy that selected this Flow and thus triggered the tier's
-  // end-of-tier action. This is only valid for kind=EndOfTier, and is nil otherwise.
+  // Trigger names the last policy in the tier that selected this Flow, which the tier's
+  // end-of-tier action is reported against. Staged policies count only in pending policies.
+  // This is only valid for kind=EndOfTier, and is nil otherwise.
   PolicyHit trigger = 8;
 }
 

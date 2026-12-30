@@ -275,6 +275,56 @@ var _ = Describe("Test the generic configuration update processor and the concre
 		)
 	})
 
+	It("should replace an invalid failsafe protocol or net with a placeholder", func() {
+		cc := updateprocessors.NewFelixConfigUpdateProcessor()
+		res := apiv3.NewFelixConfiguration()
+		res.Spec.FailsafeInboundHostPorts = &[]apiv3.ProtoPort{
+			{Protocol: "TCP", Port: 22, Net: "not-a-cidr"},
+			{Protocol: "TCP", Port: 23, Net: "22,udp:0.0.0.0/0"},
+			{Protocol: "SCTP", Port: 24},
+			{Protocol: "tcp:0.0.0.0/0:25,tcp", Port: 26},
+			{Protocol: "TCP", Port: 179, Net: "fd00::/64"},
+		}
+		expected := map[string]any{
+			"FailsafeInboundHostPorts": "tcp:invalid-net:22,tcp:invalid-net:23," +
+				"invalid-protocol:24,invalid-protocol:26,tcp:[fd00::/64]:179",
+		}
+		kvps, err := cc.Process(&model.KVPair{
+			Key:   perNodeFelixKey,
+			Value: res,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		checkExpectedConfigs(
+			kvps,
+			isNodeFelixConfig,
+			numFelixConfigs,
+			expected,
+		)
+	})
+
+	It("should default an empty failsafe port protocol to tcp", func() {
+		cc := updateprocessors.NewFelixConfigUpdateProcessor()
+		res := apiv3.NewFelixConfiguration()
+		res.Spec.FailsafeInboundHostPorts = &[]apiv3.ProtoPort{
+			{Port: 22},
+			{Port: 179, Net: "10.0.0.0/8"},
+		}
+		expected := map[string]any{
+			"FailsafeInboundHostPorts": "tcp:22,tcp:10.0.0.0/8:179",
+		}
+		kvps, err := cc.Process(&model.KVPair{
+			Key:   perNodeFelixKey,
+			Value: res,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		checkExpectedConfigs(
+			kvps,
+			isNodeFelixConfig,
+			numFelixConfigs,
+			expected,
+		)
+	})
+
 	It("should handle HealthTimeoutOVerrides", func() {
 		cc := updateprocessors.NewFelixConfigUpdateProcessor()
 		By("converting a per-node felix KVPair with certain values and checking for the correct number of fields")

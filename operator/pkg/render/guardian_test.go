@@ -36,9 +36,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/render/testutils"
 )
 
-// guardianObjects renders the base guardian component. The enterprise modifier is
-// exercised in the pkg/enterprise/guardian tests; these tests cover the OSS render
-// path, which never runs the modifier.
+// guardianObjects renders the base guardian component, without any extension modifier.
 func guardianObjects(cfg *render.GuardianConfiguration) []client.Object {
 	g := render.Guardian(cfg)
 	ExpectWithOffset(1, g.ResolveImages(nil)).To(BeNil())

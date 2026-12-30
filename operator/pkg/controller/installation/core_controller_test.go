@@ -62,14 +62,16 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/dns"
 	"github.com/projectcalico/calico/operator/pkg/extensions"
 	"github.com/projectcalico/calico/operator/pkg/render"
-	"github.com/projectcalico/calico/operator/pkg/render/common/rbacmanagement"
 	"github.com/projectcalico/calico/operator/pkg/render/common/secret"
 	"github.com/projectcalico/calico/operator/pkg/tls"
 	"github.com/projectcalico/calico/operator/pkg/tls/certificatemanagement"
 	"github.com/projectcalico/calico/operator/test"
 )
 
-var errMismatchedError = fmt.Errorf("installation spec.kubernetesProvider 'DockerEnterprise' does not match auto-detected value 'OpenShift'")
+// extendedVariant is a variant an extension serves, standing in for any variant but Calico.
+const extendedVariant operator.ProductVariant = "Extended"
+
+var errMismatchedError = fmt.Errorf("installation spec.kubernetesProvider '%s' does not match auto-detected value 'OpenShift'", operator.ProviderDockerEE)
 
 type fakeNamespaceMigration struct{ needsMigration bool }
 
@@ -558,7 +560,7 @@ var _ = Describe("Testing core-controller installation", func() {
 			})
 			It("should succeed if other variant imageset exists", func() {
 				imageSet := &operator.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{Name: "enterprise-versiondoesntmatter"},
+					ObjectMeta: metav1.ObjectMeta{Name: "other-versiondoesntmatter"},
 				}
 				Expect(c.Create(ctx, imageSet)).ToNot(HaveOccurred())
 
@@ -598,7 +600,7 @@ var _ = Describe("Testing core-controller installation", func() {
 		})
 	})
 
-	Context("Docker Enterprise defaults", func() {
+	Context("Docker EE defaults", func() {
 		It("Sets the default ipv4 autodetection method to skipInterface", func() {
 			installation := &operator.Installation{
 				Spec: operator.InstallationSpec{
@@ -999,7 +1001,7 @@ var _ = Describe("Testing core-controller installation", func() {
 							IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol},
 							ClusterIP:  "1.2.3.4",
 							Ports: []corev1.ServicePort{
-								{Name: "https", Port: 443, TargetPort: intstr.FromInt(443)},
+								{Name: "https", Port: 443, TargetPort: intstr.FromInt32(443)},
 							},
 						},
 					})
@@ -1136,7 +1138,7 @@ var _ = Describe("Testing core-controller installation", func() {
 								IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol},
 								ClusterIPs: []string{"1.2.3.4", "fd00::1"},
 								Ports: []corev1.ServicePort{
-									{Name: "https", Port: 443, TargetPort: intstr.FromInt(443)},
+									{Name: "https", Port: 443, TargetPort: intstr.FromInt32(443)},
 								},
 							},
 						})).NotTo(HaveOccurred())
@@ -1209,33 +1211,6 @@ var _ = Describe("Testing core-controller installation", func() {
 			))
 		})
 
-		// The feature is Enterprise only, so the gate is not read on Calico.
-		It("should ignore the RBAC management UI feature gate for Calico", func() {
-			cr.Spec.Variant = operator.Calico
-			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
-			Expect(c.Create(ctx, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      rbacmanagement.ConfigMapName,
-					Namespace: common.CalicoNamespace,
-				},
-				Data: map[string]string{rbacmanagement.ConfigMapKey: "true"},
-			})).NotTo(HaveOccurred())
-
-			_, err := r.Reconcile(ctx, reconcile.Request{})
-			Expect(err).ShouldNot(HaveOccurred())
-
-			d := &appsv1.Deployment{}
-			Expect(c.Get(ctx, client.ObjectKey{
-				Name: "calico-kube-controllers", Namespace: common.CalicoNamespace,
-			}, d)).ShouldNot(HaveOccurred())
-			container := test.GetContainer(d.Spec.Template.Spec.Containers, "calico-kube-controllers")
-			Expect(container).NotTo(BeNil())
-			Expect(container.Env).NotTo(ContainElement(WithTransform(
-				func(env corev1.EnvVar) string { return env.Value },
-				ContainSubstring("rbacsync"),
-			)))
-		})
-
 		It("should Reconcile with default config", func() {
 			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
 			_, err := r.Reconcile(ctx, reconcile.Request{})
@@ -1294,6 +1269,57 @@ var _ = Describe("Testing core-controller installation", func() {
 			Expect(pullSecrets.OwnerReferences).To(HaveLen(1))
 			pullSecret := pullSecrets.OwnerReferences[0]
 			Expect(pullSecret.Kind).To(Equal("Installation"))
+		})
+
+		It("should poll for teardown progress while the Installation is being deleted", func() {
+			mockStatus.On("SetDegraded", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+			// A healthy reconcile settles with no requeue, so nothing polls for progress.
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			result, err := r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+
+			// Delete the Installation while it still holds its finalizers, which leaves it terminating.
+			Expect(c.Get(ctx, utils.DefaultInstanceKey, cr)).NotTo(HaveOccurred())
+			Expect(cr.Finalizers).To(ContainElement(render.OperatorCompleteFinalizer))
+			Expect(c.Delete(ctx, cr)).NotTo(HaveOccurred())
+
+			// Teardown waits on objects the controller doesn't watch, so the reconcile has to come back on its own.
+			result, err = r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(utils.FinalizerRemovalRetry))
+
+			// The Installation is still there, so teardown hasn't finished.
+			Expect(c.Get(ctx, utils.DefaultInstanceKey, cr)).NotTo(HaveOccurred())
+			Expect(cr.DeletionTimestamp).NotTo(BeNil())
+		})
+
+		It("should not poll once the Installation is gone", func() {
+			result, err := r.pollWhileTerminating(ctx, reconcile.Result{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+		})
+
+		It("should not poll while the Installation isn't being deleted", func() {
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			result, err := r.pollWhileTerminating(ctx, reconcile.Result{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+		})
+
+		It("should keep a requeue that is already sooner than the poll", func() {
+			cr.Finalizers = []string{render.OperatorCompleteFinalizer}
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			Expect(c.Delete(ctx, cr)).NotTo(HaveOccurred())
+
+			result, err := r.pollWhileTerminating(ctx, reconcile.Result{RequeueAfter: time.Second})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(time.Second))
+
+			result, err = r.pollWhileTerminating(ctx, reconcile.Result{RequeueAfter: utils.StandardRetry})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(utils.FinalizerRemovalRetry))
 		})
 
 		It("should not patch FelixConfig and BGPConfig when ClusterRouteMode not set", func() {
@@ -2499,7 +2525,7 @@ var _ = Describe("allNodesRunTargetVersion", func() {
 		Entry("migration pending alongside a DaemonSet", install(operator.Calico, targetVersion), true, true, false),
 		Entry("DaemonSet running, no version reported yet", install("", ""), false, true, false),
 		Entry("version upgrade in flight", install(operator.Calico, "v3.31.7"), false, true, false),
-		Entry("variant change in flight", install(operator.CalicoEnterprise, targetVersion), false, true, false),
+		Entry("variant change in flight", install(extendedVariant, targetVersion), false, true, false),
 		Entry("target version rolled out", install(operator.Calico, targetVersion), false, true, true),
 	)
 })
@@ -2878,7 +2904,7 @@ var _ = Describe("updateMutatingAdmissionPolicies", func() {
 			},
 		}
 
-		installation.Spec.Variant = operator.CalicoEnterprise
+		installation.Spec.Variant = extendedVariant
 
 		Expect(r.updateMutatingAdmissionPolicies(ctx, installation, log, admission.PolicySetV3CRDs)).NotTo(HaveOccurred())
 		Expect(componentHandler.objectsToCreate).To(BeEmpty())
@@ -3152,7 +3178,7 @@ var _ = Describe("updateValidatingAdmissionPolicies", func() {
 			},
 		}
 
-		installation.Spec.Variant = operator.CalicoEnterprise
+		installation.Spec.Variant = extendedVariant
 
 		Expect(r.updateValidatingAdmissionPolicies(ctx, installation, log, admission.PolicySetV3CRDs)).NotTo(HaveOccurred())
 		Expect(componentHandler.objectsToCreate).To(BeEmpty())
@@ -3335,12 +3361,11 @@ var _ = Describe("AWS VPC CNI annotation admission policy", func() {
 		installation     *operator.Installation
 	)
 
-	awsNode := func(sa, deprecatedSA string) *appsv1.DaemonSet {
+	awsNode := func(sa string) *appsv1.DaemonSet {
 		return &appsv1.DaemonSet{
 			ObjectMeta: metav1.ObjectMeta{Name: "aws-node", Namespace: metav1.NamespaceSystem},
 			Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				ServiceAccountName:       sa,
-				DeprecatedServiceAccount: deprecatedSA,
+				ServiceAccountName: sa,
 			}}},
 		}
 	}
@@ -3394,13 +3419,12 @@ var _ = Describe("AWS VPC CNI annotation admission policy", func() {
 			}
 		},
 		Entry("Calico CNI, no aws-node DaemonSet", &operator.CNISpec{Type: operator.PluginCalico}, nil, ""),
-		Entry("Calico CNI, aws-node as another account", &operator.CNISpec{Type: operator.PluginCalico}, awsNode("custom-cni", ""), ""),
+		Entry("Calico CNI, aws-node as another account", &operator.CNISpec{Type: operator.PluginCalico}, awsNode("custom-cni"), ""),
 		Entry("no CNI set", nil, nil, ""),
-		Entry("AWS VPC CNI, aws-node", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode("aws-node", ""), ""),
-		Entry("AWS VPC CNI, aws-node in the deprecated field", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode("", "aws-node"), ""),
+		Entry("AWS VPC CNI, aws-node", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode("aws-node"), ""),
 		Entry("AWS VPC CNI, no aws-node DaemonSet (renamed)", &operator.CNISpec{Type: operator.PluginAmazonVPC}, nil, "no kube-system/aws-node DaemonSet"),
-		Entry("AWS VPC CNI, another account", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode("custom-cni", ""), `service account "custom-cni"`),
-		Entry("AWS VPC CNI, no account named, so default", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode("", ""), `service account "default"`),
+		Entry("AWS VPC CNI, another account", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode("custom-cni"), `service account "custom-cni"`),
+		Entry("AWS VPC CNI, no account named, so default", &operator.CNISpec{Type: operator.PluginAmazonVPC}, awsNode(""), `service account "default"`),
 	)
 
 	It("should install the policy in its own set", func() {

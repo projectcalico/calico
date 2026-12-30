@@ -36,7 +36,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
-var _ = Describe("Calico loadbalancer controller FV tests (etcd mode)", Ordered, ContinueOnFailure, func() {
+var _ = Describe("Calico loadbalancer controller FV tests (etcd mode)", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd                   *containers.Container
 		loadbalancercontroller *containers.Container

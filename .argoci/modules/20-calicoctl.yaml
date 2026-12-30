@@ -1,22 +1,40 @@
-# calicoctl `make ci`.
+# calicoctl CI: the unit tests in a pod, the FVs and STs on a VM.
 version: condensed-module
 
 defaults:
   timeout: 1h
-  services:
-    - docker
 
 steps:
   - name: calicoctl-ci
+    useGoBuild: true
     env:
-      - name: BUILD_CACHE_GROUP
-        value: calico
+      - name: NATIVE_GO_BUILD
+        value: "true"
     depends: [check-go]
     requests: {cpu: 3000m, memory: 3.5Gi}
+    goCache: read
     commands: |
       cd calicoctl
-      make ci
-    epilogue: |
-      # Epilogues don't inherit the commands' `cd` or exports.
-      cd "${CI_HOME}/${CI_GIT_DIR}/calicoctl"
-      artifact push job report --destination test-results || true
+      make ci-ut
+    reports: [calicoctl/report:test-results]
+
+  # The FVs run etcd and two API servers in containers, and the STs a calico/node
+  # test image.
+  - name: calicoctl-fv
+    depends: [check-go]
+    checkout: true
+    goCache: read
+    reports: [calicoctl/report:test-results]
+    runOnVM:
+      createVM:
+        # The cache disk's zone: a disk attaches only to a machine
+        # in it. A stockout there falls back across families.
+        machineTypes: [e2-standard-2, n2d-standard-2, n2-standard-2, c2d-standard-2]
+        zones: [us-central1-a]
+        vmImageProject: unique-caldron-775
+      source: |
+        set -euo pipefail
+        go_env=$(.argoci/scripts/vm-go-cache calicoctl-fv) || exit 1
+        eval "$go_env"
+        cd calicoctl
+        make fv st

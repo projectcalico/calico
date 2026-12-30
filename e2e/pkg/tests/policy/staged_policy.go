@@ -39,6 +39,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -53,10 +55,8 @@ import (
 // PRECONDITIONS:
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Policy),
-	describe.WithFeature("Flow-Logs"),
-	describe.RequiresGoldmane(),
-	describe.WithNoTierPrefix(),
+	describe.Covers(area.FlowLogs),
+	describe.Requires(capability.Goldmane),
 	"staged network policy",
 	func() {
 		var (
@@ -82,7 +82,7 @@ var _ = describe.CalicoDescribe(
 			installed, err := utils.WhiskerInstalled(cli)
 			Expect(err).NotTo(HaveOccurred())
 			if !installed {
-				framework.Failf("Whisker is not installed in this cluster, so the lane should exclude the RequiresGoldmane label")
+				framework.Failf("Whisker is not installed in this cluster, so the lane must not provide Goldmane")
 			}
 
 			whiskerHTTPSClient, err = buildWhiskerHTTPSClient(context.TODO(), cli)

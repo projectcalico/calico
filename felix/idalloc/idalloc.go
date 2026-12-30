@@ -51,12 +51,11 @@ func (a *IDAllocator) ReserveWellKnownID(id string, n uint64) {
 	a.strToUint64[id] = n
 }
 
+// TrialHash returns the n'th candidate ID for id.  The result depends only on
+// id and n, never on previous calls, so that IDs are stable across restarts.
 func (a *IDAllocator) TrialHash(id string, n uint64) uint64 {
-	if len(a.buf) < 8+len(id) {
-		a.buf = make([]byte, 8+len(id))
-	}
-	binary.LittleEndian.PutUint64(a.buf[:8], n)
-	copy(a.buf[8:], id)
+	a.buf = binary.LittleEndian.AppendUint64(a.buf[:0], n)
+	a.buf = append(a.buf, id...)
 	hash := sha256.Sum256(a.buf)
 	return binary.LittleEndian.Uint64(hash[:8])
 }

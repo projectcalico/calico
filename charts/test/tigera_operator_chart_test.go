@@ -4,6 +4,7 @@
 package charttest
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -221,6 +222,157 @@ func TestOperatorDeploymentStrategy(t *testing.T) {
 			},
 		}))
 	})
+}
+
+func TestOperatorPreDeleteHook(t *testing.T) {
+	const uninstallTemplate = "templates/tigera-operator/00-uninstall.yaml"
+
+	t.Run("renders the uninstall Job as a pre-delete hook by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		jobs, err := renderObjects(t, &helm.Options{}, isJob)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(jobs).To(HaveLen(1))
+		g.Expect(jobs[0].Name).To(Equal("tigera-operator-uninstall"))
+		g.Expect(jobs[0].Annotations).To(HaveKeyWithValue("helm.sh/hook", "pre-delete"))
+		g.Expect(jobs[0].Spec.Template.Spec.Containers).To(HaveLen(1))
+		g.Expect(jobs[0].Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"-pre-delete"}))
+	})
+
+	t.Run("renders no Job when disabled", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"preDeleteHook.enabled": "false"},
+		}
+
+		jobs, err := renderObjects(t, opts, isJob)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(jobs).To(BeEmpty())
+
+		// renderObjects skips a leftover fragment with no kind, so also check the template renders nothing.
+		chartDir, err := filepath.Abs("../tigera-operator")
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = helm.RenderTemplateE(t, opts, chartDir, "tigera-operator", []string{uninstallTemplate})
+		g.Expect(err).To(MatchError(ContainSubstring("could not find template")))
+	})
+
+	// Values templated by GitOps tools often arrive as the string "false".
+	t.Run("renders no Job when disabled with the string false", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetStrValues: map[string]string{"preDeleteHook.enabled": "false"},
+		}
+
+		jobs, err := renderObjects(t, opts, isJob)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(jobs).To(BeEmpty())
+	})
+
+	// helm upgrade --reuse-values renders with the previous chart's values, which may not have the key.
+	t.Run("keeps the Job when the key is missing", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"preDeleteHook": "null"},
+		}
+
+		jobs, err := renderObjects(t, opts, isJob)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(jobs).To(HaveLen(1))
+		g.Expect(jobs[0].Name).To(Equal("tigera-operator-uninstall"))
+	})
+}
+
+func TestOperatorZapDevelFlag(t *testing.T) {
+	t.Run("renders false by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		args, err := renderOperatorArgs(t, &helm.Options{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=false"))
+	})
+
+	// Guards the default against overriding a value the user set.
+	t.Run("renders true when enabled", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"zapDevel": "true"},
+		}
+
+		args, err := renderOperatorArgs(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=true"))
+	})
+
+	// helm upgrade --reuse-values from a release older than zapDevel renders without the key,
+	// and the operator exits on an empty -zap-devel flag.
+	t.Run("renders false when the key is missing", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"zapDevel": "null"},
+		}
+
+		args, err := renderOperatorArgs(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(args).To(ContainElement("-zap-devel=false"))
+	})
+}
+
+func TestInstallationKubernetesProvider(t *testing.T) {
+	// Helm 4 applies server-side, so rendering an empty provider conflicts with the
+	// value that operators up to v3.33 detect and write to the spec.
+	t.Run("leaves the provider out by default", func(t *testing.T) {
+		g := NewWithT(t)
+
+		spec, err := renderInstallationSpec(t, &helm.Options{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(spec).To(HaveKey("kubeletVolumePluginPath"))
+		g.Expect(spec).NotTo(HaveKey("kubernetesProvider"))
+	})
+
+	t.Run("renders a configured provider", func(t *testing.T) {
+		g := NewWithT(t)
+		opts := &helm.Options{
+			SetValues: map[string]string{"installation.kubernetesProvider": "EKS"},
+		}
+
+		spec, err := renderInstallationSpec(t, opts)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(spec).To(HaveKeyWithValue("kubernetesProvider", "EKS"))
+	})
+}
+
+// renderInstallationSpec returns the Installation's spec untyped, so a test can tell an
+// empty field from a missing one.
+func renderInstallationSpec(t *testing.T, options *helm.Options) (map[string]any, error) {
+	installs, err := renderObjects(t, options, func(o map[string]any) bool { return o["kind"] == "Installation" })
+	if err != nil {
+		return nil, err
+	}
+	if len(installs) != 1 {
+		return nil, fmt.Errorf("expected 1 Installation, got %d", len(installs))
+	}
+	spec, ok := installs[0]["spec"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("no spec in rendered Installation %v", installs[0])
+	}
+	return spec, nil
+}
+
+// renderOperatorArgs renders the chart and returns the tigera-operator container's arguments,
+// so a test can check the flags the operator starts with.
+func renderOperatorArgs(t *testing.T, options *helm.Options) ([]string, error) {
+	deploys, err := renderObjects(t, options, isDeployment)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range deploys {
+		for _, c := range d.Spec.Template.Spec.Containers {
+			if c.Name == "tigera-operator" {
+				return c.Args, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no tigera-operator container in %d rendered Deployments", len(deploys))
 }
 
 func finalizerResourceNames(cr rbacv1.ClusterRole) []string {

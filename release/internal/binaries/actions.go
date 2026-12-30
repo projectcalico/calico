@@ -15,6 +15,7 @@
 package binaries
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -104,6 +105,17 @@ func (s settings) collect(b Builder) error {
 	return nil
 }
 
+// BuildE2E builds the e2e binaries and packages their configs beside them.
+func BuildE2E(repoRoot, version string, arches []string, outputDir string, opts ...BuildOption) error {
+	if err := Build(repoRoot, version, []Builder{E2E(arches, E2EDir(outputDir))}, opts...); err != nil {
+		return err
+	}
+	if err := PackageE2EConfig(repoRoot, outputDir); err != nil {
+		return fmt.Errorf("package e2e config: %w", err)
+	}
+	return nil
+}
+
 func (s settings) linkFrom(src, dest string, filters []fsutil.FileFilter) (int, error) {
 	found, err := fsutil.ListFiles(src, filters...)
 	if err != nil {
@@ -116,6 +128,41 @@ func (s settings) linkFrom(src, dest string, filters []fsutil.FileFilter) (int, 
 		return 0, fmt.Errorf("creating %s: %w", dest, err)
 	}
 	return len(found), fsutil.LinkOrCopyFiles(src, dest, found)
+}
+
+// Built fails unless every binary the archive takes is on disk. With no
+// arches it cannot tell which per-arch binaries to expect, so checks none.
+func Built(repoRoot string, arches []string) error {
+	var errs []error
+	for _, src := range builtSources(repoRoot) {
+		if err := src.Present(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", src.Name(), err))
+		}
+	}
+	for _, path := range archBinaries(repoRoot, arches) {
+		errs = append(errs, fsutil.FilePresent(path))
+	}
+	return errors.Join(errs...)
+}
+
+// E2EBuilt passes when no requested arch has e2e support, since E2E then
+// builds nothing.
+func E2EBuilt(arches []string, outputDir string) error {
+	if len(e2eArchitectures(arches)) == 0 {
+		return nil
+	}
+	return archives.DirSource{Label: E2EComponent, From: E2EDir(outputDir), Filter: e2eShipped}.Present()
+}
+
+// E2EShipped pairs the binaries with the config archive that BuildE2E writes.
+func E2EShipped(arches []string, outputDir string) error {
+	if err := E2EBuilt(arches, outputDir); err != nil {
+		return err
+	}
+	if len(e2eArchitectures(arches)) == 0 {
+		return nil
+	}
+	return fsutil.FilePresent(E2EConfigPath(outputDir))
 }
 
 func Archive(repoRoot string) []archives.Contributor {

@@ -41,6 +41,12 @@ blocks:
           - cat ${GOOGLE_APPLICATION_CREDENTIALS} | docker login -u _json_key --password-stdin https://asia.gcr.io
           - cat ${GOOGLE_APPLICATION_CREDENTIALS} | docker login -u _json_key --password-stdin https://us.gcr.io
           - docker system prune -af
+          # The root disk is too small for a multi-arch build's Go caches; the docker disk has room.
+          - sudo mkdir -p /var/lib/docker/go-scratch /mnt/go-scratch
+          - sudo mount --bind /var/lib/docker/go-scratch /mnt/go-scratch
+          - sudo chown "$(id -u):$(id -g)" /mnt/go-scratch
+          - export GOPATH=/mnt/go-scratch/go
+          - export LOCAL_GO_PKG_CACHE=/mnt/go-scratch/go-build
           - df -h || true
           - docker system df || true
       epilogue:
@@ -48,6 +54,8 @@ blocks:
           commands:
             - df -h || true
             - docker system df || true
+            - du -xh --max-depth=3 ~ 2>/dev/null | sort -h | tail -25 || true
+            - du -sh /mnt/go-scratch/* || true
       jobs:
         - name: "Release on Semaphore VM"
           execution_time_limit:

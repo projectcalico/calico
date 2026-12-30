@@ -28,9 +28,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
-	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -39,11 +40,10 @@ import (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("BGPPeer"),
-	describe.RequiresBGP(),
-	describe.RequiresOperator(),
-	describe.RequiresV3CRDs(),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.BGPPeer),
+	describe.Requires(capability.BGP),
+	describe.Requires(capability.Operator),
+	describe.Requires(capability.V3CRDs),
 	describe.WithSerial(),
 	"BGP password",
 	func() {
@@ -129,9 +129,13 @@ var _ = describe.CalicoDescribe(
 			})
 
 			// Disable full mesh so only the password-protected peers are active.
+			bgpStatus := NewBGPStatusMonitor(cli)
 			disableFullMesh(cli)
+			bgpStatus.WaitForNoMeshPeers()
 
-			// Verify traffic flows through password-authenticated peers.
+			// The client's node learns the server's route from the password-protected peer, and
+			// traffic still flows.
+			bgpStatus.WaitForLearnedRoutes(client1.Pod().Spec.NodeName, podIPs(server1.Pod()), v3.RouteSourceTypeBGPPeer)
 			checker.ResetExpectations()
 			checker.ExpectSuccess(client1, server1.ClusterIPs()...)
 			checker.Execute()
@@ -171,8 +175,8 @@ var _ = describe.CalicoDescribe(
 			// exec'ing into calico-node pods, since CalicoNodeStatus is the user-facing
 			// API for observing BGP state.
 			ginkgo.By("Verifying BGP sessions stay non-established due to password mismatch")
-			expectBGPPeerNotEstablished(cli, node0.Name, node1IP)
-			expectBGPPeerNotEstablished(cli, node1.Name, node0IP)
+			expectBGPPeerNotEstablished(bgpStatus, node0.Name, node1IP)
+			expectBGPPeerNotEstablished(bgpStatus, node1.Name, node0IP)
 		})
 	},
 )
@@ -280,23 +284,11 @@ func createBGPPeerWithPassword(cli ctrlclient.Client, name, node, peerIP, secret
 
 // expectBGPPeerNotEstablished verifies via CalicoNodeStatus that the BGP session
 // from nodeName to peerIP is not Established, and remains so for a sustained period.
-func expectBGPPeerNotEstablished(cli ctrlclient.Client, nodeName, peerIP string) {
-	status := &v3.CalicoNodeStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: nodeName},
-		Spec: v3.CalicoNodeStatusSpec{
-			Node:                nodeName,
-			Classes:             []v3.NodeStatusClassType{v3.NodeStatusClassTypeBGP},
-			UpdatePeriodSeconds: ptr.To[uint32](1),
-		},
-	}
-	err := cli.Create(context.Background(), status)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "failed to create CalicoNodeStatus for node %s", nodeName)
-	defer func() {
-		err := cli.Delete(context.Background(), status)
-		if err != nil && !errors.IsNotFound(err) {
-			framework.Logf("WARNING: failed to delete CalicoNodeStatus for node %s: %v", nodeName, err)
-		}
-	}()
+// It reads the CalicoNodeStatus the monitor already created for the node, since only
+// one can exist per node.
+func expectBGPPeerNotEstablished(m *BGPStatusMonitor, nodeName, peerIP string) {
+	cli := m.cli
+	status := &v3.CalicoNodeStatus{}
 
 	// Wait for the specific peer to appear in the status report as non-established.
 	EventuallyWithOffset(1, func() error {

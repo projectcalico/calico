@@ -18,7 +18,9 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"sync"
 	"unique"
+	"unsafe"
 
 	"github.com/sirupsen/logrus"
 	goproto "google.golang.org/protobuf/proto"
@@ -244,13 +246,32 @@ func ProtoToFlowKey(p *proto.FlowKey) *FlowKey {
 	)
 }
 
+// traceBuffers holds marshal buffers for ProtoToFlowLogPolicy, which runs once per received flow
+// on every collector connection's goroutine.
+var traceBuffers = sync.Pool{New: func() any { return new([]byte) }}
+
+// ProtoToFlowLogPolicy returns the interned, marshaled form of a policy trace, which is how a
+// FlowKey stores it. The trace is marshaled into a pooled buffer, so a trace that is already
+// interned costs no allocation.
 func ProtoToFlowLogPolicy(p *proto.PolicyTrace) unique.Handle[string] {
-	b, err := goproto.Marshal(p)
+	// The pool only ever holds *[]byte, so a failed assertion is a bug; marshal into a new buffer.
+	buf, ok := traceBuffers.Get().(*[]byte)
+	if !ok {
+		logrus.Error("BUG: policy trace buffer pool returned an unexpected type")
+		buf = new([]byte)
+	}
+	defer traceBuffers.Put(buf)
+
+	b, err := goproto.MarshalOptions{}.MarshalAppend((*buf)[:0], p)
 	if err != nil {
 		logrus.WithError(err).Error("Failed to marshal policy trace")
 		return unique.Make("")
 	}
-	return unique.Make(string(b))
+	*buf = b
+
+	// unique.Make copies a string before interning it and only reads it to look it up, so it can
+	// be handed a view of the buffer instead of a copy.
+	return unique.Make(unsafe.String(unsafe.SliceData(b), len(b)))
 }
 
 // FlowIntoProto unpacks the memory optimized types.Flow object into the given proto.Flow object

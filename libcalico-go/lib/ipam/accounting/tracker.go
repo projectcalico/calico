@@ -66,6 +66,7 @@ type trackedPool struct {
 	prefix      int
 	blockSize   int
 	lostOverlap bool
+	disabled    bool
 
 	blocks *blockSet
 	counts *Counts
@@ -219,6 +220,7 @@ func (t *Tracker) AddPools(ipPools ...*v3.IPPool) {
 		pool.ipPool, pool.net, pool.reservedClass = ipPool, poolNet, t.classes.classOf(ipPool)
 		pool.prefix, _ = poolNet.Mask.Size()
 		pool.blockSize, pool.lostOverlap = BlockSize(ipPool), LostOverlap(ipPool)
+		pool.disabled = ipPool.Spec.Disabled
 		if !existed {
 			t.recountPool(pool)
 		}

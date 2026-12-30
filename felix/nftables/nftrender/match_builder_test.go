@@ -76,6 +76,9 @@ var _ = DescribeTable("MatchBuilder",
 
 	// Conntrack.
 	Entry("ConntrackState", nftrender.Match().ConntrackState("INVALID"), "ct state invalid"),
+	Entry("ConntrackStatus", nftrender.Match().(nftrender.NFTMatchCriteria).ConntrackStatus("DNAT"), "ct status dnat"),
+	// Masked, so that other status flags (e.g. confirmed) do not defeat the match.
+	Entry("NotConntrackStatus", nftrender.Match().(nftrender.NFTMatchCriteria).NotConntrackStatus("DNAT"), "ct status & dnat == 0"),
 
 	// TCP flags.
 	Entry("TCPFlagsSet", nftrender.Match().TCPFlagsSet("RST"), "tcp flags & rst == rst"),

@@ -179,8 +179,10 @@ class WorkloadEndpointSyncer(ResourceSyncer):
                 dest_wep_name = endpoint_name({**port, "binding:host_id": dest_host})
                 neutron_map["dest-wep " + dest_wep_name] = (port, dest_host)
             if self._lm_desired_present(port, dest_host, device_id):
-                lm_name = endpoint_name({**port, "binding:host_id": dest_host})
-                neutron_map["lm " + lm_name] = (port, dest_host)
+                neutron_map["lm " + live_migration_name(port, dest_host)] = (
+                    port,
+                    dest_host,
+                )
 
         return neutron_map
 
@@ -716,16 +718,16 @@ class WorkloadEndpointSyncer(ResourceSyncer):
         None.
 
         Callers that need the LiveMigration UID for logging should call
-        ``datamodel_v3.get_uid("LiveMigration", namespace, name)`` separately -- either
-        before invoking ``sync_lm`` (for end-of-migration logs, where the UID will be
-        lost once the LM is deleted) or after (for start-of-migration logs).
+        ``live_migration_uid`` separately -- either before invoking ``sync_lm`` (for
+        end-of-migration logs, where the UID will be lost once the LM is deleted) or
+        after (for start-of-migration logs).
         """
         device_id = port.get("device_id")
         if not dest_host or not device_id:
             return True
 
         port_id = port["id"]
-        name = endpoint_name({**port, "binding:host_id": dest_host})
+        name = live_migration_name(port, dest_host)
         for attempt in range(MAX_CAS_ATTEMPTS):
             try:
                 _, mod_revision = datamodel_v3.get_namespaced(
@@ -780,6 +782,28 @@ class WorkloadEndpointSyncer(ResourceSyncer):
             name,
         )
         return None
+
+    def live_migration_uid(self, port, dest_host):
+        """Return the UID of the LiveMigration for ``port`` at ``dest_host``.
+
+        Returns "unknown", instead of raising, for a port with no LiveMigration slot or
+        an etcd error, because the UID is only for logging and its lookup must not abort
+        the sync that the log accompanies.
+        """
+        if not dest_host or not port.get("device_id"):
+            return "unknown"
+        try:
+            return datamodel_v3.get_uid(
+                "LiveMigration", self.namespace, live_migration_name(port, dest_host)
+            )
+        except etcdv3.Etcd3Exception:
+            LOG.warning(
+                "Failed to read LiveMigration UID for port %s at %s",
+                port.get("id"),
+                dest_host,
+                exc_info=True,
+            )
+            return "unknown"
 
     @staticmethod
     def _wep_desired_present(db_port, host, device_id):
@@ -1181,10 +1205,15 @@ class WorkloadEndpointSyncer(ResourceSyncer):
             LOG.exception("Failed to query Keystone DB")
 
 
-# This can be replaced by `s.removeprefix(prefix)` in Python 3.9+, but for OpenStack
-# Caracal the minimum Python version is 3.8, so we should remain compatible with that.
+# The same as `s.removeprefix(prefix)`, which Python 3.9 added.  We wrote this when we
+# still supported Python 3.8.
 def remove_prefix(s, prefix):
     return s[len(prefix) :] if s.startswith(prefix) else s
+
+
+def live_migration_name(port, dest_host):
+    # A LiveMigration shares its name with the dest-side WEP at the same host.
+    return endpoint_name({**port, "binding:host_id": dest_host})
 
 
 def endpoint_name(port):

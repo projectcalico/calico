@@ -31,10 +31,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	apiregistrationv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -64,8 +67,7 @@ const (
 
 // DESCRIPTION: Verify tiered RBAC correctly enforces tier-based access control
 // for policy create, update, and delete operations using bare policy names
-// (without tier prefix). This naming style is only supported in v3.32+.
-// Older branches should skip these tests via -skip=NoTierPrefix.
+// (without tier prefix).
 //
 // The tiered RBAC implementation requires that users have:
 //  1. GET access to the tier (resource: "tiers")
@@ -75,9 +77,8 @@ const (
 // PRECONDITIONS: The tiered RBAC webhook or Calico API server must be installed.
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Policy),
-	describe.WithFeature("Tiered-RBAC"),
-	describe.WithNoTierPrefix(),
+	describe.Covers(area.TieredRBAC),
+	describe.Requires(capability.V3API),
 	"Tiered RBAC",
 	func() {
 		f := utils.NewDefaultFramework("tiered-rbac")
@@ -492,8 +493,8 @@ var _ = describe.CalicoDescribe(
 		//
 		// Requires the aggregated API server because this test verifies GET-path
 		// tier RBAC, which the admission webhook cannot enforce.
-		framework.Context("resource-name exact match", describe.RequiresCalicoAPIServer(), func() {
-			BeforeEach(func() { requireCalicoAPIServer(f.ClientConfig()) })
+		framework.Context("resource-name exact match", describe.Requires(capability.AggregatedAPI), func() {
+			BeforeEach(func() { requireCalicoAPIServer(ctx, adminCli) })
 			It("should allow access to the named policy but deny access to others", func() {
 				cli := newImpersonatedClient(rbacExactNameUser)
 
@@ -555,8 +556,8 @@ var _ = describe.CalicoDescribe(
 		//
 		// Requires the aggregated API server because this test verifies LIST-path
 		// tier RBAC, which the admission webhook cannot enforce.
-		framework.Context("list via tier RBAC", describe.RequiresCalicoAPIServer(), func() {
-			BeforeEach(func() { requireCalicoAPIServer(f.ClientConfig()) })
+		framework.Context("list via tier RBAC", describe.Requires(capability.AggregatedAPI), func() {
+			BeforeEach(func() { requireCalicoAPIServer(ctx, adminCli) })
 			It("should allow listing policies in the permitted tier", func() {
 				By("Creating a policy in the test tier")
 				np := v3.NewNetworkPolicy()
@@ -633,8 +634,8 @@ var _ = describe.CalicoDescribe(
 		//
 		// Requires the aggregated API server because this test verifies GET-path
 		// tier RBAC, which the admission webhook cannot enforce.
-		framework.Context("old-style vs new-style name disambiguation", describe.RequiresCalicoAPIServer(), func() {
-			BeforeEach(func() { requireCalicoAPIServer(f.ClientConfig()) })
+		framework.Context("old-style vs new-style name disambiguation", describe.Requires(capability.AggregatedAPI), func() {
+			BeforeEach(func() { requireCalicoAPIServer(ctx, adminCli) })
 			const bareName = "rbac-test-disambig"
 
 			It("should independently authorize bare and tier-prefixed policy names", func() {
@@ -873,7 +874,7 @@ var _ = describe.CalicoDescribe(
 
 		// The passthrough is what grants tiered policy verbs to every authenticated user, so its
 		// verb list is the boundary between what the webhook gates and what plain RBAC gates.
-		framework.Context("operator-rendered passthrough", describe.RequiresOperator(), func() {
+		framework.Context("operator-rendered passthrough", describe.Requires(capability.Operator), func() {
 			It("should grant the tiered policy write verbs and no read verbs in v3 CRD mode", func() {
 				cr, ok := tieredPolicyPassthrough(ctx, f.ClientSet)
 				Expect(ok).To(BeTrue(), "expected the operator to render the %s ClusterRole", tieredPolicyPassthroughRole)
@@ -892,7 +893,7 @@ var _ = describe.CalicoDescribe(
 				Expect(verbs).To(ContainElements("create", "update", "delete", "deletecollection"),
 					"the passthrough must grant the write verbs the webhook authorizes")
 
-				if hasCalicoAPIServer(ctx, f.ClientSet) {
+				if hasCalicoAPIServer(ctx, adminCli) {
 					By("Checking reads pass through, since the aggregated API server authorizes them")
 					Expect(verbs).To(ContainElements("get", "list", "watch"))
 					return
@@ -1353,8 +1354,8 @@ func tieredPolicyPassthrough(ctx context.Context, cs kubernetes.Interface) (*rba
 // PRECONDITIONS: The tiered RBAC webhook or Calico API server must be installed.
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithCategory(describe.Policy),
-	describe.WithFeature("Tiered-RBAC"),
+	describe.Covers(area.TieredRBAC),
+	describe.Requires(capability.V3API),
 	"Tiered RBAC with tier-prefixed names",
 	func() {
 		f := utils.NewDefaultFramework("tiered-rbac-prefixed")
@@ -1477,35 +1478,25 @@ var _ = describe.CalicoDescribe(
 	},
 )
 
-// requireCalicoAPIServer checks that the aggregated Calico API server is
-// deployed (as opposed to v3 CRD mode). In v3 CRD mode, GET/LIST/WATCH
-// requests bypass tier RBAC because the admission webhook only covers
-// mutating operations. Tests that verify read-path tier RBAC enforcement
-// must call this in a BeforeEach so they fail immediately with a clear
-// message when the API server is absent.
-// hasCalicoAPIServer reports whether the aggregated Calico API server is serving the v3 API,
-// as opposed to the API being served through CRDs.
-func hasCalicoAPIServer(ctx context.Context, cs kubernetes.Interface) bool {
-	pods, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{
-		LabelSelector: "k8s-app=calico-apiserver",
-	})
-	Expect(err).NotTo(HaveOccurred(), "failed to list calico-apiserver pods")
-	return len(pods.Items) > 0
+// requireCalicoAPIServer fails the spec unless the aggregated Calico API server serves the v3 API.
+// In v3 CRD mode, GET, LIST and WATCH skip tier RBAC because the admission webhook only sees writes,
+// so read-path specs would otherwise fail with a misleading RBAC result.
+func requireCalicoAPIServer(ctx context.Context, cli ctrlclient.Client) {
+	if !hasCalicoAPIServer(ctx, cli) {
+		Fail("This test requires the aggregated Calico API server (calico-apiserver), " +
+			"but projectcalico.org/v3 is served from CRDs. In v3 CRD mode, GET/LIST/WATCH " +
+			"requests bypass tier RBAC because the admission webhook only covers " +
+			"CREATE/UPDATE/DELETE.")
+	}
 }
 
-func requireCalicoAPIServer(cfg *rest.Config) {
-	cs, err := kubernetes.NewForConfig(cfg)
-	Expect(err).NotTo(HaveOccurred())
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if !hasCalicoAPIServer(ctx, cs) {
-		Fail(fmt.Sprintf(
-			"This test requires the aggregated Calico API server (calico-apiserver), " +
-				"but no calico-apiserver pods were found. In v3 CRD mode, GET/LIST/WATCH " +
-				"requests bypass tier RBAC because the admission webhook only covers " +
-				"CREATE/UPDATE/DELETE. Deploy the aggregated API server or skip these " +
-				"tests with -skip=RequiresCalicoAPIServer.",
-		))
-	}
+// hasCalicoAPIServer reports whether the aggregated Calico API server is serving the v3 API,
+// as opposed to the API being served through CRDs. kube-apiserver registers the same APIService
+// for the v3 CRDs, but only calico-apiserver's APIService has a backing Service. The AggregatedAPI
+// capability probe reads the same signal, so the two can't disagree.
+func hasCalicoAPIServer(ctx context.Context, cli ctrlclient.Client) bool {
+	apiService := &apiregistrationv1.APIService{}
+	err := cli.Get(ctx, ctrlclient.ObjectKey{Name: "v3.projectcalico.org"}, apiService)
+	Expect(err).NotTo(HaveOccurred(), "failed to read the v3.projectcalico.org APIService")
+	return apiService.Spec.Service != nil
 }

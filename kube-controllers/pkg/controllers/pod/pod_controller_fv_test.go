@@ -36,7 +36,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
-var _ = Describe("Calico pod controller FV tests (etcd mode)", Ordered, ContinueOnFailure, func() {
+var _ = Describe("Calico pod controller FV tests (etcd mode)", Label("docker"), Ordered, ContinueOnFailure, func() {
 	var (
 		etcd              *containers.Container
 		kubeControllers   *containers.Container

@@ -91,7 +91,7 @@ var pinnedManifests = func(cfg *Config, c *cli.Command, pin pinned) (*manifests.
 			OutputDir: h.Source,
 		}, nil
 	}
-	ver, operatorVer, err := manifests.Versions(cfg.RepoRootDir)
+	ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
 		return nil, err
 	}

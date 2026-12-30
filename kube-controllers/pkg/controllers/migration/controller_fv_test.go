@@ -26,7 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/sirupsen/logrus"
-	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	apiextclient "k8s.io/apiextensions-api/pkg/client/clientset/clientset"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -208,10 +208,16 @@ func TestLifecycle_Mainline(t *testing.T) {
 	g.Expect(gnp.OwnerReferences[0].Name).To(Equal("default"))
 	g.Expect(gnp.OwnerReferences[0].UID).To(Equal(tier1.UID), "OwnerRef UID should be remapped to v3 Tier UID")
 
+	// IPAMHandle with uppercase characters should have its metadata.name lowercased
+	// while preserving the original HandleID in spec.handleID.
+	handle := &apiv3.IPAMHandle{}
+	h.getV3Resource("lb-ccbyvdwersl9wuokfbkypbft2m9xxf822zvhn2yspts", handle)
+	g.Expect(handle.Spec.HandleID).To(Equal("lb-CcByVDWerSL9WUOKfbkyPBft2m9Xxf822Zvhn2YSpts"))
+
 	// Progress tracking should be populated. All migrators are registered
-	// but only the seeded types (Tier, GNP) produce resources; the rest
+	// but only the seeded types (Tier, GNP, IPAMHandle) produce resources; the rest
 	// report zero.
-	g.Expect(dm.Status.Progress.Migrated).To(Equal(int32(3)), "2 tiers + 1 GNP = 3 migrated")
+	g.Expect(dm.Status.Progress.Migrated).To(Equal(int32(4)), "2 tiers + 1 GNP + 1 IPAMHandle = 4 migrated")
 	g.Expect(dm.Status.Progress.TypeDetails).To(HaveLen(len(NewMigrators(bc, fvRTClient))))
 
 	// v3 ClusterInformation should have DatastoreReady=true (unlocked after converging).
@@ -417,6 +423,50 @@ func TestPending_LockOrderingAndDrain(t *testing.T) {
 	// handleMigrating locks v3, and only after the APIService is gone.
 	g.Expect(m.handleMigrating(logCtx, dm)).To(Succeed())
 	g.Expect(log.snapshot()).To(Equal([]string{eventLockV1, eventDeleteAPIService, eventLockV3}))
+}
+
+// TestPending_RecordsLockBeforeTakingIt verifies that Pending saves
+// DatastoreLockedAt before it locks v1, so an abort always knows to unlock, and
+// that a lock taken on a retry restarts the drain.
+func TestPending_RecordsLockBeforeTakingIt(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	logCtx := logrus.WithField("test", t.Name())
+
+	// The first lock attempt fails, as if the backend were briefly unavailable.
+	bc := &mockBackendClient{
+		resources:            mainlineV1Resources(),
+		clusterInfo:          mainlineV1ClusterInfo(),
+		clusterInfoUpdateErr: errors.New("simulated backend unavailable"),
+	}
+	fakeAPIReg := recordingAPIRegClient(&orderLog{})
+	m := newTestController(ctx, bc, fakeAPIReg, fvRTClient, time.Minute)
+
+	createMigrationCR(t, ctx)
+	dm := &migrationv1.DatastoreMigration{}
+	g.Expect(fvRTClient.Get(ctx, dmKey, dm)).To(Succeed())
+
+	// The failed lock still leaves the lock recorded in the stored CR.
+	g.Expect(m.handlePending(logCtx, dm)).To(MatchError(ContainSubstring("simulated backend unavailable")))
+	g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(true)))
+	stored := &migrationv1.DatastoreMigration{}
+	g.Expect(fvRTClient.Get(ctx, dmKey, stored)).To(Succeed())
+	g.Expect(stored.Status.DatastoreLockedAt).NotTo(BeNil(), "the lock must be recorded before it is taken")
+
+	// Backdate the record past the drain, so only a restarted drain can hold
+	// the APIService on the retry.
+	dm.Status.DatastoreLockedAt = ptr.To(metav1.NewTime(time.Now().Add(-time.Hour)))
+	g.Expect(fvRTClient.Status().Update(ctx, dm)).To(Succeed())
+
+	// The retry takes the lock and restarts the drain instead of moving on.
+	bc.clusterInfoUpdateErr = nil
+	err := m.handlePending(logCtx, dm)
+	var requeue requeueAfter
+	g.Expect(errors.As(err, &requeue)).To(BeTrue(), "expected the drain to restart, got: %v", err)
+	g.Expect(v1DatastoreReady(g, bc)).To(Equal(ptr.To(false)))
+	g.Expect(dm.Status.DatastoreLockedAt.Time).To(BeTemporally("~", time.Now(), 5*time.Second))
+	_, err = fakeAPIReg.ApiregistrationV1().APIServices().Get(ctx, apiServiceName, metav1.GetOptions{})
+	g.Expect(err).NotTo(HaveOccurred(), "APIService must survive the restarted drain")
 }
 
 // TestPending_ConflictsParkWithV1Locked verifies that conflicts detected in the

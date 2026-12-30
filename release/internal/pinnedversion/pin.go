@@ -27,6 +27,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
@@ -206,7 +207,7 @@ func (p *Pin) Hashrelease(srcBaseDir string, latest bool) (*hashreleaseserver.Ha
 	if err != nil {
 		return nil, err
 	}
-	stream := version.PublishStream(p.branch, v)
+	stream := branch.PublishStream(p.branch, v)
 	source := srcBaseDir
 	if source != "" {
 		source = filepath.Join(srcBaseDir, p.Hash)
@@ -390,7 +391,21 @@ var localCheck = func(l LocalLoader, p *Pin) bool {
 	if strings.HasSuffix(productVer, "-dirty") {
 		return false
 	}
-	return p.ProductVersion == productVer
+	if p.ProductVersion != productVer {
+		return false
+	}
+	// The pin must cover exactly the outside repos this run includes, at the
+	// versions it pinned: re-describing them would let a step run after a build
+	// replace the pin that build's publish reads.
+	pinned := make(map[string]registry.Component, len(l.Config.Repos))
+	for _, r := range l.Config.Repos {
+		c, ok := p.Components[r.Component]
+		if !ok {
+			return false
+		}
+		pinned[r.Component] = c
+	}
+	return p.Hash == hash(productVer, pinned)
 }
 
 // source pins the versions of this repository and any extra repos.

@@ -157,10 +157,10 @@ func (m *endpointManager) OnUpdate(msg any) {
 			return
 		}
 		log.WithField("policyID", msg.Id).Info("Processing ActivePolicyUpdate")
-		m.ProcessPolicyProfileUpdate(policysets.PolicyNamePrefix + msg.Id.Name)
+		m.ProcessPolicyProfileUpdate(policyIDToString(policysets.PolicyNamePrefix, msg.Id))
 	case *proto.ActiveProfileUpdate:
 		log.WithField("profileId", msg.Id).Info("Processing ActiveProfileUpdate")
-		m.ProcessPolicyProfileUpdate(policysets.ProfileNamePrefix + msg.Id.Name)
+		m.ProcessPolicyProfileUpdate(profileIDToString(policysets.ProfileNamePrefix, msg.Id.Name))
 	}
 }
 
@@ -257,21 +257,14 @@ func (m *endpointManager) refreshPendingWlEpUpdates(updatedPolicies []string) {
 			continue
 		}
 
+		// Profiles are included even when policies take precedence over them: an
+		// unneeded refresh produces rules equal to the applied ones, so nothing is reapplied.
 		var activePolicies []string
-		profilesApply := true
-
-		if len(workload.Tiers) > 0 {
-			activePolicies = append(activePolicies, policyIDsToStrings(policysets.PolicyNamePrefix, workload.Tiers[0].IngressPolicies)...)
-			activePolicies = append(activePolicies, policyIDsToStrings(policysets.PolicyNamePrefix, workload.Tiers[0].EgressPolicies)...)
-
-			if len(workload.Tiers[0].IngressPolicies) > 0 && len(workload.Tiers[0].EgressPolicies) > 0 {
-				profilesApply = false
-			}
+		for _, t := range workload.Tiers {
+			activePolicies = append(activePolicies, policyIDsToStrings(policysets.PolicyNamePrefix, t.IngressPolicies)...)
+			activePolicies = append(activePolicies, policyIDsToStrings(policysets.PolicyNamePrefix, t.EgressPolicies)...)
 		}
-
-		if profilesApply && len(workload.ProfileIds) > 0 {
-			activePolicies = append(activePolicies, profileIDsToStrings(policysets.ProfileNamePrefix, workload.ProfileIds)...)
-		}
+		activePolicies = append(activePolicies, profileIDsToStrings(policysets.ProfileNamePrefix, workload.ProfileIds)...)
 
 	Policies:
 		for _, policyName := range activePolicies {

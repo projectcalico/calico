@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,10 +39,12 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/projectcalico/calico/release/internal/binaries"
+	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
@@ -159,78 +162,10 @@ func (f *fakeRunner) envFor(prefix string) []string {
 	return nil
 }
 
-func TestTagRelease(t *testing.T) {
-	const (
-		ver      = "v3.30.0"
-		headSHA  = "1111111111111111111111111111111111111111"
-		otherSHA = "2222222222222222222222222222222222222222"
-	)
-
-	tests := []struct {
-		name        string
-		tagCommit   string // canned `rev-parse refs/tags/<ver>^{commit}`; empty => tag missing
-		tagErr      error  // canned error for that lookup
-		wantTag     bool   // expect `git tag <ver>` to be issued
-		wantErr     bool
-		errContains []string
-	}{
-		{
-			name:      "tag does not exist creates it",
-			tagCommit: "",
-			tagErr:    errNoGitRef,
-			wantTag:   true,
-		},
-		{
-			name:      "tag exists at HEAD skips",
-			tagCommit: headSHA,
-			wantTag:   false,
-		},
-		{
-			name:        "tag exists at different commit errors",
-			tagCommit:   otherSHA,
-			wantTag:     false,
-			wantErr:     true,
-			errContains: []string{otherSHA, headSHA},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeRunner()
-			f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30", nil)
-			f.on("git rev-parse HEAD", headSHA, nil)
-			f.on(fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver), tt.tagCommit, tt.tagErr)
-			f.on(fmt.Sprintf("git tag -a -m Release %s %s", ver, ver), "", nil)
-
-			r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver)}
-			err := r.TagRelease()
-
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("TagRelease() = nil, want error")
-				}
-				for _, sub := range tt.errContains {
-					if !strings.Contains(err.Error(), sub) {
-						t.Errorf("error %q does not contain %q", err.Error(), sub)
-					}
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("TagRelease() unexpected error: %v", err)
-			}
-			if got := f.ran("git tag -a "); got != tt.wantTag {
-				t.Errorf("git tag issued = %v, want %v (calls: %v)", got, tt.wantTag, f.calls())
-			}
-		})
-	}
-}
-
 func TestBuild(t *testing.T) {
 	const (
 		ver         = "v3.30.0"
-		headSHA     = "1111111111111111111111111111111111111111"
-		gitDescribe = "git describe --tags --always --long --abbrev=12 --dirty"
+		gitDescribe = "git describe --tags --match v[0-9]*.[0-9]*.[0-9]* --always --long --abbrev=12 --dirty"
 	)
 
 	tests := []struct {
@@ -256,10 +191,10 @@ func TestBuild(t *testing.T) {
 			m.calicoVersion = testVersion(t, ver)
 			m.tmpDir = t.TempDir()
 			m.isHashRelease = tt.isHashRelease
+			m.repo = calicoRepo
 			m.images = false
 			m.binaries = true
 			f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30", nil)
-			f.on("git rev-parse HEAD", headSHA, nil)
 			f.on(fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver), "", errNoGitRef)
 			// Fail a binaries target so Build returns after the tag is taken.
 			f.on(root+"/felix $ make release-build", "", fmt.Errorf("boom"))
@@ -295,11 +230,19 @@ func TestBuild(t *testing.T) {
 		}
 	})
 
+	t.Run("a re-run with this release's tag at HEAD passes the prep check", func(t *testing.T) {
+		f, m := release(t)
+		f.on("git describe", m.calicoVersion.String(), nil)
+		if err := m.mustBuildValidation(); err != nil && strings.Contains(err.Error(), "run release prep first") {
+			t.Errorf("mustBuildValidation() = %v, want no prep mismatch", err)
+		}
+	})
+
 	t.Run("a release whose manifests lag git fails before anything runs, the operator included", func(t *testing.T) {
 		f, m := release(t)
 		f.on("git describe", "v3.30.1-0.dev-1-g111111111111", nil)
 		built := false
-		m.operator = func() error { built = true; return nil }
+		m.operator = operator.Driver{Do: func() error { built = true; return nil }}
 		err := m.Build()
 		if err == nil || !strings.Contains(err.Error(), "run release prep first") {
 			t.Fatalf("Build() error = %v, want a prep mismatch", err)
@@ -325,7 +268,7 @@ func TestBuild(t *testing.T) {
 		f, m := release(t)
 		m.recordsDir = ""
 		built := false
-		m.operator = func() error { built = true; return nil }
+		m.operator = operator.Driver{Do: func() error { built = true; return nil }}
 		err := m.Build()
 		if err == nil || !strings.Contains(err.Error(), "no records directory specified") {
 			t.Fatalf("Build() error = %v, want a missing records directory", err)
@@ -381,42 +324,282 @@ func TestBuild(t *testing.T) {
 	})
 }
 
-// The tag/HEAD comparison is consulted by both releasePrereqs (fail-fast) and
-// TagRelease (authoritative), but the rev-parse must run only once per release.
-func TestTagStateMemoized(t *testing.T) {
-	const ver = "v3.30.0"
-	f := newFakeRunner()
-	f.on(fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver), "", errNoGitRef)
+func TestUploads(t *testing.T) {
+	check := func(r *CalicoManager, i int) error {
+		t.Helper()
+		u := r.uploads()[i]
+		v, ok := u.Handler.(distribution.Validator)
+		if !ok {
+			t.Fatalf("upload %d handler has no Validate", i)
+		}
+		return v.Validate(u)
+	}
+	imagesCheck := func(r *CalicoManager) error { return check(r, 0) }
 
-	r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver)}
-	if tc := r.tagState(); tc.err != nil {
-		t.Fatal(tc.err)
+	newManager := func(repo github.Repo, registries ...string) *CalicoManager {
+		return &CalicoManager{
+			runner: newFakeRunner(), calicoVersion: testVersion(t, "v3.30.0"), repo: repo,
+			imageRegistries: registries, validate: true,
+			releaseImages: func() ([]string, error) { return nil, errors.New("checked the built images") },
+		}
 	}
-	if tc := r.tagState(); tc.err != nil {
-		t.Fatal(tc.err)
+
+	for _, tc := range []struct {
+		name string
+		mode bool
+		do   func(*CalicoManager) error
+	}{
+		{"publish", true, (*CalicoManager).publishContainerImages},
+		{"resolve", false, (*CalicoManager).resolveContainerImages},
+	} {
+		t.Run("the images Verify reads the "+tc.name+" record", func(t *testing.T) {
+			r, _ := imageManager(t, newFakeRunner(), "")
+			r.images = tc.mode
+			done := r.uploads()[0].Verify
+			if err := done(); err == nil {
+				t.Fatal("Verify passed before anything was recorded")
+			}
+			if err := tc.do(r); err != nil {
+				t.Fatal(err)
+			}
+			if err := done(); err != nil {
+				t.Errorf("Verify after the step: %v", err)
+			}
+		})
 	}
-	if got := f.count("git rev-parse --verify --quiet refs/tags/" + ver); got != 1 {
-		t.Errorf("tag rev-parse ran %d times, want 1 (calls: %v)", got, f.calls())
+
+	t.Run("needs a registry", func(t *testing.T) {
+		r := newManager(calicoRepo)
+		r.validate = false
+		if err := imagesCheck(r); err == nil {
+			t.Error("images Check = nil, want a registries error")
+		}
+	})
+
+	t.Run("projectcalico/calico must use the default registries", func(t *testing.T) {
+		if err := imagesCheck(newManager(calicoRepo, "example.test/calico")); err == nil {
+			t.Error("images Check = nil, want a registries error")
+		}
+	})
+
+	t.Run("a hashrelease may use other registries", func(t *testing.T) {
+		r := newManager(calicoRepo, "example.test/calico")
+		r.isHashRelease = true
+		if err := imagesCheck(r); err != nil {
+			t.Errorf("images Check = %v, want nil", err)
+		}
+	})
+
+	// A product's own defaults pick its repo, not projectcalico/calico.
+	t.Run("the defaults' repo may use other registries", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, defaults.MetadataFile), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		defaults.UseRunner(&command.Recorder{Reply: func(c command.Call) (string, error) {
+			if c.Name == "git" {
+				return root, nil
+			}
+			return "ORGANIZATION = example\nGIT_REPO = fork", nil
+		}})
+		t.Cleanup(func() { defaults.UseRunner(nil) })
+		repo := github.Repo{Owner: "example", Name: "fork"}
+		if got := github.DefaultRepo(); got != repo {
+			t.Fatalf("github.DefaultRepo() = %v, want %v", got, repo)
+		}
+		r := newManager(repo, "example.test/calico")
+		r.releaseImages = func() ([]string, error) { return nil, nil }
+		if err := imagesCheck(r); err != nil {
+			t.Errorf("images Check = %v, want nil", err)
+		}
+	})
+
+	t.Run("a hashrelease checks the images only when it built them", func(t *testing.T) {
+		r := newManager(calicoRepo, defaultRegistries...)
+		r.isHashRelease = true
+		if err := imagesCheck(r); err != nil {
+			t.Errorf("images Check with images skipped = %v, want nil", err)
+		}
+		r.images = true
+		if err := imagesCheck(r); err == nil {
+			t.Error("images Check with images built = nil, want the built images checked")
+		}
+	})
+	t.Run("a release always checks the images", func(t *testing.T) {
+		r := newManager(calicoRepo, defaultRegistries...)
+		if err := imagesCheck(r); err == nil {
+			t.Error("images Check with images skipped = nil, want the images checked")
+		}
+	})
+
+	t.Run("helm charts need a registry", func(t *testing.T) {
+		r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), helmCharts: true}
+		if err := check(r, 1); err == nil {
+			t.Error("charts Check = nil, want an error")
+		}
+		r.helmRegistries = []string{"quay.io/calico/charts"}
+		if err := check(r, 1); err != nil {
+			t.Errorf("charts Check = %v, want nil", err)
+		}
+	})
+}
+
+func TestCheckReleaseRegistries(t *testing.T) {
+	other := github.Repo{Owner: "example", Name: "fork"}
+	for _, tc := range []struct {
+		name        string
+		repo        github.Repo
+		registries  []string
+		hashrelease bool
+		validate    bool
+		wantErr     bool
+	}{
+		{name: "projectcalico/calico release with other registries", repo: calicoRepo, registries: []string{"example.test/calico"}, validate: true, wantErr: true},
+		{name: "projectcalico/calico release with the defaults", repo: calicoRepo, registries: defaultRegistries, validate: true},
+		{name: "hashrelease with other registries", repo: calicoRepo, registries: []string{"example.test/calico"}, hashrelease: true, validate: true},
+		{name: "another repo with other registries", repo: other, registries: []string{"example.test/calico"}, validate: true},
+		{name: "validation off", repo: calicoRepo, registries: []string{"example.test/calico"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &CalicoManager{repo: tc.repo, imageRegistries: tc.registries, isHashRelease: tc.hashrelease, validate: tc.validate}
+			if err := r.checkReleaseRegistries(); (err != nil) != tc.wantErr {
+				t.Errorf("checkReleaseRegistries() = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("the images build node runs it", func(t *testing.T) {
+		r := &CalicoManager{repo: calicoRepo, imageRegistries: []string{"example.test/calico"}, validate: true}
+		for _, n := range r.buildPlan() {
+			if n.Name != images.Step {
+				continue
+			}
+			if n.Preflight == nil || n.Preflight() == nil {
+				t.Error("images build node Preflight passed a non-default registry")
+			}
+			return
+		}
+		t.Fatal("no images build node")
+	})
+}
+
+func TestCreateTagNode(t *testing.T) {
+	const ver = "v3.30.0"
+	onTag := newFakeRunner().on("git describe", "v3.29.0", nil)
+	ownTag := newFakeRunner().on("git describe", ver, nil)
+	untagged := newFakeRunner().on("git describe", "", errNoGitRef)
+	for _, tc := range []struct {
+		name     string
+		runner   *fakeRunner
+		validate bool
+		wantErr  bool
+	}{
+		{name: "HEAD already carries another release tag", runner: onTag, validate: true, wantErr: true},
+		{name: "HEAD carries this release's tag on a re-run", runner: ownTag, validate: true},
+		{name: "HEAD has no release tag", runner: untagged, validate: true},
+		{name: "skipped without validation", runner: onTag},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &CalicoManager{runner: tc.runner, calicoVersion: testVersion(t, ver), validate: tc.validate}
+			if err := r.createTagNode().Preflight(); (err != nil) != tc.wantErr {
+				t.Errorf("create tag Preflight = %v, want error %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
-// releasePrereqs fails fast when the tag points at a different commit, before
-// the build runs.
-func TestReleasePrereqsTagConflict(t *testing.T) {
+func TestPublishPlan(t *testing.T) {
+	hashreleaseCheck := func(r *CalicoManager) error {
+		t.Helper()
+		for _, n := range r.publishPlan() {
+			if n.Name == hashreleaseserver.PublishStep {
+				return n.Preflight()
+			}
+		}
+		t.Fatal("no hashrelease publish node")
+		return nil
+	}
+	const missing = "missing hashrelease server configuration"
+	for _, tc := range []struct {
+		name     string
+		bucket   string
+		validate bool
+		wantErr  bool
+	}{
+		{name: "no bucket", validate: true, wantErr: true},
+		{name: "a bucket", bucket: "hashreleases", validate: true},
+		{name: "no bucket without validation", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &CalicoManager{runner: newFakeRunner(), isHashRelease: true, publishHashrelease: true, validate: tc.validate, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), hashrelease: hashreleaseserver.Hashrelease{Name: "hr"}, hashreleaseConfig: hashreleaseserver.Config{BucketName: tc.bucket}}
+			err := hashreleaseCheck(r)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), missing) {
+					t.Errorf("hashrelease publish Preflight = %v, want %q", err, missing)
+				}
+			} else if err != nil {
+				t.Errorf("hashrelease publish Preflight = %v, want nil", err)
+			}
+		})
+	}
+
+	t.Run("the operator node runs the driver's Preflight", func(t *testing.T) {
+		want := errors.New("operator check")
+		r := &CalicoManager{
+			runner:        newFakeRunner(),
+			calicoVersion: testVersion(t, "v3.30.0"),
+			outputDir:     t.TempDir(),
+			operator: operator.Driver{
+				Preflight: func() error { return want },
+				Do:        func() error { return nil },
+			},
+		}
+		for _, n := range r.publishPlan() {
+			if n.Name != operator.Step {
+				continue
+			}
+			if n.Preflight == nil || !errors.Is(n.Preflight(), want) {
+				t.Error("publish plan's operator node does not run the driver's Preflight")
+			}
+			return
+		}
+		t.Fatal("no operator node")
+	})
+}
+
+func TestCheckTagAtHEAD(t *testing.T) {
 	const (
 		ver      = "v3.30.0"
 		headSHA  = "1111111111111111111111111111111111111111"
 		otherSHA = "2222222222222222222222222222222222222222"
 	)
 	f := newFakeRunner()
-	f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30", nil)
-	f.on("git rev-parse HEAD", headSHA, nil)
+	f.on("git rev-parse --verify --quiet HEAD^{commit}", headSHA, nil)
 	f.on(fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver), otherSHA, nil)
 
-	r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver), githubOrg: "myfork", repo: "calico"}
-	err := r.releasePrereqs()
+	t.Run("skipped without validation", func(t *testing.T) {
+		r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver)}
+		if err := r.checkTagAtHEAD(); err != nil {
+			t.Errorf("checkTagAtHEAD() = %v, want nil", err)
+		}
+	})
+
+	r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver), validate: true, isHashRelease: false}
+	t.Run("the tag push node runs it", func(t *testing.T) {
+		for _, n := range r.publishPlan() {
+			if n.Name == branch.PushTagStep {
+				if err := n.Preflight(); err == nil || !strings.Contains(err.Error(), otherSHA) {
+					t.Errorf("tag push node Preflight = %v, want the conflict", err)
+				}
+				return
+			}
+		}
+		t.Fatal("no tag push node")
+	})
+
+	err := r.checkTagAtHEAD()
 	if err == nil {
-		t.Fatal("releasePrereqs() = nil, want conflict error")
+		t.Fatal("checkTagAtHEAD() = nil, want conflict error")
 	}
 	for _, sub := range []string{otherSHA, headSHA} {
 		if !strings.Contains(err.Error(), sub) {
@@ -445,102 +628,6 @@ func TestAssertImageVersions(t *testing.T) {
 			t.Errorf("did not inspect whisker: %v", f.calls())
 		}
 	})
-}
-
-func TestPublishGitTag(t *testing.T) {
-	const (
-		ver       = "v3.30.0"
-		remote    = "origin"
-		localSHA  = "1111111111111111111111111111111111111111"
-		remoteSHA = "2222222222222222222222222222222222222222"
-		tagObjSHA = "3333333333333333333333333333333333333333"
-	)
-
-	tests := []struct {
-		name        string
-		lsRemote    string // canned `git ls-remote --tags <remote> refs/tags/<ver>`
-		wantPush    bool
-		wantErr     bool
-		errContains []string
-	}{
-		{
-			name:     "remote tag missing pushes",
-			lsRemote: "",
-			wantPush: true,
-		},
-		{
-			name:     "remote tag matches local skips",
-			lsRemote: fmt.Sprintf("%s\trefs/tags/%s", localSHA, ver),
-			wantPush: false,
-		},
-		{
-			name:        "remote tag differs errors",
-			lsRemote:    fmt.Sprintf("%s\trefs/tags/%s", remoteSHA, ver),
-			wantPush:    false,
-			wantErr:     true,
-			errContains: []string{localSHA, remoteSHA},
-		},
-		{
-			name:     "annotated tag peeled line matches local skips",
-			lsRemote: fmt.Sprintf("%s\trefs/tags/%s\n%s\trefs/tags/%s^{}", tagObjSHA, ver, localSHA, ver),
-			wantPush: false,
-		},
-		{
-			name:        "annotated tag peeled line differs errors",
-			lsRemote:    fmt.Sprintf("%s\trefs/tags/%s\n%s\trefs/tags/%s^{}", tagObjSHA, ver, remoteSHA, ver),
-			wantPush:    false,
-			wantErr:     true,
-			errContains: []string{localSHA, remoteSHA},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeRunner()
-			f.on(fmt.Sprintf("git ls-remote --tags %s refs/tags/%s", remote, ver), tt.lsRemote, nil)
-			f.on(fmt.Sprintf("git rev-list -n1 %s", ver), localSHA, nil)
-			f.on(fmt.Sprintf("git push %s %s", remote, ver), "", nil)
-
-			r := &CalicoManager{runner: f, remote: remote, calicoVersion: testVersion(t, ver)}
-			err := r.publishGitTag()
-
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("publishGitTag() = nil, want error")
-				}
-				for _, sub := range tt.errContains {
-					if !strings.Contains(err.Error(), sub) {
-						t.Errorf("error %q does not contain %q", err.Error(), sub)
-					}
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("publishGitTag() unexpected error: %v", err)
-			}
-			if got := f.ran(fmt.Sprintf("git push %s %s", remote, ver)); got != tt.wantPush {
-				t.Errorf("git push issued = %v, want %v (calls: %v)", got, tt.wantPush, f.calls())
-			}
-		})
-	}
-}
-
-func TestPublishGithubReleaseSkipped(t *testing.T) {
-	f := newFakeRunner()
-	r := &CalicoManager{
-		runner:        f,
-		githubRelease: false,
-		calicoVersion: testVersion(t, "v3.30.0"),
-		githubOrg:     "projectcalico",
-		repo:          "calico",
-		outputDir:     t.TempDir(),
-	}
-	if upload := r.githubReleaseUpload(); !upload.Skip {
-		t.Errorf("expected the upload skipped with the flag off, got %+v", upload)
-	}
-	if len(f.calls()) != 0 {
-		t.Errorf("expected nothing run with the flag off, got %v", f.calls())
-	}
 }
 
 func TestOwnerFromRemoteURL(t *testing.T) {
@@ -625,7 +712,7 @@ func TestOwnerFromRemoteURL(t *testing.T) {
 // TestCutPlanAdvancesMain asserts a cut off main emits no derived tag and
 // advances main to the next minor.
 func TestCutPlanAdvancesMain(t *testing.T) {
-	f := newFakeRunner().on("git describe --tags --abbrev=0 master", "v3.33.0-0.dev", nil)
+	f := newFakeRunner().on("git describe --tags --match v[0-9]*.[0-9]*.[0-9]* --abbrev=0 master", "v3.33.0-0.dev", nil)
 	m := &CalicoManager{runner: f}
 	root := t.TempDir()
 	for _, opt := range []Option{
@@ -671,7 +758,7 @@ func TestPrepareRelease(t *testing.T) {
 	t.Run("beforePrep runs on the base branch and its error stops the prep", func(t *testing.T) {
 		f := newFakeRunner()
 		f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30\n", nil)
-		r := &CalicoManager{runner: f, repoRoot: t.TempDir(), calicoVersion: testVersion(t, "v3.30.0"), releaseBranchPrefix: "release"}
+		r := &CalicoManager{runner: f, repoRoot: t.TempDir(), repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"}, calicoVersion: testVersion(t, "v3.30.0"), releaseBranchPrefix: "release"}
 		r.beforePrep = func() error {
 			if f.ran("git switch") {
 				t.Errorf("switched branch before beforePrep (calls: %v)", f.calls())
@@ -708,7 +795,7 @@ func TestPrepareRelease(t *testing.T) {
 			}
 		}
 		r := &CalicoManager{
-			runner: f, repoRoot: root, calicoVersion: testVersion(t, "v3.30.0"),
+			runner: f, repoRoot: root, repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"}, calicoVersion: testVersion(t, "v3.30.0"),
 			releaseBranchPrefix: "release", imageRegistries: []string{"quay.io/calico"},
 			operatorImage: "tigera/operator", operatorVersion: "v1.38.0", operatorRegistry: "quay.io",
 		}
@@ -739,10 +826,10 @@ func TestPrepPrereqs(t *testing.T) {
 			f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30\n", nil)
 			f.on("git config --get remote.origin.url", tc.remote+"\n", nil)
 			r := &CalicoManager{
-				runner: f, repoRoot: "/repo", remote: "origin", githubOrg: "projectcalico",
+				runner: f, repoRoot: "/repo", repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
 				calicoVersion: testVersion(t, "v3.30.0"), operatorVersion: "v1.38.0",
 				releaseBranchPrefix: "release", validate: true, validateBranch: tc.validateBranch,
-				gitRef: true, dryRun: true,
+				gitRef: true, planOptions: plan.Options{Local: true},
 			}
 			hook := logtest.NewGlobal()
 			t.Cleanup(hook.Reset)
@@ -759,6 +846,35 @@ func TestPrepPrereqs(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a GitHub release does not need notes before prep", func(t *testing.T) {
+		f := newFakeRunner()
+		f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30\n", nil)
+		f.on("git config --get remote.origin.url", "git@github.com:projectcalico/calico.git\n", nil)
+		r := &CalicoManager{
+			runner: f, repoRoot: t.TempDir(), repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
+			calicoVersion: testVersion(t, "v3.30.0"), operatorVersion: "v1.38.0",
+			releaseBranchPrefix: "release", validate: true, validateBranch: true,
+			gitRef: true, githubRelease: true, planOptions: plan.Options{Local: true},
+		}
+		if err := r.prepPrereqs(); err != nil {
+			t.Errorf("prepPrereqs() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a missing GitHub repo fails with validation off", func(t *testing.T) {
+		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Remote: "origin"}}
+		if err := r.prepPrereqs(); err == nil {
+			t.Error("prepPrereqs() = nil, want an error")
+		}
+	})
+
+	t.Run("a missing git remote fails with validation off", func(t *testing.T) {
+		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Owner: "projectcalico", Name: "calico"}}
+		if err := r.prepPrereqs(); err == nil {
+			t.Error("prepPrereqs() = nil, want an error")
+		}
+	})
 }
 
 func TestPushPrepBranch(t *testing.T) {
@@ -766,17 +882,17 @@ func TestPushPrepBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		gitRef   bool
-		dryRun   bool
+		local    bool
 		wantPush string
 		wantPR   bool
 	}{
 		{name: "pushes and opens a PR", gitRef: true, wantPush: push, wantPR: true},
-		{name: "dry run checks the push and opens no PR", gitRef: true, dryRun: true, wantPush: push + " --dry-run"},
-		{name: "no git ref pushes nothing", dryRun: true},
+		{name: "dry run checks the push and opens no PR", gitRef: true, local: true, wantPush: push + " --dry-run"},
+		{name: "no git ref pushes nothing", local: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeRunner()
-			r := &CalicoManager{runner: f, remote: "origin", gitRef: tc.gitRef, dryRun: tc.dryRun}
+			r := &CalicoManager{runner: f, repo: github.Repo{Remote: "origin"}, gitRef: tc.gitRef, planOptions: plan.Options{Local: tc.local}}
 			if err := r.pushPrepBranch("release-v3.30", "build-v3.30.0"); err != nil {
 				t.Fatalf("pushPrepBranch() unexpected error: %v", err)
 			}
@@ -796,40 +912,86 @@ func TestPushPrepBranch(t *testing.T) {
 	}
 }
 
-func TestAssertReleaseNotesPresent(t *testing.T) {
-	const ver = "v3.99.0"
+func TestPreHashreleaseValidate(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		notes      string
-		writeNotes bool
-		wantErr    bool
+		branch         string
+		validateBranch bool
+		wantErr        string
 	}{
-		{name: "present", writeNotes: true, notes: "notes"},
-		{name: "missing", wantErr: true},
-		{name: "empty", writeNotes: true, wantErr: true},
+		{branch: "master", validateBranch: true},
+		{branch: "release-v3.30", validateBranch: true},
+		{branch: "release-v3.30-1", validateBranch: true},
+		{branch: "release-v3.30.2", validateBranch: true},
+		{branch: "release-v3.30-hotfix.1", validateBranch: true},
+		{branch: "pr-14445", validateBranch: true},
+		{branch: "feature-foo", validateBranch: true},
+		{branch: "build-v3.30.0", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "hotfix-foo-v3.23", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "MASTER", validateBranch: true, wantErr: "not on a release branch"},
+		{branch: "HEAD", validateBranch: true, wantErr: "detached HEAD"},
+		{branch: "HEAD"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			if tc.writeNotes {
-				path := outputs.ReleaseNoteFilePath(root, ver)
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
+		t.Run(fmt.Sprintf("%s validateBranch=%v", tc.branch, tc.validateBranch), func(t *testing.T) {
+			f := newFakeRunner().
+				on("git rev-parse --abbrev-ref HEAD", tc.branch, nil).
+				on("git describe", "v3.23.0-0.dev-3-gabcdef012345", nil)
+			m := &CalicoManager{runner: f, repoRoot: t.TempDir(), releaseBranchPrefix: "release", validateBranch: tc.validateBranch}
+			err := m.PreHashreleaseValidate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("PreHashreleaseValidate() = %v, want nil", err)
 				}
-				if err := os.WriteFile(path, []byte(tc.notes), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				return
 			}
-			r := &CalicoManager{repoRoot: root}
-			if err := r.assertReleaseNotesPresent(ver); (err != nil) != tc.wantErr {
-				t.Errorf("assertReleaseNotesPresent() = %v, want error %v", err, tc.wantErr)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("PreHashreleaseValidate() = %v, want an error containing %q", err, tc.wantErr)
 			}
 		})
 	}
-	t.Run("build validation fails without notes", func(t *testing.T) {
-		r := &CalicoManager{repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver)}
-		if err := r.PreReleaseValidate(); err == nil || !strings.Contains(err.Error(), "release notes") {
-			t.Errorf("PreReleaseValidate() = %v, want a release notes error", err)
+}
+
+func TestPreReleaseValidate(t *testing.T) {
+	const ver = "v3.99.0"
+	for branch, wantErr := range map[string]bool{
+		"release-v3.99":   false,
+		"release-v3.99-1": false,
+		"build-v3.99.0":   false,
+		"master":          true,
+		"build-v3.99":     true,
+		"feature-foo":     true,
+	} {
+		t.Run(branch, func(t *testing.T) {
+			f := newFakeRunner()
+			f.responses["git rev-parse --abbrev-ref HEAD"] = fakeResult{stdout: branch}
+			r := &CalicoManager{runner: f, repoRoot: t.TempDir(), calicoVersion: testVersion(t, ver), imageRegistries: []string{"example.test/calico"}, releaseBranchPrefix: "release", validateBranch: true}
+			err := r.PreReleaseValidate()
+			if got := err != nil && strings.Contains(err.Error(), "is not a release branch"); got != wantErr {
+				t.Errorf("PreReleaseValidate() = %v, want branch error %v", err, wantErr)
+			}
+		})
+	}
+}
+
+func TestReleaseUploads(t *testing.T) {
+	t.Run("the GitHub release checks the notes it links to", func(t *testing.T) {
+		root := t.TempDir()
+		r := &CalicoManager{
+			repoRoot: root, repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
+			calicoVersion: testVersion(t, "v3.30.0"), releaseBranchPrefix: "release", githubRelease: true,
 		}
+		for _, u := range r.releaseUploads() {
+			if u.Name != github.ReleaseStep {
+				continue
+			}
+			if got, want := u.Handler.(github.Release).Notes.File, outputs.ReleaseNoteFilePath(root, "v3.30.0"); got != want {
+				t.Errorf("Notes.File = %q, want %q", got, want)
+			}
+			if err := u.Handler.(distribution.Validator).Validate(u); err == nil || !strings.Contains(err.Error(), "release notes") {
+				t.Errorf("Validate() = %v, want a release notes error", err)
+			}
+			return
+		}
+		t.Fatalf("no %s upload", github.ReleaseStep)
 	})
 }
 
@@ -845,23 +1007,137 @@ func TestBuildNodes(t *testing.T) {
 		return false
 	}
 	for _, tc := range []struct {
-		name  string
-		notes bool
-		org   string
-		repo  string
-		want  bool
+		name   string
+		notes  bool
+		org    string
+		repo   string
+		remote string
+		want   bool
 	}{
 		{name: "release notes are on for the Calico repo", notes: true, org: defaults.ProjectCalicoOrg, repo: defaults.CalicoRepoName, want: true},
 		{name: "release notes are off by flag", org: defaults.ProjectCalicoOrg, repo: defaults.CalicoRepoName},
 		{name: "release notes are off for another repo", notes: true, org: "example", repo: "fork"},
+		{name: "release notes stay on for the Calico repo with a remote", notes: true, org: defaults.ProjectCalicoOrg, repo: defaults.CalicoRepoName, remote: "upstream", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &CalicoManager{isHashRelease: true, releaseNotes: tc.notes, githubOrg: tc.org, repo: tc.repo}
+			r := &CalicoManager{isHashRelease: true, releaseNotes: tc.notes, repo: github.Repo{Owner: tc.org, Name: tc.repo, Remote: tc.remote}}
 			if got := on(r, outputs.ReleaseNotesStep); got != tc.want {
 				t.Errorf("release-notes on = %v, want %v", got, tc.want)
 			}
 		})
 	}
+
+	t.Run("e2e binaries ship only with a hashrelease that asks for them", func(t *testing.T) {
+		for _, tc := range []struct {
+			hashrelease bool
+			e2eBinaries bool
+			want        bool
+		}{
+			{hashrelease: true, e2eBinaries: true, want: true},
+			{hashrelease: true},
+			{e2eBinaries: true},
+		} {
+			r := &CalicoManager{isHashRelease: tc.hashrelease, e2eBinaries: tc.e2eBinaries}
+			if got := on(r, binaries.E2EStep); got != tc.want {
+				t.Errorf("hashrelease=%v e2eBinaries=%v: e2e binaries on = %v, want %v", tc.hashrelease, tc.e2eBinaries, got, tc.want)
+			}
+		}
+	})
+
+	node := func(t *testing.T, r *CalicoManager, name string) plan.Node {
+		t.Helper()
+		for _, n := range r.buildPlan() {
+			if n.Name == name {
+				return n
+			}
+		}
+		t.Fatalf("no %s node", name)
+		return plan.Node{}
+	}
+
+	t.Run("the prep node is done once its directories exist", func(t *testing.T) {
+		r := &CalicoManager{outputDir: filepath.Join(t.TempDir(), "out"), tmpDir: filepath.Join(t.TempDir(), "tmp")}
+		n := node(t, r, prepBuildStep)
+		if err := n.Verify(); err == nil {
+			t.Error("prep Verify passed before its directories exist")
+		}
+		if err := n.Do(); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Verify(); err != nil {
+			t.Errorf("prep Verify = %v after Do, want nil", err)
+		}
+	})
+
+	t.Run("the release notes node is done once its file exists", func(t *testing.T) {
+		r := &CalicoManager{isHashRelease: true, outputDir: t.TempDir(), calicoVersion: testVersion(t, "v3.30.0")}
+		n := node(t, r, outputs.ReleaseNotesStep)
+		if err := n.Verify(); err == nil {
+			t.Error("release notes Verify passed with no notes file")
+		}
+		ver, err := version.DetermineReleaseVersion(r.calicoVersion, r.devTagIdentifier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := outputs.ReleaseNoteFilePath(r.outputDir, ver.String())
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("notes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Verify(); err != nil {
+			t.Errorf("release notes Verify = %v with the notes file, want nil", err)
+		}
+	})
+
+	t.Run("the create tag node is done when its tag is at HEAD", func(t *testing.T) {
+		const (
+			ver  = "v3.30.0"
+			head = "1111111111111111111111111111111111111111"
+		)
+		tagRef := fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver)
+		for _, tc := range []struct {
+			name    string
+			tagSHA  string
+			tagErr  error
+			wantErr bool
+		}{
+			{name: "tag at HEAD", tagSHA: head},
+			{name: "no tag", tagErr: errNoGitRef, wantErr: true},
+			{name: "tag elsewhere", tagSHA: "2222222222222222222222222222222222222222", wantErr: true},
+		} {
+			f := newFakeRunner().on("git rev-parse --verify --quiet HEAD^{commit}", head, nil).on(tagRef, tc.tagSHA, tc.tagErr)
+			r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver)}
+			if err := node(t, r, branch.CreateTagStep).Verify(); (err != nil) != tc.wantErr {
+				t.Errorf("%s: create tag Verify = %v, want error %v", tc.name, err, tc.wantErr)
+			}
+		}
+	})
+
+	t.Run("an OCP bundle needs manifests in a hashrelease", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			hashrelease bool
+			manifests   bool
+			validate    bool
+			wantErr     bool
+		}{
+			{name: "hashrelease without manifests", hashrelease: true, validate: true, wantErr: true},
+			{name: "hashrelease with manifests", hashrelease: true, manifests: true, validate: true},
+			{name: "release without manifests", validate: true},
+			{name: "validation off", hashrelease: true},
+		} {
+			r := &CalicoManager{isHashRelease: tc.hashrelease, ocpBundle: true, manifests: tc.manifests, validate: tc.validate}
+			for _, n := range r.buildPlan() {
+				if n.Name == manifests.Step {
+					if err := n.Preflight(); (err != nil) != tc.wantErr {
+						t.Errorf("%s: manifests node Preflight = %v, want error %v", tc.name, err, tc.wantErr)
+					}
+				}
+			}
+		}
+	})
 
 	t.Run("each mode's skip list names every step but the checks", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -913,6 +1189,7 @@ func TestRequireOnMainBranch(t *testing.T) {
 	}
 }
 
+// A release-branch look-alike would publish into that release's stream.
 // envForDir returns the environment of the first recorded make call in a
 // component directory.
 func (f *fakeRunner) envForDir(dir string) []string {
@@ -951,7 +1228,7 @@ func unitCalls(f *fakeRunner, target string) []string {
 
 // felix builds no image, so the binary step is the only thing that produces
 // felix/bin/calico-bpf for the release tarball.
-func TestBuildBinariesBuildsFelixWhateverTheImagesFlagIs(t *testing.T) {
+func TestBuildBinaries(t *testing.T) {
 	for _, images := range []bool{true, false} {
 		t.Run(fmt.Sprintf("images=%t", images), func(t *testing.T) {
 			f := newFakeRunner()
@@ -979,59 +1256,36 @@ func TestBuildBinariesBuildsFelixWhateverTheImagesFlagIs(t *testing.T) {
 	}
 }
 
-type e2eConfigCase struct {
-	name          string
-	isHashRelease bool
-	e2eBinaries   bool
-	wantArchive   bool
-}
-
-// Scheduled lanes read configs from the same upload as the e2e binary, so a
-// hashrelease that builds the binary must also publish the config archive.
-func TestBuildBinariesPublishesE2EConfigWithTheBinary(t *testing.T) {
-	for _, tc := range []e2eConfigCase{
-		{"hashrelease with e2e binaries", true, true, true},
-		{"hashrelease without e2e binaries", true, false, false},
-		{"release with e2e binaries", false, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeRunner()
-			mgr, root := imageManager(t, f, "")
-			mgr.isHashRelease = tc.isHashRelease
-			mgr.e2eBinaries = tc.e2eBinaries
-			mgr.binaries = false
-			bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
-			cfg := filepath.Join(root, binaries.E2EComponent, "config", "iptables")
-			for path, content := range map[string]string{
-				filepath.Join(bin, "e2e-linux-amd64.test"): "x",
-				filepath.Join(bin, "e2e-linux-arm64.test"): "x",
-				filepath.Join(cfg, "xtables.yaml"):         "y",
-			} {
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
+func TestBuildE2EBinaries(t *testing.T) {
+	t.Run("publishes the config archive with the binaries", func(t *testing.T) {
+		f := newFakeRunner()
+		mgr, root := imageManager(t, f, "")
+		mgr.binaries = false
+		bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
+		cfg := filepath.Join(root, binaries.E2EComponent, "config", "iptables")
+		for path, content := range map[string]string{
+			filepath.Join(bin, "e2e-linux-amd64.test"): "x",
+			filepath.Join(bin, "e2e-linux-arm64.test"): "x",
+			filepath.Join(cfg, "xtables.yaml"):         "y",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			if err := mgr.buildBinaries(); err != nil {
-				t.Fatalf("buildBinaries: %v", err)
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
 			}
-			_, err := os.Stat(binaries.E2EConfigPath(mgr.uploadDir()))
-			if tc.wantArchive && err != nil {
-				t.Errorf("config archive not published: %v", err)
-			}
-			if !tc.wantArchive && err == nil {
-				t.Error("published a config archive without the e2e binaries")
-			}
-		})
-	}
+		}
+		if err := mgr.buildE2EBinaries(); err != nil {
+			t.Fatalf("buildE2EBinaries: %v", err)
+		}
+		if _, err := os.Stat(binaries.E2EConfigPath(mgr.uploadDir())); err != nil {
+			t.Errorf("config archive not published: %v", err)
+		}
+	})
 
 	t.Run("fails when the configs are missing", func(t *testing.T) {
 		f := newFakeRunner()
 		m, root := imageManager(t, f, "")
-		m.isHashRelease = true
-		m.e2eBinaries = true
 		m.binaries = false
 		bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
 		if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -1040,8 +1294,8 @@ func TestBuildBinariesPublishesE2EConfigWithTheBinary(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bin, "e2e-linux-amd64.test"), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.buildBinaries(); err == nil {
-			t.Fatal("buildBinaries succeeded without e2e/config, want an error")
+		if err := m.buildE2EBinaries(); err == nil {
+			t.Fatal("buildE2EBinaries succeeded without e2e/config, want an error")
 		}
 	})
 }
@@ -1093,64 +1347,50 @@ func TestFelixContentShipsOnlyTheBPFTool(t *testing.T) {
 	}
 }
 
-// A hashrelease archive reads manifests from the output dir, which is only
-// populated by collectManifests. buildManifests must run it before the tarball
-// is built, or the archive fails on a missing directory.
-func TestHashreleaseManifestsAreCollectedBeforeTheArchiveReadsThem(t *testing.T) {
-	root := t.TempDir()
-	out := filepath.Join(t.TempDir(), "upload")
-	if err := os.MkdirAll(filepath.Join(root, manifests.DirName), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	f := newFakeRunner()
-	m := &CalicoManager{
-		repoRoot:        root,
-		outputDir:       out,
-		manifests:       true,
-		isHashRelease:   true,
-		runner:          f,
-		imageRegistries: defaultRegistries,
-		calicoVersion:   testVersion(t, "v3.30.0"),
-		operatorVersion: "v1.40.0",
-		operatorImage:   "tigera/operator",
-	}
-	m.hashrelease.Source = out
-	if err := m.buildManifests(); err != nil {
-		t.Fatalf("buildManifests: %v", err)
-	}
-
-	// The archive reads the collected copy, so the copy has to happen while
-	// building the manifests rather than in a later pass.
-	gen := slices.IndexFunc(f.calls(), func(c string) bool { return strings.Contains(c, "gen-manifests") })
-	copied := slices.IndexFunc(f.calls(), func(c string) bool {
-		return strings.Contains(c, filepath.Join(out, manifests.DirName)) ||
-			strings.HasSuffix(c, out)
-	})
-	if gen < 0 || copied < 0 {
-		t.Fatalf("expected a manifest build and a copy, ran: %v", f.calls())
-	}
-	if copied < gen {
-		t.Errorf("manifests were copied before they were generated, ran: %v", f.calls())
-	}
-}
-
-func TestReleaseNoteNamesTheArtifactsThroughTheirAccessors(t *testing.T) {
-	m := &CalicoManager{
-		calicoVersion: testVersion(t, "v3.30.0"),
-		githubRelease: true,
-		githubOrg:     "projectcalico",
-		repo:          "calico",
-	}
-	body := m.githubReleaseUpload().Handler.(distribution.GithubRelease).Body
-
-	// Stated outright rather than computed from the accessors: the note tells a
-	// user what to download, so it has to match the published asset names that
-	// pkg/postrelease asserts against a real release.
-	for _, want := range []string{"release-v3.30.0.tgz", "calico-windows-v3.30.0.zip"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("release note does not name %q:\n%s", want, body)
-		}
+func TestBuildManifests(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		isHashRelease bool
+		wantCollected bool
+		wantGenerated bool
+	}{
+		// The hashrelease archive reads the manifests from the upload dir.
+		{name: "a hashrelease collects into the upload dir", isHashRelease: true, wantCollected: true, wantGenerated: true},
+		// A release ships the manifests in the archive instead.
+		{name: "a release does not collect", isHashRelease: false, wantCollected: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, manifests.DirName), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, manifests.DirName, "calico.yaml"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f := newFakeRunner()
+			m := &CalicoManager{
+				repoRoot:        root,
+				outputDir:       filepath.Join(t.TempDir(), "upload"),
+				manifests:       true,
+				isHashRelease:   tc.isHashRelease,
+				runner:          f,
+				imageRegistries: defaultRegistries,
+				calicoVersion:   testVersion(t, "v3.30.0"),
+				operatorVersion: "v1.40.0",
+				operatorImage:   "tigera/operator",
+			}
+			if err := m.buildManifests(); err != nil {
+				t.Fatalf("buildManifests: %v", err)
+			}
+			generated := slices.ContainsFunc(f.calls(), func(c string) bool { return strings.Contains(c, "gen-manifests") })
+			if generated != tc.wantGenerated {
+				t.Errorf("generated = %v, want %v, ran: %v", generated, tc.wantGenerated, f.calls())
+			}
+			_, err := os.Stat(filepath.Join(m.uploadDir(), manifests.DirName, "calico.yaml"))
+			if collected := err == nil; collected != tc.wantCollected {
+				t.Errorf("collected = %v, want %v (stat: %v)", collected, tc.wantCollected, err)
+			}
+		})
 	}
 }
 
@@ -1240,7 +1480,7 @@ func imageManager(t *testing.T, f *fakeRunner, logsDir string) (*CalicoManager, 
 		images:              true,
 		operatorImage:       registry.OperatorImage,
 		operatorRegistry:    registry.DefaultOperatorRegistry,
-		operator:            func() error { return nil },
+		operator:            operator.Driver{Do: func() error { return nil }},
 		logsDir:             logsDir,
 		outputDir:           t.TempDir(),
 		recordsDir:          t.TempDir(),
@@ -1293,11 +1533,11 @@ func TestResolveContainerImages(t *testing.T) {
 		return refs
 	}
 
-	t.Run("records the images as resolved", func(t *testing.T) {
+	t.Run("an images-off run resolves instead of publishing", func(t *testing.T) {
 		f := newFakeRunner()
 		m := withoutImages(t, f)
-		if err := m.resolveContainerImages(); err != nil {
-			t.Fatalf("resolveContainerImages: %v", err)
+		if err := m.imagesAction()(); err != nil {
+			t.Fatalf("imagesAction: %v", err)
 		}
 		if len(readRefs(t, m, images.ResolveStep)) == 0 {
 			t.Errorf("nothing recorded under %s", images.ResolveStep)
@@ -1332,7 +1572,7 @@ func TestResolveContainerImages(t *testing.T) {
 
 	t.Run("a dry run lets a missing image pass", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
-		m.dryRun = true
+		m.planOptions.Local = true
 		missing := registry.DefaultProductRegistry + "/calico:" + m.calicoVersion.String()
 		m.resolveDigest = func(image string) (string, bool, error) {
 			if image == missing {
@@ -1351,7 +1591,7 @@ func TestResolveContainerImages(t *testing.T) {
 	t.Run("a dry run with missing images still reports its scan", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
 		scans := enableScan(t, m)
-		m.dryRun = true
+		m.planOptions.Local = true
 		m.resolveDigest = func(string) (string, bool, error) { return "", false, nil }
 		hook := logtest.NewGlobal()
 		t.Cleanup(hook.Reset)
@@ -1372,7 +1612,7 @@ func TestResolveContainerImages(t *testing.T) {
 
 	t.Run("a dry run still fails a failed lookup", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
-		m.dryRun = true
+		m.planOptions.Local = true
 		m.resolveDigest = func(string) (string, bool, error) {
 			return "", false, fmt.Errorf("unauthorized")
 		}
@@ -1406,7 +1646,7 @@ func TestResolveContainerImages(t *testing.T) {
 	t.Run("a dry run does not scan", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
 		scans := enableScan(t, m)
-		m.dryRun = true
+		m.planOptions.Local = true
 		if err := m.uploads()[0].Handler.Publish(context.Background(), ""); err != nil {
 			t.Fatalf("images upload: %v", err)
 		}
@@ -1417,14 +1657,16 @@ func TestResolveContainerImages(t *testing.T) {
 
 	t.Run("the prereqs look nothing up", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
-		m.operator = nil
+		m.operator = operator.Driver{}
 		var lookups int
 		m.resolveDigest = func(string) (string, bool, error) {
 			lookups++
 			return "", false, nil
 		}
-		if err := m.hashreleasePrereqs(); err != nil {
-			t.Fatalf("hashreleasePrereqs: %v", err)
+		for _, n := range m.publishPlan() {
+			if n.Name == hashreleaseserver.PublishStep {
+				_ = n.Preflight()
+			}
 		}
 		if lookups != 0 {
 			t.Errorf("the prereqs resolved %d images", lookups)
@@ -1492,7 +1734,7 @@ func TestResolveOperator(t *testing.T) {
 		m, _ := imageManager(t, newFakeRunner(), "")
 		m.images = false
 		m.isHashRelease = true
-		m.operator = nil
+		m.operator = operator.Driver{}
 		m.operatorVersion = "v1.40.0"
 		m.resolveDigest = resolve
 		return m
@@ -1606,7 +1848,7 @@ func TestResolveOperator(t *testing.T) {
 			lookups.Add(1)
 			return "", false, nil
 		})
-		m.operator = func() error { return nil }
+		m.operator = operator.Driver{Do: func() error { return nil }}
 		if _, err := m.resolveOperator(); err != nil {
 			t.Fatalf("resolveOperator: %v", err)
 		}
@@ -1642,7 +1884,11 @@ func enableScan(t *testing.T, m *CalicoManager) *scanLog {
 	}))
 	t.Cleanup(srv.Close)
 	m.imageScanning = true
-	m.imageScanningConfig = imagescanner.Config{APIURL: srv.URL, Token: "token", Scanner: "scanner"}
+	apiURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.imageScanningConfig = imagescanner.Config{APIURL: apiURL, Token: "token", Scanner: "scanner"}
 	m.components = map[string]registry.Component{"calico": {Image: "calico", Version: m.calicoVersion.String()}}
 	m.tmpDir = t.TempDir()
 	return scans
@@ -1692,7 +1938,6 @@ func TestPublishBranchTag(t *testing.T) {
 			version       string
 			branch        string
 			trailer       string
-			images        bool
 			isHashRelease bool
 			wantPublish   bool
 			wantBranchTag bool
@@ -1704,7 +1949,6 @@ func TestPublishBranchTag(t *testing.T) {
 				name:          "hashrelease also pushes the branch tag",
 				version:       "v3.33.0-" + dev + "-1-gabcdef123456",
 				branch:        prefix + "-v3.33",
-				images:        true,
 				isHashRelease: true,
 				wantPublish:   true,
 				wantBranchTag: true,
@@ -1714,7 +1958,6 @@ func TestPublishBranchTag(t *testing.T) {
 				name:          "early preview keeps its stream suffix",
 				version:       "v3.33.0-1.0-" + dev + "-1-gabcdef123456",
 				branch:        prefix + "-v3.33-1",
-				images:        true,
 				isHashRelease: true,
 				wantPublish:   true,
 				wantBranchTag: true,
@@ -1724,7 +1967,6 @@ func TestPublishBranchTag(t *testing.T) {
 				name:          "hashrelease on the default branch tags it",
 				version:       "v3.34.0-" + dev + "-1-gabcdef123456",
 				branch:        "master",
-				images:        true,
 				isHashRelease: true,
 				wantPublish:   true,
 				wantBranchTag: true,
@@ -1734,7 +1976,6 @@ func TestPublishBranchTag(t *testing.T) {
 				name:          "hashrelease on any other branch has no branch tag",
 				version:       "v3.34.0-" + dev + "-1-gabcdef123456",
 				branch:        "fix-foo",
-				images:        true,
 				isHashRelease: true,
 				wantPublish:   true,
 				wantBranchTag: false,
@@ -1744,7 +1985,6 @@ func TestPublishBranchTag(t *testing.T) {
 				version:       "v3.33.1",
 				branch:        "build-v3.33.1",
 				trailer:       prefix + "-v3.33-2\n",
-				images:        true,
 				isHashRelease: false,
 				wantPublish:   true,
 				wantBranchTag: true,
@@ -1754,7 +1994,6 @@ func TestPublishBranchTag(t *testing.T) {
 				name:          "official release on a release branch tags it",
 				version:       "v3.33.1",
 				branch:        prefix + "-v3.33",
-				images:        true,
 				isHashRelease: false,
 				wantPublish:   true,
 				wantBranchTag: true,
@@ -1765,7 +2004,6 @@ func TestPublishBranchTag(t *testing.T) {
 				version:       "v3.33.1",
 				branch:        "build-v3.33.1",
 				prefix:        prefix,
-				images:        true,
 				isHashRelease: false,
 				wantPublish:   true,
 				wantErr:       true,
@@ -1774,19 +2012,10 @@ func TestPublishBranchTag(t *testing.T) {
 				// An unset prefix would silently tag images "-v3.33".
 				name:          "missing branch prefix is an error",
 				version:       "v3.33.0-" + dev + "-1-gabcdef123456",
-				images:        true,
 				isHashRelease: true,
 				prefix:        "",
 				wantPublish:   true,
 				wantErr:       true,
-			},
-			{
-				name:          "images disabled publishes nothing",
-				version:       "v3.33.0-" + dev + "-1-gabcdef123456",
-				images:        false,
-				isHashRelease: true,
-				wantPublish:   false,
-				wantBranchTag: false,
 			},
 		}
 
@@ -1801,7 +2030,6 @@ func TestPublishBranchTag(t *testing.T) {
 					branchPrefix = prefix
 				}
 				r, root := imageManager(t, f, "")
-				r.images = tt.images
 				r.isHashRelease = tt.isHashRelease
 				// A hashrelease reads its registry from its own source tree.
 				r.hashrelease.Source = root
@@ -1870,7 +2098,7 @@ func TestPublishBranchTag(t *testing.T) {
 	t.Run("skipped when the operator is off", func(t *testing.T) {
 		f := newFakeRunner()
 		r, root := imageManager(t, f, "")
-		r.operator = nil
+		r.operator = operator.Driver{}
 		if err := r.publishContainerImages(); err != nil {
 			t.Fatalf("publishContainerImages: %v", err)
 		}
@@ -2001,6 +2229,60 @@ func TestOutputDirRequiredEvenWithoutValidation(t *testing.T) {
 	}
 }
 
+func TestMustBuildValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		hashrelease bool
+		notes       bool
+		wantRepoErr bool
+	}{
+		{name: "a release needs a GitHub repo", wantRepoErr: true},
+		{name: "a hashrelease with notes needs a GitHub repo", hashrelease: true, notes: true, wantRepoErr: true},
+		{name: "a hashrelease without notes needs no GitHub repo", hashrelease: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &CalicoManager{
+				runner:        newFakeRunner(),
+				repoRoot:      "/repo",
+				calicoVersion: testVersion(t, "v3.30.0"),
+				outputDir:     t.TempDir(),
+				recordsDir:    t.TempDir(),
+				isHashRelease: tc.hashrelease,
+				releaseNotes:  tc.notes,
+			}
+			err := r.mustBuildValidation()
+			if got := err != nil && strings.Contains(err.Error(), "no github"); got != tc.wantRepoErr {
+				t.Errorf("mustBuildValidation() = %v, want a repo error: %v", err, tc.wantRepoErr)
+			}
+		})
+	}
+}
+
+func TestPublishPrereqs(t *testing.T) {
+	t.Run("a missing GitHub repo fails with validation off", func(t *testing.T) {
+		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Remote: "origin"}, outputDir: t.TempDir(), recordsDir: t.TempDir()}
+		if err := r.publishPrereqs(); err == nil {
+			t.Error("publishPrereqs() = nil, want an error")
+		}
+	})
+
+	t.Run("a missing git remote fails with validation off", func(t *testing.T) {
+		r := &CalicoManager{runner: newFakeRunner(), repoRoot: "/repo", repo: github.Repo{Owner: "projectcalico", Name: "calico"}, outputDir: t.TempDir(), recordsDir: t.TempDir()}
+		if err := r.publishPrereqs(); err == nil {
+			t.Error("publishPrereqs() = nil, want an error")
+		}
+	})
+}
+
+func TestReleaseBranchPrereqs(t *testing.T) {
+	t.Run("a missing git remote fails with validation off", func(t *testing.T) {
+		r := &CalicoManager{cutOptions: &CutOptions{}}
+		if err := r.releaseBranchPrereqs(); err == nil {
+			t.Error("releaseBranchPrereqs() = nil, want an error")
+		}
+	})
+}
+
 func TestChartsAndIndexLocation(t *testing.T) {
 	out := t.TempDir()
 	for _, tt := range []struct {
@@ -2020,37 +2302,6 @@ func TestChartsAndIndexLocation(t *testing.T) {
 			if got := charts.IndexDir(dir); got != want {
 				t.Errorf("IndexDir = %q, want %q", got, want)
 			}
-		})
-	}
-}
-
-func TestAssertOperatorImageVersion(t *testing.T) {
-	const version = "v1.42.0"
-	for _, tt := range []struct {
-		name    string
-		label   string
-		wantErr bool
-	}{
-		{name: "image reports the published version", label: version},
-		{name: "image reports another version", label: "v1.41.0", wantErr: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeRunner().on("docker inspect", tt.label, nil)
-			r := &CalicoManager{
-				runner:           f,
-				operatorRegistry: "quay.io/tigera",
-				operatorImage:    "operator",
-				operatorVersion:  version,
-			}
-
-			err := r.assertOperatorImageVersion()
-			if tt.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Len(t, f.calls(), 1)
-			require.Contains(t, f.calls()[0], "quay.io/tigera/operator:"+version)
 		})
 	}
 }
@@ -2093,49 +2344,18 @@ func TestPublishHelmChartsRecordsWhatItPushed(t *testing.T) {
 	}
 }
 
-// The flag decides whether a release goes public, so a wrong default either
-// strands every release in draft or publishes one nobody approved.
-func TestGithubReleaseDraftFlag(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		draft bool
-	}{
-		{name: "drafts when asked", draft: true},
-		{name: "publishes when the draft flag is off"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := &CalicoManager{
-				githubRelease: true,
-				draftRelease:  tc.draft,
-				calicoVersion: testVersion(t, "v3.30.0"),
-				githubOrg:     "projectcalico",
-				repo:          "calico",
-				outputDir:     t.TempDir(),
-			}
-			upload := r.githubReleaseUpload()
-			got, ok := upload.Handler.(distribution.GithubRelease)
-			if !ok {
-				t.Fatalf("handler is %T, want distribution.GithubRelease", upload.Handler)
-			}
-			if got.Draft != tc.draft {
-				t.Errorf("Draft = %v, want %v", got.Draft, tc.draft)
-			}
-		})
-	}
-}
-
 // The index is only written when both steps ran, so the upload has to say it
 // may be absent rather than failing a release that did not build one.
-func TestHelmIndexUploadAllowsAMissingIndex(t *testing.T) {
+func TestHelmIndexUploadSkip(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		helmCharts bool
 		helmIndex  bool
-		wantAllow  bool
+		wantSkip   bool
 	}{
 		{name: "both steps ran", helmCharts: true, helmIndex: true},
-		{name: "charts disabled", helmIndex: true, wantAllow: true},
-		{name: "index disabled", helmCharts: true, wantAllow: true},
+		{name: "charts disabled", helmIndex: true, wantSkip: true},
+		{name: "index disabled", helmCharts: true, wantSkip: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &CalicoManager{
@@ -2145,54 +2365,15 @@ func TestHelmIndexUploadAllowsAMissingIndex(t *testing.T) {
 				s3Bucket:      "bucket",
 				outputDir:     t.TempDir(),
 			}
-			if got := r.helmIndexUpload().Skip; got != tc.wantAllow {
-				t.Errorf("Skip = %v, want %v", got, tc.wantAllow)
+			uploads := r.uploads()
+			i := slices.IndexFunc(uploads, func(u distribution.Upload) bool { return u.Name == charts.IndexStep })
+			if i < 0 {
+				t.Fatalf("no %s upload", charts.IndexStep)
+			}
+			if got := uploads[i].Skip; got != tc.wantSkip {
+				t.Errorf("Skip = %v, want %v", got, tc.wantSkip)
 			}
 		})
-	}
-}
-
-// aws s3 cp to a key with no trailing slash writes an object named for the
-// prefix rather than a file inside it, so the index silently stops updating.
-func TestHelmIndexUploadTargetsTheChartsPrefix(t *testing.T) {
-	r := &CalicoManager{helmCharts: true, helmIndex: true, s3Bucket: "bucket", outputDir: t.TempDir()}
-	got, ok := r.helmIndexUpload().Handler.(distribution.S3)
-	if !ok {
-		t.Fatalf("handler is %T, want distribution.S3", r.helmIndexUpload().Handler)
-	}
-	if want := "s3://bucket/charts/"; got.URI != want {
-		t.Errorf("URI = %q, want %q", got.URI, want)
-	}
-}
-
-func TestHelmIndexUploadSetsCachePolicy(t *testing.T) {
-	r := &CalicoManager{helmCharts: true, helmIndex: true, s3Bucket: "bucket", outputDir: t.TempDir()}
-	got, ok := r.helmIndexUpload().Handler.(distribution.S3)
-	if !ok {
-		t.Fatalf("handler is %T, want distribution.S3", r.helmIndexUpload().Handler)
-	}
-	if got.CachePolicy != distribution.MutableCachePolicy {
-		t.Errorf("CachePolicy = %q, want %q", got.CachePolicy, distribution.MutableCachePolicy)
-	}
-}
-
-func TestPublishGitTagPreviewsThePushOnADryRun(t *testing.T) {
-	f := newFakeRunner()
-	f.on("git ls-remote --tags origin refs/tags/v3.30.0", "", nil)
-
-	r := &CalicoManager{
-		runner:        f,
-		gitRef:        true,
-		dryRun:        true,
-		calicoVersion: testVersion(t, "v3.30.0"),
-		remote:        "origin",
-		repoRoot:      t.TempDir(),
-	}
-	if err := r.publishGitTag(); err != nil {
-		t.Fatalf("publishGitTag() = %v, want nil", err)
-	}
-	if !f.ran("git push origin v3.30.0 --dry-run") {
-		t.Errorf("expected a previewed push, got %v", f.calls())
 	}
 }
 
@@ -2257,10 +2438,10 @@ func TestPublishNodes(t *testing.T) {
 	}
 
 	t.Run("a release tags, then releases, then indexes the charts", func(t *testing.T) {
-		r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), githubOrg: "projectcalico", repo: "calico", outputDir: t.TempDir()}
+		r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), repo: github.Repo{Owner: "projectcalico", Name: "calico"}, outputDir: t.TempDir()}
 		want := []string{
-			prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, distribution.ChecksumStep,
-			distribution.GithubTagStep, distribution.GithubReleaseStep, helmIndexStep,
+			prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep,
+			branch.PushTagStep, github.ReleaseStep, charts.IndexStep,
 		}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
@@ -2269,7 +2450,7 @@ func TestPublishNodes(t *testing.T) {
 
 	t.Run("a hashrelease ends with the hashrelease upload", func(t *testing.T) {
 		r := &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}
-		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, distribution.ChecksumStep, distribution.HashreleasePublishStep}
+		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, hashreleaseserver.PublishStep}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
 		}
@@ -2289,6 +2470,82 @@ func TestPublishNodes(t *testing.T) {
 		}
 	})
 
+	t.Run("every required step is an earlier node", func(t *testing.T) {
+		op := operator.Driver{Do: func() error { return nil }}
+		for _, r := range []*CalicoManager{
+			{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), operator: op, helmCharts: true},
+			{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), operator: op, helmCharts: true},
+		} {
+			before := map[string]bool{}
+			for _, n := range r.publishPlan() {
+				for _, req := range n.Requires {
+					if !before[req] {
+						t.Errorf("%s requires %s, which is not an earlier node", n.Name, req)
+					}
+				}
+				before[n.Name] = true
+			}
+		}
+	})
+
+	t.Run("an upload requires the steps whose output it reads", func(t *testing.T) {
+		requires := func(r *CalicoManager, name string) []string {
+			for _, n := range r.publishPlan() {
+				if n.Name == name {
+					return n.Requires
+				}
+			}
+			t.Fatalf("no %s node", name)
+			return nil
+		}
+		for _, tc := range []struct {
+			name string
+			r    *CalicoManager
+			node string
+			want []string
+		}{
+			{
+				name: "metadata reads the image records",
+				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
+				node: outputs.MetadataStep,
+				want: []string{images.Step},
+			},
+			{
+				name: "metadata reads the operator and chart records when they publish",
+				r: &CalicoManager{
+					calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(),
+					operator: operator.Driver{Do: func() error { return nil }}, helmCharts: true,
+				},
+				node: outputs.MetadataStep,
+				want: []string{images.Step, operator.Step, charts.Step},
+			},
+			{
+				name: "checksums cover the metadata",
+				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
+				node: outputs.ChecksumStep,
+				want: []string{outputs.MetadataStep},
+			},
+			{
+				name: "a hashrelease ships the metadata and checksums",
+				r:    &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
+				node: hashreleaseserver.PublishStep,
+				want: []string{outputs.ChecksumStep, outputs.MetadataStep},
+			},
+			{
+				name: "the github release ships the metadata and checksums",
+				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
+				node: github.ReleaseStep,
+				want: []string{outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if diff := cmp.Diff(tc.want, requires(tc.r, tc.node)); diff != "" {
+					t.Errorf("requires (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
+
 	t.Run("the images upload requires the operator ISS scans", func(t *testing.T) {
 		requires := func(r *CalicoManager) []string {
 			for _, n := range r.publishPlan() {
@@ -2301,7 +2558,7 @@ func TestPublishNodes(t *testing.T) {
 		}
 
 		t.Run("when the operator publishes", func(t *testing.T) {
-			r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), operator: func() error { return nil }}
+			r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), operator: operator.Driver{Do: func() error { return nil }}}
 			if diff := cmp.Diff([]string{operator.Step}, requires(r)); diff != "" {
 				t.Errorf("requires (-want +got):\n%s", diff)
 			}
@@ -2318,14 +2575,14 @@ func TestPublishNodes(t *testing.T) {
 			}
 		})
 
-		t.Run("not when the operator is skipped", func(t *testing.T) {
+		t.Run("even when the operator is skipped", func(t *testing.T) {
 			r := &CalicoManager{
 				calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(),
-				operator:    func() error { return nil },
+				operator:    operator.Driver{Do: func() error { return nil }},
 				planOptions: plan.Options{Skip: map[string]bool{operator.Step: true}},
 			}
-			if got := requires(r); got != nil {
-				t.Errorf("requires %v with the operator skipped", got)
+			if diff := cmp.Diff([]string{operator.Step}, requires(r)); diff != "" {
+				t.Errorf("requires (-want +got):\n%s", diff)
 			}
 		})
 	})
@@ -2337,7 +2594,7 @@ func TestPublishRelease(t *testing.T) {
 		r := &CalicoManager{
 			calicoVersion: testVersion(t, "v3.30.0"),
 			outputDir:     t.TempDir(),
-			operator:      func() error { published = true; return nil },
+			operator:      operator.Driver{Do: func() error { published = true; return nil }},
 		}
 		err := r.PublishRelease()
 		if err == nil || !strings.Contains(err.Error(), "no records directory specified") {
@@ -2348,20 +2605,17 @@ func TestPublishRelease(t *testing.T) {
 		}
 	})
 
-	t.Run("not pushing the tag fails a GitHub release before anything publishes", func(t *testing.T) {
-		published := false
+	t.Run("no git refs turns the GitHub release off rather than requiring the tag", func(t *testing.T) {
 		r := &CalicoManager{
+			runner:        newFakeRunner(),
 			calicoVersion: testVersion(t, "v3.30.0"),
 			outputDir:     t.TempDir(),
 			githubRelease: true,
-			operator:      func() error { published = true; return nil },
+			operator:      operator.Driver{Do: func() error { return nil }},
 		}
 		err := r.PublishRelease()
-		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("requires %q, which is off", distribution.GithubTagStep)) {
-			t.Fatalf("PublishRelease() error = %v, want the release to require the tag", err)
-		}
-		if published {
-			t.Error("published the operator")
+		if err != nil && strings.Contains(err.Error(), fmt.Sprintf("requires %q", branch.PushTagStep)) {
+			t.Fatalf("PublishRelease() error = %v, want no requirement on %s", err, branch.PushTagStep)
 		}
 	})
 
@@ -2374,7 +2628,7 @@ func TestPublishRelease(t *testing.T) {
 			outputDir:     t.TempDir(),
 			gitRef:        true,
 			githubRelease: true,
-			operator:      func() error { published = true; return nil },
+			operator:      operator.Driver{Do: func() error { published = true; return nil }},
 		}
 		err := r.PublishRelease()
 		if err == nil || !strings.Contains(err.Error(), "no local tag v3.30.0") {
@@ -2385,25 +2639,98 @@ func TestPublishRelease(t *testing.T) {
 		}
 	})
 
-	for _, step := range []string{outputs.MetadataStep, distribution.ChecksumStep, distribution.GithubTagStep} {
-		t.Run("skipping "+step+" fails before anything publishes", func(t *testing.T) {
+	for _, step := range []string{outputs.MetadataStep, outputs.ChecksumStep} {
+		t.Run("skipping "+step+" while what it requires runs fails as stale before anything publishes", func(t *testing.T) {
 			published := false
 			r := &CalicoManager{
+				runner:        newFakeRunner(),
 				calicoVersion: testVersion(t, "v3.30.0"),
 				outputDir:     t.TempDir(),
+				repo:          github.Repo{Remote: "origin"},
+				gitRef:        true,
 				githubRelease: true,
-				operator:      func() error { published = true; return nil },
+				operator:      operator.Driver{Do: func() error { published = true; return nil }},
 				planOptions:   plan.Options{Skip: map[string]bool{step: true}},
 			}
 			err := r.PublishRelease()
-			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("requires %q", step)) {
-				t.Fatalf("PublishRelease() error = %v, want the release to require %s", err, step)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("requires %q, which is off but would be stale", step)) {
+				t.Fatalf("PublishRelease() error = %v, want %s to be stale", err, step)
 			}
 			if published {
 				t.Error("published the operator")
 			}
 		})
 	}
+
+	release := func(t *testing.T, f *fakeRunner) (*CalicoManager, *bool) {
+		published := false
+		return &CalicoManager{
+			runner:        f,
+			calicoVersion: testVersion(t, "v3.30.0"),
+			outputDir:     t.TempDir(),
+			recordsDir:    t.TempDir(),
+			repo:          github.Repo{Remote: "origin", Owner: "projectcalico", Name: "calico"},
+			gitRef:        true,
+			githubRelease: true,
+			operator:      operator.Driver{Do: func() error { published = true; return nil }},
+			planOptions:   plan.Options{Skip: map[string]bool{branch.PushTagStep: true}},
+		}, &published
+	}
+	t.Run("skipping push-tag before an earlier run did it fails before anything publishes", func(t *testing.T) {
+		r, published := release(t, newFakeRunner())
+		err := r.PublishRelease()
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("requires %q, which is off and not done", branch.PushTagStep)) {
+			t.Fatalf("PublishRelease() error = %v, want the release to require %s", err, branch.PushTagStep)
+		}
+		if *published {
+			t.Error("published the operator")
+		}
+	})
+	t.Run("skipping push-tag after an earlier run did it meets the requirement", func(t *testing.T) {
+		const (
+			lsRemoteTag = "git ls-remote origin refs/tags/v3.30.0 refs/tags/v3.30.0^{}"
+			resolveTag  = "git rev-parse --verify --quiet refs/tags/v3.30.0^{commit}"
+			tagCommit   = "1111111111111111111111111111111111111111"
+		)
+		f := newFakeRunner().on(lsRemoteTag, tagCommit+"\trefs/tags/v3.30.0", nil).on(resolveTag, tagCommit, nil)
+		r, _ := release(t, f)
+		err := r.PublishRelease()
+		if err != nil && strings.Contains(err.Error(), fmt.Sprintf("requires %q", branch.PushTagStep)) {
+			t.Fatalf("PublishRelease() error = %v, want the requirement on %s met", err, branch.PushTagStep)
+		}
+	})
+
+	t.Run("skipping the operator needs an earlier run to have published it", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			done    func() error
+			wantErr string
+		}{
+			{name: "with no check", wantErr: fmt.Sprintf("requires %q, which is off in this run", operator.Step)},
+			{
+				name:    "with a failing check",
+				done:    func() error { return errors.New("not published") },
+				wantErr: fmt.Sprintf("requires %q, which is off and not done: not published", operator.Step),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				published := false
+				r := &CalicoManager{
+					calicoVersion: testVersion(t, "v3.30.0"),
+					outputDir:     t.TempDir(),
+					operator:      operator.Driver{Do: func() error { published = true; return nil }, Verify: tc.done},
+					planOptions:   plan.Options{Skip: map[string]bool{operator.Step: true}},
+				}
+				err := r.PublishRelease()
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("PublishRelease() error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				if published {
+					t.Error("published the skipped operator")
+				}
+			})
+		}
+	})
 }
 
 func TestGetRegistryFromManifestsFallsBackWhenAbsent(t *testing.T) {
@@ -2434,8 +2761,7 @@ func TestChecksumsAreWrittenOnBothPaths(t *testing.T) {
 				helmCharts:         true,
 				helmIndex:          true,
 				calicoVersion:      testVersion(t, "v3.30.0"),
-				githubOrg:          "projectcalico",
-				repo:               "calico",
+				repo:               github.Repo{Owner: "projectcalico", Name: "calico"},
 				s3Bucket:           "bucket",
 				outputDir:          t.TempDir(),
 			}
@@ -2443,7 +2769,7 @@ func TestChecksumsAreWrittenOnBothPaths(t *testing.T) {
 			for _, u := range r.uploads() {
 				kinds = append(kinds, u.Handler.Name())
 			}
-			if !slices.Contains(kinds, "checksums") {
+			if !slices.Contains(kinds, outputs.ChecksumStep) {
 				t.Errorf("no checksums step in the pipeline: %v", kinds)
 			}
 		})
@@ -2475,8 +2801,7 @@ func TestBuildMetadata(t *testing.T) {
 		record(t, records, operator.PublishStep, opRef+"@"+opDigest)
 		return &CalicoManager{
 			runner:           f,
-			githubOrg:        "projectcalico",
-			repo:             "calico",
+			repo:             github.Repo{Owner: "projectcalico", Name: "calico"},
 			calicoVersion:    testVersion(t, "v3.30.0"),
 			operatorVersion:  "v1.38.0",
 			operatorImage:    registry.OperatorImage,
@@ -2507,6 +2832,55 @@ func TestBuildMetadata(t *testing.T) {
 		}
 		return md, nil
 	}
+
+	t.Run("lists the files users download at the release's URL", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			set     func(*CalicoManager)
+			wantURL string
+		}{
+			{name: "github release", set: func(r *CalicoManager) { r.githubRelease = true }, wantURL: "https://github.com/projectcalico/calico/releases/download/v3.30.0/release.tgz"},
+			{name: "hashrelease", set: func(r *CalicoManager) {
+				r.isHashRelease, r.publishHashrelease = true, true
+				r.hashrelease.Name = "2026-10-05-v3-30-0"
+			}, wantURL: hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0", "release.tgz")},
+			{name: "skipped github release", set: func(*CalicoManager) {}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newManager(t)
+				record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
+				tc.set(r)
+				dir := t.TempDir()
+				for _, n := range []string{"release.tgz", outputs.SumsFileName} {
+					if err := os.WriteFile(filepath.Join(dir, n), []byte("hello"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := r.BuildMetadata(dir); err != nil {
+					t.Fatal(err)
+				}
+				b, err := os.ReadFile(filepath.Join(dir, outputs.MetadataFileName))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var md outputs.Metadata
+				if err := yaml.Unmarshal(b, &md); err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, a := range md.Artifacts {
+					got = append(got, a.URL)
+				}
+				var want []string
+				if tc.wantURL != "" {
+					want = []string{tc.wantURL}
+				}
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Errorf("artifact URLs (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
 
 	t.Run("describes each component from the step that published it", func(t *testing.T) {
 		r := newManager(t)
@@ -2541,6 +2915,18 @@ func TestBuildMetadata(t *testing.T) {
 			t.Errorf("node = %+v, want %+v", got.Components["node"], want)
 		}
 	})
+
+	t.Run("a local release leaves an unpublished digest out", func(t *testing.T) {
+		r := newManager(t)
+		r.planOptions = plan.Options{Local: true}
+		got, err := build(t, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (outputs.Component{Version: "v3.30.0", Image: nodeRef}); got.Components["node"] != want {
+			t.Errorf("node = %+v, want %+v", got.Components["node"], want)
+		}
+	})
 }
 
 func TestSourceMetadata(t *testing.T) {
@@ -2549,7 +2935,7 @@ func TestSourceMetadata(t *testing.T) {
 		f := newFakeRunner()
 		f.on("git rev-parse --abbrev-ref HEAD", branch+"\n", nil)
 		f.on("git rev-parse HEAD", headSHA+"\n", nil)
-		return &CalicoManager{runner: f, githubOrg: "projectcalico", repo: "calico", calicoVersion: testVersion(t, "v3.30.0"), gitRef: true}
+		return &CalicoManager{runner: f, repo: github.Repo{Owner: "projectcalico", Name: "calico"}, calicoVersion: testVersion(t, "v3.30.0"), gitRef: true}
 	}
 
 	t.Run("a release records its branch and tag", func(t *testing.T) {
@@ -2598,7 +2984,7 @@ func TestSourceMetadata(t *testing.T) {
 	})
 
 	t.Run("fails when git cannot resolve HEAD", func(t *testing.T) {
-		r := &CalicoManager{runner: newFakeRunner().on("git rev-parse HEAD", "", fmt.Errorf("not a git repository"))}
+		r := &CalicoManager{repo: github.Repo{Owner: "projectcalico", Name: "calico"}, runner: newFakeRunner().on("git rev-parse HEAD", "", fmt.Errorf("not a git repository"))}
 		if _, err := r.sourceMetadata(); err == nil || !strings.Contains(err.Error(), "not a git repository") {
 			t.Errorf("err = %v, want it to contain %q", err, "not a git repository")
 		}
@@ -2660,8 +3046,38 @@ func TestChartsMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := r.hashrelease.URL() + "/charts"; got.Index != want {
+		if want := "https://hr.hashrelease.tools.tigera.net/charts"; got.Index != want {
 			t.Errorf("index = %q, want %q", got.Index, want)
+		}
+	})
+
+	t.Run("points hashrelease downloads at the dir its charts are built in", func(t *testing.T) {
+		orig := charts.OutputDir
+		t.Cleanup(func() { charts.OutputDir = orig })
+		for _, tc := range []struct {
+			name      string
+			outputDir func(string) string
+			path      string
+		}{
+			{"site root", func(dir string) string { return dir }, "/"},
+			{"charts dir", charts.Dir, "/charts/"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				charts.OutputDir = tc.outputDir
+				r := newManager(t)
+				r.isHashRelease = true
+				r.hashrelease = hashreleaseserver.Hashrelease{Name: "hr"}
+				got, err := r.chartsMetadata(unpublished)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range charts.All() {
+					want := r.hashrelease.URL() + tc.path + charts.FileName(name, "v3.30.0")
+					if e := got.Entries[name]; e.URL != want {
+						t.Errorf("%s url = %q, want %q", name, e.URL, want)
+					}
+				}
+			})
 		}
 	})
 
@@ -2710,6 +3126,14 @@ func TestCreatePrepPR(t *testing.T) {
 			},
 		},
 		{
+			name: "an existing PR in another repo is an error",
+			ghErr: &command.Error{
+				Stderr: "a pull request for branch \"prep\" into branch \"master\" already exists:\nhttps://github.com/otherorg/somerepo/pull/42",
+				Err:    errors.New("exit status 1"),
+			},
+			wantErr: true,
+		},
+		{
 			name:    "other failure is returned",
 			ghErr:   &command.Error{Stderr: "HTTP 502", Err: errors.New("exit status 1")},
 			wantErr: true,
@@ -2723,7 +3147,7 @@ func TestCreatePrepPR(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeRunner().on("./bin/gh pr create", "", tt.ghErr)
-			r := &CalicoManager{runner: f, githubOrg: "someorg", repo: "somerepo"}
+			r := &CalicoManager{runner: f, repo: github.Repo{Owner: "someorg", Name: "somerepo"}}
 			err := r.createPrepPR("master", "prep")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("createPrepPR() = %v, wantErr %v", err, tt.wantErr)

@@ -25,8 +25,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/steps"
 )
 
-const filePerms = 0o644
-
 func Publish(pipeline []Upload, opts ...Option) error {
 	s, err := newSettings(artifactsStep, opts)
 	if err != nil {
@@ -61,10 +59,11 @@ func Publish(pipeline []Upload, opts ...Option) error {
 // The plan checks every destination before any upload runs.
 func Node(u Upload, opts ...Option) plan.Node {
 	return plan.Node{
-		Name:     u.label(),
-		When:     func() bool { return !u.Skip },
-		Requires: u.Requires,
-		Validate: u.validate,
+		Name:      u.label(),
+		When:      func() bool { return !u.Skip },
+		Requires:  u.Requires,
+		Verify:    u.Verify,
+		Preflight: u.validate,
 		Do: func() error {
 			s, err := newSettings(artifactsStep, opts)
 			if err != nil {

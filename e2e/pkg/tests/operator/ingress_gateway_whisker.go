@@ -31,6 +31,8 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
@@ -50,11 +52,10 @@ const (
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("IngressGateway"),
-	describe.WithCategory(describe.Operator),
+	describe.Covers(area.IngressGateway),
 	describe.WithSerial(),
-	describe.RequiresOperator(),
-	describe.RequiresGoldmane(),
+	describe.Requires(capability.Operator),
+	describe.Requires(capability.Goldmane),
 	"whisker access via calico ingress gateway",
 	func() {
 		f := utils.NewDefaultFramework("ingress-gateway-whisker")

@@ -142,10 +142,11 @@ class TestCommon(unittest.TestCase):
         pass
 
     def test_validate_cidr(self):
+        # We don't check abbreviated IPv4 addresses such as "1.2.3", because netaddr
+        # accepted them until version 1.0 and now doesn't.
         self.assertTrue(common.validate_cidr("1.2.3.4", 4))
         self.assertFalse(common.validate_cidr("1.2.3.4.5", 4))
         self.assertTrue(common.validate_cidr("1.2.3.4/32", 4))
-        self.assertTrue(common.validate_cidr("1.2.3", 4))
         self.assertFalse(common.validate_cidr("bloop", 4))
         self.assertFalse(common.validate_cidr("::", 4))
         self.assertFalse(common.validate_cidr("2001::abc", 4))
@@ -163,7 +164,6 @@ class TestCommon(unittest.TestCase):
         self.assertTrue(common.validate_cidr("1.2.3.4", None))
         self.assertFalse(common.validate_cidr("1.2.3.4.5", None))
         self.assertTrue(common.validate_cidr("1.2.3.4/32", None))
-        self.assertTrue(common.validate_cidr("1.2.3", None))
         self.assertFalse(common.validate_cidr("bloop", None))
         self.assertTrue(common.validate_cidr("::", None))
         self.assertTrue(common.validate_cidr("2001::abc", None))

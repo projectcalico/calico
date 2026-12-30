@@ -39,12 +39,14 @@ spec:
               description: BGPConfigurationSpec contains the values of the BGP configuration.
               properties:
                 asNumber:
+                  allOf:
+                    - minimum: 0
+                    - minimum: 1
                   description:
                     "ASNumber is the default AS number used by a node. [Default:
                     64512]"
                   format: int64
                   maximum: 4294967295
-                  minimum: 0
                   type: integer
                 bindMode:
                   description: |-
@@ -156,13 +158,13 @@ spec:
                       properties:
                         key:
                           description:
-                            The key of the secret to select from.  Must be
-                            a valid secret key.
+                            key is the key of the secret to select from.  Must
+                            be a valid secret key.
                           type: string
                         name:
                           default: ""
                           description: |-
-                            Name of the referent.
+                            name of the referent.
                             This field is effectively required, but due to backwards compatibility is
                             allowed to be empty. Instances of this type with an empty value here are
                             almost certainly wrong.
@@ -170,8 +172,8 @@ spec:
                           type: string
                         optional:
                           description:
-                            Specify whether the Secret or its key must be
-                            defined
+                            optional specifies whether the Secret or its
+                            key must be defined
                           type: boolean
                       required:
                         - key

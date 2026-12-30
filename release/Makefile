@@ -24,18 +24,19 @@ internal/defaults/metadata.mk: ../metadata.mk
 
 bin/release: $(shell find . -name "*.go" -or -name "*.gotmpl") internal/defaults/metadata.mk
 	@mkdir -p bin
-	@$(DOCKER_RUN) \
-		-e CGO_ENABLED=0 \
-		$(CALICO_BUILD) \
-		sh -c '$(GIT_CONFIG_SSH) go build -o bin/release -v -buildvcs=false -tags with_embed -ldflags "$(LDFLAGS)" ./cmd'
+	@$(DOCKER_GO_BUILD) \
+		sh -c '$(GIT_CONFIG_SSH) CGO_ENABLED=0 go build -o bin/release -v -buildvcs=false -tags with_embed -ldflags "$(LDFLAGS)" ./cmd'
 
 ###############################################################################
 # Tests
 ###############################################################################
 GOTESTSUM          := $(if $(DOCKER_GO_BUILD),gotestsum,bin/gotestsum)
 # An empty DOCKER_GO_BUILD runs the tests on the host.
-UT_RUN             := $(DOCKER_GO_BUILD) $(GOTESTSUM)
-FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(GOTESTSUM)
+# A worktree exports GIT_DIR, which would point every test's temp repo at the
+# real checkout.
+NO_GIT_DIR         := env -u GIT_DIR -u GIT_WORK_TREE
+UT_RUN             := $(DOCKER_GO_BUILD) $(NO_GIT_DIR) $(GOTESTSUM)
+FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(NO_GIT_DIR) $(GOTESTSUM)
 
 # Each test layer runs only the relevant tests for that layer.
 UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*'))))
@@ -47,7 +48,7 @@ FV_IMAGE           := calico/release-fv:$(GO_BUILD_VER)
 FV_TOOLS           := git gpg make rpmkeys rpmbuild rpmsign tar
 
 bin/gotestsum:
-	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+	@GOBIN=$(CURDIR)/bin go install gotest.tools/gotestsum
 
 .PHONY: ut
 ut: $(filter bin/%,$(GOTESTSUM))
@@ -102,7 +103,7 @@ ci: static-checks ut fv
 ###############################################################################
 # Hashrelease
 ###############################################################################
-.PHONY: hashrelease hashrelease-build hashrelease-publish
+.PHONY: hashrelease hashrelease-build hashrelease-publish hashrelease-validate
 hashrelease: hashrelease-build hashrelease-publish
 
 # Ensures helm is in the bin dir relative to repo root
@@ -114,6 +115,14 @@ hashrelease-build: bin/release
 
 hashrelease-publish: bin/release ../bin/helm
 	@bin/release hashrelease publish
+
+# Ensures gotestsum is in the bin dir relative to repo root
+../bin/gotestsum:
+	@$(MAKE) -C ../ bin/gotestsum
+
+# Reads the pin hashrelease-build wrote to tmp/, so a later CI step must restore it first.
+hashrelease-validate: bin/release ../bin/helm ../bin/gotestsum
+	@bin/release hashrelease validate
 
 hashrelease-svr-gc: bin/release
 	@bin/release hashrelease garbage-collect

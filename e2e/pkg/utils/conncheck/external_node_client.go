@@ -101,8 +101,12 @@ func (c *ExternalNodeClient) ExecStream(ctx context.Context, cmd []string, w io.
 		mu      sync.Mutex
 		stopped bool
 	)
-	waitCh := make(chan error, 1)
-	go func() { waitCh <- sshCmd.Wait() }()
+	// Kill makes Wait return an error, which stop does not report.
+	waitDone := make(chan struct{})
+	go func() {
+		_ = sshCmd.Wait()
+		close(waitDone)
+	}()
 
 	stop := func() error {
 		mu.Lock()
@@ -115,7 +119,7 @@ func (c *ExternalNodeClient) ExecStream(ctx context.Context, cmd []string, w io.
 		if sshCmd.Process != nil {
 			_ = sshCmd.Process.Kill()
 		}
-		<-waitCh
+		<-waitDone
 		return nil
 	}
 	return stop, nil

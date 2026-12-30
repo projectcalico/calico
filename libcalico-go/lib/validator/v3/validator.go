@@ -70,15 +70,6 @@ var (
 	containerIDFmt   = "[a-zA-Z0-9]([-a-zA-Z0-9]*[a-zA-Z0-9])?"
 	containerIDRegex = regexp.MustCompile("^" + containerIDFmt + "$")
 
-	// NetworkPolicy names must either be a simple DNS1123 label format (nameLabelFmt), or
-	// nameLabelFmt.nameLabelFmt (with a single dot), or
-	// must be the standard name format (nameRegex) prefixed with "knp.default" or "ossg.default".
-	networkPolicyNameRegex = regexp.MustCompile("^((" + nameLabelFmt + ")(\\." + nameLabelFmt + ")?|((?:knp|ossg)\\.default\\.(" + nameSubdomainFmt + ")))$")
-
-	// GlobalNetworkPolicy names must be a simple DNS1123 label format (nameLabelFmt) or
-	// have a single dot.
-	globalNetworkPolicyNameRegex = regexp.MustCompile("^(" + nameLabelFmt + "\\.)?" + nameLabelFmt + "$")
-
 	// Hostname  have to be valid ipv4, ipv6 or strings up to 64 characters.
 	prometheusHostRegexp = regexp.MustCompile(`^[a-zA-Z0-9:._+-]{1,64}$`)
 
@@ -191,6 +182,7 @@ func init() {
 	// checks, cross-field logic handled in Go, or fields on internal
 	// sub-structs shared with non-CRD types).
 	registerFieldValidator("interface", validateInterface)
+	registerFieldValidator("oneofci", validateOneOfCaseInsensitive)
 	registerFieldValidator("bgpFilterInterface", validateBGPFilterInterface)
 	registerFieldValidator("bgpFilterPrefixLengthV4", validateBGPFilterPrefixLengthV4)
 	registerFieldValidator("bgpFilterPrefixLengthV6", validateBGPFilterPrefixLengthV6)
@@ -290,6 +282,18 @@ func registerFieldValidator(key string, fn validator.Func) {
 
 func registerStructValidator(validator *validator.Validate, fn validator.StructLevelFunc, t ...any) {
 	validator.RegisterStructValidation(fn, t...)
+}
+
+// validateOneOfCaseInsensitive is "oneof" for fields whose CRD pattern, and
+// Felix, accept any case.
+func validateOneOfCaseInsensitive(fl validator.FieldLevel) bool {
+	value := fl.Field().String()
+	for _, allowed := range strings.Fields(fl.Param()) {
+		if strings.EqualFold(value, allowed) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateInterface(fl validator.FieldLevel) bool {
@@ -1235,12 +1239,14 @@ func validateWorkloadEndpointPort(structLevel validator.StructLevel) {
 func validateProtoPort(structLevel validator.StructLevel) {
 	m := structLevel.Current().Interface().(api.ProtoPort)
 
-	if m.Protocol != "TCP" && m.Protocol != "UDP" && m.Protocol != "SCTP" {
+	switch strings.ToLower(m.Protocol) {
+	case "", "tcp", "udp":
+	default:
 		structLevel.ReportError(
 			reflect.ValueOf(m.Protocol),
 			"ProtoPort.Protocol",
 			"",
-			reason("protocol must be 'TCP' or 'UDP' or 'SCTP'."),
+			reason("protocol must be 'TCP' or 'UDP'."),
 			"",
 		)
 	}
@@ -1367,14 +1373,13 @@ func validateNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names (plus knp.default prefixed k8s policies).
-	matched := networkPolicyNameRegex.MatchString(np.Name)
+	matched := nameRegex.MatchString(np.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(np.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}
@@ -1399,14 +1404,13 @@ func validateStagedNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names (plus knp.default prefixed k8s policies).
-	matched := networkPolicyNameRegex.MatchString(staged.Name)
+	matched := nameRegex.MatchString(staged.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(staged.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}
@@ -1539,14 +1543,13 @@ func validateGlobalNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names.
-	matched := globalNetworkPolicyNameRegex.MatchString(gnp.Name)
+	matched := nameRegex.MatchString(gnp.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(gnp.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}
@@ -1570,14 +1573,13 @@ func validateStagedGlobalNetworkPolicy(structLevel validator.StructLevel) {
 		)
 	}
 
-	// Uses the k8s DN1123 label format for policy names.
-	matched := globalNetworkPolicyNameRegex.MatchString(staged.Name)
+	matched := nameRegex.MatchString(staged.Name)
 	if !matched {
 		structLevel.ReportError(
 			reflect.ValueOf(staged.Name),
 			"Metadata.Name",
 			"",
-			reason("name must consist of lower case alphanumeric characters or '-' (regex: "+nameLabelFmt+")"),
+			reason("name must consist of lower case alphanumeric characters, '-' or '.' (regex: "+nameSubdomainFmt+")"),
 			"",
 		)
 	}

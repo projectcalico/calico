@@ -108,17 +108,6 @@ static CALI_BPF_INLINE int forward_or_drop(struct cali_tc_ctx *ctx)
 	CALI_DEBUG("forward_or_drop mark 0x%x", ctx->state->fwd.mark);
 	CALI_DEBUG("forward_or_drop state flags 0x%llx", state->flags);
 
-	if (!bpf_core_field_exists(((struct bpf_fib_lookup *)0)->mark)) {
-		if (CALI_F_FROM_WEP && EXT_TO_SVC_MARK && ctx->state->ct_result.flags & CALI_CT_FLAG_EXT_LOCAL) {
-			/* needs to go via routing in netfilter unless we have access
-			 * to BPF_FIB_LOOKUP_MARK in kernel 6.10+
-			 */
-			goto skip_fib;
-		}
-	} else {
-		fib_flags = BPF_FIB_LOOKUP_MARK;
-	}
-
 #ifndef IPVER6
 	if (ctx->state->flags & CALI_ST_FIRST_FRAG) {
 		/* Revalidate the access to the packet */
@@ -130,6 +119,18 @@ static CALI_BPF_INLINE int forward_or_drop(struct cali_tc_ctx *ctx)
 		frags4_record_ct(ctx);
 	}
 #endif
+
+	if (!bpf_core_field_exists(((struct bpf_fib_lookup *)0)->mark)) {
+		if (CALI_F_FROM_WEP && EXT_TO_SVC_MARK && ctx->state->ct_result.flags & CALI_CT_FLAG_EXT_LOCAL) {
+			/* needs to go via routing in netfilter unless we have access
+			 * to BPF_FIB_LOOKUP_MARK in kernel 6.10+
+			 */
+			goto skip_fib;
+		}
+	} else {
+		fib_flags = BPF_FIB_LOOKUP_MARK;
+	}
+
 	if (ctx->state->flags & CALI_ST_SKIP_REDIR_ONCE) {
 		goto skip_fib;
 	}
@@ -327,6 +328,37 @@ skip_redir_ifindex:
 			int err = bpf_skb_set_tunnel_key(ctx->skb, &key, size, flags);
 			CALI_DEBUG("bpf_skb_set_tunnel_key %d nh " IP_FMT, err, &dest_rt->next_hop);
 			ctx->state->fwd.mark |= CALI_SKB_MARK_TUNNEL_KEY_SET;
+
+			if (cali_rt_is_vxlan(dest_rt) ||
+					(state->ct_result.flags & CALI_CT_FLAG_OVERLAY_REPLY)) {
+				/* The receiver's IP stack drops an inner frame that is
+				 * not addressed to its VXLAN device. The tunnel device
+				 * has a neighbour for each remote node IP, so the
+				 * kernel writes the VTEP MACs. Passing a next hop keeps
+				 * the kernel from replacing the dst that holds the
+				 * tunnel key.
+				 *
+				 * IPIP and WireGuard carry no inner frame. A host route
+				 * does not name its tunnel, so a reply to a host may
+				 * take this path on IPIP too, where the kernel adds no
+				 * MACs.
+				 */
+				struct bpf_redir_neigh nh_params = {};
+#ifdef IPVER6
+				nh_params.nh_family = 10 /* AF_INET6 */;
+				__builtin_memcpy(nh_params.ipv6_nh, &dest_rt->next_hop, sizeof(nh_params.ipv6_nh));
+#else
+				nh_params.nh_family = 2 /* AF_INET */;
+				nh_params.ipv4_nh = dest_rt->next_hop;
+#endif
+				rc = bpf_redirect_neigh(state->ct_result.ifindex_fwd, &nh_params, sizeof(nh_params), 0);
+				if (rc == TC_ACT_REDIRECT) {
+					counter_inc(ctx, CALI_REDIRECT_NEIGH);
+					CALI_DEBUG("Redirect to dev %d via neighbour " IP_FMT,
+							state->ct_result.ifindex_fwd, &dest_rt->next_hop);
+					goto skip_fib;
+				}
+			}
 
 			rc = bpf_redirect(state->ct_result.ifindex_fwd, 0);
 			if (rc == TC_ACT_REDIRECT) {
@@ -661,8 +693,8 @@ deny:
 	rc = TC_ACT_SHOT;
 
 allow:
-	/* In-kernel decap can deliver an inner frame addressed to the sender's
-	 * choice of MAC, which local delivery would drop. */
+	/* Nodes without BPF send IPv6 to the IPv6 VTEP MAC; older BPF nodes
+	 * send other MACs. Local delivery would drop them. */
 	if (IFACE_ENCAPS && CALI_F_TO_HOST && rc != TC_ACT_SHOT &&
 			ctx->skb->pkt_type == PACKET_OTHERHOST) {
 		bpf_skb_change_type(ctx->skb, PACKET_HOST);

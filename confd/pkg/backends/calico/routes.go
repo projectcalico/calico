@@ -25,7 +25,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	v1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -38,16 +37,26 @@ const (
 	endpointSliceServiceIndex = "svcKey"
 )
 
+// endpointSliceServiceIndexFunc is a cache.IndexFunc that indexes EndpointSlices by owning Service.
 func endpointSliceServiceIndexFunc(obj interface{}) ([]string, error) {
 	ep, ok := obj.(*discoveryv1.EndpointSlice)
 	if !ok {
 		return nil, nil
 	}
-	svcName, ok := ep.Labels[discoveryv1.LabelServiceName]
-	if !ok || svcName == "" {
+	key := serviceKeyForSlice(ep)
+	if key == "" {
 		return nil, nil
 	}
-	return []string{ep.Namespace + "/" + svcName}, nil
+	return []string{key}, nil
+}
+
+// serviceKeyForSlice returns the key of the Service that owns the given EndpointSlice, or "" if none.
+func serviceKeyForSlice(ep *discoveryv1.EndpointSlice) string {
+	svcName := ep.Labels[discoveryv1.LabelServiceName]
+	if svcName == "" {
+		return ""
+	}
+	return ep.Namespace + "/" + svcName
 }
 
 // routeGenerator defines the data fields
@@ -143,33 +152,6 @@ func (rg *routeGenerator) TriggerResync() {
 	}
 }
 
-// getServiceForEndpoints retrieves the corresponding svc for the given ep
-func (rg *routeGenerator) getServiceForEndpoints(ep *discoveryv1.EndpointSlice) (*v1.Service, string) {
-	svcName, ok := ep.Labels[discoveryv1.LabelServiceName]
-	if !ok {
-		log.WithField("ep", ep.Name).Debug("getServiceForEndpoints: endpointslice missing service name label, passing")
-		return nil, ""
-	}
-
-	// construct a dummy svc using the service name from endpointslice to get the key
-	svc := &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: svcName, Namespace: ep.Namespace}}
-	key, err := cache.MetaNamespaceKeyFunc(svc)
-	if err != nil {
-		log.WithField("ep", ep.Name).WithError(err).Warn("getServiceForEndpoints: error on retrieving key for endpoint, passing")
-		return nil, ""
-	}
-	// get svc
-	svcIface, exists, err := rg.svcIndexer.GetByKey(key)
-	if err != nil {
-		log.WithField("key", key).WithError(err).Warn("getServiceForEndpoints: error on retrieving service for key, passing")
-		return nil, key
-	} else if !exists {
-		log.WithField("key", key).Debug("getServiceForEndpoints: service for key not found, passing")
-		return nil, key
-	}
-	return svcIface.(*v1.Service), key
-}
-
 // getEndpointsForService retrieves the corresponding ep for the given svc
 func (rg *routeGenerator) getEndpointsForService(svc *v1.Service) ([]*discoveryv1.EndpointSlice, string) {
 	key, err := cache.MetaNamespaceKeyFunc(svc)
@@ -196,51 +178,58 @@ func (rg *routeGenerator) getEndpointsForService(svc *v1.Service) ([]*discoveryv
 	return eps, key
 }
 
-// setRouteForSvc handles the main logic to check if a specified service or endpoint
-// should have its route advertised by the node running this code
-func (rg *routeGenerator) setRouteForSvc(svc *v1.Service, ep *discoveryv1.EndpointSlice) {
-	// ensure both are not nil
-	if svc == nil && ep == nil {
-		log.Error("setRouteForSvc: both service and endpoint cannot be nil, passing...")
+// syncRoutesForSlice re-evaluates the routes of the Service that owns the given EndpointSlice.
+func (rg *routeGenerator) syncRoutesForSlice(ep *discoveryv1.EndpointSlice) {
+	key := serviceKeyForSlice(ep)
+	if key == "" {
+		log.WithField("ep", ep.Name).Debug("Endpointslice has no service name label, passing")
 		return
 	}
+	rg.syncRoutesForKey(key)
+}
 
-	var key string
-	var eps []*discoveryv1.EndpointSlice
-	if svc == nil {
-		// An EndpointSlice changed but we weren't handed the Service; look it up.
-		if svc, key = rg.getServiceForEndpoints(ep); svc == nil {
-			return
-		}
-		// Advertisement is a per-Service decision: this node should advertise the
-		// route if it has a ready local endpoint in ANY of the Service's
-		// EndpointSlices. Evaluate them all rather than just the slice that
-		// changed - otherwise a not-ready (or removed) endpoint in one slice could
-		// wrongly withdraw a route that another slice still justifies.
-		if eps, _ = rg.getEndpointsForService(svc); len(eps) == 0 {
-			eps = append(eps, ep)
-		}
-	} else if ep == nil {
-		// svc received but ep nil
-		if eps, key = rg.getEndpointsForService(svc); len(eps) == 0 {
-			return
-		}
+// syncRoutesForSvc re-evaluates the routes of the given Service.
+func (rg *routeGenerator) syncRoutesForSvc(svc *v1.Service) {
+	key, err := cache.MetaNamespaceKeyFunc(svc)
+	if err != nil {
+		log.WithField("svc", svc.Name).WithError(err).Warn("Failed to get key for service, passing")
+		return
 	}
+	rg.syncRoutesForKey(key)
+}
 
-	// see if any endpoints are on this node and advertise if so
-	// else remove the route if it also already exists
-	logCtx := log.WithField("svc", fmt.Sprintf("%s/%s", svc.Namespace, svc.Name))
+// syncRoutesForKey advertises or withdraws routes for the Service with the given key.
+//
+// Advertisement is a per-Service decision that depends on all of the Service's EndpointSlices, so
+// callers only say which Service to look at, not what changed.  The stores must be read with the
+// lock held: otherwise a concurrent caller could act on older state after we have acted on newer
+// state, and nothing would correct that until the next event for the Service.
+func (rg *routeGenerator) syncRoutesForKey(key string) {
 	rg.Lock()
 	defer rg.Unlock()
 
-	advertise := rg.advertiseThisService(svc, eps)
+	logCtx := log.WithField("svc", key)
+	svcIface, exists, err := rg.svcIndexer.GetByKey(key)
+	if err != nil {
+		logCtx.WithError(err).Warn("Failed to look up service, passing")
+		return
+	}
+
+	advertise := false
+	var svc *v1.Service
+	if exists {
+		svc = svcIface.(*v1.Service)
+
+		// Some Services are advertised regardless of endpoint readiness, but never without any
+		// EndpointSlices at all.
+		eps, _ := rg.getEndpointsForService(svc)
+		advertise = len(eps) > 0 && rg.advertiseThisService(svc, eps)
+	}
 	logCtx.WithField("advertise", advertise).Debug("Checking routes for service")
 	if advertise {
-		routes := rg.getAllRoutesForService(svc)
-		rg.setRoutesForKey(key, routes)
+		rg.setRoutesForKey(key, rg.getAllRoutesForService(svc))
 	} else {
-		routes := rg.getAdvertisedRoutes(key)
-		rg.withdrawRoutesForKey(key, routes)
+		rg.withdrawRoutesForKey(key, rg.getAdvertisedRoutes(key))
 	}
 }
 
@@ -255,7 +244,7 @@ func (rg *routeGenerator) resyncKnownRoutes() {
 			continue
 		}
 		// Update the routes advertised for this service
-		rg.setRouteForSvc(svc, nil)
+		rg.syncRoutesForSvc(svc)
 	}
 }
 
@@ -314,15 +303,11 @@ func (rg *routeGenerator) getAdvertisedRoutes(key string) []string {
 // and advertises the given routes. It also withdraws any routes that are no
 // longer associated with the given key.
 func (rg *routeGenerator) setRoutesForKey(key string, routes []string) {
-	advertisedRoutes := rg.svcRouteMap[key]
-	if advertisedRoutes == nil {
-		advertisedRoutes = make(map[string]bool)
-	}
 	log.WithFields(log.Fields{"key": key, "routes": routes}).Debug("Setting routes for key")
 
 	// Withdraw any routes we are advertising that are no longer associated
 	// with this key.
-	for route := range advertisedRoutes {
+	for route := range rg.svcRouteMap[key] {
 		if !contains(routes, route) {
 			rg.withdrawRoute(key, route)
 		}
@@ -330,8 +315,10 @@ func (rg *routeGenerator) setRoutesForKey(key string, routes []string) {
 
 	// Advertise all routes that are not already advertised.
 	for _, route := range routes {
-		// Advertise route if not already advertised for this key.
-		if _, ok := advertisedRoutes[route]; !ok {
+		// The same IP can appear more than once in a Service, for example as both an external IP
+		// and a load balancer IP.  Each key must hold at most one reference to a route, because
+		// withdrawal only drops one.
+		if !rg.svcRouteMap[key][route] {
 			rg.advertiseRoute(key, route)
 		}
 	}
@@ -389,7 +376,7 @@ func (rg *routeGenerator) isAllowedLoadBalancerIP(loadBalancerIP string) bool {
 // actual assigned IPs from svc.Status.LoadBalancer.Ingress, since IPs assigned
 // from a Calico IPPool only appear in status, not spec.
 func (rg *routeGenerator) hasAnySingleLoadBalancerIP(svc *v1.Service) bool {
-	if rg.isSingleLoadBalancerIP(svc.Spec.LoadBalancerIP) {
+	if rg.isSingleLoadBalancerIP(svc.Spec.LoadBalancerIP) { //nolint:staticcheck // Ignore SA1019: Calico still supports spec.loadBalancerIP.
 		return true
 	}
 	for _, ingress := range svc.Status.LoadBalancer.Ingress {
@@ -555,9 +542,7 @@ func (rg *routeGenerator) advertiseThisService(svc *v1.Service, eps []*discovery
 	return false
 }
 
-// unsetRouteForSvc removes the route from the svcClusterRouteMap
-// but checks to see if it wasn't already deleted by its sibling resource.
-// Only called from delete handlers, so it must use the deletion-handling
+// unsetRouteForSvc withdraws all routes for a deleted Service.  It must use the deletion-handling
 // key func to unwrap any cache.DeletedFinalStateUnknown tombstone.
 func (rg *routeGenerator) unsetRouteForSvc(obj any) {
 	// generate key
@@ -598,13 +583,9 @@ func (rg *routeGenerator) advertiseRoute(key, route string) {
 // withdrawRoute withdraws a route associated with the given key and
 // removes it from the cache.
 func (rg *routeGenerator) withdrawRoute(key, route string) {
-	// Only remove the advertisement if there are no other reasons this route
-	// should be advertised. For example, k8s will allow you to manually assign
-	// the same External IP to two different services; assign an External IP to
-	// a service which is the same as the service's cluster IP,
-	// and assign the same External IP twice to a service. In all of these
-	// scenarios, you would end up in a situation where the same route is
-	// "legitimately" being advertised twice from a node.
+	// Only remove the advertisement if there are no other reasons this route should be advertised.
+	// For example, k8s will allow you to manually assign the same External IP to two different
+	// services, in which case the same route is "legitimately" being advertised twice from a node.
 	if rg.routeAdvertisementRefCount[route] == 1 {
 		rg.client.DeleteStaticRoutes([]string{route})
 		delete(rg.routeAdvertisementRefCount, route)
@@ -635,7 +616,7 @@ func (rg *routeGenerator) onSvcAdd(obj any) {
 		log.Warn("onSvcAdd: failed to assert type to service, passing")
 		return
 	}
-	rg.setRouteForSvc(svc, nil)
+	rg.syncRoutesForSvc(svc)
 }
 
 // onSvcUpdate is called when a k8s service is updated
@@ -645,7 +626,7 @@ func (rg *routeGenerator) onSvcUpdate(_, obj any) {
 		log.Warn("onSvcUpdate: failed to assert type to service, passing")
 		return
 	}
-	rg.setRouteForSvc(svc, nil)
+	rg.syncRoutesForSvc(svc)
 }
 
 // onSvcUpdate is called when a k8s service is deleted
@@ -660,7 +641,7 @@ func (rg *routeGenerator) onEPAdd(obj any) {
 		log.Warn("onEPAdd: failed to assert type to endpoint, passing")
 		return
 	}
-	rg.setRouteForSvc(nil, ep)
+	rg.syncRoutesForSlice(ep)
 }
 
 // onEPUpdate is called when a k8s endpoint is updated
@@ -670,12 +651,20 @@ func (rg *routeGenerator) onEPUpdate(_, obj any) {
 		log.Warn("onEPUpdate: failed to assert type to endpoints, passing")
 		return
 	}
-	rg.setRouteForSvc(nil, ep)
+	rg.syncRoutesForSlice(ep)
 }
 
 // onEPDelete is called when a k8s endpoint is deleted
 func (rg *routeGenerator) onEPDelete(obj any) {
-	rg.unsetRouteForSvc(obj)
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	ep, ok := obj.(*discoveryv1.EndpointSlice)
+	if !ok {
+		log.Warn("onEPDelete: failed to assert type to endpointslice, passing")
+		return
+	}
+	rg.syncRoutesForSlice(ep)
 }
 
 // parseIPNets takes a v1 formatted, comma separated string of CIDRs and

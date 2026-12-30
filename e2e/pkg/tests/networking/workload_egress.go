@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kubernetes/test/e2e/framework"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	"github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -61,8 +62,8 @@ type egressScenario struct {
 
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("Datapath"),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.Datapath),
+	describe.RunsAnywhere(),
 	"Workload Egress Datapath",
 	func() {
 		//  We set up the following pods on two nodes:
@@ -225,7 +226,6 @@ var _ = describe.CalicoDescribe(
 				serverPort = 10000 + rand.Intn(22768)
 			}
 			serverOpts := []conncheck.ServerOption{
-				conncheck.WithEchoServer(),
 				conncheck.WithNodePortService(),
 				conncheck.WithPorts(serverPort),
 				conncheck.WithServerPodCustomizer(conncheck.WithNodeName(dstNode)),

@@ -622,8 +622,13 @@ func init() {
 		// (API) ProtoPort.
 		Entry("should accept ProtoPort.Protocol: UDP", api.ProtoPort{Protocol: "UDP", Port: 0}, true),
 		Entry("should accept ProtoPort.Protocol: TCP", api.ProtoPort{Protocol: "TCP", Port: 20}, true),
-		Entry("should accept ProtoPort.Protocol: SCTP", api.ProtoPort{Protocol: "SCTP", Port: 20}, true),
+		Entry("should accept ProtoPort.Protocol: lowercase tcp", api.ProtoPort{Protocol: "tcp", Port: 20}, true),
+		Entry("should accept empty ProtoPort.Protocol", api.ProtoPort{Port: 20}, true),
+		Entry("should reject ProtoPort.Protocol: SCTP", api.ProtoPort{Protocol: "SCTP", Port: 20}, false),
 		Entry("should reject random ProtoPort.Protocol", api.ProtoPort{Protocol: "jolly-UDP", Port: 0}, false),
+		Entry("should accept ProtoPort.Net: CIDR", api.ProtoPort{Protocol: "TCP", Port: 22, Net: "10.0.0.0/8"}, true),
+		Entry("should accept ProtoPort.Net: IP", api.ProtoPort{Protocol: "TCP", Port: 22, Net: "fd00::1"}, true),
+		Entry("should reject invalid ProtoPort.Net", api.ProtoPort{Protocol: "TCP", Port: 22, Net: "garbage"}, false),
 
 		// (API) Selectors.  Selectors themselves are thoroughly UT'd so only need to test simple
 		// accept and reject cases here.
@@ -2677,6 +2682,16 @@ func init() {
 			IPv4Address:             netv4_1,
 			RouteReflectorClusterID: "245.0.0.1",
 		}}, true),
+		Entry("should accept node with an AS number", internalapi.NodeSpec{BGP: &internalapi.NodeBGPSpec{
+			IPv4Address: netv4_1,
+			ASNumber:    &as61234,
+		}}, true),
+		// Rejecting AS 0 here would stop calico-node starting on a node that already has it,
+		// because calico-node rewrites its Node at startup.  The BGP syncer ignores it instead.
+		Entry("should accept node with AS number 0", internalapi.NodeSpec{BGP: &internalapi.NodeBGPSpec{
+			IPv4Address: netv4_1,
+			ASNumber:    ptr.To(numorstring.ASNumber(0)),
+		}}, true),
 
 		// Wireguard config field tests
 		Entry("should allow valid Wireguard public-key", internalapi.NodeStatus{
@@ -2713,8 +2728,8 @@ func init() {
 		Entry("disallow name with invalid character", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t~!s.h.i.ng"}}, false),
 		Entry("disallow name with mixed case characters", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "tHiNg"}}, false),
 		Entry("allow valid name", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "thing"}}, true),
-		Entry("disallow k8s policy name", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "knp.default.thing"}}, false),
-		Entry("disallow name with dot", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"}}, false),
+		Entry("allow k8s policy name", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "knp.default.thing"}}, true),
+		Entry("allow name with dots", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"}}, true),
 		Entry("should reject GlobalNetworkPolicy with both PreDNAT and DoNotTrack",
 			&api.GlobalNetworkPolicy{
 				ObjectMeta: v1.ObjectMeta{Name: "thing"},
@@ -3051,14 +3066,14 @@ func init() {
 			ObjectMeta: v1.ObjectMeta{Name: "thing"},
 			Spec:       api.StagedGlobalNetworkPolicySpec{StagedAction: api.StagedActionSet, Selector: "foo == \"bar\""},
 		}, true),
-		Entry("disallow k8s policy name", &api.StagedGlobalNetworkPolicy{
+		Entry("allow k8s policy name", &api.StagedGlobalNetworkPolicy{
 			ObjectMeta: v1.ObjectMeta{Name: "knp.default.thing"},
 			Spec:       api.StagedGlobalNetworkPolicySpec{StagedAction: api.StagedActionSet, Selector: "foo == \"bar\""},
-		}, false),
-		Entry("disallow name with dot", &api.StagedGlobalNetworkPolicy{
+		}, true),
+		Entry("allow name with dots", &api.StagedGlobalNetworkPolicy{
 			ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"},
 			Spec:       api.StagedGlobalNetworkPolicySpec{StagedAction: api.StagedActionSet, Selector: "foo == \"bar\""},
-		}, false),
+		}, true),
 		Entry("should accept a valid StagedAction value 'Set'",
 			&api.StagedGlobalNetworkPolicy{
 				ObjectMeta: v1.ObjectMeta{Name: "thing"},
@@ -3230,7 +3245,7 @@ func init() {
 
 		// NetworkPolicySpec Types field checks.
 		Entry("allow valid name", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "thing"}}, true),
-		Entry("disallow name with dot", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"}}, false),
+		Entry("allow name with dots", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"}}, true),
 		Entry("disallow name with mixed case", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "tHiNg"}}, false),
 		Entry("allow valid name of 253 chars", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: string(longValue[:maxNameLength])}}, true),
 		Entry("disallow a name of 254 chars", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: string(longValue[:maxNameLength+1])}}, false),
@@ -3295,10 +3310,10 @@ func init() {
 			ObjectMeta: v1.ObjectMeta{Name: "thing"},
 			Spec:       api.StagedNetworkPolicySpec{StagedAction: api.StagedActionDelete},
 		}, true),
-		Entry("disallow name with dot", &api.StagedNetworkPolicy{
+		Entry("allow name with dots", &api.StagedNetworkPolicy{
 			ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"},
 			Spec:       api.StagedNetworkPolicySpec{StagedAction: api.StagedActionDelete},
-		}, false),
+		}, true),
 		Entry("disallow name with mixed case", &api.StagedNetworkPolicy{
 			ObjectMeta: v1.ObjectMeta{Name: "tHiNg"},
 			Spec:       api.StagedNetworkPolicySpec{StagedAction: api.StagedActionDelete},
@@ -3390,7 +3405,7 @@ func init() {
 		// NetworkPolicy Object MetaData checks.
 		Entry("allow valid name", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "thing"}}, true),
 		Entry("allow name with single dot - tier", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "th.ing"}}, true),
-		Entry("disallow name with multiple dot", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"}}, false),
+		Entry("allow name with multiple dots", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t.h.i.ng"}}, true),
 		Entry("allow valid name of 253 chars", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: string(longValue[:maxNameLength])}}, true),
 		Entry("disallow a name of 254 chars", &api.NetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: string(longValue[:maxNameLength+1])}}, false),
 		Entry("disallow name with invalid character", &api.GlobalNetworkPolicy{ObjectMeta: v1.ObjectMeta{Name: "t~!s.h.i.ng"}}, false),
@@ -4068,6 +4083,9 @@ func init() {
 		Entry("should accept ServiceLoopPrevention Reject", api.FelixConfigurationSpec{ServiceLoopPrevention: "Reject"}, true),
 		Entry("should accept ServiceLoopPrevention Disabled", api.FelixConfigurationSpec{ServiceLoopPrevention: "Disabled"}, true),
 		Entry("should reject ServiceLoopPrevention Wibbly", api.FelixConfigurationSpec{ServiceLoopPrevention: "Wibbly"}, false),
+		Entry("should accept lower-case ServiceLoopPrevention drop", api.FelixConfigurationSpec{ServiceLoopPrevention: "drop"}, true),
+		Entry("should accept lower-case WorkloadSourceSpoofing any", api.FelixConfigurationSpec{WorkloadSourceSpoofing: "any"}, true),
+		Entry("should reject WorkloadSourceSpoofing Wibbly", api.FelixConfigurationSpec{WorkloadSourceSpoofing: "Wibbly"}, false),
 
 		Entry("should accept WindowsManageFirewallRules value Disabled", api.FelixConfigurationSpec{WindowsManageFirewallRules: &windowsManageFirewallRulesDisabled}, true),
 		Entry("should accept WindowsManageFirewallRules value Enabled", api.FelixConfigurationSpec{WindowsManageFirewallRules: &windowsManageFirewallRulesEnabled}, true),

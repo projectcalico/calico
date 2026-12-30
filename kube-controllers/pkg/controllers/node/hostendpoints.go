@@ -43,6 +43,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 	"github.com/projectcalico/calico/libcalico-go/lib/resources"
 	"github.com/projectcalico/calico/libcalico-go/lib/selector"
+	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
 
 const (
@@ -159,9 +160,24 @@ func (c *autoHostEndpointController) acceptScheduledRequests(stopCh <-chan struc
 		case <-c.syncChan:
 			c.syncHostEndpoints()
 		case nodeName := <-c.nodeUpdates:
-			logEntry := logrus.WithFields(logrus.Fields{"controller": "HostEndpoint", "type": "nodeUpdate"})
-			utils.ProcessBatch(c.nodeUpdates, nodeName, c.syncHostEndpointsForNode, logEntry)
+			c.syncQueuedNodes(nodeName)
 		case <-stopCh:
+			return
+		}
+	}
+}
+
+// syncQueuedNodes syncs each queued node once, without waiting for more
+func (c *autoHostEndpointController) syncQueuedNodes(firstNodeName string) {
+	nodeNames := set.From(firstNodeName)
+	for {
+		select {
+		case nodeName := <-c.nodeUpdates:
+			nodeNames.Add(nodeName)
+		default:
+			for nodeName := range nodeNames.All() {
+				c.syncHostEndpointsForNode(nodeName)
+			}
 			return
 		}
 	}

@@ -33,6 +33,8 @@ import (
 	migrationsv1alpha1 "kubevirt.io/api/migrations/v1alpha1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/projectcalico/calico/e2e/pkg/area"
+	"github.com/projectcalico/calico/e2e/pkg/capability"
 	"github.com/projectcalico/calico/e2e/pkg/describe"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 	e2eclient "github.com/projectcalico/calico/e2e/pkg/utils/client"
@@ -62,9 +64,9 @@ const (
 //     spec here is the real-KubeVirt, user-initiated counterpart.
 var _ = describe.CalicoDescribe(
 	describe.WithTeam(describe.Core),
-	describe.WithFeature("KubeVirt"),
-	describe.RequiresRealKubeVirt(),
-	describe.WithCategory(describe.Networking),
+	describe.Covers(area.KubeVirt),
+	describe.Requires(capability.KubeVirt),
+	describe.Requires(capability.RealKubeVirt),
 	"KubeVirt live migration resilience",
 	func() {
 		f := utils.NewDefaultFramework("calico-kubevirt-resilience")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Unit tests for assign_pr() in oss-pick.sh.
+# Unit tests for oss-pick.sh functions.
 # Run with:  bash .github/workflows/scripts/oss-pick_test.sh
 
 set -o errexit
@@ -19,7 +19,8 @@ PASS=0
 FAIL=0
 # assign_pr calls gh inside $(...), so the stub logs to a file.
 GH_LOG="$(mktemp)"
-trap 'rm -f "$GH_LOG"' EXIT
+POLL_FILE="$(mktemp)"
+trap 'rm -f "$GH_LOG" "$POLL_FILE"' EXIT
 # What the stubbed assignees endpoint reports back; GitHub silently drops a
 # login it cannot assign, so a test sets this to "" to model that.
 GH_ASSIGNED=""
@@ -84,6 +85,48 @@ run
 check "api error: rc" "$RC" "0"
 check "api error: warns" "$OUT" "::warning::could not assign alice to https://github.com/tigera/calico-private/pull/42"
 GH_EXIT=0
+
+# --- drop_basic_ci ---------------------------------------------------------
+# Stub gh: the labels read returns GH_LABELS_SEQ entries in turn (one per poll,
+# ";"-separated, the last repeats), and DELETE fails when GH_DELETE_EXIT != 0.
+sleep() { :; }
+gh() {
+  echo "$*" >>"$GH_LOG"
+  if [[ "$*" == "api --method DELETE"* ]]; then return "${GH_DELETE_EXIT:-0}"; fi
+  local i; i="$(cat "$POLL_FILE")"; echo $((i + 1)) >"$POLL_FILE"
+  local IFS=';'; local seq=($GH_LABELS_SEQ)
+  [ "$i" -lt "${#seq[@]}" ] || i=$((${#seq[@]} - 1))
+  tr ',' '\n' <<<"${seq[$i]}"
+}
+run_drop() {
+  : >"$GH_LOG"; echo 0 >"$POLL_FILE"
+  RC=0
+  OUT="$(drop_basic_ci https://github.com/tigera/calico-private/pull/42 2>&1)" || RC=$?
+  GH_CALLS="$(cat "$GH_LOG")"
+}
+LABELS_CALL="api repos/tigera/calico-private/issues/42/labels --jq .[].name"
+DELETE_CALL="api --method DELETE repos/tigera/calico-private/issues/42/labels/basic-ci"
+
+# Argo adds the label on the second poll: one DELETE, then stop.
+GH_LABELS_SEQ="merge-oss-cherry-pick;merge-oss-cherry-pick,basic-ci" BASIC_CI_WAIT_SECS=60
+run_drop
+check "late label: calls" "$GH_CALLS" "${LABELS_CALL}"$'\n'"${LABELS_CALL}"$'\n'"${DELETE_CALL}"
+check "late label: removed" "$OUT" "removed basic-ci from https://github.com/tigera/calico-private/pull/42"
+
+# Never added: polls until the budget runs out, no DELETE, rc 0.
+GH_LABELS_SEQ="merge-oss-cherry-pick" BASIC_CI_WAIT_SECS=9
+run_drop
+check "never added: polls" "$(grep -c labels <<<"$GH_CALLS")" "3"
+check "never added: no delete" "$(grep -c DELETE <<<"$GH_CALLS" || true)" "0"
+check "never added: rc" "$RC" "0"
+check "never added: notice" "$OUT" "::notice::basic-ci never appeared on https://github.com/tigera/calico-private/pull/42"
+
+# A failed DELETE warns but does not fail the step that opened the PR.
+GH_LABELS_SEQ="basic-ci" BASIC_CI_WAIT_SECS=60 GH_DELETE_EXIT=1
+run_drop
+check "delete error: rc" "$RC" "0"
+check "delete error: warns" "$OUT" "::warning::could not remove basic-ci from https://github.com/tigera/calico-private/pull/42"
+GH_DELETE_EXIT=0
 
 # --- do_generate -----------------------------------------------------------
 # Stub make: with MAKE_CHANGES=1 it mimics the generators editing a tracked
