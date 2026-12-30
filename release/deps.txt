@@ -81,8 +81,8 @@ github.com/urfave/cli/v3 v3.10.0
 github.com/x448/float16 v0.8.4
 go.opentelemetry.io/auto/sdk v1.2.2
 go.opentelemetry.io/contrib/detectors/gcp v1.45.0
-go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
-go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
+go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.73.0
+go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 go.opentelemetry.io/otel v1.48.0
 go.opentelemetry.io/otel/log v1.48.0
 go.opentelemetry.io/otel/metric v1.48.0
