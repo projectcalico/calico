@@ -184,6 +184,9 @@ enum cali_state_flags {
 	/* CALI_ST_CTLB_REVERTED is set when pre_nat_ip_dst/dport hold the CTLB'd
 	 * service, not the header's destination. */
 	CALI_ST_CTLB_REVERTED	  = 0x40000,
+	/* CALI_ST_UDP_NODE_KNOWS is set when the node that we forward this UDP flow to
+	 * has a CT entry for it. */
+	CALI_ST_UDP_NODE_KNOWS	  = 0x80000,
 };
 
 struct cali_tc_ctx {

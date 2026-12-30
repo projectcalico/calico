@@ -62,10 +62,21 @@ static CALI_BPF_INLINE __u32 np_direct_ifindex(struct cali_tc_ctx *ctx, ipv46_ad
 		return CT_INVALID_IFINDEX;
 	}
 
-	/* A client gets to send anything but a SYN only once the backend has
-	 * answered, so the backend's node must have seen the flow.
-	 */
-	if (ctx->state->ip_proto != IPPROTO_TCP || ct_result_is_syn(ctx->state->ct_result.rc)) {
+	switch (ctx->state->ip_proto) {
+	case IPPROTO_TCP:
+		/* A client gets to send anything but a SYN only once the backend
+		 * has answered, so the backend's node must have seen the flow.
+		 */
+		if (ct_result_is_syn(ctx->state->ct_result.rc)) {
+			return CT_INVALID_IFINDEX;
+		}
+		break;
+	case IPPROTO_UDP:
+		if (!(ctx->state->flags & CALI_ST_UDP_NODE_KNOWS)) {
+			return CT_INVALID_IFINDEX;
+		}
+		break;
+	default:
 		return CT_INVALID_IFINDEX;
 	}
 

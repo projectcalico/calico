@@ -18,13 +18,16 @@ import (
 	"encoding/binary"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	. "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
 
+	"github.com/projectcalico/calico/felix/bpf"
 	"github.com/projectcalico/calico/felix/bpf/conntrack"
+	ctv4 "github.com/projectcalico/calico/felix/bpf/conntrack/v4"
 	"github.com/projectcalico/calico/felix/bpf/ifstate"
 	"github.com/projectcalico/calico/felix/bpf/maps"
 	"github.com/projectcalico/calico/felix/bpf/nat"
@@ -182,14 +185,36 @@ func (f *directFixture) tcp(syn bool, payload []byte) []byte {
 	return pkt
 }
 
+func (f *directFixture) udp() []byte {
+	var (
+		pkt []byte
+		err error
+	)
+	if f.v6 {
+		_, _, _, _, pkt, err = testPacketUDPDefaultNPV6(f.svcIP)
+	} else {
+		_, _, _, _, pkt, err = testPacketUDPDefaultNP(f.svcIP)
+	}
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	return pkt
+}
+
 func (f *directFixture) fromHEP(t *testing.T, pkt []byte) (res bpfRunResult) {
+	f.withProg(t, func(run func([]byte) bpfRunResult) { res = run(pkt) })
+	return res
+}
+
+// withProg loads the program once for several packets. Loading it takes long
+// enough to matter to a test that depends on time.
+func (f *directFixture) withProg(t *testing.T, test func(run func(pkt []byte) bpfRunResult)) {
 	skbMark = 0
 	runBpfTest(t, "calico_from_host_ep_dsr", nil, func(bpfrun bpfProgRunFn) {
-		var err error
-		res, err = bpfrun(pkt)
-		Expect(err).NotTo(HaveOccurred())
+		test(func(pkt []byte) bpfRunResult {
+			res, err := bpfrun(pkt)
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		})
 	}, f.opts...)
-	return res
 }
 
 func (f *directFixture) dst(pkt []byte) string {
@@ -209,6 +234,22 @@ func (f *directFixture) expectTunneled(res bpfRunResult, node net.IP) {
 func (f *directFixture) expectDirect(res bpfRunResult, pkt []byte) {
 	ExpectWithOffset(1, res.Retval).To(Equal(resTC_ACT_REDIRECT))
 	ExpectWithOffset(1, res.dataOut).To(Equal(pkt), "packet should leave as it came")
+}
+
+// ageUDP moves all UDP times in conntrack into the past.
+func (f *directFixture) ageUDP(tunneled, seen time.Duration) {
+	type kv struct{ k, v []byte }
+	var entries []kv
+	Expect(f.ctMap.Iter(func(k, v []byte) maps.IteratorAction {
+		entries = append(entries, kv{append([]byte{}, k...), append([]byte{}, v...)})
+		return maps.IterNone
+	})).NotTo(HaveOccurred())
+	now := bpf.KTimeNanos()
+	for _, e := range entries {
+		binary.LittleEndian.PutUint64(e.v[ctv4.VoRSTSeen:], uint64(now-int64(tunneled)))
+		binary.LittleEndian.PutUint64(e.v[ctv4.VoLastSeen:], uint64(now-int64(seen)))
+		Expect(f.ctMap.Update(e.k, e.v)).NotTo(HaveOccurred())
+	}
 }
 
 func forBothFamilies(t *testing.T, test func(t *testing.T, v6 bool)) {
@@ -342,4 +383,58 @@ func ipv4Checksum(hdr []byte) uint16 {
 		sum = sum>>16 + sum&0xffff
 	}
 	return ^uint16(sum)
+}
+
+func TestNATNodePortDirectUDP(t *testing.T) {
+	forBothFamilies(t, func(t *testing.T, v6 bool) {
+		f := newDirectFixture(t, v6)
+		pkt := f.udp()
+
+		var first bpfRunResult
+		f.withProg(t, func(run func([]byte) bpfRunResult) {
+			first = run(pkt)
+			f.expectTunneled(first, f.node2)
+			f.expectTunneled(run(pkt), f.node2)
+
+			f.ageUDP(3*time.Second, time.Second)
+			f.expectDirect(run(pkt), pkt)
+
+			// Pause
+			f.ageUDP(time.Minute, 3*time.Second)
+			f.expectTunneled(run(pkt), f.node2)
+			f.expectTunneled(run(pkt), f.node2)
+		})
+
+		f.atNode2()
+		Expect(f.dst(f.fromHEP(t, first.dataOut).dataOut)).To(Equal(f.backendIP.String()))
+		Expect(f.dst(f.fromHEP(t, pkt).dataOut)).To(Equal(f.backendIP.String()))
+	})
+}
+
+// TestNATNodePortDirectUDPComesBack covers a backend node that forgot the flow
+// and picked a backend on the node that forwards the flow to it.
+func TestNATNodePortDirectUDPComesBack(t *testing.T) {
+	forBothFamilies(t, func(t *testing.T, v6 bool) {
+		f := newDirectFixture(t, v6)
+		pkt := f.udp()
+
+		// Node 2 has no entry for the packet and only knows a backend on node 1.
+		hostIP = f.node2
+		f.route(f.node1, routes.FlagsRemoteHost|routes.FlagSameSubnet, f.node1)
+		f.route(f.node2, routes.FlagsLocalHost, nil)
+		f.route(f.otherBackendIP, routes.FlagsRemoteWorkload|routes.FlagInIPAMPool, f.node1)
+		f.service(0, f.otherBackendIP)
+		back := f.fromHEP(t, pkt)
+		f.expectTunneled(back, f.node1)
+
+		// Node 1 forwards the flow to node 2...
+		f.atNode1()
+		f.expectTunneled(f.fromHEP(t, pkt), f.node2)
+
+		// ...until node 2 hands it back.
+		f.route(f.otherBackendIP, routes.FlagsLocalWorkload|routes.FlagInIPAMPool, nil)
+		f.service(1, f.otherBackendIP, f.backendIP)
+		Expect(f.dst(f.fromHEP(t, back.dataOut).dataOut)).To(Equal(f.otherBackendIP.String()))
+		Expect(f.dst(f.fromHEP(t, pkt).dataOut)).To(Equal(f.otherBackendIP.String()))
+	})
 }
