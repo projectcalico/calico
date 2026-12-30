@@ -102,15 +102,42 @@ static CALI_BPF_INLINE void dump_ct_key(struct cali_tc_ctx *ctx, struct calico_c
 	CALI_VERB("CT-ALL   key B=" IP_FMT ":%d size=%d", debug_ip(k->addr_b), k->port_b, (int)sizeof(struct calico_ct_key));
 }
 
-static CALI_BPF_INLINE bool tcp_recycled(bool syn, struct calico_ct_value *v)
+/* The recycle check below runs on every TCP conntrack hit, on three lookup paths. Written
+ * with &&, || and !, each flag test can compile to a conditional jump, and the verifier
+ * explores both sides of every jump; with them, from_hep v6 exceeds the 1M instruction limit
+ * on kernel 6.1. So the check is plain arithmetic on 0/1 values, with no jumps:
+ *
+ *   ct_bit(w, f)    is !!(w & f): flag f is a single bit, so dividing by it is a right shift
+ *                   that moves the flag to bit 0, and & 1 drops the higher bits.
+ *   x & y, x | y    are x && y, x || y. This is safe because every operand is 0 or 1.
+ *   x ^ 1           is !x for a 0/1 value.
+ *
+ * The caller's if (tcp_recycled(...)) is then the only branch.
+ */
+#define ct_bit(w, f)	(((w) / (f)) & 1)
+
+/* ct_refused is 1 if the responder answered the opener's SYN with an RST and never sent a
+ * SYN-ACK: the responder leg has RST_SEEN but not SYN_SEEN, and the opener leg has OPENER
+ * and SYN_SEEN. Before the handshake completes, only an RST that ACKs the opener's SYN is
+ * recorded (see the RST handling in calico_ct_lookup), so this is a validated refusal.
+ */
+static CALI_BPF_INLINE __u32 ct_refused(__u32 resp, __u32 opener)
 {
-	struct calico_ct_leg *a, *b;
+	return ct_bit(resp, CALI_CT_LEG_RST_SEEN) & (ct_bit(resp, CALI_CT_LEG_SYN_SEEN) ^ 1) &
+		ct_bit(opener, CALI_CT_LEG_OPENER) & ct_bit(opener, CALI_CT_LEG_SYN_SEEN);
+}
 
-	a = &v->a_to_b;
-	b = &v->b_to_a;
+/* tcp_recycled is 1 if a SYN may replace the entry with a new connection: the old one closed
+ * with FINs both ways (ct_bit(a & b, FIN) is 1 only if both legs have FIN_SEEN), or it was
+ * refused. Either leg can be the opener, so ct_refused is checked both ways round. An RST on
+ * an established connection does not count: it is not seq-checked, so it may be one the
+ * endpoint ignored.
+ */
+static CALI_BPF_INLINE __u32 tcp_recycled(bool syn, struct calico_ct_value *v)
+{
+	__u32 a = v->a_to_b.bits_word, b = v->b_to_a.bits_word;
 
-	/* Recycle only after FINs both ways. An RST is not seq-checked, so it may be one the endpoint ignored. */
-	return syn && ct_leg_flag(a, CALI_CT_LEG_FIN_SEEN) && ct_leg_flag(b, CALI_CT_LEG_FIN_SEEN);
+	return syn & (ct_bit(a & b, CALI_CT_LEG_FIN_SEEN) | ct_refused(a, b) | ct_refused(b, a));
 }
 
 /* qos_connlimit_decrement_for_ct decrements the per-pod connlimit counter(s)
@@ -717,11 +744,41 @@ get_ports:
 static CALI_BPF_INLINE void ct_tcp_entry_update(struct cali_tc_ctx *ctx,
 						struct tcphdr *tcp_header,
 						struct calico_ct_leg *src_to_dst,
-						struct calico_ct_leg *dst_to_src)
+						struct calico_ct_leg *dst_to_src,
+						__u32 ifindex)
 {
 	if (tcp_header->fin) {
 		CALI_CT_VERB("FIN seen, marking CT entry.");
 		ct_leg_set_flags(src_to_dst, CALI_CT_LEG_FIN_SEEN);
+	}
+
+	/* Before any SYN-ACK, store the ISN of every SYN from the opener. A SYN with a new ISN is
+	 * a new attempt, e.g. a new socket that got the same source port after the first SYN went
+	 * unanswered, and the SYN-ACK or RST that answers it ACKs the new ISN. A retransmit carries
+	 * the ISN already stored, so it changes nothing. Once a SYN-ACK has matched, the ISN is
+	 * kept.
+	 *
+	 * Toward the host, only a SYN that arrived on the opener leg's recorded interface may
+	 * change the ISN. A SYN from another interface goes through the RPF check further down
+	 * and may be dropped, e.g. a pod spoofing another pod's address; it must not change the
+	 * stored ISN. A SYN on the recorded interface skips that check, so it is never dropped
+	 * by it. (The refresh cannot simply run after the RPF check: there it costs too many
+	 * verifier instructions on kernel 6.1.)
+	 *
+	 * The store is branch-free (see ct_bit) and relies on x ^ (x ^ y) == y, since
+	 * x ^ x == 0. When refresh is 1, -refresh is all ones, the mask keeps seqno ^ seq, and
+	 * seqno ^ (seqno ^ seq) is seq. When refresh is 0, the mask is zero and seqno ^ 0 is
+	 * seqno, unchanged.
+	 */
+	if (tcp_header->syn && !tcp_header->ack) {
+		__u32 refresh = ct_bit(src_to_dst->bits_word, CALI_CT_LEG_OPENER) &
+			(ct_bit(dst_to_src->bits_word, CALI_CT_LEG_SYN_SEEN) ^ 1);
+
+		if (CALI_F_TO_HOST && src_to_dst->ifindex != ifindex) {
+			refresh = 0;
+		}
+
+		src_to_dst->seqno ^= (src_to_dst->seqno ^ tcp_header->seq) & -refresh;
 	}
 
 	if (tcp_header->syn && tcp_header->ack) {
@@ -1342,6 +1399,14 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 		}
 	}
 
+	/* host_ifindex fallback for netkit: skb->ifindex is the peer there;
+	 * we want to compare against the host-side primary that src_to_dst
+	 * stores.
+	 */
+	__u32 ifindex = CALI_F_TO_HOST
+		? (ctx->globals->data.host_ifindex ? ctx->globals->data.host_ifindex : ctx->skb->ifindex)
+		: skb_ingress_ifindex(ctx->skb);
+
 	if (tcp_header && !related) {
 		if (ret_from_tun) {
 			/* we returned from tunnel, we are after SNAT, unlike
@@ -1353,7 +1418,12 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			dst_to_src = src_to_dst;
 			src_to_dst = tmp;
 		}
-		if (tcp_header->rst) {
+		if (tcp_header->rst && !ct_leg_flag(src_to_dst, CALI_CT_LEG_SYN_SEEN) &&
+				ct_leg_flag(dst_to_src, CALI_CT_LEG_SYN_SEEN) &&
+				!(tcp_header->ack && seqno_add(dst_to_src->seqno, 1) == tcp_header->ack_seq)) {
+			/* The endpoint drops an RST to its SYN that does not ACK the SYN (RFC 793), so we ignore it too. */
+			CALI_CT_DEBUG("RST does not ACK the SYN, not marking CT entry.");
+		} else if (tcp_header->rst) {
 			CALI_CT_DEBUG("RST seen, marking CT entry.");
 			ct_leg_set_flags(src_to_dst, CALI_CT_LEG_RST_SEEN);
 			tracking_v->rst_seen = now;
@@ -1377,7 +1447,7 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 				__sync_fetch_and_and(&v->type_flags_word, ~(__u32)CALI_CT_FLAG_CONNLIMIT_DEC);
 			}
 		}
-		ct_tcp_entry_update(ctx, tcp_header, src_to_dst, dst_to_src);
+		ct_tcp_entry_update(ctx, tcp_header, src_to_dst, dst_to_src, ifindex);
 
 		/* Decrement connlimit counter when a TCP connection closes. Both
 		 * FINs means both endpoints agreed, which one party cannot forge;
@@ -1391,14 +1461,6 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			qos_connlimit_decrement_for_ct(tracking_v);
 		}
 	}
-
-	/* host_ifindex fallback for netkit: skb->ifindex is the peer there;
-	 * we want to compare against the host-side primary that src_to_dst
-	 * stores.
-	 */
-	__u32 ifindex = CALI_F_TO_HOST
-		? (ctx->globals->data.host_ifindex ? ctx->globals->data.host_ifindex : ctx->skb->ifindex)
-		: skb_ingress_ifindex(ctx->skb);
 
 	if (src_to_dst->ifindex != ifindex) {
 		// Conntrack entry records a different ingress interface than the one the
