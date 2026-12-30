@@ -975,7 +975,6 @@ func objLoad(fname, bpfFsDir, ipFamily string, topts testOpts, polProg, hasHostC
 					for i := range tcdefs.ProgIndexEnd {
 						globals.JumpsV6[i] = uint32(i)
 					}
-					globals.Flags |= libbpf.GlobalsRPFOptionStrict
 					log.WithField("globals", globals).Debugf("configure program v6")
 				} else {
 					copy(globals.HostIPv4[0:4], hostIP)

@@ -143,9 +143,10 @@ static CALI_BPF_INLINE int hep_rpf_check(struct cali_tc_ctx *ctx, __u32 *rev_ifi
 			}
 			break;
 		case BPF_FIB_LKUP_RET_NOT_FWDED:
+			/* IPv6 lookups always end here for link-local addresses; the kernel does not route them. */
 			if (ip_link_local(ctx->state->ip_src)) {
 #ifdef IPVER6
-				if (bpf_htonl(ctx->state->ip_dst.a) >= 0xfe800000) {
+				if (ip_link_local(ctx->state->ip_dst) || ip_multicast(ctx->state->ip_dst)) {
 #else
 				if (ip_equal(ctx->state->ip_dst, HOST_IP)) {
 #endif
