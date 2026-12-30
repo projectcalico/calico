@@ -37,16 +37,26 @@ const (
 	endpointSliceServiceIndex = "svcKey"
 )
 
+// endpointSliceServiceIndexFunc is a cache.IndexFunc that indexes EndpointSlices by owning Service.
 func endpointSliceServiceIndexFunc(obj interface{}) ([]string, error) {
 	ep, ok := obj.(*discoveryv1.EndpointSlice)
 	if !ok {
 		return nil, nil
 	}
-	svcName, ok := ep.Labels[discoveryv1.LabelServiceName]
-	if !ok || svcName == "" {
+	key := serviceKeyForSlice(ep)
+	if key == "" {
 		return nil, nil
 	}
-	return []string{ep.Namespace + "/" + svcName}, nil
+	return []string{key}, nil
+}
+
+// serviceKeyForSlice returns the key of the Service that owns the given EndpointSlice, or "" if none.
+func serviceKeyForSlice(ep *discoveryv1.EndpointSlice) string {
+	svcName := ep.Labels[discoveryv1.LabelServiceName]
+	if svcName == "" {
+		return ""
+	}
+	return ep.Namespace + "/" + svcName
 }
 
 // routeGenerator defines the data fields
@@ -170,14 +180,12 @@ func (rg *routeGenerator) getEndpointsForService(svc *v1.Service) ([]*discoveryv
 
 // syncRoutesForSlice re-evaluates the routes of the Service that owns the given EndpointSlice.
 func (rg *routeGenerator) syncRoutesForSlice(ep *discoveryv1.EndpointSlice) {
-	keys, err := endpointSliceServiceIndexFunc(ep)
-	if err != nil {
-		log.WithField("ep", ep.Name).WithError(err).Warn("Failed to get service key for endpointslice, passing")
+	key := serviceKeyForSlice(ep)
+	if key == "" {
+		log.WithField("ep", ep.Name).Debug("Endpointslice has no service name label, passing")
 		return
 	}
-	for _, key := range keys {
-		rg.syncRoutesForKey(key)
-	}
+	rg.syncRoutesForKey(key)
 }
 
 // syncRoutesForSvc re-evaluates the routes of the given Service.
