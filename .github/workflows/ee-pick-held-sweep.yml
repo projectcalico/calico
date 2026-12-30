@@ -224,14 +224,13 @@ jobs:
           echo "failed=$n_failed" >> "$GITHUB_OUTPUT"
 
       # A hold has no natural end if its dependency never merges: alert once
-      # after HOLD_ALERT_MINUTES, then re-pick without the hold after HOLD_REPICK_MINUTES.
+      # after HOLD_ALERT_MINUTES.
       - name: Check how long PRs have been held
         id: age
         if: always() && steps.any.outputs.found == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ALERT_AFTER: ${{ vars.HOLD_ALERT_MINUTES || '1440' }}
-          REPICK_AFTER: ${{ vars.HOLD_REPICK_MINUTES || '4320' }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
           ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
         run: |
@@ -243,7 +242,6 @@ jobs:
           }
           now="$(date -u +%s)"
           n_alert=0
-          n_repick=0
           for n in $(gh api -X GET search/issues -f q="repo:$REPO is:pr label:ee-pick-held" --jq '.items[].number'); do
             # The search index can lag, so read the labels directly.
             labels="$(gh api "repos/$REPO/issues/$n/labels" --jq '[.[].name] | join(",")')" || continue
@@ -253,27 +251,14 @@ jobs:
             [ -n "$since" ] || continue
             age=$(( (now - $(date -u -d "$since" +%s)) / 60 ))
             url="${{ github.server_url }}/$REPO/pull/$n"
-            if [ "$age" -ge "$REPICK_AFTER" ]; then
-              gh api -X DELETE "repos/$REPO/issues/$n/labels/ee-pick-held" > /dev/null 2>&1 || true
-              gh api -X DELETE "repos/$REPO/issues/$n/labels/ee-pick-held-alerted" > /dev/null 2>&1 || true
-              if gh workflow run auto-pick-oss-to-enterprise.yml -R "$REPO" --ref master -f pr="$n" -f skip_hold=true; then
-                alert "<$url|#$n> was held for $age minutes; picking it now without waiting. <$RUN_URL|See the sweep>."
-                n_repick=$((n_repick + 1))
-              else
-                gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held' > /dev/null || true
-                echo "::warning::re-pick of #$n failed"
-              fi
-            elif [ "$age" -ge "$ALERT_AFTER" ]; then
+            if [ "$age" -ge "$ALERT_AFTER" ]; then
               case ",$labels," in *",ee-pick-held-alerted,"*) continue ;; esac
               gh api "repos/$REPO/issues/$n/labels" -f 'labels[]=ee-pick-held-alerted' > /dev/null || true
               alert "<$url|#$n> has been held for $age minutes. Its dependencies have not merged; check them or pick it by hand. <$RUN_URL|See the sweep>."
               n_alert=$((n_alert + 1))
             fi
           done
-          {
-            echo "- long holds alerted: $n_alert"
-            echo "- re-picked without the hold: $n_repick"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "- long holds alerted: $n_alert" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Alert and fail on errors
         if: always() && steps.any.outputs.found == 'true' && ((steps.find.outputs.errors != '' && steps.find.outputs.errors != '0') || (steps.release.outputs.failed != '' && steps.release.outputs.failed != '0') || steps.find.outcome == 'failure' || steps.release.outcome == 'failure')
