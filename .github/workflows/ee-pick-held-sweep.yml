@@ -29,12 +29,13 @@ jobs:
     if: github.repository == 'projectcalico/calico'
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Look for held PRs
         id: any
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # A failed lookup runs the sweep anyway, so no held PR is skipped.
           if ! count="$(gh api -X GET search/issues -f q="repo:$REPO is:pr label:ee-pick-held" --jq .total_count)"; then
@@ -54,6 +55,7 @@ jobs:
         id: need
         if: steps.any.outputs.found == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           EE_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
@@ -160,6 +162,7 @@ jobs:
         id: release
         if: steps.need.outputs.run == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ steps.find.outputs.release }}
           UNLABEL: ${{ steps.find.outputs.unlabel }}
         run: |
@@ -226,6 +229,7 @@ jobs:
         id: age
         if: always() && steps.any.outputs.found == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           ALERT_AFTER: ${{ vars.HOLD_ALERT_MINUTES || '1440' }}
           REPICK_AFTER: ${{ vars.HOLD_REPICK_MINUTES || '4320' }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
@@ -274,6 +278,7 @@ jobs:
       - name: Alert and fail on errors
         if: always() && steps.any.outputs.found == 'true' && ((steps.find.outputs.errors != '' && steps.find.outputs.errors != '0') || (steps.release.outputs.failed != '' && steps.release.outputs.failed != '0') || steps.find.outcome == 'failure' || steps.release.outcome == 'failure')
         env:
+          GH_TOKEN: ${{ github.token }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_MERGE_CAT_TOKEN }}
           ALERT_CHANNEL: ${{ vars.ALERT_SLACK_CHANNEL }}
           ERRORS: ${{ steps.find.outputs.errors }}
