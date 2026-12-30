@@ -18,6 +18,7 @@
 #include "counters.h"
 #include "globals.h"
 #include "icmp.h"
+#include "icmp_ct.h"
 #include "ifstate.h"
 #include "ip_addr.h"
 #include "log.h"
@@ -600,6 +601,13 @@ static CALI_BPF_INLINE bool skb_icmp_err_unpack(struct cali_tc_ctx *ctx, struct 
 					ct_ctx->dport = bpf_ntohs(udp->dest);
 				}
 				break;
+			case IPPROTO_ICMP:
+				{
+					struct icmphdr *icmp = (struct icmphdr *)(ip_inner + 1);
+					icmp_ct_ports(icmp->type, icmp->code, icmp_hdr_id(icmp),
+							&ct_ctx->sport, &ct_ctx->dport);
+				}
+				break;
 			};
 
 			return true;
@@ -635,6 +643,13 @@ static CALI_BPF_INLINE bool skb_icmp_err_unpack(struct cali_tc_ctx *ctx, struct 
 		ct_ctx->sport = bpf_ntohs(((struct udphdr *)buf)->source);
 		ct_ctx->dport = bpf_ntohs(((struct udphdr *)buf)->dest);
 		break;
+	case IPPROTO_ICMP:
+		{
+			struct icmphdr *icmp = (struct icmphdr *)buf;
+			icmp_ct_ports(icmp->type, icmp->code, icmp_hdr_id(icmp),
+					&ct_ctx->sport, &ct_ctx->dport);
+		}
+		break;
 	};
 
 	return true;
@@ -663,6 +678,7 @@ static CALI_BPF_INLINE bool skb_icmp6_err_unpack(struct cali_tc_ctx *ctx, struct
 	switch (hdr) {
 	case IPPROTO_TCP:
 	case IPPROTO_UDP:
+	case IPPROTO_ICMPV6:
 		ct_ctx->proto = hdr;
 		goto get_ports;
 	case NEXTHDR_NONE:
@@ -700,6 +716,7 @@ static CALI_BPF_INLINE bool skb_icmp6_err_unpack(struct cali_tc_ctx *ctx, struct
 		switch(opt.nexthdr) {
 			case IPPROTO_TCP:
 			case IPPROTO_UDP:
+			case IPPROTO_ICMPV6:
 				ct_ctx->proto = opt.nexthdr;
 				goto get_ports;
 			case NEXTHDR_NONE:
@@ -724,6 +741,13 @@ get_ports:
 	case IPPROTO_UDP:
 		ct_ctx->sport = bpf_ntohs(((struct udphdr *)buf)->source);
 		ct_ctx->dport = bpf_ntohs(((struct udphdr *)buf)->dest);
+		break;
+	case IPPROTO_ICMPV6:
+		{
+			struct icmp6hdr *icmp = (struct icmp6hdr *)buf;
+			icmp_ct_ports(icmp->icmp6_type, icmp->icmp6_code, icmp_hdr_id(icmp),
+					&ct_ctx->sport, &ct_ctx->dport);
+		}
 		break;
 	};
 
@@ -1032,11 +1056,6 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 	bool syn = tcp_header && tcp_header->syn && !tcp_header->ack;
 
 	if (ct_ctx->proto == IPPROTO_ICMP_46) {
-		/* There are no ports in ICMP and the fields in state are overloaded
-		 * for other use like type and code.
-		 */
-		ct_lookup_ctx.dport = 0;
-
 #ifdef IPVER6
 		if (icmp_type_is_err(icmp_hdr(ctx)->icmp6_type)) {
 #else
@@ -1045,6 +1064,8 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 			/* ICMP error packets are a response to a failed UDP/TCP/etc
 			 * packet.  Try to extract the details of the inner packet.
 			 */
+			ct_lookup_ctx.sport = 0;
+			ct_lookup_ctx.dport = 0;
 #ifdef IPVER6
 			if (!skb_icmp6_err_unpack(ctx, ct_ctx)) {
 #else
@@ -1070,6 +1091,10 @@ static CALI_BPF_INLINE struct calico_ct_result calico_ct_lookup(struct cali_tc_c
 
 			ctx->state->sport = ct_ctx->sport;
 			ctx->state->dport = ct_ctx->dport;
+		} else {
+			/* dport in state holds the type and code. */
+			icmp_ct_ports(STATE->icmp_type, STATE->icmp_code, STATE->sport,
+					&ct_lookup_ctx.sport, &ct_lookup_ctx.dport);
 		}
 	}
 
@@ -1685,10 +1710,6 @@ static CALI_BPF_INLINE int conntrack_create(struct cali_tc_ctx *ctx, struct ct_c
 {
 	struct calico_ct_key *k = &ctx->scratch->ct_key;
 	int err;
-
-	if (ct_ctx->proto == IPPROTO_ICMP_46) {
-		ct_ctx->dport = 0;
-	}
 
 	if (ctx->state->flags & CALI_ST_SUPPRESS_CT_STATE) {
 		// CT state creation is suppressed.
