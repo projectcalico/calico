@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MERGE_CAT_SHA: "39ef302c389cc295710d3cfde87f4e7b1a924bcd"
+  MERGE_CAT_SHA: "16d64590dc9c1cd11faca112d30b32e10ccba65e"
   FULL_RUN_CRON: "17 */3 * * *"
   ENT_FULL_REPO: tigera/calico-private
 

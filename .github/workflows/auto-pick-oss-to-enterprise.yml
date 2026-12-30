@@ -168,7 +168,7 @@ jobs:
         continue-on-error: true
         env:
           LOG_KEY: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
-          MERGE_CAT_SHA: "39ef302c389cc295710d3cfde87f4e7b1a924bcd"
+          MERGE_CAT_SHA: "16d64590dc9c1cd11faca112d30b32e10ccba65e"
           TRIGGERED_BY_ACTION: ee-pick-deps
           TRIGGER_MERGE_SHA: ${{ steps.resolve.outputs.sha }}
           BOT_GITHUB_TOKEN: ${{ secrets.TIGERA_BOT_PAT_READONLY }}
