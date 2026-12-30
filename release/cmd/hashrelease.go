@@ -459,6 +459,7 @@ func ciJobURL(c *cli.Command) string {
 func hashreleaseServerConfig(c *cli.Command) *hashreleaseserver.Config {
 	return &hashreleaseserver.Config{
 		BucketName: c.String(hashreleaseServerBucketFlag.Name),
+		APIURL:     c.String(hashreleaseAPIURLFlag.Name),
 	}
 }
 

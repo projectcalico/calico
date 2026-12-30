@@ -32,6 +32,8 @@ includes:
           - name: argoci-oss-hashrelease-sa.json
             localFile: /root/secrets/gcp-sa.json
             env: false
+          - name: HASHRELEASE_SERVER_BUCKET
+          - name: HASHRELEASE_API_URL
       - iss-image-scanning
       - releasebot-slack
   - path: .argoci/modules/promotions/hashrelease-validate.yaml

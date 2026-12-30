@@ -453,7 +453,7 @@ var (
 	}
 
 	// Hashrelease server configuration flags.
-	hashreleaseServerFlags = []cli.Flag{hashreleaseServerBucketFlag}
+	hashreleaseServerFlags = []cli.Flag{hashreleaseServerBucketFlag, hashreleaseAPIURLFlag}
 	publishHashreleaseFlag = &cli.BoolWithInverseFlag{
 		Name:     "publish-to-hashrelease-server",
 		Category: hashreleaseServerCategory,
@@ -473,6 +473,13 @@ var (
 		Category: hashreleaseServerCategory,
 		Usage:    "The bucket name for the hashrelease server",
 		Sources:  cli.EnvVars("HASHRELEASE_SERVER_BUCKET"),
+	}
+	hashreleaseAPIURLFlag = &cli.StringFlag{
+		Name:     "hashrelease-api-url",
+		Config:   cli.StringConfig{TrimSpace: true},
+		Category: hashreleaseServerCategory,
+		Usage:    "The base URL of the hashreleaseserver API.",
+		Sources:  cli.EnvVars("HASHRELEASE_API_URL"),
 	}
 )
 

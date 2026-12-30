@@ -51,6 +51,7 @@ var (
 type bucket struct {
 	URL         url.URL
 	Sync        bool // Sync mirrors the source, deleting objects it no longer has.
+	CreateOnly  bool // CreateOnly never replaces an object: the same content is kept, other content fails. GCS only.
 	DryRun      bool
 	CachePolicy string // CachePolicy sets the caching behaviour for the uploaded objects.
 	store       objectStore
@@ -237,7 +238,7 @@ func (d GCS) transfer(ctx context.Context, offline bool) (transfer, string, func
 		if err != nil {
 			return transfer{}, "", nil, fmt.Errorf("%s: storage client: %w", d.Name(), err)
 		}
-		store, done = gcsStore{bucket: client.Bucket(bucket), cacheControl: d.CachePolicy}, func() { _ = client.Close() }
+		store, done = gcsStore{bucket: client.Bucket(bucket), cacheControl: d.CachePolicy, createOnly: d.CreateOnly}, func() { _ = client.Close() }
 	}
 	return transfer{store: store, sync: d.Sync, mirror: d.Sync, dryRun: d.DryRun, differs: contentDiffers}, key, done, nil
 }
