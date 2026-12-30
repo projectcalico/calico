@@ -22,6 +22,8 @@ includes:
           - name: QUAY_USER
           - name: QUAY_TOKEN
           - name: QUAY_API_TOKEN
+          - name: OPERATOR_QUAY_USER
+          - name: OPERATOR_QUAY_TOKEN
           - name: DOCKER_USER
           - name: DOCKER_TOKEN
       - name: oss-hashrelease-publisher
