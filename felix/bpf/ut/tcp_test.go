@@ -857,6 +857,98 @@ func TestTCPSynAckToRetryNewISN(t *testing.T) {
 	Expect(ct[key].Data().B2A.SynSeen).To(BeTrue(), "the SYN-ACK to the retry was not matched")
 }
 
+// TestTCPSynFailingRPFKeepsISN checks that a SYN with a new ISN that fails RPF does not replace the stored ISN.
+func TestTCPSynFailingRPFKeepsISN(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer func() { bpfIfaceName = "" }()
+
+	const (
+		isn      = 1000
+		spoofISN = isn + 3000
+		// The UT's skb ifindex is 1; the client is moved to ifindex 2 so packets on 1 fail RPF.
+		clientIfIndex = 2
+	)
+
+	synPkt := func(seq uint32) []byte {
+		_, _, _, _, pkt, err := testPacketV4(nil, nil, &layers.TCP{
+			SrcPort:    54321,
+			DstPort:    7890,
+			SYN:        true,
+			Seq:        seq,
+			DataOffset: 5,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return pkt
+	}
+
+	resetCTMap(ctMap)
+	defer resetCTMap(ctMap)
+
+	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
+	defer resetRTMap(rtMap)
+	Expect(rtMap.Update(rtKey,
+		routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes())).NotTo(HaveOccurred())
+
+	key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
+
+	bpfIfaceName = "SfR1"
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(synPkt(isn))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+	})
+
+	// The client now lives on clientIfIndex, in both the route and its CT leg.
+	Expect(rtMap.Update(rtKey,
+		routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, clientIfIndex).AsBytes())).NotTo(HaveOccurred())
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(key))
+	val := ct[key]
+	// srcIP < dstIP, so A is the client's leg.
+	legA := val.Data().A2B
+	legA.Ifindex = clientIfIndex
+	val.SetLegA2B(legA)
+	Expect(ctMap.Update(key.AsBytes(), val.AsBytes())).NotTo(HaveOccurred())
+
+	// A SYN with the client's address and a new ISN arrives on the wrong interface.
+	bpfIfaceName = "SfR2"
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(synPkt(spoofISN))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_SHOT))
+	})
+
+	synAckIP := *ipv4Default
+	synAckIP.SrcIP, synAckIP.DstIP = dstIP, srcIP
+	_, _, _, _, synAckPkt, err := testPacketV4(nil, &synAckIP, &layers.TCP{
+		SrcPort:    7890,
+		DstPort:    54321,
+		SYN:        true,
+		ACK:        true,
+		Seq:        5000,
+		Ack:        isn + 1,
+		DataOffset: 5,
+	}, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	// to-WEP only gets packets an ingress program has already marked as seen.
+	bpfIfaceName = "SfRA"
+	skbMark = tcdefs.MarkSeen
+	runBpfTest(t, "calico_to_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		_, err := bpfrun(synAckPkt)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	ct, err = conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(key))
+	Expect(ct[key].Data().B2A.SynSeen).To(BeTrue(), "the SYN that failed RPF replaced the stored ISN")
+}
+
 // TestTCPRecycleRefusedNATConn checks that a retry after a service backend refused the SYN gets a fresh backend pick.
 func TestTCPRecycleRefusedNATConn(t *testing.T) {
 	RegisterTestingT(t)
