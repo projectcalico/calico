@@ -150,10 +150,7 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithVersion(pin.ProductVersion),
 			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
-			calico.WithOperator(operator.Driver{
-				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
-				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
-			}),
+			calico.WithOperator(operatorBuildDriver(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion))),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			calico.WithTmpDir(cfg.TmpDir),
@@ -263,11 +260,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithValidation(c.Bool(validationFlag.Name)),
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-			calico.WithOperator(operator.Driver{
-				Preflight: operatorCanPublish(c, o),
-				Do:        operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
-				Verify:    operatorVerifyPublish(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
-			}),
+			calico.WithOperator(operatorPublishDriver(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion))),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
 				Local:   c.Bool(localFlag.Name),
@@ -283,7 +276,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 		} else {
 			opts = append(opts, calico.WithImageScanning(c.Bool(imageScanFlag.Name), *imageScanningAPIConfig(c)))
 		}
-		opts = append(opts, calico.WithComponents(pin.Released()), calico.WithReleaseImages(cfg.ReleaseImages))
+		opts = append(opts, calico.WithComponents(pin.Released()))
 		if reg := c.StringSlice(helmRegistryFlag.Name); len(reg) > 0 {
 			opts = append(opts, calico.WithHelmRegistries(reg))
 		}

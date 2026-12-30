@@ -190,7 +190,7 @@ func TestOperatorCommand(t *testing.T) {
 				cmd := &cli.Command{
 					Flags: freshFlags(tc.flags),
 					Action: func(_ context.Context, c *cli.Command) error {
-						return operatorCanPublish(c, o)()
+						return operatorPublishDriver(c, o, operatorVariants(c), false, t.TempDir(), t.TempDir()).Preflight()
 					},
 				}
 				if err := cmd.Run(context.Background(), []string{"publish", "--architecture", "arm64"}); err != nil {
@@ -328,4 +328,47 @@ func TestOperatorCommand(t *testing.T) {
 			t.Errorf("ProductRegistry = %q, want gcr.io/chosen/path", got.ProductRegistry)
 		}
 	})
+}
+
+func TestOperatorDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		wantOn    bool
+		wantCheck bool
+	}{
+		{name: "the operator on gives its steps and its checks", wantOn: true, wantCheck: true},
+		{name: "the operator off gives none of them", args: []string{"--no-operator"}},
+		{name: "validation off drops the publish check", args: []string{"--no-validation"}, wantOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var build, publish operator.Driver
+			c := &cli.Command{
+				Name:  "build",
+				Flags: append([]cli.Flag{operatorFlag()}, freshFlags([]cli.Flag{validationFlag})...),
+				Action: func(_ context.Context, c *cli.Command) error {
+					build = operatorBuildDriver(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
+					publish = operatorPublishDriver(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
+					return nil
+				},
+			}
+			if err := c.Run(context.Background(), append([]string{"build"}, tc.args...)); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			for name, d := range map[string]operator.Driver{"build": build, "publish": publish} {
+				if d.Skip == tc.wantOn {
+					t.Errorf("%s skip = %v, want %v", name, d.Skip, !tc.wantOn)
+				}
+				if (d.Do != nil) != tc.wantOn {
+					t.Errorf("%s step on = %v, want %v", name, d.Do != nil, tc.wantOn)
+				}
+				if (d.Verify != nil) != tc.wantOn {
+					t.Errorf("%s done check on = %v, want %v", name, d.Verify != nil, tc.wantOn)
+				}
+			}
+			if (publish.Preflight != nil) != tc.wantCheck {
+				t.Errorf("publish check on = %v, want %v", publish.Preflight != nil, tc.wantCheck)
+			}
+		})
+	}
 }

@@ -80,9 +80,12 @@ func WithVersion(ver string) Option {
 }
 
 // WithOperator builds or publishes the operator in the step after the plan's
-// checks. A nil Do leaves the operator off.
+// checks, unless the driver skips it.
 func WithOperator(o operator.Driver) Option {
 	return func(r *CalicoManager) error {
+		if !o.Skip && o.Do == nil {
+			return fmt.Errorf("operator has nothing to run")
+		}
 		r.operator = o
 		return nil
 	}
@@ -273,13 +276,6 @@ func WithImageScanning(scanning bool, cfg imagescanner.Config) Option {
 	return func(r *CalicoManager) error {
 		r.imageScanning = scanning
 		r.imageScanningConfig = cfg
-		return nil
-	}
-}
-
-func WithReleaseImages(list func() ([]string, error)) Option {
-	return func(r *CalicoManager) error {
-		r.releaseImages = list
 		return nil
 	}
 }
