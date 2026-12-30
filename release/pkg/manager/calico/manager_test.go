@@ -2448,9 +2448,9 @@ func TestPublishNodes(t *testing.T) {
 		}
 	})
 
-	t.Run("a hashrelease ends with the hashrelease upload", func(t *testing.T) {
+	t.Run("a hashrelease ends by setting latest", func(t *testing.T) {
 		r := &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}
-		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, hashreleaseserver.PublishStep}
+		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, hashreleaseserver.PublishStep, hashreleaseserver.LatestStep}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
 		}

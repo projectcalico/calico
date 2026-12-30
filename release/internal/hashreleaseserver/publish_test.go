@@ -15,13 +15,22 @@
 package hashreleaseserver
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/outputs"
+	"github.com/projectcalico/calico/release/internal/registry"
 )
 
 func TestUpload(t *testing.T) {
@@ -60,6 +69,18 @@ func TestUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("adds to the build's own folder when there is an API", func(t *testing.T) {
+		o := opts("builds/os")
+		o.Config.APIURL = "https://api.test"
+		s := Upload(o).Handler.(Server)
+		if got, want := s.URL.String(), "gs://builds/os/hr/artifacts/"; got != want {
+			t.Errorf("bucket URL = %q, want %q", got, want)
+		}
+		if s.Sync || !s.CreateOnly {
+			t.Errorf("Sync = %v, CreateOnly = %v, want an upload that never lists or deletes", s.Sync, s.CreateOnly)
+		}
+	})
+
 	t.Run("always requires the metadata", func(t *testing.T) {
 		if diff := cmp.Diff([]string{outputs.MetadataStep}, Upload(opts("hashreleases")).Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
@@ -91,6 +112,83 @@ func TestUpload(t *testing.T) {
 			t.Error("the bucket is not a dry run")
 		}
 	})
+}
+
+func TestServerPublish(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "metadata.yaml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		reply   reply
+		wantErr string
+	}{
+		{name: "records the build with the commit its version names", reply: reply{http.StatusCreated, "{}"}},
+		{name: "a refused record fails", reply: reply{http.StatusForbidden, "not a publisher"}, wantErr: "403 Forbidden: not a publisher"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{}") }))
+			defer objects.Close()
+			t.Setenv("STORAGE_EMULATOR_HOST", objects.URL)
+
+			cfg, got := fakeAPI(t, tc.reply)
+			git := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if ref := c.Args[len(c.Args)-1]; ref != "v1^{commit}" || c.Dir != "/repo" {
+					t.Errorf("resolved %s in %s, want the version's commit in /repo", ref, c.Dir)
+				}
+				return commit, nil
+			}}
+			s := Upload(UploadOptions{
+				Source: src,
+				Config: cfg,
+				Repo:   github.Repo{Owner: "org", Name: "repo"},
+				Git:    command.Git(git).In("/repo"),
+				Release: &Hashrelease{
+					Name: "hr", Hash: "v1-v3", Stream: "v3.31", Branch: "release-v3.31", ProductVersion: "v1", Operator: registry.Component{Version: "v2"},
+				},
+			}).Handler
+			checkErr(t, s.Publish(context.Background(), src), tc.wantErr)
+			want := []string{`PUT /v1/hashreleases/hr {"stream":"v3.31","variant":"v3.31","branch":"release-v3.31","repository":"org/repo",` +
+				`"status":"published","product_version":"v1","operator_version":"v2","commit":"` + commit + `","hash":"v1-v3"}`}
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf("requests (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLatest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		opts     UploadOptions
+		latest   bool
+		wantSkip bool
+		want     []string
+	}{
+		{name: "sets the uploaded build", latest: true, want: []string{`PUT /v1/latest {"hashrelease":"hr"}`}},
+		{name: "off for a build that is not latest", wantSkip: true},
+		{name: "off when nothing is published", latest: true, opts: UploadOptions{Skip: true}, wantSkip: true},
+		{name: "a dry run sets nothing", latest: true, opts: UploadOptions{DryRun: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got *[]string
+			tc.opts.Config, got = fakeAPI(t, reply{http.StatusOK, "{}"})
+			tc.opts.Release = &Hashrelease{Name: "hr", Latest: tc.latest}
+			u := Latest(tc.opts)
+			if u.Skip != tc.wantSkip {
+				t.Fatalf("Skip = %v, want %v", u.Skip, tc.wantSkip)
+			}
+			if u.Skip {
+				return
+			}
+			checkErr(t, u.Handler.Publish(context.Background(), ""), "")
+			if diff := cmp.Diff(tc.want, *got); diff != "" {
+				t.Errorf("requests (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func TestServerValidate(t *testing.T) {

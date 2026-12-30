@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,9 @@ type Hashrelease struct {
 
 	// Stream is the version the hashrelease is for (e.g master, v3.19)
 	Stream string `yaml:"stream"`
+
+	// Branch is the branch the hashrelease was built from
+	Branch string `yaml:"branch,omitempty"`
 
 	// ProductVersion is the product version in the hashrelease
 	ProductVersion string `yaml:"version"`
@@ -92,22 +96,12 @@ func HashreleaseURL(name string, elem ...string) string {
 }
 
 // Uploading the content is the caller's, not this.
-func Record(productCode string, h *Hashrelease, cfg *Config) error {
-	logrus.WithFields(logrus.Fields{
-		"hashrelease": h.Name,
-		"latest":      h.Latest,
-	}).Info("Recording hashrelease")
+func Record(h *Hashrelease, cfg *Config) error {
+	logrus.WithField("hashrelease", h.Name).Info("Recording hashrelease")
 
 	if err := addToHashreleaseLibrary(*h, cfg); err != nil {
 		logrus.WithError(err).Error("failed to add hashrelease to library")
 		return err
-	}
-
-	if h.Latest {
-		if err := setHashreleaseAsLatest(*h, productCode, cfg); err != nil {
-			// Being unreachable as "latest" is not worth failing a publish over.
-			logrus.WithError(err).Error("failed to set hashrelease as latest")
-		}
 	}
 
 	return nil
@@ -115,6 +109,9 @@ func Record(productCode string, h *Hashrelease, cfg *Config) error {
 
 func HasHashrelease(hash string, cfg *Config) (bool, error) {
 	logrus.WithField("hash", hash).Debug("Checking if hashrelease exists")
+	if cfg.APIURL != "" {
+		return cfg.hasBuild(context.Background(), hash)
+	}
 	bucket, err := cfg.Bucket()
 	if err != nil {
 		logrus.WithError(err).Error("Failed to get bucket handler for hashrelease server")
@@ -143,6 +140,30 @@ func HasHashrelease(hash string, cfg *Config) (bool, error) {
 		return false, fmt.Errorf("failed to scan hashrelease library: %w", err)
 	}
 	return false, nil
+}
+
+func setLatest(ctx context.Context, productCode string, h *Hashrelease, cfg *Config) error {
+	if cfg.APIURL == "" {
+		if err := setHashreleaseAsLatest(*h, productCode, cfg); err != nil {
+			// Being unreachable as "latest" is not worth failing a publish over.
+			logrus.WithError(err).Error("failed to set hashrelease as latest")
+		}
+		return nil
+	}
+	err := cfg.callAPI(ctx, http.MethodPut, "/latest", map[string]string{"hashrelease": h.Name}, nil)
+	refused, ok := errors.AsType[*apiError](err)
+	if !ok {
+		return err
+	}
+	switch refused.Type {
+	case problemLatestNotDescendant:
+		logrus.WithError(err).WithField("hashrelease", h.Name).Warn("Not setting as latest hashrelease: older than the current latest")
+		return nil
+	case problemLatestChanged:
+		return fmt.Errorf("latest changed while setting %s, try again: %w", h.Name, err)
+	default:
+		return err
+	}
 }
 
 // setHashreleaseAsLatest sets the hashrelease as the latest for the stream

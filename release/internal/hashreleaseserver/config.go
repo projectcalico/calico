@@ -27,6 +27,10 @@ type Config struct {
 	// cloud storage bucket name
 	BucketName string
 
+	// APIURL is the base URL of the hashreleaseserver API. Setting it records builds
+	// there, and uploads to a bucket that takes each file once.
+	APIURL string
+
 	gcsClient *storage.Client
 }
 

@@ -67,7 +67,7 @@ var (
 	}
 	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep}
 	releasePublishSteps     = []string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}
-	hashreleasePublishSteps = []string{hashreleaseserver.PublishStep}
+	hashreleasePublishSteps = []string{hashreleaseserver.PublishStep, hashreleaseserver.LatestStep}
 
 	// BuildSteps are the steps a release build can skip, in the order they run.
 	BuildSteps = func() []string { return slices.Concat(releaseBuildSteps, sharedBuildSteps) }
@@ -797,15 +797,18 @@ func (r *CalicoManager) modifyHelmChartsValues(calicoVersion, operatorVersion st
 	}, charts.WithRunner(r.runner))
 }
 
-func (r *CalicoManager) hashreleaseUpload(requires ...string) distribution.Upload {
-	return hashreleaseserver.Upload(hashreleaseserver.UploadOptions{
+func (r *CalicoManager) hashreleaseUploads(requires ...string) []distribution.Upload {
+	opts := hashreleaseserver.UploadOptions{
 		Source:      r.uploadDir(),
 		Release:     &r.hashrelease,
 		Config:      &r.hashreleaseConfig,
 		ProductCode: r.productCode,
+		Repo:        r.repo,
+		Git:         command.Git(r.runner).In(r.repoRoot),
 		Skip:        !r.publishHashrelease,
 		DryRun:      r.planOptions.Local,
-	}, requires...)
+	}
+	return []distribution.Upload{hashreleaseserver.Upload(opts, requires...), hashreleaseserver.Latest(opts)}
 }
 
 func (r *CalicoManager) releaseUploads() []distribution.Upload {
@@ -944,7 +947,7 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 		outputs.ChecksumUpload(r.uploadDir(), github.AssetsFilter...),
 	)
 	if r.isHashRelease {
-		return append(uploads, r.hashreleaseUpload(outputs.ChecksumStep))
+		return append(uploads, r.hashreleaseUploads(outputs.ChecksumStep)...)
 	}
 	uploads = append(uploads, r.releaseUploads()...)
 	return append(uploads, charts.IndexUpload(charts.IndexOptions{
