@@ -52,6 +52,10 @@ const (
 	KeyGitRemote           = "GIT_REMOTE"
 	KeyReleaseBranchPrefix = "RELEASE_BRANCH_PREFIX"
 	KeyDevTagSuffix        = "DEV_TAG_SUFFIX"
+
+	KeyOperatorOrganization = "OPERATOR_ORGANIZATION"
+	KeyOperatorGitRepo      = "OPERATOR_GIT_REPO"
+	KeyOperatorBranch       = "OPERATOR_BRANCH"
 )
 
 const MetadataFile = "metadata.mk"

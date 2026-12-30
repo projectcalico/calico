@@ -15,86 +15,17 @@
 package main
 
 import (
-	"context"
-	"path/filepath"
+	"cmp"
+	"fmt"
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/operator"
+	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
-
-func operatorCommand(cfg *Config) *cli.Command {
-	return &cli.Command{
-		Name:     "operator",
-		Usage:    "Build and publish the operator",
-		Commands: operatorSubCommands(cfg),
-	}
-}
-
-var operatorSubCommands = func(cfg *Config) []*cli.Command {
-	return []*cli.Command{
-		operatorBuildCommand(cfg),
-		operatorPublishCommand(cfg),
-	}
-}
-
-var operatorBuildFlags = []cli.Flag{
-	operatorRegistryFlag, registryFlag, archFlag,
-	validationFlag, hashreleaseFlag, releaseBranchPrefixFlag,
-}
-
-var operatorBuildAction = func(cfg *Config) func(context.Context, *cli.Command) error {
-	return func(_ context.Context, c *cli.Command) error {
-		configureLogging("operator-build.log")
-		o, err := operatorFor(cfg, c, oncePin(pinForBuild))
-		if err != nil {
-			return err
-		}
-		return operator.Build(*o, operatorVariants(c), c.Bool(hashreleaseFlag.Name),
-			operatorBuildOptions(c, filepath.Join(cfg.LogsDir, o.ProductVersion))...)
-	}
-}
-
-func operatorBuildCommand(cfg *Config) *cli.Command {
-	return &cli.Command{
-		Name:   "build",
-		Usage:  "Build the operator image",
-		Flags:  operatorBuildFlags,
-		Action: operatorBuildAction(cfg),
-	}
-}
-
-var operatorPublishFlags = []cli.Flag{
-	operatorRegistryFlag, archFlag, localFlag, forceFlag, hashreleaseFlag,
-}
-
-var operatorPublishAction = func(cfg *Config) func(context.Context, *cli.Command) error {
-	return func(_ context.Context, c *cli.Command) error {
-		configureLogging("operator-publish.log")
-		pin := oncePin(pinForPublish)
-		o, err := operatorFor(cfg, c, pin)
-		if err != nil {
-			return err
-		}
-		records, err := recordsDir(cfg, c, pin, o.ProductVersion)
-		if err != nil {
-			return err
-		}
-		opts := operatorPublishOptions(c, filepath.Join(cfg.LogsDir, o.ProductVersion))
-		return operator.Publish(*o, operatorVariants(c), records, c.Bool(hashreleaseFlag.Name), opts...)
-	}
-}
-
-func operatorPublishCommand(cfg *Config) *cli.Command {
-	return &cli.Command{
-		Name:   "publish",
-		Usage:  "Publish the operator image to its registries",
-		Flags:  operatorPublishFlags,
-		Action: operatorPublishAction(cfg),
-	}
-}
 
 var operatorBuildOptions = func(c *cli.Command, logsDir string) []operator.BuildOption {
 	return []operator.BuildOption{
@@ -116,64 +47,126 @@ var operatorPublishOptions = func(c *cli.Command, logsDir string) []operator.Pub
 	}
 }
 
-var operatorRegistries = func(c *cli.Command) []string {
-	reg := c.StringSlice(operatorRegistryFlag.Name)
-	if len(reg) == 0 {
-		return registry.DefaultOperatorRegistries
+func operatorBuildDriver(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, logsDir string) operator.Driver {
+	d := operator.Driver{Operator: o, Skip: !c.Bool(operatorFlagName)}
+	if d.Skip {
+		return d
 	}
-	return reg
+	d.Do = func() error {
+		return operator.Build(o, variants, hashrelease, operatorBuildOptions(c, logsDir)...)
+	}
+	d.Verify = func() error {
+		return operator.Built(o, variants, operatorBuildOptions(c, logsDir)...)
+	}
+	return d
+}
+
+func operatorPublishDriver(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, recordsDir, logsDir string) operator.Driver {
+	d := operator.Driver{Operator: o, Skip: !c.Bool(operatorFlagName)}
+	if d.Skip {
+		return d
+	}
+	if c.Bool(validationFlag.Name) {
+		d.Preflight = func() error {
+			return operator.CanPublish(o,
+				operator.WithRunner(commandRunner),
+				operator.WithArches(c.StringSlice(archFlag.Name)...))
+		}
+	}
+	d.Do = func() error {
+		return operator.Publish(o, variants, recordsDir, hashrelease, operatorPublishOptions(c, logsDir)...)
+	}
+	d.Verify = func() error {
+		return operator.Published(o, variants, recordsDir,
+			operator.WithArches(c.StringSlice(archFlag.Name)...),
+			operator.WithResolver(registryDigestResolver))
+	}
+	return d
+}
+
+var operatorRegistry = func(c *cli.Command) string {
+	return cmp.Or(c.String(operatorRegistryFlag.Name), registry.DefaultOperatorRegistry)
+}
+
+var operatorImage = func(c *cli.Command) string {
+	return cmp.Or(c.String(operatorImageFlag.Name), operator.Image)
 }
 
 var operatorVariants = func(_ *cli.Command) []operator.Variant {
 	return operator.Variants()
 }
 
-// A hashrelease takes its versions from the pin, a release from the
-// manifests in the tree.
-var operatorFor = func(cfg *Config, c *cli.Command, pin pinned) (*operator.Operator, error) {
-	if c.Bool(hashreleaseFlag.Name) {
-		p, err := pin(cfg, c)
-		if err != nil {
-			return nil, err
-		}
-		o := pinnedOperator(cfg, c, p.Operator, p.ProductVersion)
-		return &o, nil
-	}
-	return releaseOperator(cfg, c)
-}
-
-var releaseOperator = func(cfg *Config, c *cli.Command) (*operator.Operator, error) {
+// The repo is nil unless the command includes the operator.
+var releaseOperator = func(cfg *Config, c *cli.Command) (*operator.Operator, *github.LocalRepo, error) {
 	ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// The operator's release tool only releases a checkout of its version tag,
+	// so the tag must exist before a release builds.
+	repo := operatorRepo(cfg, c)
+	if repo != nil {
+		repo.Branch = operatorVer.String()
 	}
 	return &operator.Operator{
-		RepoRoot:        cfg.RepoRootDir,
-		Version:         operatorVer.String(),
-		Image:           registry.OperatorImage,
-		Registries:      operatorRegistries(c),
-		ProductVersion:  ver.String(),
-		ProductRegistry: productRegistry(c),
-	}, nil
+		Dir:      repo.Dir(),
+		Version:  operatorVer.String(),
+		Image:    operatorImage(c),
+		Registry: operatorRegistry(c),
+		Product: operator.Product{
+			RepoRoot: cfg.RepoRootDir,
+			Version:  ver.String(),
+			Registry: productRegistry(c),
+		},
+	}, repo, nil
 }
 
 var pinnedOperator = func(cfg *Config, c *cli.Command, pinned registry.Component, productVersion string) operator.Operator {
-	// An explicit flag beats the pin; otherwise the pin names where the
-	// hashrelease already published.
-	reg := operatorRegistries(c)
-	if len(c.StringSlice(operatorRegistryFlag.Name)) == 0 && pinned.Registry != "" {
-		reg = []string{pinned.Registry}
-	}
-	img := registry.OperatorImage
-	if pinned.Image != "" {
-		img = pinned.Image
-	}
 	return operator.Operator{
-		RepoRoot:        cfg.RepoRootDir,
-		Version:         pinned.Version,
-		Image:           img,
-		Registries:      reg,
-		ProductVersion:  productVersion,
-		ProductRegistry: productRegistry(c),
+		Dir:      operatorRepo(cfg, c).Dir(),
+		Version:  pinned.Version,
+		Image:    cmp.Or(c.String(operatorImageFlag.Name), pinned.Image, operator.Image),
+		Registry: cmp.Or(c.String(operatorRegistryFlag.Name), pinned.Registry, registry.DefaultOperatorRegistry),
+		Product: operator.Product{
+			RepoRoot: cfg.RepoRootDir,
+			Version:  productVersion,
+			Registry: productRegistry(c),
+		},
 	}
+}
+
+// operatorRepo is nil unless the command includes the operator.
+func operatorRepo(cfg *Config, c *cli.Command, opts ...github.CheckoutOption) *github.LocalRepo {
+	if !c.Bool(operatorFlagName) && !c.Bool(hashreleaseFlag.Name) {
+		return nil
+	}
+	return github.Checkout(cfg.TmpDir, append([]github.CheckoutOption{
+		github.WithRepo(github.Repo{
+			Owner:  c.String(operatorOrgFlag.Name),
+			Name:   c.String(operatorRepoFlag.Name),
+			Branch: c.String(operatorBranchFlag.Name),
+			Remote: c.String(operatorRemoteFlag.Name),
+		}),
+		github.WithRunner(commandRunner),
+	}, opts...)...)
+}
+
+func operatorPinRepo(repo *github.LocalRepo) pinnedversion.Repo {
+	return pinnedversion.Repo{
+		Component: operator.ComponentName,
+		Dir:       repo.Dir(),
+		Branch:    repo.Branch,
+		Clone:     repo.Clone,
+	}
+}
+
+func operatorCheckout(cfg *Config, c *cli.Command, opts ...github.CheckoutOption) (*github.LocalRepo, error) {
+	repo := operatorRepo(cfg, c, opts...)
+	if repo == nil {
+		return nil, fmt.Errorf("the operator is not included: --%s is off", operatorFlagName)
+	}
+	if err := repo.Clone(); err != nil {
+		return nil, fmt.Errorf("clone operator repo: %w", err)
+	}
+	return repo, nil
 }

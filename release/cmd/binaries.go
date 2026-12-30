@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
@@ -37,7 +38,7 @@ func binariesCommand(cfg *Config) *cli.Command {
 }
 
 var (
-	binariesBuildFlags  = []cli.Flag{hashreleaseFlag}
+	binariesBuildFlags  = slices.Clone(standaloneHashreleaseFlags)
 	binariesBuildAction = func(cfg *Config) func(ctx context.Context, c *cli.Command) error {
 		return func(_ context.Context, c *cli.Command) error {
 			configureLogging("binaries-build.log")

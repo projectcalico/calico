@@ -12,6 +12,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -33,9 +34,9 @@ var (
 	githubRepo                                                    github.Repo
 	images                                                        string
 	registries, helmRegistries                                    stringList
-	operatorRegistry                                              string
+	operatorRegistry, operatorImage                               string
 	downloadURL, chartIndexURL                                    string
-	skipImages, skipOperator, skipCharts                          bool
+	skipImages, skipOperator, skipCharts, skipGitHubRelease       bool
 )
 
 type release struct {
@@ -67,12 +68,14 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&images, "images", "", "List of images to check")
 	flag.Var(&registries, "registry", "Registry the images were published to; repeat for each")
 	flag.StringVar(&operatorRegistry, "operator-registry", registry.DefaultOperatorRegistry, "Registry the operator was published to")
+	flag.StringVar(&operatorImage, "operator-image", operator.Image, "Image path of the operator within its registry")
 	flag.Var(&helmRegistries, "helm-registry", "OCI registry the charts were published to; repeat for each, none skips the OCI check")
 	flag.StringVar(&downloadURL, "download-url", "", "Base URL of the release files; empty means the GitHub release")
 	flag.StringVar(&chartIndexURL, "chart-index-url", "", "Helm chart repository URL; empty skips the index check")
 	flag.BoolVar(&skipImages, "skip-images", false, "Skip the product image checks")
 	flag.BoolVar(&skipOperator, "skip-operator", false, "Skip the operator image checks")
 	flag.BoolVar(&skipCharts, "skip-charts", false, "Skip the Helm chart checks")
+	flag.BoolVar(&skipGitHubRelease, "skip-github-release", false, "Skip the checks that need the GitHub release published")
 	os.Exit(m.Run())
 }
 

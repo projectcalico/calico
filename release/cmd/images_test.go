@@ -26,7 +26,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/images"
-	"github.com/projectcalico/calico/release/internal/operator"
 )
 
 // runImages drives the real images command with a recording runner.
@@ -56,10 +55,10 @@ func TestImagesPublishLocalIsDryRun(t *testing.T) {
 	r := runImages(t, fakeRepo(t, "v3.30.0"),
 		"publish", "--local", "--registry", "quay.io/calico", "--no-image-scan")
 
-	if !r.ran("cmd/calico", "release-publish") {
-		t.Fatalf("no release-publish for cmd/calico, ran: %v", r.args())
+	if !r.ran("/node", "release-publish") {
+		t.Fatalf("no release-publish for node, ran: %v", r.args())
 	}
-	env := r.envFor("cmd/calico", "release-publish")
+	env := r.envFor("/node", "release-publish")
 	if !slices.Contains(env, "DRYRUN=true") {
 		t.Error("publish --local did not latch DRYRUN=true")
 	}
@@ -76,7 +75,7 @@ func TestImagesPublishLatchesConfirm(t *testing.T) {
 	r := runImages(t, fakeRepo(t, "v3.30.0"),
 		"publish", "--registry", "quay.io/calico", "--no-image-scan")
 
-	env := r.envFor("cmd/calico", "release-publish")
+	env := r.envFor("/node", "release-publish")
 	if !slices.Contains(env, "CONFIRM=true") {
 		t.Error("publish did not latch CONFIRM=true")
 	}
@@ -317,29 +316,5 @@ func TestScanRequestSeparatesHashreleases(t *testing.T) {
 				t.Errorf("Release=%v, want %v", got.Release, tc.wantRelease)
 			}
 		})
-	}
-}
-
-// The operator directory is named apart from the release directories, so the check has to
-// ask for it explicitly or the operator's own image goes unexamined.
-func TestImagesCheckOperatorCoversTheOperatorDir(t *testing.T) {
-	// The action opens a log file in the working directory.
-	t.Chdir(t.TempDir())
-
-	original := releaseImageList
-	var gotDirs []string
-	releaseImageList = func(_ command.CommandRunner, _ string, dirs ...string) ([]string, error) {
-		gotDirs = dirs
-		return []string{"node", "operator"}, nil
-	}
-	defer func() { releaseImageList = original }()
-
-	if err := imagesCheckOperatorAction(&Config{})(context.Background(), &cli.Command{}); err != nil {
-		t.Fatalf("check-operator: %v", err)
-	}
-	for _, want := range append(images.ReleaseDirs(), operator.DirName) {
-		if !slices.Contains(gotDirs, want) {
-			t.Errorf("check dirs omit %s", want)
-		}
 	}
 }

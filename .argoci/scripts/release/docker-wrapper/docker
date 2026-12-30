@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Docker keeps one login per host. DOCKER_CONFIG_MAP lists the exceptions as <image prefix>=<config folder>.
+
+# Otherwise docker below is this script again.
+PATH="${PATH//"$(dirname "$0"):"/}"
+
+for arg in "$@"; do
+  for entry in ${DOCKER_CONFIG_MAP:-}; do
+    if [[ "${arg}" == "${entry%%=*}"[/:@]* ]]; then
+      exec docker --config "${entry#*=}" "$@"
+    fi
+  done
+done
+exec docker "$@"
