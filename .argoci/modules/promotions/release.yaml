@@ -1,0 +1,25 @@
+# The including workflow supplies the image, secrets, registry env and
+# .argoci/scripts/release/release_prologue.sh.
+version: condensed-module
+
+steps:
+  - name: publish-release
+    jobSize: large # do not use spot instances for this step
+    requests: {cpu: 14, memory: 48Gi}
+    when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH =~ '^build-v'"
+    timeout: 6h
+    services:
+      - docker
+    prologue: |
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/release_prologue.sh"
+    commands: |
+      cd "${CI_HOME}/${CI_GIT_DIR}"
+      make release
+      make release-publish
+      # The release is already out, so a lost copy of its metadata is only a
+      # warning.
+      artifact push workflow --force release/_output/release/*/metadata.yaml -d release-metadata.yaml ||
+        echo "[WARN] release metadata not saved"
+    epilogue: |
+      cd "${CI_HOME}/${CI_GIT_DIR}"
+      artifact push job release/_logs --destination release-logs || true
