@@ -17,11 +17,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/branch"
-	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/pkg/manager/calico"
 )
@@ -36,48 +36,52 @@ func branchCommand(cfg *Config) *cli.Command {
 	}
 }
 
-func branchSubCommands(cfg *Config) []*cli.Command {
+var branchSubCommands = func(cfg *Config) []*cli.Command {
 	return []*cli.Command{
-		// Cut a new release branch
-		{
-			Name:  "cut",
-			Usage: fmt.Sprintf("Cut a new release branch from %s", defaults.Branch),
-			Flags: []cli.Flag{
-				orgFlag,
-				repoFlag,
-				repoRemoteFlag,
-				mainBranchFlag,
-				releaseBranchPrefixFlag,
-				devTagSuffixFlag,
-				localFlag,
-				validationFlag,
-				planFlag,
-				skipFlag(branch.StepNames()),
-			},
-			Action: func(_ context.Context, c *cli.Command) error {
-				configureLogging("branch-cut.log")
+		branchCutCommand(cfg),
+	}
+}
 
-				calicoManager, err := calico.NewManager(
-					calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
-					calico.WithRepoRoot(cfg.RepoRootDir),
-					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-					calico.WithMainBranch(c.String(mainBranchFlag.Name)),
-					calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
-					calico.WithValidation(c.Bool(validationFlag.Name)),
-					calico.WithPlanOptions(plan.Options{Local: c.Bool(localFlag.Name)}),
-					calico.WithBranchCutOptions(calico.CutOptions{
-						Plan:        c.Bool(planFlag.Name),
-						Skip:        skipSet(c.StringSlice(skipFlagName)),
-						BranchCheck: c.Bool(branchCheckFlagName),
-					}),
-				)
-				if err != nil {
-					return fmt.Errorf("calico manager: %w", err)
-				}
+var branchCutFlags = []cli.Flag{
+	orgFlag, repoFlag, repoRemoteFlag,
+	mainBranchFlag, releaseBranchPrefixFlag, devTagSuffixFlag,
+	localFlag, validationFlag, branchCheckFlag, planFlag,
+}
 
-				return calicoManager.CutBranch()
-			},
+func branchCutCommand(cfg *Config) *cli.Command {
+	return &cli.Command{
+		Name:  "cut",
+		Usage: "Cut a new release branch",
+		Flags: append(slices.Clone(branchCutFlags), skipFlag(branch.StepNames())),
+		Action: func(_ context.Context, c *cli.Command) error {
+			configureLogging("branch-cut.log")
+			return cutBranch(cfg, c, branchCutOptions(cfg, c))
 		},
+	}
+}
+
+var cutBranch = func(_ *Config, _ *cli.Command, opts []calico.Option) error {
+	m, err := calico.NewManager(opts...)
+	if err != nil {
+		return fmt.Errorf("calico manager: %w", err)
+	}
+	return m.CutBranch()
+}
+
+func branchCutOptions(cfg *Config, c *cli.Command) []calico.Option {
+	return []calico.Option{
+		calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
+		calico.WithRepoRoot(cfg.RepoRootDir),
+		calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
+		calico.WithMainBranch(c.String(mainBranchFlag.Name)),
+		calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
+		calico.WithValidation(c.Bool(validationFlag.Name)),
+		calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
+		calico.WithPlanOptions(plan.Options{
+			Preview: c.Bool(planFlag.Name),
+			Local:   c.Bool(localFlag.Name),
+			Skip:    skipSet(c.StringSlice(skipFlagName)),
+		}),
 	}
 }
 

@@ -67,7 +67,7 @@ func TestImagesPublishLocalIsDryRun(t *testing.T) {
 		t.Error("publish --local must not latch CONFIRM=true")
 	}
 	if !slices.Contains(env, "VERSION=v3.30.0") {
-		t.Errorf("version not taken from the manifests, env: %v", env)
+		t.Errorf("version not taken from the chart values, env: %v", env)
 	}
 }
 

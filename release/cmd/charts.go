@@ -21,8 +21,8 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
-	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func chartsCommand(cfg *Config) *cli.Command {
@@ -87,7 +87,8 @@ var chartsPublishAction = func(cfg *Config) func(context.Context, *cli.Command) 
 		if err != nil {
 			return err
 		}
-		return charts.Publish(*chart, registries, records, confirm,
+		return charts.Publish(
+			*chart, registries, records, confirm,
 			charts.WithRunner(commandRunner),
 			charts.WithLogsDir(cfg.LogsDir),
 			charts.WithResolver(registryDigestResolver),
@@ -123,7 +124,7 @@ var pinnedChart = func(cfg *Config, c *cli.Command, pin pinned) (*charts.Chart, 
 			BaseDir:        charts.OutputDir(h.Source),
 		}, nil
 	}
-	ver, _, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
 	if err != nil {
 		return nil, err
 	}

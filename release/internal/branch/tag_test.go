@@ -73,7 +73,7 @@ func TestCreateTag(t *testing.T) {
 		{name: "a message makes an annotated tag", opts: []TagOption{TagMessage("Release " + testTag)}, want: annotated},
 		{name: "a tag at HEAD is kept", tagCommit: localSHA},
 		{name: "a tag at another commit fails", tagCommit: remoteSHA, errContains: []string{localSHA, remoteSHA}},
-		{name: "a moved tag at another commit is retagged", tagCommit: remoteSHA, opts: []TagOption{MoveTag()}, want: moved},
+		{name: "a moved tag at another commit is retagged", tagCommit: remoteSHA, opts: []TagOption{moveTag()}, want: moved},
 		{name: "a missing tag is created at the given commit", opts: []TagOption{TagCommit(remoteSHA)}, want: atCommit},
 		{name: "a tag at the given commit is kept", tagCommit: remoteSHA, opts: []TagOption{TagCommit(remoteSHA)}},
 		{name: "a tag off the given commit fails", tagCommit: localSHA, opts: []TagOption{TagCommit(remoteSHA)}, errContains: []string{localSHA, remoteSHA}},
@@ -120,7 +120,7 @@ func TestTagUpload(t *testing.T) {
 	ref := tagRefPrefix + testTag
 	lsRemote := fmt.Sprintf("git ls-remote %s %s %s^{}", remote, ref, ref)
 	resolveTag := fmt.Sprintf("git rev-parse --verify --quiet %s^{commit}", ref)
-	push := fmt.Sprintf("git push %s %s", remote, ref)
+	push := fmt.Sprintf("git push --atomic %s %s", remote, ref)
 
 	upload := func(o PushTagOptions, replies map[string]string) (distribution.Upload, *command.Recorder) {
 		rec := replyRunner(replies)
@@ -221,7 +221,7 @@ func TestTagUpload(t *testing.T) {
 	})
 
 	t.Run("a dry run previews the push", func(t *testing.T) {
-		dryPush := fmt.Sprintf("git push %s --dry-run %s", remote, ref)
+		dryPush := fmt.Sprintf("git push --atomic %s --dry-run %s", remote, ref)
 		u, rec := upload(PushTagOptions{DryRun: true}, map[string]string{lsRemote: "", dryPush: ""})
 		if err := u.Handler.Publish(context.Background(), ""); err != nil {
 			t.Fatalf("Publish: %v", err)

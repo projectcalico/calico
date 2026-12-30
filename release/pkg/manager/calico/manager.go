@@ -242,9 +242,6 @@ type CalicoManager struct {
 	// beforePrep runs on the base branch, after the prep checks pass.
 	beforePrep func() error
 
-	// cutOptions holds the branch-cut inputs
-	cutOptions branch.CutOptions
-
 	// architectures is the list of architectures for which we should build images.
 	// If empty, we build for all.
 	architectures []string
@@ -700,6 +697,13 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && name != defaults.Branch {
 			return fmt.Errorf("calico checkout is not on a release branch")
 		}
+		if name == defaults.Branch {
+			ver, err := r.treeVersion()
+			if err != nil {
+				return err
+			}
+			return branch.RequireDevTag(command.Git(r.runner).In(r.repoRoot), name, ver, r.devTagIdentifier)
+		}
 		return nil
 	}); err != nil {
 		errStack = errors.Join(errStack, err)
@@ -712,6 +716,12 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 		errStack = errors.Join(errStack, fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before building the hashrelease"))
 	}
 	return errStack
+}
+
+// treeVersion returns the product version the chart values name.
+func (r *CalicoManager) treeVersion() (version.Version, error) {
+	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(r.repoRoot))
+	return ver, err
 }
 
 func (r *CalicoManager) checkBranch(check func() error) error {
@@ -1287,7 +1297,8 @@ func (r *CalicoManager) publishContainerImages() error {
 		opts = append(opts, images.WithScan(scan))
 	}
 	if r.retagImages {
-		opts = append(opts,
+		opts = append(
+			opts,
 			images.WithRetag(r.fromRegistry, r.fromTag, !r.gitRef),
 			images.FromHashrelease(r.hashrelease.Name),
 		)
@@ -1578,155 +1589,54 @@ func (r *CalicoManager) validateGitHub() error {
 	return nil
 }
 
-func (r *CalicoManager) releaseBranchPrereqs() error {
-	var err error
-	// cutOptions is required for the branch cut flow
-	if r.cutOptions == nil {
-		err = errors.Join(err, fmt.Errorf("cut options not specified"))
-	}
-	if e := r.validateGitHub(); e != nil {
-		err = errors.Join(err, e)
-	}
-	return err
-}
-
-// branchChangedPaths are the trees the prepareDerived hook rewrites; it reports
-// them so the branch flow stages them into the cut commit.
-var branchChangedPaths = []string{
-	charts.DirName,
-	manifests.DirName,
-	".semaphore",
-	"test-tools",
-}
-
-// CutBranch cuts the release branch off main and advances main to the next
-// dev line.
+// CutBranch cuts the release branch off main and proposes main's next version.
 func (r *CalicoManager) CutBranch() error {
-	if err := r.releaseBranchPrereqs(); err != nil {
+	if err := r.validateGitHub(); err != nil {
 		return err
 	}
 	d := &branch.Driver{
-		RepoRoot:            r.repoRoot,
-		Runner:              r.runner,
-		Remote:              r.repo.Remote,
-		MainBranch:          r.mainBranch,
-		DevTagIdentifier:    r.devTagIdentifier,
-		ReleaseBranchPrefix: r.releaseBranchPrefix,
-		Validate:            r.validate,
-		Publish:             r.gitRef,
-		DryRun:              r.planOptions.Local,
-		Plan:                r.cutOptions.OnlyPlan(),
-		BranchCheck:         r.cutOptions.CheckBranch(),
-		Skip:                r.cutOptions.SkipSteps(),
-		PrepareDerived:      r.prepareDerived,
+		RepoRoot:       r.repoRoot,
+		Runner:         r.runner,
+		Remote:         r.repo.Remote,
+		MainBranch:     r.mainBranch,
+		Validate:       r.validate,
+		ValidateBranch: r.validateBranch,
+		Publish:        r.gitRef,
+		PR:             func(base, head string) branch.PullRequest { return r.bumpPR(base, head) },
+		Plan:           r.planOptions,
 	}
-	plan, err := r.cutPlan()
+	nodes, err := d.MainNodes(branch.MainOptions{
+		BranchPrefix: r.releaseBranchPrefix,
+		DevTagSuffix: r.devTagIdentifier,
+		Version:      r.treeVersion,
+		SetVersion:   r.setVersion,
+	})
 	if err != nil {
 		return err
 	}
-	if err := r.requireOnMainBranch(plan.Derived); err != nil {
-		return err
-	}
-	return d.CutReleaseBranch(plan)
+	return d.RunCut(nodes...)
 }
 
-// CutOptions is a branch.CutOptions implementation.
-type CutOptions struct {
-	Plan        bool
-	Skip        map[string]bool
-	BranchCheck bool
+func (r *CalicoManager) bumpPR(base, head string) github.PullRequest {
+	return github.PullRequest{
+		Repo: r.repo, Base: base, Head: head,
+		Labels:   slices.Concat(github.InternalPRLabels, github.MergePRLabels, []string{github.SkipMergeBotLabel}),
+		RepoRoot: r.repoRoot, Runner: r.runner,
+	}
 }
 
-func (o CutOptions) OnlyPlan() bool             { return o.Plan }
-func (o CutOptions) SkipSteps() map[string]bool { return o.Skip }
-func (o CutOptions) CheckBranch() bool          { return o.BranchCheck }
-
-// requireOnMainBranch rejects a cut run off the main branch, since the cut
-// always derives from main regardless of the checkout.
-func (r *CalicoManager) requireOnMainBranch(derived string) error {
-	if !r.validate {
-		logrus.Warn("Skipping main branch validation")
-		return nil
-	}
-	_, err := command.Git(r.runner).In(r.repoRoot).Resolve("refs/heads/" + derived)
-	if err == nil {
-		return nil // resume: the derived branch already exists
-	}
-	if !errors.Is(err, command.ErrGitRefNotFound) {
-		return err
-	}
-	cur, err := command.Git(r.runner).In(r.repoRoot).Branch()
-	if err != nil {
-		return fmt.Errorf("determining current branch: %w", err)
-	}
-	if cur != r.mainBranch {
-		return fmt.Errorf("branch cut must run on %s, but the current branch is %s", r.mainBranch, cur)
-	}
-	return nil
-}
-
-// cutPlan builds the plan: a release-vX.Y branch off main. Only main gets a new
-// tag (next minor); the branch inherits main's tag via the shared commit.
-func (r *CalicoManager) cutPlan() (*branch.CutPlan, error) {
-	// Read the version from main, not HEAD: the branch is cut from main and its
-	// name and tags must derive from main's commit.
-	mainVersion, err := command.Git(r.runner).In(r.repoRoot).LatestTag(r.mainBranch)
-	if err != nil {
-		return nil, fmt.Errorf("determining %s version: %w", r.mainBranch, err)
-	}
-	cur, err := version.New(mainVersion)
-	if err != nil {
+// setVersion sets the version in the chart values, returning the paths it changes.
+func (r *CalicoManager) setVersion(ver string) ([]string, error) {
+	if err := charts.ModifyValues(charts.Values{
+		RepoRoot: r.repoRoot,
+		Edits:    charts.ValueEditsFor(ver, registry.DefaultProductRegistry, registry.OperatorImage, ver, registry.DefaultOperatorRegistry),
+	}, charts.WithRunner(r.runner)); err != nil {
 		return nil, err
 	}
-	nextBranch := cur.NextBranchVersion()
-	return &branch.CutPlan{
-		Derived: branch.ReleaseBranch(r.releaseBranchPrefix, cur),
-		Source:  r.mainBranch,
-		Remote:  r.repo.Remote,
-		TagTargets: []branch.TagTarget{
-			{Branch: r.mainBranch, DevTag: nextBranch.String() + "-" + r.devTagIdentifier},
-		},
-	}, nil
-}
-
-// derivedBranchEdits returns the edits to make in the freshly-cut-branch.
-func derivedBranchEdits(derived, stream string) []branch.Edit {
-	return []branch.Edit{
-		{File: "test-tools/mocknode/mock-node.yaml", Pattern: `([a-zA-Z .]+)([a-zA-Z.]+/mock-node:)[^[:space:]]+`, Replacement: fmt.Sprintf(`${1}${2}%s`, derived)},
-		{File: "process/testing/aso/export-env.sh", Pattern: `export RELEASE_STREAM="\$\{RELEASE_STREAM:=[a-zA-Z0-9.-]+\}"`, Replacement: fmt.Sprintf(`export RELEASE_STREAM="$${RELEASE_STREAM:=%s}"`, stream)},
-		{File: "process/testing/aso/install-calico.sh", Pattern: `: \$\{RELEASE_STREAM:="[a-zA-Z0-9.-]+"\} # Default to [a-zA-Z0-9.-]+`, Replacement: fmt.Sprintf(`: $${RELEASE_STREAM:="%s"} # Default to %s`, stream, stream)},
-	}
-}
-
-// prepareDerived is the PrepareDerived hook: on a fresh branch it applies the
-// edits, rewrites helm values, and runs code generation, returning changed files.
-func (r *CalicoManager) prepareDerived(derived string) ([]string, error) {
-	stream, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, derived)
-	if !ok {
-		return nil, fmt.Errorf("%s is not a %s release branch", derived, r.releaseBranchPrefix)
-	}
-	written, _, err := branch.ApplyEdits(r.repoRoot, derivedBranchEdits(derived, stream))
-	if err != nil {
+	if err := manifests.Generate(r.repoRoot, manifests.WithRunner(r.runner)); err != nil {
 		return nil, err
 	}
-
-	// The operator ships on Calico's version stream, so a pre-release branch
-	// pins both to the derived branch.
-	logrus.WithField("version", derived).Debug("Updating versions in helm charts to release branches")
-	if err := r.modifyHelmChartsValues(derived, derived); err != nil {
-		return nil, err
-	}
-
-	logrus.Debug("Running code generation")
-	env := []string{fmt.Sprintf("DEFAULT_BRANCH_OVERRIDE=%s", derived)}
-	if _, err := command.Make(r.runner, r.repoRoot).Run([]string{"generate"}, command.WithEnv(env...)); err != nil {
-		return nil, fmt.Errorf("failed to run code generation: %w", err)
-	}
-
-	// The helm and generate steps rewrite these tracked trees; stage them alongside
-	// the edit-written files.
-	changed := append(written, branchChangedPaths...)
-	return changed, nil
+	return []string{charts.DirName, manifests.DirName}, nil
 }
 
 func (r *CalicoManager) prepareReleaseCleanup(baseBranch, prepBranch string) {
@@ -1847,39 +1757,10 @@ func (r *CalicoManager) pushPrepBranch(baseBranch, prepBranch string) error {
 
 // createPrepPR creates a pull request for the prep branch.
 func (r *CalicoManager) createPrepPR(baseBranch, prepBranch string) error {
-	args := []string{
-		"pr", "create", "--fill",
-		"--repo", r.repo.FullName(),
-		"--base", baseBranch,
-		"--head", prepBranch,
+	pr := github.PullRequest{Repo: r.repo, Base: baseBranch, Head: prepBranch, Labels: github.InternalPRLabels, RepoRoot: r.repoRoot, Runner: r.runner}
+	if err := pr.Open(); err != nil {
+		return err
 	}
-	if r.repo.Is(github.DefaultRepo()) {
-		args = append(args, []string{
-			"--reviewer", fmt.Sprintf("%s/release-team", r.repo.Owner),
-			"--label", "release-note-not-required,docs-not-required",
-		}...)
-	}
-	fallbackURL := r.repo.OpenPRsURL(prepBranch)
-	logrus.WithField("args", args).Debug("Creating PR for release preparation")
-	pr, err := r.runner.Run("./bin/gh", args, command.WithDir(r.repoRoot))
-	if err != nil {
-		pr = fallbackURL
-		var cmdErr *command.Error
-		if errors.As(err, &cmdErr) && strings.Contains(cmdErr.Stderr, "already exists") {
-			if m := regexp.MustCompile(`(?:^|\s)(https://\S+/pull/\d+)(?:$|\s)`).FindStringSubmatch(cmdErr.Stderr); len(m) > 1 {
-				if !strings.HasPrefix(m[1], r.repo.URL("pull")+"/") {
-					logrus.WithField("PR", pr).Warn("PR already exists but error returned an unexpected URL, find using fallback PR URL")
-					return fmt.Errorf("unexpected URL format for PR: %s", m[1])
-				}
-				pr = m[1]
-			}
-			logrus.WithField("PR", pr).Warn("PR already exists, skipping creation")
-			return r.switchToBaseBranch(baseBranch)
-		}
-		logrus.WithError(err).Error("Failed to create PR for release preparation")
-		return fmt.Errorf("failed to create PR: %s", err)
-	}
-	logrus.WithField("PR", strings.TrimSpace(pr)).Info("Created PR for release preparation")
 	return r.switchToBaseBranch(baseBranch)
 }
 
@@ -1908,15 +1789,18 @@ func (r *CalicoManager) prepPrereqs() error {
 
 	if err := r.checkBranch(func() error {
 		// Check that we're not on the default branch (master). We never prep releases from the default branch.
-		if branch, err := r.determineBranch(); err != nil {
+		name, err := r.determineBranch()
+		if err != nil {
 			return fmt.Errorf("failed to determine current git branch: %w", err)
-		} else if branch == defaultBranch {
-			return fmt.Errorf("cannot cut release from branch: %s", branch)
-		} else if r.gitRef && !strings.HasPrefix(branch, r.releaseBranchPrefix) {
-			return fmt.Errorf("current branch is %s, expected to be a release branch with prefix %s. Please switch to the appropriate release branch to cut the release", branch, r.releaseBranchPrefix)
+		}
+		if name == defaultBranch {
+			return fmt.Errorf("cannot cut release from branch: %s", name)
 		}
 		if !r.gitRef {
 			return nil
+		}
+		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok {
+			return fmt.Errorf("current branch is %s, expected to be a release branch with prefix %s. Please switch to the appropriate release branch to cut the release", name, r.releaseBranchPrefix)
 		}
 		// If publishing, check that we are not on a fork branch. We want to ensure releases are always cut from the main repo
 		owner, err := r.remoteOwner()

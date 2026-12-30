@@ -219,6 +219,11 @@ for img in $NON_HELM_MANIFEST_IMAGES; do
   find . -type f -exec sed -i "s|image: [a-zA-Z0-9/._:-]*/${img}:[A-Za-z0-9_.-]*|image: ${new_img}:$CALICO_VERSION|g" {} \;
 done
 
+sed -i -E \
+  -e "s|image: \S*/operator:\S*|image: $OPERATOR_REGISTRY/$OPERATOR_IMAGE:$OPERATOR_VERSION|" \
+  -e "/name: TIGERA_OPERATOR_INIT_IMAGE_VERSION/{n;s|value: .*|value: $OPERATOR_VERSION|}" \
+  ocp-tigera-operator-no-resource-loading.yaml
+
 # Version the manifest header comments, which carry no "image:" prefix.
 find . -type f -name "*.yaml" -exec sed -i -E \
   -e "s|^(#[[:space:]]+)calico/calico:[A-Za-z0-9_.-]*|\1calico/calico:$CALICO_VERSION|g" \

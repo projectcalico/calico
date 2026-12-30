@@ -26,8 +26,9 @@ updates every in-repo consumer:
 
 - `manifests/generate.sh` reads `.version` and `.node.registry`, and
   passes several keys back in via `--set`.
-- The root `Makefile` reads `.version` for the `helm package` and
-  release targets.
+- The root `Makefile` reads `.version` for the OpenStack package
+  targets.
+- The release tool reads and writes the version keys.
 - `hack/check-images-availability.sh` reads `.version` and
   `.node.registry`.
 - The overlay files in `charts/values/` are merged over the defaults
