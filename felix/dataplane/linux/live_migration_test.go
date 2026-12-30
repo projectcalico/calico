@@ -39,6 +39,7 @@ import (
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
 	"github.com/projectcalico/calico/libcalico-go/lib/ipam"
+	"github.com/projectcalico/calico/libcalico-go/lib/ipam/vmipam"
 	cnet "github.com/projectcalico/calico/libcalico-go/lib/net"
 )
 
@@ -92,7 +93,8 @@ func newTestMonitor(t *testing.T, convergenceTime time.Duration) *liveMigrationM
 		for _, fsm := range m.fsms {
 			stopFSMGoroutines(fsm)
 		}
-		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer"} {
+		m.stopIPAMReconciliation()
+		for _, fn := range []string{"detectGARP", "startElevatedRoutingTimer", "ipamReconciliationWorker", "promoteAfterGARP"} {
 			if goroutineRunningIn(fn) {
 				t.Errorf("%s goroutine still running after stopping all FSMs", fn)
 			}
@@ -121,6 +123,7 @@ func drainUpdates(m *liveMigrationMonitor) []routeModifierUpdate {
 type swapCall struct {
 	ips                               []cnet.IP
 	namespace, vmiName, targetPodName string
+	requireActiveEmpty                bool
 }
 
 // expectSwap replaces the monitor's swap function with a stub that records calls.
@@ -133,9 +136,10 @@ func expectSwap(m *liveMigrationMonitor) chan swapCall {
 		namespace string,
 		vmiName string,
 		targetPodName string,
-	) error {
-		calls <- swapCall{ips, namespace, vmiName, targetPodName}
-		return nil
+		requireActiveEmpty bool,
+	) (bool, error) {
+		calls <- swapCall{ips, namespace, vmiName, targetPodName, requireActiveEmpty}
+		return true, nil
 	}
 	return calls
 }
@@ -378,8 +382,7 @@ func TestMonitorOnUpdate(t *testing.T) {
 		// Target + Deleted → Base
 		g.Expect(updates[0].routeMode).To(Equal(wepRouteModeNormal))
 		// Role and iface name should be cleaned up.
-		g.Expect(m.roles).NotTo(HaveKey(wepID1))
-		g.Expect(m.ifaceNames).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
 	t.Run("WorkloadEndpointRemove for unknown WEP is safe", func(t *testing.T) {
@@ -395,7 +398,7 @@ func TestMonitorOnUpdate(t *testing.T) {
 		g := NewWithT(t)
 		m := newTestMonitor(t, testConvergenceTime)
 		m.OnUpdate(wepUpdate(wepID1, proto.LiveMigrationRole_TARGET))
-		g.Expect(m.ifaceNames[wepID1]).To(Equal("cali" + wepID1.EndpointId))
+		g.Expect(m.wepData[wepID1].ifaceName).To(Equal("cali" + wepID1.EndpointId))
 	})
 }
 
@@ -1408,7 +1411,7 @@ func TestVMINameTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithVMIName(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi"))
-		g.Expect(m.vmiNames[wepID1]).To(Equal("my-vmi"))
+		g.Expect(m.wepData[wepID1].vmiName).To(Equal("my-vmi"))
 	})
 
 	t.Run("VMI name cleaned up on WEP remove", func(t *testing.T) {
@@ -1416,18 +1419,18 @@ func TestVMINameTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithVMIName(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi"))
-		g.Expect(m.vmiNames).To(HaveKey(wepID1))
+		g.Expect(m.wepData).To(HaveKey(wepID1))
 
 		m.OnUpdate(wepRemove(wepID1))
-		g.Expect(m.vmiNames).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
-	t.Run("empty VMI name is not stored", func(t *testing.T) {
+	t.Run("empty VMI name is not recorded", func(t *testing.T) {
 		g := NewWithT(t)
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdate(wepID1, proto.LiveMigrationRole_TARGET))
-		g.Expect(m.vmiNames).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData[wepID1].vmiName).To(BeZero())
 	})
 
 	t.Run("IPAM swap skipped when no VMI name", func(t *testing.T) {
@@ -1471,9 +1474,10 @@ func TestVMINameTracking(t *testing.T) {
 		g.Expect(call.vmiName).To(Equal("my-vmi"))
 		g.Expect(call.targetPodName).To(Equal("virt-launcher-vm1-abc"))
 		g.Expect(call.ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5")}))
+		g.Expect(call.requireActiveEmpty).To(BeFalse())
 	})
 
-	t.Run("IPAM swap executed on missed GARP path (Target to TimeWait)", func(t *testing.T) {
+	t.Run("forced promotion when NO_ROLE overtakes the GARP report", func(t *testing.T) {
 		g := NewWithT(t)
 		m := newTestMonitor(t, testConvergenceTime)
 		calls := expectSwap(m)
@@ -1486,19 +1490,21 @@ func TestVMINameTracking(t *testing.T) {
 
 		m.OnUpdate(wepUpdateWithIPs(wepIDWithNS, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32"))
 		drainUpdates(m)
+		g.Expect(m.CompleteDeferredWork()).To(Succeed())
 
-		// Trigger Target→TimeWait (missed GARP path) via NoRole.
+		// The GARP goroutine has seen the GARP, but its report loses the race with the role
+		// change, so Target goes straight to TimeWait.
+		m.fsms[wepIDWithNS].garpDetectedAt = time.Now()
 		m.OnUpdate(wepUpdate(wepIDWithNS, proto.LiveMigrationRole_NO_ROLE))
 		drainUpdates(m)
+		g.Expect(m.CompleteDeferredWork()).To(Succeed())
 
 		call := awaitSwap(t, calls)
-		g.Expect(call.namespace).To(Equal("test-ns"))
-		g.Expect(call.vmiName).To(Equal("my-vmi"))
 		g.Expect(call.targetPodName).To(Equal("virt-launcher-vm1-abc"))
-		g.Expect(call.ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5")}))
+		g.Expect(call.requireActiveEmpty).To(BeFalse(), "a GARP was seen, so promotion shouldn't wait for the active owner to be cleared")
 	})
 
-	t.Run("IPAM swap only called once when going Live then TimeWait", func(t *testing.T) {
+	t.Run("no second forced promotion when going Live then TimeWait", func(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 		calls := expectSwap(m)
 
@@ -1511,15 +1517,27 @@ func TestVMINameTracking(t *testing.T) {
 		m.OnUpdate(wepUpdateWithIPs(wepIDWithNS, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32"))
 		drainUpdates(m)
 
-		// Target→Live via GARP (first IPAM swap).
+		// Target→Live via GARP: forced promotion.
 		m.OnGARPDetected(wepIDWithNS)
 		drainUpdates(m)
-		awaitSwap(t, calls)
+		if call := awaitSwap(t, calls); call.requireActiveEmpty {
+			t.Fatal("promotion after a GARP should be forced")
+		}
 
-		// Live→TimeWait via NoRole (should NOT trigger second swap).
+		// Live→TimeWait via NoRole.  The VM pod's requirement for reconciliation as a
+		// non-target may make another call, but that must not force promotion.
 		m.OnUpdate(wepUpdate(wepIDWithNS, proto.LiveMigrationRole_NO_ROLE))
 		drainUpdates(m)
-		expectNoSwap(t, calls, "IPAM swap should only be called once, got second call")
+		if err := m.CompleteDeferredWork(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case call := <-calls:
+			if !call.requireActiveEmpty {
+				t.Fatal("NO_ROLE after Live forced a second promotion")
+			}
+		case <-time.After(200 * time.Millisecond):
+		}
 	})
 }
 
@@ -1529,7 +1547,7 @@ func TestWEPIPTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithIPs(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32", "fd00::5/128"))
-		g.Expect(m.wepIPs[wepID1]).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
+		g.Expect(m.wepData[wepID1].ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
 	})
 
 	t.Run("WEP IPs cleaned up on WEP remove", func(t *testing.T) {
@@ -1537,10 +1555,10 @@ func TestWEPIPTracking(t *testing.T) {
 		m := newTestMonitor(t, testConvergenceTime)
 
 		m.OnUpdate(wepUpdateWithIPs(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi", "10.0.0.5/32"))
-		g.Expect(m.wepIPs).To(HaveKey(wepID1))
+		g.Expect(m.wepData).To(HaveKey(wepID1))
 
 		m.OnUpdate(wepRemove(wepID1))
-		g.Expect(m.wepIPs).NotTo(HaveKey(wepID1))
+		g.Expect(m.wepData).NotTo(HaveKey(wepID1))
 	})
 
 	t.Run("only /32 and /128 addresses are recorded", func(t *testing.T) {
@@ -1549,7 +1567,7 @@ func TestWEPIPTracking(t *testing.T) {
 
 		m.OnUpdate(wepUpdateWithIPs(wepID1, proto.LiveMigrationRole_TARGET, "uid-1", "my-vmi",
 			"10.0.0.5/32", "10.0.1.0/24", "fd00::5/128", "fd00:1::/64"))
-		g.Expect(m.wepIPs[wepID1]).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
+		g.Expect(m.wepData[wepID1].ips).To(Equal([]cnet.IP{*cnet.ParseIP("10.0.0.5"), *cnet.ParseIP("fd00::5")}))
 	})
 
 	t.Run("IPAM swap skipped when the WEP has no IPs", func(t *testing.T) {
@@ -1608,6 +1626,316 @@ func TestWEPIPTracking(t *testing.T) {
 			[]cnet.IP{*cnet.ParseIP("10.244.44.199")},
 			[]cnet.IP{*cnet.ParseIP("10.101.0.70")},
 		))
+	})
+}
+
+func TestIPAMRequirementDroppedOnWEPRemove(t *testing.T) {
+	g := NewWithT(t)
+	m := newTestMonitor(t, testConvergenceTime)
+
+	// Keep the requirement alive, as it is while the source pod is still the active owner.
+	m.ensureActiveVMOwnerAttrs = func(
+		ctx context.Context,
+		ipamClient ipam.Interface,
+		ips []cnet.IP,
+		namespace string,
+		vmiName string,
+		targetPodName string,
+		requireActiveEmpty bool,
+	) (bool, error) {
+		return false, vmipam.ErrActiveOwnerPresent
+	}
+	hasReq := func(id types.WorkloadEndpointID) bool {
+		m.ipamReqLock.Lock()
+		defer m.ipamReqLock.Unlock()
+		_, ok := m.ipamReqs[id]
+		return ok
+	}
+
+	wepIDWithNS := types.WorkloadEndpointID{
+		OrchestratorId: "k8s",
+		WorkloadId:     "test-ns/virt-launcher-vm1-abc",
+		EndpointId:     "ep-1",
+	}
+	m.OnUpdate(wepUpdateWithIPs(wepIDWithNS, proto.LiveMigrationRole_NO_ROLE, "", "my-vmi", "10.0.0.5/32"))
+	g.Expect(m.CompleteDeferredWork()).To(Succeed())
+	g.Expect(hasReq(wepIDWithNS)).To(BeTrue())
+
+	m.OnUpdate(wepRemove(wepIDWithNS))
+	drainUpdates(m)
+	g.Expect(m.CompleteDeferredWork()).To(Succeed())
+	g.Expect(hasReq(wepIDWithNS)).To(BeFalse())
+}
+
+func TestIPAMRequirementFollowsVMINameChange(t *testing.T) {
+	RegisterTestingT(t)
+	m := newTestMonitor(t, testConvergenceTime)
+	m.initialBackoff = 5 * time.Millisecond
+	m.maxBackoff = 20 * time.Millisecond
+
+	var lock sync.Mutex
+	var seen []string
+	m.ensureActiveVMOwnerAttrs = func(
+		ctx context.Context,
+		ipamClient ipam.Interface,
+		ips []cnet.IP,
+		namespace string,
+		vmiName string,
+		targetPodName string,
+		requireActiveEmpty bool,
+	) (bool, error) {
+		lock.Lock()
+		defer lock.Unlock()
+		seen = append(seen, vmiName)
+		return false, vmipam.ErrActiveOwnerPresent
+	}
+	lastVMIName := func() string {
+		lock.Lock()
+		defer lock.Unlock()
+		if len(seen) == 0 {
+			return ""
+		}
+		return seen[len(seen)-1]
+	}
+
+	m.OnUpdate(wepUpdateWithIPs(vmPodID, proto.LiveMigrationRole_NO_ROLE, "", "old-vmi", "10.0.0.5/32"))
+	Expect(m.CompleteDeferredWork()).To(Succeed())
+	Eventually(lastVMIName).Should(Equal("old-vmi"))
+
+	m.OnUpdate(wepUpdateWithIPs(vmPodID, proto.LiveMigrationRole_NO_ROLE, "", "new-vmi", "10.0.0.5/32"))
+	Expect(m.CompleteDeferredWork()).To(Succeed())
+	Eventually(lastVMIName).Should(Equal("new-vmi"))
+}
+
+// fakeIPAMOwners models the IPAM owners of a VM pod's IPs, with the semantics of
+// vmipam.EnsureActiveVMOwnerAttrs.  notVMAllocation models IPs that the CNI plugin didn't allocate
+// to the VM, which the real function skips.
+type fakeIPAMOwners struct {
+	lock            sync.Mutex
+	active          string
+	alternate       string
+	notVMAllocation bool
+	failures        int
+	ensureCalls     int
+	promoteCalls    int
+}
+
+func (f *fakeIPAMOwners) ensure(_ context.Context, _ ipam.Interface, _ []cnet.IP, _, _, pod string, requireActiveEmpty bool) (bool, error) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+
+	// Count a forced promotion (after a GARP) apart from the backstop's promotion of a sole
+	// claimant, which is what the tests distinguish.
+	if requireActiveEmpty {
+		f.promoteCalls++
+	} else {
+		f.ensureCalls++
+	}
+	switch {
+	case f.notVMAllocation:
+		return false, nil
+	case f.failures > 0:
+		f.failures--
+		return false, errors.New("transient datastore error")
+	case f.active == pod:
+		return false, nil
+	case f.alternate == "":
+		return false, nil
+	case f.alternate != pod:
+		return false, vmipam.ErrAlternateOwnerMismatch
+	case f.active != "" && requireActiveEmpty:
+		return false, vmipam.ErrActiveOwnerPresent
+	}
+	f.active, f.alternate = pod, f.active
+	return true, nil
+}
+
+func (f *fakeIPAMOwners) set(active, alternate string) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.active, f.alternate = active, alternate
+}
+
+func (f *fakeIPAMOwners) owners() [2]string {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	return [2]string{f.active, f.alternate}
+}
+
+func (f *fakeIPAMOwners) calls() (ensure, promote int) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	return f.ensureCalls, f.promoteCalls
+}
+
+func newVMOwnerTestMonitor(t *testing.T, owners *fakeIPAMOwners) *liveMigrationMonitor {
+	m := newTestMonitor(t, testConvergenceTime)
+	m.ensureActiveVMOwnerAttrs = owners.ensure
+	m.initialBackoff = 5 * time.Millisecond
+	m.maxBackoff = 20 * time.Millisecond
+	return m
+}
+
+var vmPodID = types.WorkloadEndpointID{
+	OrchestratorId: "k8s",
+	WorkloadId:     "test-ns/virt-launcher-vm1-tgt",
+	EndpointId:     "eth0",
+}
+
+// sendVMPodUpdate delivers a WEP update for vmPodID as one dataplane batch.
+func sendVMPodUpdate(m *liveMigrationMonitor, role proto.LiveMigrationRole) {
+	m.OnUpdate(wepUpdateWithIPs(vmPodID, role, "", "vm1", "10.0.0.5/32"))
+	drainUpdates(m)
+	Expect(m.CompleteDeferredWork()).To(Succeed())
+}
+
+func TestVMOwnerReconciler(t *testing.T) {
+	const tgt = "virt-launcher-vm1-tgt"
+	const src = "virt-launcher-vm1-src"
+
+	t.Run("promotes a VM pod left as the only claimant, with no FSM", func(t *testing.T) {
+		// Felix on the target restarted while the migration completed, and the source's CNI
+		// DEL has cleared the active owner.
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{alternate: tgt}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+
+		Eventually(owners.owners).Should(Equal([2]string{tgt, ""}))
+		Expect(m.fsms).To(BeEmpty())
+	})
+
+	t.Run("waits for the source's CNI DEL before promoting", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+		Consistently(owners.owners, "100ms").Should(Equal([2]string{src, tgt}))
+
+		owners.set("", tgt)
+		Eventually(owners.owners).Should(Equal([2]string{tgt, ""}))
+	})
+
+	t.Run("does not promote a migration target", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{alternate: tgt}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
+
+		Consistently(owners.owners, "100ms").Should(Equal([2]string{"", tgt}))
+		ensure, promote := owners.calls()
+		Expect(ensure).To(BeZero())
+		Expect(promote).To(BeZero())
+	})
+
+	t.Run("leaves the source active when a migration is cancelled", func(t *testing.T) {
+		// Cancelling the migration deletes the LiveMigration, so the FSM goes Target ->
+		// TimeWait just as for a completion with a missed GARP.
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+		Expect(m.fsms[vmPodID].currentState).To(Equal(liveMigrationStateTimeWait))
+
+		Consistently(owners.owners, "100ms").Should(Equal([2]string{src, tgt}))
+		ensure, _ := owners.calls()
+		Expect(ensure).To(BeZero())
+
+		// The target pod's CNI DEL clears it, and its WEP goes.
+		owners.set(src, "")
+		m.OnUpdate(wepRemove(vmPodID))
+		drainUpdates(m)
+		Expect(m.CompleteDeferredWork()).To(Succeed())
+		Expect(owners.owners()).To(Equal([2]string{src, ""}))
+	})
+
+	t.Run("promotes straight away when the GARP is detected", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
+		m.OnGARPDetected(vmPodID)
+		drainUpdates(m)
+
+		Eventually(owners.owners).Should(Equal([2]string{tgt, src}))
+	})
+
+	t.Run("keeps retrying a promotion after transient errors", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{alternate: tgt, failures: 8}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+
+		Eventually(owners.owners).Should(Equal([2]string{tgt, ""}))
+		_, promote := owners.calls()
+		Expect(promote).To(Equal(9))
+	})
+
+	t.Run("tries a promotion after the GARP only once", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt, failures: 1}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
+		m.OnGARPDetected(vmPodID)
+		drainUpdates(m)
+
+		Eventually(func() int { e, _ := owners.calls(); return e }).Should(Equal(1))
+		Consistently(func() int { e, _ := owners.calls(); return e }, "100ms").Should(Equal(1))
+		Expect(owners.owners()).To(Equal([2]string{src, tgt}))
+	})
+
+	t.Run("falls back to the reconciler when the promotion after the GARP fails", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{active: src, alternate: tgt, failures: 1}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_TARGET)
+		m.OnGARPDetected(vmPodID)
+		drainUpdates(m)
+		Eventually(func() int { e, _ := owners.calls(); return e }).Should(Equal(1))
+
+		// Once the migration completes, the reconciler waits for the source's CNI DEL.
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+		Consistently(owners.owners, "100ms").Should(Equal([2]string{src, tgt}))
+
+		owners.set("", tgt)
+		Eventually(owners.owners).Should(Equal([2]string{tgt, ""}))
+		ensure, _ := owners.calls()
+		Expect(ensure).To(Equal(1), "only the attempt after the GARP should force promotion")
+	})
+
+	t.Run("checks a VM pod whose IPs are not VM allocations only once", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{notVMAllocation: true}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		sendVMPodUpdate(m, proto.LiveMigrationRole_NO_ROLE)
+
+		Eventually(func() int { _, p := owners.calls(); return p }).Should(Equal(1))
+		Consistently(func() int { _, p := owners.calls(); return p }, "100ms").Should(Equal(1))
+	})
+
+	t.Run("ignores workloads that are not VM pods", func(t *testing.T) {
+		RegisterTestingT(t)
+		owners := &fakeIPAMOwners{alternate: tgt}
+		m := newVMOwnerTestMonitor(t, owners)
+
+		m.OnUpdate(wepUpdateWithUID(vmPodID, proto.LiveMigrationRole_TARGET, "uid-1"))
+		drainUpdates(m)
+		m.OnGARPDetected(vmPodID)
+		m.OnUpdate(wepUpdate(vmPodID, proto.LiveMigrationRole_NO_ROLE))
+		drainUpdates(m)
+		Expect(m.CompleteDeferredWork()).To(Succeed())
+
+		Consistently(owners.calls, "100ms").Should(BeZero())
 	})
 }
 
