@@ -23,11 +23,16 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/outputs"
 )
 
-const PublishStep = "hashrelease"
+const (
+	PublishStep = "hashrelease"
+	LatestStep  = "hashrelease-latest"
+)
 
 var (
 	_ distribution.Handler   = Server{}
@@ -44,6 +49,10 @@ type UploadOptions struct {
 
 	ProductCode string
 
+	// Repo and Git are where the hashrelease was built from.
+	Repo github.Repo
+	Git  command.GitRunner
+
 	Skip bool
 
 	DryRun bool
@@ -52,8 +61,13 @@ type UploadOptions struct {
 // Upload mirrors the output tree to the hashrelease's folder. requires names
 // the steps that write into Source; metadata always does.
 func Upload(o UploadOptions, requires ...string) distribution.Upload {
-	bucket := distribution.GCSHandler(o.Config.BucketName, o.DryRun, o.Release.Name)
-	bucket.Sync = true
+	folder := []string{o.Release.Name}
+	if o.Config.APIURL != "" {
+		folder = append(folder, "artifacts")
+	}
+	bucket := distribution.GCSHandler(o.Config.BucketName, o.DryRun, folder...)
+	bucket.Sync = o.Config.APIURL == ""
+	bucket.CreateOnly = !bucket.Sync
 	requires = slices.Clone(requires)
 	return distribution.Upload{
 		Name:     PublishStep,
@@ -61,10 +75,11 @@ func Upload(o UploadOptions, requires ...string) distribution.Upload {
 		Skip:     o.Skip,
 		Requires: append(requires, outputs.MetadataStep),
 		Handler: Server{
-			GCS:         bucket,
-			Release:     o.Release,
-			Config:      o.Config,
-			ProductCode: o.ProductCode,
+			GCS:     bucket,
+			Release: o.Release,
+			Config:  o.Config,
+			Repo:    o.Repo,
+			Git:     o.Git,
 		},
 		Verify: func() error {
 			ok, err := HasHashrelease(o.Release.Hash, o.Config)
@@ -73,6 +88,21 @@ func Upload(o UploadOptions, requires ...string) distribution.Upload {
 			}
 			return err
 		},
+	}
+}
+
+// Latest makes the uploaded hashrelease the latest of its stream.
+func Latest(o UploadOptions) distribution.Upload {
+	return distribution.Upload{
+		Skip:     o.Skip || !o.Release.Latest,
+		Requires: []string{PublishStep},
+		Handler: distribution.Publisher{Kind: LatestStep, Action: func() error {
+			if o.DryRun {
+				logrus.WithField("hashrelease", o.Release.Name).Info("Dry run, not setting hashrelease as latest")
+				return nil
+			}
+			return setLatest(context.Background(), o.ProductCode, o.Release, o.Config)
+		}},
 	}
 }
 
@@ -85,7 +115,8 @@ type Server struct {
 
 	Config *Config
 
-	ProductCode string
+	Repo github.Repo
+	Git  command.GitRunner
 }
 
 func (s Server) Name() string { return fmt.Sprintf("%s hashrelease", s.Release.Name) }
@@ -98,7 +129,15 @@ func (s Server) Publish(ctx context.Context, src string) error {
 		logrus.WithField("hashrelease", s.Release.Name).Info("Dry run, not recording hashrelease")
 		return nil
 	}
-	return Record(s.ProductCode, s.Release, s.Config)
+	if s.Config.APIURL == "" {
+		return Record(s.Release, s.Config)
+	}
+	// The version names the commit that was built, where HEAD can have moved since.
+	commit, err := s.Git.Resolve(s.Release.ProductVersion + "^{commit}")
+	if err != nil {
+		return err
+	}
+	return s.Config.recordBuild(ctx, s.Release, s.Repo.FullName(), commit)
 }
 
 func (s Server) Validate(u distribution.Upload) error {
