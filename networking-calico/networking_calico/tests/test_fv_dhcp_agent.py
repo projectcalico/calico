@@ -223,7 +223,7 @@ class TestFVDhcpAgent(unittest.TestCase):
         from networking_calico.agent.dhcp_agent import CalicoDhcpAgent
 
         register_options(cfg.CONF)
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
 
         # The base neutron DhcpAgent class sets up an RPC client, which
         # needs a messaging transport to exist, even though the Calico agent
@@ -326,7 +326,7 @@ class TestFVDhcpAgent(unittest.TestCase):
     def test_cidr_reuse(self):
         # Start a real local etcd server, and an agent against it.
         self.start_etcd_server()
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
         self.wait_etcd_ready()
         self.start_agent()
 

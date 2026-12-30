@@ -22,9 +22,6 @@ changing these, we still need to consider upgrading an existing
 Calico/OpenStack deployment.
 """
 
-# Key used for leader election by Neutron mechanism drivers.
-NEUTRON_ELECTION_KEY = "/calico/openstack/v1/neutron_election"
-
 ENDPOINT_STATUS_UP = "up"
 ENDPOINT_STATUS_DOWN = "down"
 ENDPOINT_STATUS_ERROR = "error"
