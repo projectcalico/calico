@@ -26,6 +26,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/cliext"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/operator"
@@ -49,7 +50,7 @@ var (
 		return reg[0]
 	}
 	pinConfig = func(cfg *Config, c *cli.Command) pinnedversion.Config {
-		return pinnedversion.Config{
+		pc := pinnedversion.Config{
 			Dir:                 cfg.TmpDir,
 			RootDir:             cfg.RepoRootDir,
 			Runner:              commandRunner,
@@ -57,10 +58,14 @@ var (
 			ReleaseBranchPrefix: c.String(releaseBranchPrefixFlag.Name),
 			Registry:            productRegistry(c),
 			Operator: registry.Component{
-				Image:    registry.OperatorImage,
-				Registry: operatorRegistries(c)[0],
+				Image:    operatorImage(c),
+				Registry: operatorRegistry(c),
 			},
 		}
+		if r := operatorRepo(cfg, c, github.ReuseClone); r != nil {
+			pc.Repos = append(pc.Repos, operatorPinRepo(r))
+		}
+		return pc
 	}
 
 	localPinLoader = func(cfg pinnedversion.Config) pinnedversion.LocalLoader {
@@ -113,6 +118,10 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			return err
 		}
 
+		// The pin reuses a clone it finds, which can be behind the operator branch.
+		if err := operatorRepo(cfg, c).Clone(); err != nil {
+			return err
+		}
 		pin, err := pinForBuild(cfg, c)
 		if err != nil {
 			return err
@@ -133,8 +142,6 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			}
 		}
 
-		productRegistriesFromFlag := c.StringSlice(registryFlag.Name)
-
 		o := pinnedOperator(cfg, c, pin.Operator, pin.ProductVersion)
 
 		// Extract the pinned version as a hashrelease.
@@ -149,11 +156,7 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithRepoRoot(cfg.RepoRootDir),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithVersion(pin.ProductVersion),
-			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
-			calico.WithOperator(operator.Driver{
-				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
-				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
-			}),
+			calico.WithOperator(operatorBuildDriver(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion))),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			calico.WithTmpDir(cfg.TmpDir),
@@ -181,8 +184,8 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 				Skip:    skipSet(c.StringSlice(skipFlagName)),
 			}),
 		}
-		if len(productRegistriesFromFlag) > 0 {
-			opts = append(opts, calico.WithImageRegistries(productRegistriesFromFlag))
+		if r := c.StringSlice(registryFlag.Name); len(r) > 0 {
+			opts = append(opts, calico.WithImageRegistries(r))
 		}
 		r, err := calico.NewManager(opts...)
 		if err != nil {
@@ -250,23 +253,19 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithHashrelease(*hashrel, *serverCfg),
 			calico.WithRepoRoot(cfg.RepoRootDir),
 			calico.WithVersion(hashrel.ProductVersion),
-			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			calico.WithTmpDir(cfg.TmpDir),
 			calico.WithLogsDir(filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
 			calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 			calico.WithImages(c.Bool(imagesFlagName)),
+			calico.WithArchitectures(c.StringSlice(archFlag.Name)),
 			calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
 			calico.WithPublishHashrelease(publishingHashrelease(c)),
 			calico.WithValidation(c.Bool(validationFlag.Name)),
 			calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-			calico.WithOperator(operator.Driver{
-				Preflight: operatorCanPublish(c, o),
-				Do:        operatorPublish(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion)),
-				Verify:    operatorVerifyPublish(c, o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
-			}),
+			calico.WithOperator(operatorPublishDriver(c, o, operatorVariants(c), true, outputs.RecordsDir(cfg.OutputDir, hashrel.Hash), filepath.Join(cfg.LogsDir, hashrel.ProductVersion))),
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
 				Local:   c.Bool(localFlag.Name),
@@ -282,7 +281,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 		} else {
 			opts = append(opts, calico.WithImageScanning(c.Bool(imageScanFlag.Name), *imageScanningAPIConfig(c)))
 		}
-		opts = append(opts, calico.WithComponents(pin.Released()), calico.WithReleaseImages(cfg.ReleaseImages))
+		opts = append(opts, calico.WithComponents(pin.Released()))
 		if reg := c.StringSlice(helmRegistryFlag.Name); len(reg) > 0 {
 			opts = append(opts, calico.WithHelmRegistries(reg))
 		}
@@ -341,7 +340,7 @@ var hashreleaseBuildFlags = func() []cli.Flag {
 	f = append(f,
 		registryFlag,
 		archFlag)
-	f = append(f, operatorBuildCommandFlags...)
+	f = append(f, operatorBuildCommandFlags(true)...)
 	f = append(f,
 		branchCheckFlag,
 		validationFlag,
@@ -353,7 +352,7 @@ var hashreleaseBuildFlags = func() []cli.Flag {
 
 // validateHashreleaseBuildFlags checks that the flags are set correctly for the hashrelease build command.
 var validateHashreleaseBuildFlags = func(c *cli.Command) error {
-	if len(c.StringSlice(registryFlag.Name)) > 0 && len(c.StringSlice(operatorRegistryFlag.Name)) == 0 {
+	if len(c.StringSlice(registryFlag.Name)) > 0 && c.String(operatorRegistryFlag.Name) == "" {
 		return fmt.Errorf("%s must be set if %s is set", operatorRegistryFlag.Name, registryFlag.Name)
 	}
 
@@ -375,7 +374,7 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 			logrus.Warn("Building images without specifying a registry will result in images being built with the default registries")
 		}
 
-		if len(c.StringSlice(operatorRegistryFlag.Name)) == 0 {
+		if c.String(operatorRegistryFlag.Name) == "" {
 			logrus.Warnf("Local builds should specify an operator registry using %s", operatorRegistryFlag.Name)
 		}
 	}
@@ -399,7 +398,7 @@ var hashreleasePublishFlags = func() []cli.Flag {
 		planFlag,
 		skipFlag(calico.HashreleasePublishSteps()),
 	)
-	f = append(f, operatorPublishCommandFlags...)
+	f = append(f, operatorPublishCommandFlags(true)...)
 	f = append(f, imageScanFlags...)
 	return f
 }
@@ -499,9 +498,9 @@ var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli
 			return err
 		}
 		op := operator.Operator{
-			Version:    pin.Operator.Version,
-			Image:      pin.Operator.Image,
-			Registries: []string{pin.Operator.Registry},
+			Version:  pin.Operator.Version,
+			Image:    pin.Operator.Image,
+			Registry: pin.Operator.Registry,
 		}
 		site := hashreleaseserver.HashreleaseURL(pin.ReleaseName)
 		p := postreleaseChecks{
@@ -517,6 +516,7 @@ var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli
 			Images:           imagesToCheck(pin.Images(), pin.ProductVersion, op),
 			Registries:       []string{pin.ProductRegistry},
 			OperatorRegistry: pin.Operator.Registry,
+			OperatorImage:    pin.Operator.Image,
 			DownloadURL:      site,
 			SkipCharts:       !c.Bool(helmChartsFlagName),
 		}

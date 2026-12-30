@@ -32,6 +32,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/version"
 )
@@ -46,6 +47,9 @@ type Repo struct {
 
 	// Branch is recorded in the pin's note.
 	Branch string
+
+	// Clone puts Branch in Dir before the repo is read. Nil when Dir is ready.
+	Clone func() error
 }
 
 func (r Repo) Validate() error {
@@ -169,6 +173,10 @@ func (p *Pin) HelmChartVersion() string {
 func (p *Pin) Released() map[string]registry.Component {
 	components := make(map[string]registry.Component, len(p.Components)+1)
 	for name, c := range p.Components {
+		// The operator repo's version is the pin's Operator, without the product suffix.
+		if name == operator.ComponentName {
+			continue
+		}
 		// A component that names its own image keeps it, e.g. coreos/flannel.
 		if c.Image == "" && !slices.Contains(noImageComponents, name) {
 			c.Image = componentImage(name)
@@ -356,6 +364,14 @@ func (l LocalLoader) Reuse(p *Pin) bool {
 
 // find returns the pin in Dir while the checkout still matches it, else a new one.
 func (l LocalLoader) find() (pin *Pin, reused bool, err error) {
+	for _, r := range l.Config.Repos {
+		if r.Clone == nil {
+			continue
+		}
+		if err := r.Clone(); err != nil {
+			return nil, false, fmt.Errorf("clone %s: %w", r.Component, err)
+		}
+	}
 	if p, err := reusable(l, l.Config.Dir); err != nil {
 		return nil, false, err
 	} else if p != nil {
@@ -427,6 +443,10 @@ func (l LocalLoader) source() (*Pin, error) {
 	if err != nil {
 		return nil, err
 	}
+	op, err := operatorComponent(l.Config, productVer)
+	if err != nil {
+		return nil, err
+	}
 	maps.Copy(components, repos)
 
 	name, err := releaseName(branch, productVer)
@@ -440,7 +460,7 @@ func (l LocalLoader) source() (*Pin, error) {
 		ProductVersion:  productVer,
 		ChartVersion:    l.Config.ChartVersion,
 		ProductRegistry: cmp.Or(l.Config.Registry, registry.DefaultProductRegistry),
-		Operator:        operatorComponent(l.Config, productVer),
+		Operator:        op,
 		Components:      components,
 		branch:          branch,
 	}, nil

@@ -380,7 +380,7 @@ func TestChartsBuildForAHashrelease(t *testing.T) {
 	}
 	t.Cleanup(func() { chartsCLIChartVersion, chartsCLIChartDir = prevVer, prevDir })
 
-	r, cfg := runCharts(t, "build", "--hashrelease")
+	r, cfg := runCharts(t, "build", "--hashrelease", "--operator-branch", "release-v1.44")
 
 	values, err := os.ReadFile(filepath.Join(cfg.RepoRootDir, "charts", charts.TigeraOperatorChart, "values.yaml"))
 	if err != nil {

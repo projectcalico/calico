@@ -164,22 +164,74 @@ You need them for the steps you run yourself.
 ### 2. Build and publish
 
 1. **Run (Manual):** in CI, find the head commit of `build-vX.Y.Z`. Confirm its
-   tests passed. Then start the official release job on it ("Publish official
-   release"). The job runs `make release`, `make release-publish`,
-   `make publish-openstack`, then `make postrelease-checks`.
+   tests passed. Then open the commit's `calico` run on ArgoCI and start its
+   `publish-release` promotion. The job runs `make release`,
+   `make release-publish`, `make publish-openstack`, then
+   `make postrelease-checks`.
+
+   The GitHub release stays a draft and the operator is not out yet. So these
+   checks skip the operator, the release assets, and the files downloaded from
+   the release.
 
    **Check:**
    - The job passed.
-   - `gh release view vX.Y.Z -R projectcalico/calico` shows a published
-     release with its assets. It is marked latest only if it is newer than the
-     previous latest release.
+   - `gh release view vX.Y.Z -R projectcalico/calico` shows a draft release
+     with its assets.
    - `docker buildx imagetools inspect quay.io/calico/calico:vX.Y.Z` finds the
      image.
 
    **If it fails:** fix the cause and run the job again on the same commit.
    Publish is safe to repeat: it skips what is already published.
 
-### 3. Merge the release PR
+### 3. Release the operator
+
+The operator is released from its own repository. Its release PR needs the
+`vX.Y.Z` tag and images from step 2.
+
+1. **Run (Manual):** find the operator version, `vA.B.C`, that this release
+   uses.
+
+   ```sh
+   git show vX.Y.Z:manifests/tigera-operator.yaml | grep 'operator:v'
+   ```
+
+2. **Run (Manual):** in a `tigera/operator` checkout on `release-vA.B`, open the
+   operator's release PR.
+
+   ```sh
+   make release-prep VERSION=vA.B.C CALICO_VERSION=vX.Y.Z
+   ```
+
+   Then follow "Releasing" in that branch's
+   [RELEASING.md](https://github.com/tigera/operator/blob/master/RELEASING.md)
+   to merge the PR, push the tag, and publish the operator's GitHub release.
+
+   **Check:** `docker buildx imagetools inspect quay.io/tigera/operator:vA.B.C`
+   finds the image.
+
+### 4. Publish the GitHub release
+
+1. **Run (Manual):** publish the draft. Use `--latest=true` only if this is the
+   highest released version.
+
+   ```sh
+   gh release edit vX.Y.Z -R projectcalico/calico --draft=false --latest=false
+   ```
+
+   **Check:** `gh release view vX.Y.Z -R projectcalico/calico` shows a published
+   release.
+2. **Run (Manual):** update the Helm chart index using the helm indexer from the
+   `release-tools` project. It adds the charts of every published release.
+   It also runs weekly on CI, but the post-release job needs the new entry.
+
+   **Check:** this prints `vX.Y.Z`.
+
+   ```sh
+   curl -s https://docs.tigera.io/calico/charts/index.yaml \
+     | grep -ow 'vX.Y.Z' | head -1
+   ```
+
+### 5. Merge the release PR
 
 1. **Run (Manual):** merge the `build-vX.Y.Z` PR with a merge commit, then
    delete the branch.
@@ -199,9 +251,9 @@ You need them for the steps you run yourself.
 
 ### After the release
 
-1. **Run (Manual):** if the release job's `post-release-checks` step failed,
-   fix the cause. Then start the post-release job on `release-vX.Y` to check
-   again.
+1. **Run (Manual):** open the latest `calico` run of `release-vX.Y` on ArgoCI and
+   start its `post-release` promotion. It runs every check, including the ones
+   the release job skipped.
 
    **Check:** the post-release checks passed.
 2. **Run (Manual):** start e2e tests against the released version.
@@ -232,7 +284,8 @@ make release-notes
 ```
 
 This needs `GITHUB_TOKEN` set and writes
-`release-notes/<VERSION>-release-notes.md`.
+`release-notes/<VERSION>-release-notes.md`. The version is the next release. For
+another one, add `VERSION=vX.Y.Z`.
 
 A merged PR's note is included only if the PR:
 
@@ -247,19 +300,18 @@ gh pr list -R projectcalico/calico --state merged \
   --search 'milestone:"Calico vX.Y.Z"'
 ```
 
-The generated file opens with the date and two placeholder headings,
-`#### Headline feature 1` and `#### Headline feature 2`. Every PR then lands
-under `#### Other changes`, one line each with its link and author, and
-`#### Bug fixes` is left empty. When editing:
+The generated file opens with the date. PRs with the `kind/bug` label go under
+`#### Bug fixes`, and the rest under `#### Other changes`. Each note is one line
+with its link and author. A PR with a bulleted note gets one line per bullet.
+When editing:
 
-- For a `vX.Y.0` release, replace the placeholders with one
-  `#### Headline features` heading. Give each major feature a `#####` heading
-  that links its PR, and a short paragraph on what it does for users.
+- For a `vX.Y.0` release, add a `#### Headline features` heading after the date.
+  Give each major feature a `#####` heading that links its PR, and a short
+  paragraph on what it does for users.
 - Say in that paragraph if the feature breaks, deprecates, or changes existing
   behaviour, or needs a step before a downgrade.
-- For a patch, delete the placeholders.
-- Move each bug fix from `Other changes` to `Bug fixes`. Fix wording, not
-  layout.
+- Move any bug fix without the label from `Other changes` to `Bug fixes`. Fix
+  wording, not layout.
 
 For the expected format, see the [v3.33.0 notes
 (minor)](https://github.com/projectcalico/calico/blob/release-v3.33/release-notes/v3.33.0-release-notes.md)

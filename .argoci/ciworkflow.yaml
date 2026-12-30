@@ -1,0 +1,96 @@
+# Gives every PR and merge a run to start the promotions from.
+version: condensed
+generateName: calico-
+
+# Catches a hang outside any step's own timeout.
+timeout: 10m
+
+notifications:
+  slack:
+    channel: ci-notifications-os
+    when: changed
+
+# A promotion runs at the source run's commit, so an old build republishes
+# itself rather than master.
+promotions:
+  - name: hashrelease
+    workflowFile: .argoci/promotions/hashrelease.yaml
+    description: Build and publish a hashrelease from this build
+    requires: none
+    promoters:
+      google:
+        groups: ["engineering"]
+    parameters:
+      - name: BUILD_CONTAINER_IMAGES
+        description: >-
+          Build container images.
+          If false, the images for this commit must already be pushed.
+        default: "false"
+        options: ["true", "false"]
+      - name: ARCHIVE_IMAGES
+        description: >-
+          Add the images to the release tarball.
+          If true, BUILD_CONTAINER_IMAGES must also be true.
+        default: "false"
+        options: ["true", "false"]
+      - name: PUBLISH_IMAGES
+        description: >-
+          Push the images to the registries.
+          If true, BUILD_CONTAINER_IMAGES must also be true.
+        default: "false"
+        options: ["true", "false"]
+
+  - name: publish-release
+    workflowFile: .argoci/promotions/publish-release.yaml
+    description: Publish an official release from this build
+    promoters:
+      google:
+        groups: ["engineering-release"]
+    ref:
+      pr: false
+      branch: ^build-v
+
+  - name: post-release
+    workflowFile: .argoci/promotions/post-release.yaml
+    description: Check the release this branch last published
+    requires: none
+    ref:
+      pr: false
+      branch: ^release-v
+
+defaults:
+  # Only the host tooling steps shell out to, since every step pulls it. A step
+  # working in-process names the build image instead.
+  image: gcr.io/tigera-cc-dev/ci-base/calico-ci:v0.4
+
+  jobSize: medium
+
+  # Sustained use rather than peak: a request never caps a step.
+  requests: {cpu: 1500m, memory: 2Gi}
+
+  # Unset would mean no limit at all.
+  timeout: 1h
+
+  # Names every cloud resource a lane creates, so the exit-handler sweep deletes
+  # only ours.
+  env:
+    - name: ARGOCI_RESOURCE_PREFIX
+      value: argoci
+    # Where the VM fleets run, next to the bucket their VMs pull builds from.
+    - name: ARGOCI_GCP_REGION
+      value: us-central1
+
+  # Merged into every step and never droppable, so `docker` belongs on the
+  # modules that need it rather than here.
+  services:
+    - goproxy
+  secretBundles:
+    - docker-hub
+
+steps:
+  # A workflow with no step is never submitted, and then has nothing to promote.
+  - name: no-op
+    timeout: 5m
+    requests: {cpu: 500m, memory: 548Mi}
+    commands: |
+      true

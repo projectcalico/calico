@@ -374,7 +374,12 @@ func (s settings) published(u unit, recorded registry.RecordedDigests) (bool, er
 		return false, nil
 	}
 	if _, known := digests[got]; known {
-		return true, nil
+		semver := s.semverRef(u.registry, u.chart)
+		tagged, _, err := s.resolve(semver)
+		if err != nil {
+			return false, s.Errorf("resolving %s: %w", semver, err)
+		}
+		return tagged == got, nil
 	}
 	if s.force {
 		return false, nil
@@ -401,17 +406,26 @@ func (s settings) pushUnit(u unit) error {
 		args = append(args, "--debug")
 	}
 
-	for attempt := 0; ; attempt++ {
-		_, err := s.Run(helmBinary, args, command.WithLogFile(s.LogPath(u.slug())), command.WithTiming(log))
-		if err == nil {
-			log.Info("Published helm chart")
-			return nil
-		}
-		if attempt < steps.MaxRetries {
-			log.WithError(err).WithField("attempt", attempt).Warn("Publish failed, retrying")
-			continue
-		}
+	if err := s.runWithRetry(log, u.slug(), helmBinary, args); err != nil {
 		return s.Errorf("publishing %s to %s: %w", u.chart, u.registry, err)
+	}
+	src, dst := s.Ref(u.registry, u.chart), s.semverRef(u.registry, u.chart)
+	if src != dst {
+		if err := s.runWithRetry(log, u.slug()+"-semver", craneBinary, []string{"copy", src, dst}); err != nil {
+			return s.Errorf("tagging %s as %s: %w", src, dst, err)
+		}
+	}
+	log.Info("Published helm chart")
+	return nil
+}
+
+func (s settings) runWithRetry(log *logrus.Entry, logName, name string, args []string) error {
+	for attempt := 0; ; attempt++ {
+		_, err := s.Run(name, args, command.WithLogFile(s.LogPath(logName)), command.WithTiming(log))
+		if err == nil || attempt >= steps.MaxRetries {
+			return err
+		}
+		log.WithError(err).WithField("attempt", attempt).Warn("Publish failed, retrying")
 	}
 }
 

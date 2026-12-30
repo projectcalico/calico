@@ -15,10 +15,12 @@
 package pinnedversion
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -202,6 +204,8 @@ func TestCalicoComponents(t *testing.T) {
 		{"master", "master"},
 		{"release-v3.31", "release-v3.31"},
 		{"release-v3.31-1", "release-v3.31-1"},
+		{"build-v3.31.2", "release-v3.31"},
+		{"my-change", "my-change"},
 	} {
 		t.Run("networking-calico on "+tc.branch, func(t *testing.T) {
 			got, err := calicoComponents(fakeConfig(t, "", fakeRepo(fakeVersion)), tc.branch, "v3.31.0-0.dev-4-gfd40f1838223")
@@ -276,28 +280,65 @@ func TestPinnedFromCarriesBranch(t *testing.T) {
 	}
 }
 
-// The operator flags reach the pin, which is what the manifests are generated
-// from. Ignoring them pushes the operator to one registry and points the
-// manifests at another.
-func TestOperatorComponentHonoursOverrides(t *testing.T) {
-	def := operatorComponent(Config{}, testProductVersion)
-	if def.Image == "" || def.Registry == "" {
-		t.Fatalf("defaults not applied: %+v", def)
-	}
+func TestOperatorComponent(t *testing.T) {
+	// The operator flags reach the pin, which is what the manifests are
+	// generated from. Ignoring them pushes the operator to one registry and
+	// points the manifests at another.
+	t.Run("honours overrides", func(t *testing.T) {
+		def, err := operatorComponent(Config{}, testProductVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if def.Image == "" || def.Registry == "" {
+			t.Fatalf("defaults not applied: %+v", def)
+		}
 
-	over := operatorComponent(Config{Operator: registry.Component{
-		Image:    "custom/operator",
-		Registry: "my.registry",
-	}}, testProductVersion)
-	if over.Image != "custom/operator" {
-		t.Errorf("image override ignored: got %q", over.Image)
-	}
-	if over.Registry != "my.registry" {
-		t.Errorf("registry override ignored: got %q", over.Registry)
-	}
-	if over.Version != testProductVersion {
-		t.Errorf("version %q, want %q", over.Version, testProductVersion)
-	}
+		over, err := operatorComponent(Config{Operator: registry.Component{
+			Image:    "custom/operator",
+			Registry: "my.registry",
+		}}, testProductVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if over.Image != "custom/operator" {
+			t.Errorf("image override ignored: got %q", over.Image)
+		}
+		if over.Registry != "my.registry" {
+			t.Errorf("registry override ignored: got %q", over.Registry)
+		}
+	})
+
+	t.Run("version", func(t *testing.T) {
+		const operatorVer = "v1.44.0-3-g0123456789ab"
+		opRepo := Repo{Component: operator.ComponentName, Dir: "/operator", Branch: "release-v1.44"}
+		for _, tc := range []struct {
+			name    string
+			repos   []Repo
+			reply   error
+			want    string
+			wantErr bool
+		}{
+			{name: "the product's without an operator repo", repos: []Repo{{Component: "extra", Dir: "/extra"}}, want: testProductVersion},
+			{name: "the operator repo's, suffixed with the product's", repos: []Repo{opRepo}, want: operatorVer + "-" + testProductVersion},
+			{name: "an operator repo that fails to describe", repos: []Repo{opRepo}, reply: errors.New("not a git repository"), wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+					if c.Name == "git" && c.Dir == "/operator" {
+						return operatorVer, tc.reply
+					}
+					return "", nil
+				}}
+				got, err := operatorComponent(Config{Runner: r, Repos: tc.repos}, testProductVersion)
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+				}
+				if got.Version != tc.want {
+					t.Errorf("Version = %q, want %q", got.Version, tc.want)
+				}
+			})
+		}
+	})
 }
 
 // A pin written before the registry had a field, or one that omitted it as
