@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -53,19 +55,22 @@ func oneVariant() []Variant {
 
 func testOperator() Operator {
 	return Operator{
-		RepoRoot:        "/repo",
-		Version:         "v1.44.0",
-		Image:           registry.OperatorImage,
-		Registries:      registry.DefaultOperatorRegistries,
-		ProductVersion:  "v3.34.0",
-		ProductRegistry: registry.DefaultProductRegistry,
+		Dir:      os.TempDir(),
+		Version:  "v1.44.0",
+		Image:    Image,
+		Registry: registry.DefaultOperatorRegistry,
+		Product: Product{
+			RepoRoot: "/repo",
+			Version:  "v3.34.0",
+			Registry: registry.DefaultProductRegistry,
+		},
 	}
 }
 
-func oneRegistryOperator() Operator {
+func shortOperator() Operator {
 	o := testOperator()
-	o.Registries = []string{"quay.io/a"}
-	o.Image = "operator"
+	o.Registry = "quay.io"
+	o.Image = "a/operator"
 	return o
 }
 
@@ -96,24 +101,6 @@ func recordedRefs(t testing.TB, dir, step string) []string {
 	return refs
 }
 
-// replyArches answers make valid-arches as lib.Makefile does for a Makefile
-// that keeps the ARCHES it is given.
-func replyArches(c command.Call) (string, bool) {
-	if c.Name != "make" || !slices.Contains(c.Args, "valid-arches") {
-		return "", false
-	}
-	arches, _ := envValue(c.Env, env.Arches)
-	return arches, true
-}
-
-// archesRecorder stands in for a Makefile that builds every arch it is asked for.
-func archesRecorder() *command.Recorder {
-	return &command.Recorder{Reply: func(c command.Call) (string, error) {
-		arches, _ := replyArches(c)
-		return arches, nil
-	}}
-}
-
 func envValue(vars []string, name string) (string, bool) {
 	prefix := name + "="
 	// Last wins, as it does for the process the env is handed to.
@@ -123,45 +110,6 @@ func envValue(vars []string, name string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func TestOperator(t *testing.T) {
-	t.Run("dir", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			o    Operator
-			want string
-		}{
-			{name: "in tree", o: Operator{RepoRoot: "/repo"}, want: "/repo/operator"},
-			{name: "no repo root", o: Operator{}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if Dir(tc.o) != tc.want {
-					t.Errorf("got %v, want %v", Dir(tc.o), tc.want)
-				}
-			})
-		}
-	})
-
-	t.Run("registry", func(t *testing.T) {
-		for _, tc := range []struct {
-			name       string
-			registries []string
-			want       string
-		}{
-			{name: "first of several", registries: []string{"a.io/x", "b.io/x"}, want: "a.io/x"},
-			{name: "only one", registries: []string{"a.io/x"}, want: "a.io/x"},
-			{name: "none"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				o := testOperator()
-				o.Registries = tc.registries
-				if Registry(o) != tc.want {
-					t.Errorf("got %v, want %v", Registry(o), tc.want)
-				}
-			})
-		}
-	})
 }
 
 func TestVariants(t *testing.T) {
@@ -209,7 +157,7 @@ func TestVariants(t *testing.T) {
 			t.Fatalf("len = %d, want 1", len(f.Calls()))
 		}
 		got, ok := envValue(f.Calls()[0].Env, "VARIANT")
-		if !(ok) {
+		if !ok {
 			t.Errorf("expected true")
 		}
 		if got != "alt" {
@@ -245,7 +193,7 @@ func TestVariants(t *testing.T) {
 			v    Variant
 			want string
 		}{
-			{name: "standard takes the operator image", v: Variant{Name: standardVariant}, want: registry.OperatorImage},
+			{name: "standard takes the operator image", v: Variant{Name: standardVariant}, want: Image},
 			{name: "a variant names its own", v: Variant{Name: "alt", Image: "operator-alt"}, want: "operator-alt"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -255,31 +203,29 @@ func TestVariants(t *testing.T) {
 			})
 		}
 	})
+}
 
-	t.Run("narrow", func(t *testing.T) {
-		all := []Variant{{Name: standardVariant}, {Name: "alt"}}
-		for _, tc := range []struct {
-			name  string
-			names []string
-			want  []Variant
-		}{
-			{name: "no names leaves the set whole", want: all},
-			{name: "one name", names: []string{"alt"}, want: []Variant{{Name: "alt"}}},
-			{name: "every name", names: []string{standardVariant, "alt"}, want: all},
-			{name: "unknown name", names: []string{"nope"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				got := Narrow(all, tc.names)
-				if len(tc.want) == 0 {
-					if len(got) != 0 {
-						t.Errorf("expected empty, got %v", got)
-					}
-					return
-				}
-				if diff := cmp.Diff(tc.want, got); diff != "" {
-					t.Errorf("Narrow() mismatch (-want +got):\n%s", diff)
-				}
-			})
+func TestCalicoEnv(t *testing.T) {
+	t.Run("names the product's version and tree", func(t *testing.T) {
+		got, err := calicoEnv(testOperator())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"CALICO_VERSION": "v3.34.0", "CALICO_DIR": "/repo"} {
+			if v, _ := envValue(got, name); v != want {
+				t.Errorf("%s = %q, want %q", name, v, want)
+			}
+		}
+	})
+	t.Run("names nothing without a product", func(t *testing.T) {
+		o := testOperator()
+		o.Product = Product{}
+		got, err := calicoEnv(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Errorf("calicoEnv = %v, want none", got)
 		}
 	})
 }
@@ -298,7 +244,11 @@ func TestProductEnv(t *testing.T) {
 				if len(f.Calls()) != 1 {
 					t.Fatalf("len = %d, want 1", len(f.Calls()))
 				}
-				want, err := productEnv(testOperator())
+				o := testOperator()
+				if !hashrelease {
+					o.Product.Registry = ""
+				}
+				want, err := productEnv(o)
 				if err != nil {
 					t.Fatalf("productEnv: %v", err)
 				}
@@ -326,7 +276,7 @@ func TestProductEnv(t *testing.T) {
 		restore := productEnv
 		t.Cleanup(func() { productEnv = restore })
 		productEnv = func(o Operator) ([]string, error) {
-			return []string{env.Var("REPLACED_VERSION", o.ProductVersion)}, nil
+			return []string{env.Var("REPLACED_VERSION", o.Product.Version)}, nil
 		}
 
 		for _, tc := range verbs() {
@@ -347,12 +297,43 @@ func TestProductEnv(t *testing.T) {
 		}
 	})
 
+	t.Run("a release leaves out the product registry", func(t *testing.T) {
+		all, err := productEnv(testOperator())
+		if err != nil {
+			t.Fatalf("productEnv: %v", err)
+		}
+		o := testOperator()
+		o.Product.Registry = ""
+		kept, err := productEnv(o)
+		if err != nil {
+			t.Fatalf("productEnv: %v", err)
+		}
+		fromRegistry := slices.DeleteFunc(all, func(e string) bool { return slices.Contains(kept, e) })
+		if len(fromRegistry) == 0 {
+			t.Fatal("productEnv named nothing from the registry")
+		}
+		for _, tc := range verbs() {
+			t.Run(tc.name, func(t *testing.T) {
+				f := &command.Recorder{}
+				if err := tc.run(testOperator(), f); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				for _, e := range fromRegistry {
+					name, _, _ := strings.Cut(e, "=")
+					if got, ok := envValue(f.Calls()[0].Env, name); ok {
+						t.Errorf("%s = %q, want it unset", name, got)
+					}
+				}
+			})
+		}
+	})
+
 	// A branch tag from the manager names no product, and a push does not need one.
 	t.Run("skips a missing product registry", func(t *testing.T) {
 		for _, tc := range verbs()[1:] {
 			t.Run(tc.name, func(t *testing.T) {
 				o := testOperator()
-				o.ProductRegistry = ""
+				o.Product.Registry = ""
 				f := &command.Recorder{}
 				if err := tc.run(o, f); err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -377,29 +358,38 @@ func TestProductEnv(t *testing.T) {
 		}
 	})
 
-	// The operator deploys its own image too, so a build names where it was pushed.
-	t.Run("names the operator's own image", func(t *testing.T) {
+	// The operator branch's release tool reads where to push from the env.
+	t.Run("names the operator's image", func(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			registries []string
-			wantReg    string
-			wantPath   string
+			variant    Variant
+			want       map[string]string
 		}{
-			{name: "default", registries: []string{"quay.io/calico"}, wantReg: "quay.io/", wantPath: "calico/"},
-			{name: "first of several", registries: []string{"localhost:5000/dev", "quay.io/calico"}, wantReg: "localhost:5000/", wantPath: "dev/"},
+			{
+				name:       "default",
+				registries: []string{"quay.io/tigera"},
+				variant:    Variant{Name: standardVariant},
+				want:       map[string]string{"REGISTRY": "quay.io/tigera", "IMAGE_NAME": Image},
+			},
+			{
+				name:       "a registry without a path, and the variant's image",
+				registries: []string{"localhost:5000"},
+				variant:    Variant{Name: "alt", Image: "operator-alt"},
+				want:       map[string]string{"REGISTRY": "localhost:5000", "IMAGE_NAME": "operator-alt"},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				o := testOperator()
-				o.Registries = tc.registries
+				o.Registry = tc.registries[0]
 				f := &command.Recorder{}
-				if err := Build(o, oneVariant(), false, WithRunner(f), WithValidation(false)); err != nil {
+				if err := Build(o, []Variant{tc.variant}, true, WithRunner(f), WithValidation(false)); err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
-				if got, _ := envValue(f.Calls()[0].Env, "OPERATOR_IMAGE_REGISTRY"); got != tc.wantReg {
-					t.Errorf("OPERATOR_IMAGE_REGISTRY = %q, want %q", got, tc.wantReg)
-				}
-				if got, _ := envValue(f.Calls()[0].Env, "OPERATOR_IMAGE_PATH"); got != tc.wantPath {
-					t.Errorf("OPERATOR_IMAGE_PATH = %q, want %q", got, tc.wantPath)
+				for name, want := range tc.want {
+					if got, _ := envValue(f.Calls()[0].Env, name); got != want {
+						t.Errorf("%s = %q, want %q", name, got, want)
+					}
 				}
 			})
 		}
@@ -409,7 +399,7 @@ func TestProductEnv(t *testing.T) {
 	// twice would take whichever value came later.
 	t.Run("names each variable once", func(t *testing.T) {
 		f := &command.Recorder{}
-		if err := Build(testOperator(), oneVariant(), false, WithRunner(f), WithValidation(false)); err != nil {
+		if err := Build(testOperator(), oneVariant(), true, WithRunner(f), WithValidation(false)); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
@@ -467,25 +457,13 @@ func TestProductEnv(t *testing.T) {
 			})
 		}
 	})
-
-	t.Run("skips the operator's own image for a bare registry", func(t *testing.T) {
-		o := testOperator()
-		o.Registries = []string{"localhost:5000"}
-		f := &command.Recorder{}
-		if err := Publish(o, oneVariant(), "", false, WithRunner(f)); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got, ok := envValue(f.Calls()[0].Env, "OPERATOR_IMAGE_REGISTRY"); ok {
-			t.Errorf("OPERATOR_IMAGE_REGISTRY = %q, want it unset", got)
-		}
-	})
 }
 
 func TestVerbs(t *testing.T) {
 	t.Run("run every variant", func(t *testing.T) {
 		variants := []Variant{
 			{Name: standardVariant},
-			{Name: "alt", Image: "operator-alt", Env: []string{"VARIANT=alt"}},
+			{Name: "alt", Image: "a/operator-alt", Env: []string{"VARIANT=alt"}},
 		}
 		f := &command.Recorder{}
 		if err := Build(testOperator(), variants, false, WithRunner(f), WithValidation(false)); err != nil {
@@ -508,7 +486,7 @@ func TestVerbs(t *testing.T) {
 
 	t.Run("report every variant's error", func(t *testing.T) {
 		f := failingRunner(fmt.Errorf("boom"))
-		variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+		variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "a/operator-alt"}}
 		err := Publish(testOperator(), variants, t.TempDir(), false, WithRunner(f))
 
 		if err := err; err == nil {
@@ -529,18 +507,15 @@ func TestVerbs(t *testing.T) {
 		records := recordsWith(t)
 		variants := []Variant{
 			{Name: standardVariant},
-			{Name: "alt", Image: "operator-alt"},
+			{Name: "alt", Image: "a/operator-alt"},
 		}
-		o := testOperator()
-		o.Registries = []string{"quay.io/a", "quay.io/b"}
 		resolve := fakeResolver{
 			"quay.io/a/operator:v1.44.0":           "sha256:a",
 			"quay.io/a/operator:v1.44.0-arm64":     "sha256:a-arm64",
-			"quay.io/b/operator:v1.44.0":           "sha256:b",
 			"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
-			"quay.io/b/operator-alt:v1.44.0-arm64": "sha256:alt-arm64",
+			"quay.io/a/operator-alt:v1.44.0-arm64": "sha256:alt-arm64",
 		}
-		err := Publish(o, variants, records, false, WithRunner(archesRecorder()),
+		err := Publish(shortOperator(), variants, records, false, WithRunner(&command.Recorder{}),
 			WithResolver(resolve.resolve), WithArches("arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -549,9 +524,8 @@ func TestVerbs(t *testing.T) {
 		want := []string{
 			"quay.io/a/operator:v1.44.0@sha256:a",
 			"quay.io/a/operator:v1.44.0-arm64@sha256:a-arm64",
-			"quay.io/b/operator:v1.44.0@sha256:b",
 			"quay.io/a/operator-alt:v1.44.0@sha256:alt",
-			"quay.io/b/operator-alt:v1.44.0-arm64@sha256:alt-arm64",
+			"quay.io/a/operator-alt:v1.44.0-arm64@sha256:alt-arm64",
 		}
 		if diff := cmp.Diff(want, recordedRefs(t, records, PublishStep)); diff != "" {
 			t.Errorf("refs mismatch (-want +got):\n%s", diff)
@@ -561,7 +535,7 @@ func TestVerbs(t *testing.T) {
 	t.Run("publish records what a failed push left", func(t *testing.T) {
 		records := recordsWith(t)
 		resolve := fakeResolver{"quay.io/a/operator:v1.44.0": "sha256:a"}
-		err := Publish(oneRegistryOperator(), oneVariant(), records, false,
+		err := Publish(shortOperator(), oneVariant(), records, false,
 			WithRunner(failingRunner(fmt.Errorf("boom"))), WithResolver(resolve.resolve))
 		if err == nil {
 			t.Fatal("expected an error, got nil")
@@ -575,7 +549,7 @@ func TestVerbs(t *testing.T) {
 	t.Run("dry run records nothing", func(t *testing.T) {
 		records := recordsWith(t)
 		resolve := fakeResolver{"quay.io/a/operator:v1.44.0": "sha256:a"}
-		err := Publish(oneRegistryOperator(), oneVariant(), records, false,
+		err := Publish(shortOperator(), oneVariant(), records, false,
 			WithRunner(&command.Recorder{}), WithDryRun(true), WithResolver(resolve.resolve))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -589,7 +563,7 @@ func TestVerbs(t *testing.T) {
 		hook := logtest.NewGlobal()
 		t.Cleanup(hook.Reset)
 		resolve := fakeResolver{"quay.io/a/operator:v1.44.0": "sha256:a"}
-		if err := Publish(oneRegistryOperator(), oneVariant(), t.TempDir(), false, WithRunner(&command.Recorder{}), WithDryRun(true),
+		if err := Publish(shortOperator(), oneVariant(), t.TempDir(), false, WithRunner(&command.Recorder{}), WithDryRun(true),
 			WithResolver(resolve.resolve)); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -611,7 +585,7 @@ func TestVerbs(t *testing.T) {
 		}{
 			{
 				name: "build needs a product registry",
-				o:    func(o Operator) Operator { o.ProductRegistry = ""; return o },
+				o:    func(o Operator) Operator { o.Product.Registry = ""; return o },
 				run: func(o Operator) error {
 					return Build(o, oneVariant(), false, WithRunner(&command.Recorder{}), WithValidation(false))
 				},
@@ -619,7 +593,7 @@ func TestVerbs(t *testing.T) {
 			},
 			{
 				name: "hashrelease build needs the product version",
-				o:    func(o Operator) Operator { o.ProductVersion = ""; return o },
+				o:    func(o Operator) Operator { o.Product.Version = ""; return o },
 				run: func(o Operator) error {
 					return Build(o, oneVariant(), true, WithRunner(&command.Recorder{}), WithValidation(false))
 				},
@@ -627,27 +601,43 @@ func TestVerbs(t *testing.T) {
 			},
 			{
 				name: "build needs a registry",
-				o:    func(o Operator) Operator { o.Registries = []string{""}; return o },
+				o:    func(o Operator) Operator { o.Registry = ""; return o },
 				run: func(o Operator) error {
 					return Build(o, oneVariant(), false, WithRunner(&command.Recorder{}), WithValidation(false))
 				},
-				want: "no operator registries specified",
+				want: "no operator registry specified",
 			},
 			{
-				name: "build needs an operator registry with a path",
-				o:    func(o Operator) Operator { o.Registries = []string{"localhost:5000"}; return o },
-				run: func(o Operator) error {
-					return Build(o, oneVariant(), false, WithRunner(&command.Recorder{}), WithValidation(false))
-				},
-				want: "operator registry",
-			},
-			{
-				name: "publish needs registries",
-				o:    func(o Operator) Operator { o.Registries = nil; return o },
+				name: "publish needs a registry",
+				o:    func(o Operator) Operator { o.Registry = ""; return o },
 				run: func(o Operator) error {
 					return Publish(o, oneVariant(), t.TempDir(), false, WithRunner(&command.Recorder{}))
 				},
-				want: "no operator registries specified",
+				want: "no operator registry specified",
+			},
+			{
+				name: "build rejects an image without a path",
+				o:    func(o Operator) Operator { o.Image = "operator"; return o },
+				run: func(o Operator) error {
+					return Build(o, oneVariant(), false, WithRunner(&command.Recorder{}), WithValidation(false))
+				},
+				want: "must be one path segment and a name",
+			},
+			{
+				name: "build rejects an image with a nested path",
+				o:    func(o Operator) Operator { o.Image = "mirror/tigera/operator"; return o },
+				run: func(o Operator) error {
+					return Build(o, oneVariant(), false, WithRunner(&command.Recorder{}), WithValidation(false))
+				},
+				want: "must be one path segment and a name",
+			},
+			{
+				name: "build rejects an image without a name",
+				o:    func(o Operator) Operator { o.Image = "tigera/"; return o },
+				run: func(o Operator) error {
+					return Build(o, oneVariant(), false, WithRunner(&command.Recorder{}), WithValidation(false))
+				},
+				want: "must be one path segment and a name",
 			},
 			{
 				name: "publish needs a version",
@@ -658,12 +648,28 @@ func TestVerbs(t *testing.T) {
 				want: "no version specified",
 			},
 			{
-				name: "publish needs a repository root",
-				o:    func(o Operator) Operator { o.RepoRoot = ""; return o },
+				name: "publish needs the operator checkout",
+				o:    func(o Operator) Operator { o.Dir = ""; return o },
 				run: func(o Operator) error {
 					return Publish(o, oneVariant(), t.TempDir(), false, WithRunner(&command.Recorder{}))
 				},
-				want: "no repository root specified",
+				want: "no operator checkout specified",
+			},
+			{
+				name: "publish needs the checkout to exist",
+				o:    func(o Operator) Operator { o.Dir = filepath.Join(t.TempDir(), "missing"); return o },
+				run: func(o Operator) error {
+					return Publish(o, oneVariant(), t.TempDir(), false, WithRunner(&command.Recorder{}))
+				},
+				want: "operator checkout: stat",
+			},
+			{
+				name: "build needs the checkout to exist",
+				o:    func(o Operator) Operator { o.Dir = filepath.Join(t.TempDir(), "missing"); return o },
+				run: func(o Operator) error {
+					return Build(o, oneVariant(), true, WithRunner(&command.Recorder{}))
+				},
+				want: "operator checkout: stat",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -678,65 +684,77 @@ func TestVerbs(t *testing.T) {
 		}
 	})
 
-	// Without CONFIRM the make targets echo the pushes and exit 0.
-	t.Run("publish latches the push", func(t *testing.T) {
+	// release-build only builds a tagged checkout, so a hashrelease goes
+	// through the operator branch's release tool.
+	t.Run("run the operator branch's release targets", func(t *testing.T) {
 		for _, tc := range []struct {
-			name   string
-			opts   []PublishOption
-			want   string
-			notSet string
+			name string
+			run  func(*command.Recorder) error
+			want []string
 		}{
-			{name: "confirms by default", want: "CONFIRM", notSet: "DRYRUN"},
-			{name: "dry run", opts: []PublishOption{WithDryRun(true)}, want: "DRYRUN", notSet: "CONFIRM"},
+			{name: "build", want: []string{"release"}, run: func(f *command.Recorder) error {
+				return Build(testOperator(), oneVariant(), true, WithRunner(f), WithValidation(false))
+			}},
+			{name: "publish", want: []string{"release-publish"}, run: func(f *command.Recorder) error {
+				return Publish(testOperator(), oneVariant(), "", true, WithRunner(f))
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f := &command.Recorder{}
-				opts := append([]PublishOption{WithRunner(f)}, tc.opts...)
-				if err := Publish(testOperator(), oneVariant(), "", false, opts...); err != nil {
+				if err := tc.run(f); err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
-
-				if len(f.Calls()) != 1 {
-					t.Fatalf("len = %d, want 1", len(f.Calls()))
+				var got []string
+				for _, c := range f.Calls() {
+					if c.Name == "make" {
+						got = append(got, c.Args...)
+					}
 				}
-				got, ok := envValue(f.Calls()[0].Env, tc.want)
-				if !(ok) {
-					t.Errorf("expected true")
-				}
-				if got != "true" {
-					t.Errorf("got %v, want %v", got, "true")
-				}
-				_, set := envValue(f.Calls()[0].Env, tc.notSet)
-				if set {
-					t.Errorf("expected false")
+				if diff := cmp.Diff(tc.want, got); diff != "" {
+					t.Errorf("make args (-want +got):\n%s", diff)
 				}
 			})
 		}
 	})
 
-	t.Run("build marks a release but not a hashrelease", func(t *testing.T) {
+	// The operator branch's release tool has no dry run, so one must not reach it.
+	t.Run("dry run publish runs nothing", func(t *testing.T) {
+		f := &command.Recorder{}
+		if err := Publish(testOperator(), oneVariant(), "", false, WithRunner(f), WithDryRun(true)); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, c := range f.Calls() {
+			if c.Name == "make" {
+				t.Errorf("ran make %v, want no make call", c.Args)
+			}
+		}
+	})
+
+	t.Run("build marks a hashrelease but not a release", func(t *testing.T) {
 		for _, tc := range []struct {
 			hashrelease bool
 			wantSet     bool
 		}{
-			{hashrelease: false, wantSet: true},
-			{hashrelease: true, wantSet: false},
+			{hashrelease: false, wantSet: false},
+			{hashrelease: true, wantSet: true},
 		} {
 			t.Run(fmt.Sprintf("hashrelease=%v", tc.hashrelease), func(t *testing.T) {
 				f := &command.Recorder{}
 				if err := Build(testOperator(), oneVariant(), tc.hashrelease, WithRunner(f), WithValidation(false)); err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
-				_, set := envValue(f.Calls()[0].Env, "RELEASE")
-				if set != tc.wantSet {
-					t.Errorf("got %v, want %v", set, tc.wantSet)
+				if _, set := envValue(f.Calls()[0].Env, "HASHRELEASE"); set != tc.wantSet {
+					t.Errorf("HASHRELEASE set = %v, want %v", set, tc.wantSet)
+				}
+				if _, set := envValue(f.Calls()[0].Env, "RELEASE"); set {
+					t.Error("RELEASE set, want it unset")
 				}
 			})
 		}
 	})
 
 	t.Run("publish resumes from its record", func(t *testing.T) {
-		variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+		variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "a/operator-alt"}}
 		resolve := fakeResolver{
 			"quay.io/a/operator:v1.44.0":     "sha256:a",
 			"quay.io/a/operator-alt:v1.44.0": "sha256:alt",
@@ -782,7 +800,7 @@ func TestVerbs(t *testing.T) {
 					tc.resolve = resolve.resolve
 				}
 				f := &command.Recorder{}
-				err := Publish(oneRegistryOperator(), variants, recordsWith(t, tc.published...), false,
+				err := Publish(shortOperator(), variants, recordsWith(t, tc.published...), false,
 					WithRunner(f), WithResolver(tc.resolve), WithForce(tc.force))
 				if tc.wantErr != "" {
 					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -812,22 +830,17 @@ func (f fakeResolver) resolve(ref string) (string, bool, error) {
 }
 
 func TestResolve(t *testing.T) {
-	twoRegistries := func() Operator {
-		o := oneRegistryOperator()
-		o.Registries = []string{"quay.io/a", "quay.io/b"}
-		return o
-	}
-	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "a/operator-alt"}}
 
-	t.Run("records what exists and needs only the first registry", func(t *testing.T) {
+	t.Run("records what exists", func(t *testing.T) {
 		records := recordsWith(t)
-		f := archesRecorder()
+		f := &command.Recorder{}
 		resolve := fakeResolver{
 			"quay.io/a/operator:v1.44.0":       "sha256:a",
 			"quay.io/a/operator:v1.44.0-arm64": "sha256:a-arm64",
 			"quay.io/a/operator-alt:v1.44.0":   "sha256:alt",
 		}
-		err := Resolve(twoRegistries(), variants, records, WithRunner(f),
+		err := Resolve(shortOperator(), variants, records, WithRunner(f),
 			WithResolver(resolve.resolve), WithArches("arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -837,16 +850,14 @@ func TestResolve(t *testing.T) {
 			t.Errorf("refs mismatch (-want +got):\n%s", diff)
 		}
 		for _, c := range f.Calls() {
-			if _, ok := replyArches(c); !ok {
-				t.Errorf("ran %s %v, want only the arch reads", c.Name, c.Args)
-			}
+			t.Errorf("ran %s %v, want no commands", c.Name, c.Args)
 		}
 	})
 
 	t.Run("reports a missing release tag after recording the rest", func(t *testing.T) {
 		records := recordsWith(t)
 		resolve := fakeResolver{"quay.io/a/operator-alt:v1.44.0": "sha256:alt"}
-		err := Resolve(twoRegistries(), variants, records, WithResolver(resolve.resolve))
+		err := Resolve(shortOperator(), variants, records, WithResolver(resolve.resolve))
 		missing, ok := images.OnlyMissing(err)
 		if !ok {
 			t.Fatalf("got %v, want only missing images", err)
@@ -861,7 +872,7 @@ func TestResolve(t *testing.T) {
 	})
 
 	t.Run("a failed lookup is not a missing image", func(t *testing.T) {
-		err := Resolve(twoRegistries(), oneVariant(), t.TempDir(), WithResolver(func(string) (string, bool, error) {
+		err := Resolve(shortOperator(), oneVariant(), t.TempDir(), WithResolver(func(string) (string, bool, error) {
 			return "", false, fmt.Errorf("unauthorized")
 		}))
 		if err == nil {
@@ -874,7 +885,7 @@ func TestResolve(t *testing.T) {
 }
 
 func TestPublished(t *testing.T) {
-	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "a/operator-alt"}}
 	resolve := fakeResolver{
 		"quay.io/a/operator:v1.44.0":     "sha256:a",
 		"quay.io/a/operator-alt:v1.44.0": "sha256:alt",
@@ -915,7 +926,7 @@ func TestPublished(t *testing.T) {
 				tc.resolve = resolve.resolve
 			}
 			f := &command.Recorder{}
-			err := Published(oneRegistryOperator(), variants, recordsWith(t, tc.published...),
+			err := Published(shortOperator(), variants, recordsWith(t, tc.published...),
 				WithRunner(f), WithResolver(tc.resolve))
 			if len(f.Calls()) != 0 {
 				t.Errorf("ran %v", targets(f))
@@ -933,76 +944,55 @@ func TestPublished(t *testing.T) {
 	}
 }
 
-func TestVariantArches(t *testing.T) {
-	narrow := Variant{Name: "alt", Image: "operator-alt", Env: []string{"VARIANT=alt"}}
-	variants := []Variant{{Name: standardVariant}, narrow}
-	// The narrow variant's Makefile sets ARCHES itself, which only overrides an
-	// ARCHES that reaches make through the environment.
-	runner := func() *command.Recorder {
-		return &command.Recorder{Reply: func(c command.Call) (string, error) {
-			arches, ok := replyArches(c)
-			if variant, _ := envValue(c.Env, "VARIANT"); ok && variant == "alt" {
-				return "amd64", nil
-			}
-			return arches, nil
-		}}
-	}
+func TestArches(t *testing.T) {
+	variants := []Variant{{Name: standardVariant}}
 	resolve := fakeResolver{
-		"quay.io/a/operator-alt:v1.44.0":       "sha256:alt",
-		"quay.io/a/operator-alt:v1.44.0-amd64": "sha256:alt-amd64",
-		"quay.io/a/operator:v1.44.0":           "sha256:a",
-		"quay.io/a/operator:v1.44.0-amd64":     "sha256:a-amd64",
-		"quay.io/a/operator:v1.44.0-arm64":     "sha256:a-arm64",
+		"quay.io/a/operator:v1.44.0":       "sha256:a",
+		"quay.io/a/operator:v1.44.0-amd64": "sha256:a-amd64",
+		"quay.io/a/operator:v1.44.0-arm64": "sha256:a-arm64",
 	}
 	records := func(t *testing.T) string {
-		return recordsWith(t,
-			"quay.io/a/operator-alt@sha256:alt",
-			"quay.io/a/operator-alt@sha256:alt-amd64",
+		return recordsWith(
+			t,
 			"quay.io/a/operator@sha256:a",
 			"quay.io/a/operator@sha256:a-amd64",
 			"quay.io/a/operator@sha256:a-arm64",
 		)
 	}
 
-	// The narrow variant pushes no arm64 tag, so expecting one fails every run.
-	t.Run("published checks only the arches a variant builds", func(t *testing.T) {
-		err := Published(oneRegistryOperator(), variants, records(t),
-			WithRunner(runner()), WithArches("amd64", "arm64"), WithResolver(resolve.resolve))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("a variant that keeps the run's arches needs every arch", func(t *testing.T) {
+	// The operator branches have no valid-arches target to narrow the run's arches.
+	t.Run("published needs every arch the run asks for", func(t *testing.T) {
 		partial := maps.Clone(resolve)
 		delete(partial, "quay.io/a/operator:v1.44.0-arm64")
-		err := Published(oneRegistryOperator(), variants, records(t),
-			WithRunner(runner()), WithArches("amd64", "arm64"), WithResolver(partial.resolve))
+		err := Published(shortOperator(), variants, records(t),
+			WithRunner(&command.Recorder{}), WithArches("amd64", "arm64"), WithResolver(partial.resolve))
 		if err == nil || !strings.HasSuffix(err.Error(), "not published: "+standardVariant) {
-			t.Fatalf("err = %v, want it to name only %s", err, standardVariant)
+			t.Fatalf("err = %v, want it to name %s", err, standardVariant)
 		}
 	})
 
-	t.Run("make gets the run's arches through the environment", func(t *testing.T) {
-		f := runner()
-		err := Build(testOperator(), variants, false,
+	t.Run("the operator's release tool gets the run's arches", func(t *testing.T) {
+		f := &command.Recorder{}
+		err := Build(testOperator(), variants, true,
 			WithRunner(f), WithValidation(false), WithArches("amd64", "arm64"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		for _, c := range f.Calls() {
-			if arches, _ := envValue(c.Env, env.Arches); arches != "amd64 arm64" {
-				t.Errorf("make %v: env ARCHES = %q, want %q", c.Args, arches, "amd64 arm64")
-			}
-			if slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, env.Arches+"=") }) {
-				t.Errorf("make %v: ARCHES on the command line beats the Makefile's own", c.Args)
-			}
+		if len(f.Calls()) != 1 {
+			t.Fatalf("calls = %d, want only the build", len(f.Calls()))
+		}
+		c := f.Calls()[0]
+		if arches, _ := envValue(c.Env, env.OperatorArches); arches != "amd64,arm64" {
+			t.Errorf("make %v: env ARCHS = %q, want %q", c.Args, arches, "amd64,arm64")
+		}
+		if _, set := envValue(c.Env, env.Arches); set {
+			t.Errorf("make %v: ARCHES set, want only ARCHS", c.Args)
 		}
 	})
 }
 
 func TestBuilt(t *testing.T) {
-	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "operator-alt"}}
+	variants := []Variant{{Name: standardVariant}, {Name: "alt", Image: "a/operator-alt"}}
 	for _, tc := range []struct {
 		name    string
 		arches  []string
@@ -1011,17 +1001,16 @@ func TestBuilt(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:   "checks every variant's per-arch and bare tags",
+			name:   "checks every variant's per-arch tags",
 			arches: []string{"amd64", "arm64"},
 			want: []string{
-				"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
-				"quay.io/a/operator:v1.44.0", "quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
+				"quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
+				"quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
 			},
 		},
 		{
-			name:   "skips the bare tag without amd64",
-			arches: []string{"arm64"},
-			want:   []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+			name: "checks the bare tag when no arch is named",
+			want: []string{"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator:v1.44.0"},
 		},
 		{
 			name:    "names a missing image",
@@ -1033,15 +1022,12 @@ func TestBuilt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
-				if arches, ok := replyArches(c); ok {
-					return arches, nil
-				}
 				if c.Args[len(c.Args)-1] == tc.absent {
 					return "", errors.New("no such image")
 				}
 				return "", nil
 			}}
-			err := Built(oneRegistryOperator(), variants, WithRunner(f), WithArches(tc.arches...))
+			err := Built(shortOperator(), variants, WithRunner(f), WithArches(tc.arches...))
 			var got []string
 			for _, c := range f.Calls() {
 				if c.Name == "docker" {
@@ -1065,81 +1051,6 @@ func TestBuilt(t *testing.T) {
 	}
 }
 
-func TestPublishBranchTag(t *testing.T) {
-	t.Run("retags at the branch", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			version string
-			branch  string
-			opts    []PublishOption
-			wantErr bool
-		}{
-			{name: "retags at the branch", version: "v1.44.0", branch: "release-v3.33"},
-			// The chain retags local images under IMAGETAG, so it needs no version.
-			{name: "no version", branch: "release-v3.33"},
-			{name: "no branch", version: "v1.44.0", wantErr: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				o := testOperator()
-				o.Version = tc.version
-				f := &command.Recorder{}
-
-				opts := append([]PublishOption{WithRunner(f)}, tc.opts...)
-				err := PublishBranchTag(o, oneVariant(), tc.branch, opts...)
-				if tc.wantErr {
-					if err := err; err == nil {
-						t.Fatal("expected an error, got nil")
-					}
-					if len(f.Calls()) != 0 {
-						t.Errorf("expected empty, got %v", f.Calls())
-					}
-					return
-				}
-				if err := err; err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				if len(f.Calls()) != 1 {
-					t.Fatalf("len = %d, want 1", len(f.Calls()))
-				}
-				got, ok := envValue(f.Calls()[0].Env, env.ImageTag)
-				if !(ok) {
-					t.Errorf("expected true")
-				}
-				if got != tc.branch {
-					t.Errorf("got %v, want %v", got, tc.branch)
-				}
-				want := []string{"retag-build-images-with-registries push-images-to-registries push-manifests"}
-				if diff := cmp.Diff(want, targets(f)); diff != "" {
-					t.Errorf("targets mismatch (-want +got):\n%s", diff)
-				}
-				if dir := f.Calls()[0].Dir; dir != "/repo/operator" {
-					t.Errorf("ran in %q, want /repo/operator", dir)
-				}
-			})
-		}
-	})
-
-	// No manifest refers to another variant under a branch tag, so the verb drops
-	// them whatever the caller passed.
-	t.Run("standard variant only", func(t *testing.T) {
-		variants := []Variant{
-			{Name: standardVariant},
-			{Name: "alt", Image: "operator-alt", Env: []string{"VARIANT=alt"}},
-		}
-		f := &command.Recorder{}
-		if err := PublishBranchTag(testOperator(), variants, "release-v3.33", WithRunner(f)); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-
-		if len(f.Calls()) != 1 {
-			t.Fatalf("len = %d, want 1", len(f.Calls()))
-		}
-		if got, ok := envValue(f.Calls()[0].Env, "VARIANT"); ok {
-			t.Errorf("VARIANT = %q, want the standard variant", got)
-		}
-	})
-}
-
 // Build comes first, so a test that cannot build takes verbs()[1:].
 func verbs() []struct {
 	name string
@@ -1154,9 +1065,6 @@ func verbs() []struct {
 		}},
 		{name: "publish", run: func(o Operator, f *command.Recorder) error {
 			return Publish(o, oneVariant(), "", false, WithRunner(f))
-		}},
-		{name: "branch tag", run: func(o Operator, f *command.Recorder) error {
-			return PublishBranchTag(o, oneVariant(), "release-v3.33", WithRunner(f))
 		}},
 	}
 }
@@ -1212,26 +1120,96 @@ func TestMetadata(t *testing.T) {
 }
 
 func TestCanPublish(t *testing.T) {
-	o := oneRegistryOperator()
+	o := shortOperator()
+	ref := o.Registry + "/" + o.Image + ":" + o.Version
+	good := "'" + o.Version + "'"
+	missing := errors.New("no such image")
 	for _, tc := range []struct {
 		name    string
-		label   string
-		err     error
-		wantErr bool
+		arches  []string
+		labels  map[string]string
+		want    []string
+		wantErr string
 	}{
-		{name: "the image reports the published version", label: "'" + o.Version + "'"},
-		{name: "the image reports another version", label: "'v1.41.0'", wantErr: true},
-		{name: "the image is missing", err: errors.New("no such image"), wantErr: true},
+		{
+			name:   "every arch reports the published version",
+			arches: []string{"amd64", "arm64"},
+			labels: map[string]string{ref + "-amd64": good, ref + "-arm64": good},
+			want:   []string{ref + "-amd64", ref + "-arm64"},
+		},
+		{
+			name:    "one arch reports another version",
+			arches:  []string{"amd64", "arm64"},
+			labels:  map[string]string{ref + "-amd64": good, ref + "-arm64": "'v1.41.0'"},
+			want:    []string{ref + "-amd64", ref + "-arm64"},
+			wantErr: "version does not match for image " + ref + "-arm64",
+		},
+		{
+			name:    "one arch is missing",
+			arches:  []string{"amd64", "arm64"},
+			labels:  map[string]string{ref + "-arm64": good},
+			want:    []string{ref + "-amd64", ref + "-arm64"},
+			wantErr: "get version from operator image " + ref + "-amd64",
+		},
+		{
+			name:   "no arch named checks the bare tag",
+			labels: map[string]string{ref: good},
+			want:   []string{ref},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &command.Recorder{Reply: func(command.Call) (string, error) { return tc.label, tc.err }}
-			if err := CanPublish(o, WithRunner(f)); (err != nil) != tc.wantErr {
-				t.Errorf("CanPublish() = %v, want error %v", err, tc.wantErr)
+			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				label, ok := tc.labels[c.Args[len(c.Args)-1]]
+				if !ok {
+					return "", missing
+				}
+				return label, nil
+			}}
+			err := CanPublish(o, WithRunner(f), WithArches(tc.arches...))
+			var got []string
+			for _, c := range f.Calls() {
+				got = append(got, c.Args[len(c.Args)-1])
 			}
-			calls := f.Calls()
-			want := Registry(o) + "/" + o.Image + ":" + o.Version
-			if len(calls) != 1 || calls[0].Name != "docker" || calls[0].Args[len(calls[0].Args)-1] != want {
-				t.Errorf("calls = %v, want one docker inspect of %s", calls, want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inspected (-want +got):\n%s", diff)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("CanPublish() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("CanPublish() = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDetermineVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		describe string
+		err      error
+		want     string
+		wantErr  bool
+	}{
+		{name: "first release after the dev tag", describe: "v1.44.0-0.dev-12-g0123456789ab", want: "v1.44.0"},
+		{name: "patch after a release", describe: "v1.44.2-3-g0123456789ab", want: "v1.44.3"},
+		{name: "describe fails", err: errors.New("not a git repository"), wantErr: true},
+		{name: "describe is not a version", describe: "not-a-version", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &command.Recorder{Reply: func(command.Call) (string, error) { return tc.describe, tc.err }}
+			got, err := DetermineVersion(r, "/operator", "0.dev")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got.String() != tc.want {
+				t.Errorf("DetermineVersion() = %q, want %q", got.String(), tc.want)
+			}
+			if calls := r.Calls(); len(calls) != 1 || calls[0].Dir != "/operator" {
+				t.Errorf("calls = %+v, want one git describe in /operator", calls)
 			}
 		})
 	}

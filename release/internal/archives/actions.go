@@ -17,11 +17,14 @@ package archives
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
@@ -156,8 +159,8 @@ func (s settings) write(staging string) error {
 	return nil
 }
 
-// BuildWindows builds the Windows archive into the output directory, beside
-// the release tarball rather than inside it.
+// BuildWindows builds the Windows archive and its install script into the
+// output directory, beside the release tarball rather than inside it.
 func BuildWindows(a Archive, opts ...WindowsOption) error {
 	s, err := newSettings(windowsStep, a, validateWindows, opts)
 	if err != nil {
@@ -166,20 +169,34 @@ func BuildWindows(a Archive, opts ...WindowsOption) error {
 
 	vars := []string{env.Var(env.Version, s.Version)}
 	dir := filepath.Join(s.RepoRoot, windowsComponent)
-	if _, err := command.Make(s.Runner(), dir).Run([]string{windowsArchiveTarget}, command.WithEnv(vars...), command.WithLogFile(s.LogPath(windowsArchiveTarget))); err != nil {
-		return s.Errorf("building %s: %w", windowsArchiveTarget, err)
+	// make skips an existing script, so a stale version would survive.
+	if err := os.Remove(filepath.Join(dir, windowsScriptTarget)); err != nil && !os.IsNotExist(err) {
+		return s.Errorf("clearing stale %s: %w", windowsScriptTarget, err)
+	}
+	for _, target := range []string{windowsArchiveTarget, windowsScriptTarget} {
+		if _, err := command.Make(s.Runner(), dir).Run([]string{target}, command.WithEnv(vars...), command.WithLogFile(s.LogPath(target))); err != nil {
+			return s.Errorf("building %s: %w", target, err)
+		}
 	}
 
-	name := WindowsFileName(s.Version)
-	dst := WindowsDir(s.OutputDir)
-	if err := os.MkdirAll(dst, fsutil.DirPerms); err != nil {
-		return s.Errorf("creating %s: %w", dst, err)
+	for name, dst := range WindowsFiles(s.Archive) {
+		if err := os.MkdirAll(dst, fsutil.DirPerms); err != nil {
+			return s.Errorf("creating %s: %w", dst, err)
+		}
+		if err := fsutil.LinkOrCopyFile(filepath.Join(dir, windowsDistDir, name), filepath.Join(dst, name)); err != nil {
+			return s.Errorf("collecting %s: %w", name, err)
+		}
 	}
-	if err := fsutil.LinkOrCopyFile(filepath.Join(dir, windowsDistDir, name), filepath.Join(dst, name)); err != nil {
-		return s.Errorf("collecting %s: %w", name, err)
-	}
-	s.Logger().WithField("dir", dst).Info("Built Windows archive")
+	s.Logger().WithField("dir", WindowsDir(s.OutputDir)).Info("Built Windows archive")
 	return nil
+}
+
+// WindowsFiles maps each file a Windows build ships to its directory.
+func WindowsFiles(a Archive) map[string]string {
+	return map[string]string{
+		WindowsFileName(a.Version): WindowsDir(a.OutputDir),
+		WindowsScript:              WindowsScriptDir(a.OutputDir),
+	}
 }
 
 // Built fails unless the archive is on disk.
@@ -188,7 +205,14 @@ func Built(a Archive) error {
 }
 
 func WindowsBuilt(a Archive) error {
-	return fsutil.FilePresent(filepath.Join(WindowsDir(a.OutputDir), WindowsFileName(a.Version)))
+	var errs []error
+	files := WindowsFiles(a)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := fsutil.FilePresent(filepath.Join(files[name], name)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func newSettings[O any](step string, a Archive, validate func(a Archive) error, opts []O) (settings, error) {

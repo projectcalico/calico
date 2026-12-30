@@ -160,12 +160,15 @@ func oncePin(pin pinned) pinned {
 }
 
 var (
-	loadPin pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
-		pin, err := pinnedversion.Load(pinLoader(pinConfig(cfg, c), c))
+	generatePin = func(pc pinnedversion.Config, c *cli.Command) (*pinnedversion.Pin, error) {
+		pin, err := pinnedversion.Load(pinLoader(pc, c))
 		if err != nil {
 			return nil, fmt.Errorf("load pin: %w", err)
 		}
 		return pin, nil
+	}
+	loadPin pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
+		return generatePin(pinConfig(cfg, c), c)
 	}
 	pinForBuild        = loadPin
 	builtPin    pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
@@ -191,17 +194,28 @@ func pinLoader(pc pinnedversion.Config, c *cli.Command) pinnedversion.Loader {
 	return l
 }
 
-// A generated pin versions the operator like the product; a release takes the
-// operator's own version from the manifests.
+// A generated pin carries the git describe version, but a release publishes its
+// images at the versions in the manifests.
 func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
-	pin, err := loadPin(cfg, c)
+	pc := pinConfig(cfg, c)
+	// A release's operator is checked out at its version tag, and pinning a
+	// repo moves its checkout to a branch.
+	pc.Repos = nil
+	pin, err := generatePin(pc, c)
 	if err != nil {
 		return nil, err
 	}
-	_, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+	productVer, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
 	if err != nil {
-		return nil, fmt.Errorf("operator version from manifests: %w", err)
+		return nil, fmt.Errorf("versions from manifests: %w", err)
 	}
+	for name, component := range pin.Components {
+		if component.Version == pin.ProductVersion {
+			component.Version = productVer.String()
+			pin.Components[name] = component
+		}
+	}
+	pin.ProductVersion = productVer.String()
 	pin.Operator.Version = operatorVer.String()
 	return pin, nil
 }
@@ -287,9 +301,9 @@ type postreleaseChecks struct {
 	HelmRelease                                                   string
 	Org, Repo, Remote                                             string
 	Images, Registries, HelmRegistries                            []string
-	OperatorRegistry                                              string
+	OperatorRegistry, OperatorImage                               string
 	DownloadURL, ChartIndexURL                                    string
-	SkipImages, SkipOperator, SkipCharts                          bool
+	SkipImages, SkipOperator, SkipCharts, SkipGitHubRelease       bool
 }
 
 // args runs only the checks' own package: a package under it would reject these flags.
@@ -298,7 +312,7 @@ func (p postreleaseChecks) args() ([]string, error) {
 		return nil, fmt.Errorf("no images to check")
 	}
 	if slices.Contains(p.Images, registry.OperatorImage) {
-		return nil, fmt.Errorf("image list includes %s, which the checks take from -operator-registry", registry.OperatorImage)
+		return nil, fmt.Errorf("image list includes %s, which the checks take from -operator-registry and -operator-image", registry.OperatorImage)
 	}
 	args := []string{
 		"--format=testname",
@@ -315,11 +329,13 @@ func (p postreleaseChecks) args() ([]string, error) {
 		"-github-repo-remote=" + p.Remote,
 		"-images=" + strings.Join(p.Images, ","),
 		"-operator-registry=" + p.OperatorRegistry,
+		"-operator-image=" + p.OperatorImage,
 		"-download-url=" + p.DownloadURL,
 		"-chart-index-url=" + p.ChartIndexURL,
 		fmt.Sprintf("-skip-images=%t", p.SkipImages),
 		fmt.Sprintf("-skip-operator=%t", p.SkipOperator),
 		fmt.Sprintf("-skip-charts=%t", p.SkipCharts),
+		fmt.Sprintf("-skip-github-release=%t", p.SkipGitHubRelease),
 	}
 	for _, r := range p.Registries {
 		args = append(args, "-registry="+r)

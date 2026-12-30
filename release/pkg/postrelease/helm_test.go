@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cast"
@@ -26,6 +27,7 @@ func TestHelmCharts(t *testing.T) {
 
 	t.Run("download", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease && downloadURL == "", actionRelease, actionHashrelease)
 		for _, name := range charts.All() {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -57,21 +59,25 @@ func TestHelmCharts(t *testing.T) {
 		for _, reg := range helmRegistries {
 			t.Run(reg, func(t *testing.T) {
 				t.Parallel()
+				// helm matches a version only against a tag without the "v".
+				tags := slices.Compact([]string{tag, strings.TrimPrefix(tag, "v")})
 				for _, name := range charts.All() {
-					t.Run(name, func(t *testing.T) {
-						t.Parallel()
-						dir := t.TempDir()
-						args := []string{"pull", fmt.Sprintf("oci://%s/%s", reg, name), "--version", tag}
-						out, err := command.Runner(commandRunner).Run(helm, args, command.WithDir(dir))
-						if err != nil {
-							t.Fatalf("pulling %s %s from %s: %v\n%s", name, tag, reg, err, out)
-						}
-						c, err := loader.Load(filepath.Join(dir, charts.FileName(name, tag)))
-						if err != nil {
-							t.Fatalf("loading %s from %s: %v", name, reg, err)
-						}
-						validateChart(t, c)
-					})
+					for _, tag := range tags {
+						t.Run(name+"/"+tag, func(t *testing.T) {
+							t.Parallel()
+							dir := t.TempDir()
+							args := []string{"pull", fmt.Sprintf("oci://%s/%s", reg, name), "--version", tag}
+							out, err := command.Runner(commandRunner).Run(helm, args, command.WithDir(dir))
+							if err != nil {
+								t.Fatalf("pulling %s %s from %s: %v\n%s", name, tag, reg, err, out)
+							}
+							c, err := loader.Load(filepath.Join(dir, charts.FileName(name, tag)))
+							if err != nil {
+								t.Fatalf("loading %s from %s: %v", name, reg, err)
+							}
+							validateChart(t, c)
+						})
+					}
 				}
 			})
 		}
@@ -79,6 +85,7 @@ func TestHelmCharts(t *testing.T) {
 
 	t.Run("index", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease && downloadURL == "", actionRelease, actionHashrelease)
 		if chartIndexURL == "" {
 			t.Skip("no -chart-index-url given")
 		}
