@@ -574,7 +574,7 @@ func TestTCPRecycleClosedNATReverseV6(t *testing.T) {
 	Expect(ct[revKey].Type()).To(Equal(conntrack.TypeNormal))
 }
 
-// TestTCPRecycleNeedsFINsBothWays checks that only FINs both ways let a SYN recycle an entry; RST-closed ones are left to GC.
+// TestTCPRecycleNeedsFINsBothWays checks that a SYN recycles an entry only after FINs both ways or a refused SYN.
 func TestTCPRecycleNeedsFINsBothWays(t *testing.T) {
 	RegisterTestingT(t)
 
@@ -594,26 +594,51 @@ func TestTCPRecycleNeedsFINsBothWays(t *testing.T) {
 	defer resetRTMap(rtMap)
 	Expect(rtMap.Update(rtKey, rtVal)).NotTo(HaveOccurred())
 
+	// srcIP < dstIP, so A is the workload, which opens the connection.
 	key := conntrack.NewKey(uint8(ipv4.Protocol), srcIP, 54321, dstIP, 7890)
+	est := conntrack.Leg{SynSeen: true, AckSeen: true, Approved: true}
+
+	with := func(l conntrack.Leg, f func(*conntrack.Leg)) conntrack.Leg {
+		f(&l)
+		return l
+	}
+	opener := func(l *conntrack.Leg) { l.Opener = true }
+	fin := func(l *conntrack.Leg) { l.FinSeen = true }
+	rst := func(l *conntrack.Leg) { l.RstSeen = true }
 
 	for _, tc := range []struct {
 		name           string
-		finA, finB     bool
-		rstA, rstB     bool
+		a, b           conntrack.Leg
 		expectRecycled bool
 	}{
-		{name: "FIN both ways", finA: true, finB: true, expectRecycled: true},
-		{name: "FIN and RST", finA: true, rstB: true},
-		{name: "RST both ways", rstA: true, rstB: true},
+		{name: "FIN both ways", a: with(with(est, opener), fin), b: with(est, fin), expectRecycled: true},
+		{name: "FIN and RST", a: with(with(est, opener), fin), b: with(est, rst)},
+		{name: "RST both ways", a: with(with(est, opener), rst), b: with(est, rst)},
+		{name: "established, server RST", a: with(est, opener), b: with(est, rst)},
+		{
+			name:           "server refused the SYN",
+			a:              conntrack.Leg{SynSeen: true, Opener: true, Approved: true},
+			b:              conntrack.Leg{RstSeen: true},
+			expectRecycled: true,
+		},
+		{
+			name: "client aborted its SYN",
+			a:    conntrack.Leg{SynSeen: true, RstSeen: true, Opener: true, Approved: true},
+		},
+		{
+			name: "Maglev failover entry (no SYN seen), server RST",
+			a:    conntrack.Leg{Opener: true, Approved: true},
+			b:    conntrack.Leg{RstSeen: true, Approved: true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			RegisterTestingT(t)
 			resetCTMap(ctMap)
 			defer resetCTMap(ctMap)
 
-			old := conntrack.NewValueNormal(0, 0,
-				conntrack.Leg{SynSeen: true, AckSeen: true, FinSeen: tc.finA, RstSeen: tc.rstA, Opener: true, Approved: true},
-				conntrack.Leg{SynSeen: true, AckSeen: true, FinSeen: tc.finB, RstSeen: tc.rstB, Approved: true})
+			// A recycled entry is created afresh with packets = 1; a reused one keeps this count.
+			tc.a.Packets = 10
+			old := conntrack.NewValueNormal(0, 0, tc.a, tc.b)
 			Expect(ctMap.Update(key.AsBytes(), old.AsBytes())).NotTo(HaveOccurred())
 
 			bpfIfaceName = "RcF1"
@@ -627,10 +652,405 @@ func TestTCPRecycleNeedsFINsBothWays(t *testing.T) {
 			ct, err := conntrack.LoadMapMem(ctMap)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ct).To(HaveKey(key))
-			// A recycled entry is new: the responder has not ACKed yet.
-			Expect(ct[key].Data().B2A.AckSeen).To(Equal(!tc.expectRecycled))
+			Expect(ct[key].Data().A2B.Packets == 1).To(Equal(tc.expectRecycled))
 		})
 	}
+}
+
+// TestTCPRecycleRefusedConn checks that a SYN reusing a refused connection's tuple starts a new flow, NAT lookup included.
+func TestTCPRecycleRefusedConn(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer func() { bpfIfaceName = "" }()
+
+	const isn = 1000
+
+	natIP := net.IPv4(8, 8, 8, 8).To4()
+	natPort := uint16(666)
+
+	synPkt := func(seq uint32) []byte {
+		_, _, _, _, pkt, err := testPacketV4(nil, nil, &layers.TCP{
+			SrcPort:    54321,
+			DstPort:    7890,
+			SYN:        true,
+			Seq:        seq,
+			DataOffset: 5,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return pkt
+	}
+
+	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
+	rtVal := routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes()
+	defer resetRTMap(rtMap)
+	Expect(rtMap.Update(rtKey, rtVal)).NotTo(HaveOccurred())
+
+	key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
+
+	// retryISN is a second SYN, from a new socket on the same port, before any reply.
+	const retryISN = isn + 3000
+
+	for _, tc := range []struct {
+		name           string
+		retry          bool
+		ack            bool
+		ackSeq         uint32
+		expectRecycled bool
+	}{
+		{name: "RST ACKs the SYN", ack: true, ackSeq: isn + 1, expectRecycled: true},
+		{name: "RST with a wrong ACK", ack: true, ackSeq: isn + 7},
+		{name: "RST without ACK"},
+		{name: "retry with a new ISN, RST ACKs it", retry: true, ack: true, ackSeq: retryISN + 1, expectRecycled: true},
+		// Same packets as a spoofed SYN Y while X is live; we trust the newest SYN.
+		{name: "retry with a new ISN, RST ACKs the old one", retry: true, ack: true, ackSeq: isn + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+			resetCTMap(ctMap)
+			defer resetCTMap(ctMap)
+			defer resetMap(natMap)
+			defer resetMap(natBEMap)
+
+			// No service yet: the SYN gets a NORMAL entry.
+			bpfIfaceName = "RfS1"
+			skbMark = 0
+			runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+				res, err := bpfrun(synPkt(isn))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+			})
+
+			if tc.retry {
+				bpfIfaceName = "RfS0"
+				skbMark = 0
+				runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+					res, err := bpfrun(synPkt(retryISN))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+				})
+			}
+
+			rstIP := *ipv4Default
+			rstIP.SrcIP, rstIP.DstIP = dstIP, srcIP
+			_, _, _, _, rstPkt, err := testPacketV4(nil, &rstIP, &layers.TCP{
+				SrcPort:    7890,
+				DstPort:    54321,
+				RST:        true,
+				ACK:        tc.ack,
+				Ack:        tc.ackSeq,
+				DataOffset: 5,
+			}, nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			// to-WEP only gets packets an ingress program has already marked as seen.
+			bpfIfaceName = "RfR1"
+			skbMark = tcdefs.MarkSeen
+			runBpfTest(t, "calico_to_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+				_, err := bpfrun(rstPkt)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			ct, err := conntrack.LoadMapMem(ctMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ct).To(HaveKey(key))
+			Expect(ct[key].Data().RSTSeen()).To(Equal(tc.expectRecycled),
+				"only an RST that ACKs the SYN is recorded")
+
+			// The service appears; a SYN from the same port must reach it only if the old flow was refused.
+			Expect(natMap.Update(
+				nat.NewNATKey(dstIP, 7890, uint8(layers.IPProtocolTCP)).AsBytes(),
+				nat.NewNATValue(0, 1, 0, 0).AsBytes(),
+			)).NotTo(HaveOccurred())
+			Expect(natBEMap.Update(
+				nat.NewNATBackendKey(0, 0).AsBytes(),
+				nat.NewNATBackendValue(natIP, natPort).AsBytes(),
+			)).NotTo(HaveOccurred())
+
+			bpfIfaceName = "RfS2"
+			skbMark = 0
+			runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+				res, err := bpfrun(synPkt(isn + 5000))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+			})
+
+			ct, err = conntrack.LoadMapMem(ctMap)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ct).To(HaveKey(key))
+			if tc.expectRecycled {
+				Expect(ct[key].Type()).To(Equal(conntrack.TypeNATForward))
+			} else {
+				Expect(ct[key].Type()).To(Equal(conntrack.TypeNormal))
+			}
+		})
+	}
+}
+
+// TestTCPSynAckToRetryNewISN checks that a SYN-ACK to a retry with a new ISN, from a new socket on the same port, marks the handshake.
+func TestTCPSynAckToRetryNewISN(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer func() { bpfIfaceName = "" }()
+
+	const (
+		isn      = 1000
+		retryISN = isn + 3000
+	)
+
+	synPkt := func(seq uint32) []byte {
+		_, _, _, _, pkt, err := testPacketV4(nil, nil, &layers.TCP{
+			SrcPort:    54321,
+			DstPort:    7890,
+			SYN:        true,
+			Seq:        seq,
+			DataOffset: 5,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return pkt
+	}
+
+	resetCTMap(ctMap)
+	defer resetCTMap(ctMap)
+
+	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
+	rtVal := routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes()
+	defer resetRTMap(rtMap)
+	Expect(rtMap.Update(rtKey, rtVal)).NotTo(HaveOccurred())
+
+	key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
+
+	for i, seq := range []uint32{isn, retryISN} {
+		bpfIfaceName = fmt.Sprintf("SrS%d", i)
+		skbMark = 0
+		runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+			res, err := bpfrun(synPkt(seq))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+		})
+	}
+
+	synAckIP := *ipv4Default
+	synAckIP.SrcIP, synAckIP.DstIP = dstIP, srcIP
+	_, _, _, _, synAckPkt, err := testPacketV4(nil, &synAckIP, &layers.TCP{
+		SrcPort:    7890,
+		DstPort:    54321,
+		SYN:        true,
+		ACK:        true,
+		Seq:        5000,
+		Ack:        retryISN + 1,
+		DataOffset: 5,
+	}, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	// to-WEP only gets packets an ingress program has already marked as seen.
+	bpfIfaceName = "SrSA"
+	skbMark = tcdefs.MarkSeen
+	runBpfTest(t, "calico_to_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		_, err := bpfrun(synAckPkt)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(key))
+	// srcIP < dstIP, so B is the server's leg.
+	Expect(ct[key].Data().B2A.SynSeen).To(BeTrue(), "the SYN-ACK to the retry was not matched")
+}
+
+// TestTCPSynFailingRPFKeepsISN checks that a SYN with a new ISN that fails RPF does not replace the stored ISN.
+func TestTCPSynFailingRPFKeepsISN(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer func() { bpfIfaceName = "" }()
+
+	const (
+		isn      = 1000
+		spoofISN = isn + 3000
+		// The UT's skb ifindex is 1; the client is moved to ifindex 2 so packets on 1 fail RPF.
+		clientIfIndex = 2
+	)
+
+	synPkt := func(seq uint32) []byte {
+		_, _, _, _, pkt, err := testPacketV4(nil, nil, &layers.TCP{
+			SrcPort:    54321,
+			DstPort:    7890,
+			SYN:        true,
+			Seq:        seq,
+			DataOffset: 5,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return pkt
+	}
+
+	resetCTMap(ctMap)
+	defer resetCTMap(ctMap)
+
+	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
+	defer resetRTMap(rtMap)
+	Expect(rtMap.Update(rtKey,
+		routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes())).NotTo(HaveOccurred())
+
+	key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
+
+	bpfIfaceName = "SfR1"
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(synPkt(isn))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+	})
+
+	// The client now lives on clientIfIndex, in both the route and its CT leg.
+	Expect(rtMap.Update(rtKey,
+		routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, clientIfIndex).AsBytes())).NotTo(HaveOccurred())
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(key))
+	val := ct[key]
+	// srcIP < dstIP, so A is the client's leg.
+	legA := val.Data().A2B
+	legA.Ifindex = clientIfIndex
+	val.SetLegA2B(legA)
+	Expect(ctMap.Update(key.AsBytes(), val.AsBytes())).NotTo(HaveOccurred())
+
+	// A SYN with the client's address and a new ISN arrives on the wrong interface.
+	bpfIfaceName = "SfR2"
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(synPkt(spoofISN))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_SHOT))
+	})
+
+	synAckIP := *ipv4Default
+	synAckIP.SrcIP, synAckIP.DstIP = dstIP, srcIP
+	_, _, _, _, synAckPkt, err := testPacketV4(nil, &synAckIP, &layers.TCP{
+		SrcPort:    7890,
+		DstPort:    54321,
+		SYN:        true,
+		ACK:        true,
+		Seq:        5000,
+		Ack:        isn + 1,
+		DataOffset: 5,
+	}, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	// to-WEP only gets packets an ingress program has already marked as seen.
+	bpfIfaceName = "SfRA"
+	skbMark = tcdefs.MarkSeen
+	runBpfTest(t, "calico_to_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		_, err := bpfrun(synAckPkt)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	ct, err = conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(key))
+	Expect(ct[key].Data().B2A.SynSeen).To(BeTrue(), "the SYN that failed RPF replaced the stored ISN")
+}
+
+// TestTCPRecycleRefusedNATConn checks that a retry after a service backend refused the SYN gets a fresh backend pick.
+func TestTCPRecycleRefusedNATConn(t *testing.T) {
+	RegisterTestingT(t)
+
+	defer func() { bpfIfaceName = "" }()
+
+	const isn = 1000
+
+	be1IP := net.IPv4(8, 8, 8, 8).To4()
+	be1Port := uint16(666)
+	be2IP := net.IPv4(9, 9, 9, 9).To4()
+	be2Port := uint16(999)
+
+	synPkt := func(seq uint32) []byte {
+		_, _, _, _, pkt, err := testPacketV4(nil, nil, &layers.TCP{
+			SrcPort:    54321,
+			DstPort:    7890,
+			SYN:        true,
+			Seq:        seq,
+			DataOffset: 5,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		return pkt
+	}
+
+	resetCTMap(ctMap)
+	defer resetCTMap(ctMap)
+
+	rtKey := routes.NewKey(srcV4CIDR).AsBytes()
+	rtVal := routes.NewValueWithIfIndex(routes.FlagsLocalWorkload|routes.FlagInIPAMPool, 1).AsBytes()
+	defer resetRTMap(rtMap)
+	Expect(rtMap.Update(rtKey, rtVal)).NotTo(HaveOccurred())
+
+	defer resetMap(natMap)
+	defer resetMap(natBEMap)
+	Expect(natMap.Update(
+		nat.NewNATKey(dstIP, 7890, uint8(layers.IPProtocolTCP)).AsBytes(),
+		nat.NewNATValue(0, 1, 0, 0).AsBytes(),
+	)).NotTo(HaveOccurred())
+	setBackend := func(ip net.IP, port uint16) {
+		Expect(natBEMap.Update(
+			nat.NewNATBackendKey(0, 0).AsBytes(),
+			nat.NewNATBackendValue(ip, port).AsBytes(),
+		)).NotTo(HaveOccurred())
+	}
+	setBackend(be1IP, be1Port)
+
+	fwdKey := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, dstIP, 7890)
+	rev1Key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, be1IP, be1Port)
+	rev2Key := conntrack.NewKey(uint8(layers.IPProtocolTCP), srcIP, 54321, be2IP, be2Port)
+
+	bpfIfaceName = "RfN1"
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(synPkt(isn))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+	})
+
+	// Backend 1 refuses.
+	rstIP := *ipv4Default
+	rstIP.SrcIP, rstIP.DstIP = be1IP, srcIP
+	_, _, _, _, rstPkt, err := testPacketV4(nil, &rstIP, &layers.TCP{
+		SrcPort:    layers.TCPPort(be1Port),
+		DstPort:    54321,
+		RST:        true,
+		ACK:        true,
+		Ack:        isn + 1,
+		DataOffset: 5,
+	}, nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	// to-WEP only gets packets an ingress program has already marked as seen.
+	bpfIfaceName = "RfN2"
+	skbMark = tcdefs.MarkSeen
+	runBpfTest(t, "calico_to_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		_, err := bpfrun(rstPkt)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	ct, err := conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).To(HaveKey(rev1Key))
+	Expect(ct[rev1Key].Data().RSTSeen()).To(BeTrue())
+
+	// The retry hits the forward entry; it must be recycled and NAT pick again.
+	setBackend(be2IP, be2Port)
+	bpfIfaceName = "RfN3"
+	skbMark = 0
+	runBpfTest(t, "calico_from_workload_ep", rulesDefaultAllow, func(bpfrun bpfProgRunFn) {
+		res, err := bpfrun(synPkt(isn + 5000))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Retval).To(Equal(resTC_ACT_REDIRECT))
+	})
+
+	ct, err = conntrack.LoadMapMem(ctMap)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ct).NotTo(HaveKey(rev1Key))
+	Expect(ct).To(HaveKey(rev2Key))
+	Expect(ct[rev2Key].Type()).To(Equal(conntrack.TypeNATReverse))
+	Expect(ct).To(HaveKey(fwdKey))
+	Expect(ct[fwdKey].ReverseNATKey()).To(Equal(rev2Key))
 }
 
 // TestTCPNATCreateOverForwardEntry checks a NAT'd SYN whose post-NAT key holds another flow's forward entry.
