@@ -207,7 +207,7 @@ jobs:
           echo "deps_error=${failed:-false}" >> "$GITHUB_OUTPUT"
           # The log names Enterprise PRs, so it is kept only encrypted.
           if [ "$failed" = "true" ]; then
-            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 \
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache --symmetric --cipher-algo AES256 \
               -o "$RUNNER_TEMP/hold-check-log.gpg" "$RUNNER_TEMP/merge-cat.log" <<<"$LOG_KEY"
           fi
           # Shipped to Job B only inside the encrypted pick artifact.

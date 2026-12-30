@@ -139,7 +139,7 @@ jobs:
           echo "Merge Cat API calls: $(sed -n 's/^api_calls=//p' "$RUNNER_TEMP/merge-cat.out" | tail -n 1)"
           # The log names Enterprise PRs, so it is kept only encrypted.
           if [ "${errors:-1}" != "0" ]; then
-            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 \
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache --symmetric --cipher-algo AES256 \
               -o "$RUNNER_TEMP/sweep-log.gpg" "$RUNNER_TEMP/merge-cat.log" <<<"$LOG_KEY"
           fi
 
