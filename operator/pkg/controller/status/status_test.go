@@ -1342,6 +1342,28 @@ var _ = Describe("Status reporting tests", func() {
 			Expect(issues[0].severity).To(Equal(severityFailing))
 		})
 
+		It("should ignore a Failed pod that is being deleted", func() {
+			pod := &corev1.Pod{
+				ObjectMeta: podMeta,
+				Status: corev1.PodStatus{
+					Phase: corev1.PodFailed,
+					ContainerStatuses: []corev1.ContainerStatus{
+						{
+							Name:  "c1",
+							State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: terminationReasonError, ExitCode: 143}},
+						},
+					},
+				},
+			}
+			// The fake client only keeps a deleted object around when it has a finalizer.
+			pod.Finalizers = []string{"test/keep"}
+			Expect(cl.Create(ctx, pod)).NotTo(HaveOccurred())
+			Expect(sm.diagnosePods("Test", selector, "ns", "", nil)).To(HaveLen(1))
+
+			Expect(cl.Delete(ctx, pod)).NotTo(HaveOccurred())
+			Expect(sm.diagnosePods("Test", selector, "ns", "", nil)).To(BeEmpty())
+		})
+
 		It("should detect running but not ready", func() {
 			Expect(cl.Create(ctx, &corev1.Pod{
 				ObjectMeta: podMeta,

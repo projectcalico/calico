@@ -866,6 +866,12 @@ func (m *statusManager) diagnosePods(workload string, selector *metav1.LabelSele
 
 	var issues []podIssue
 	for _, p := range l.Items {
+		// A container that exits non-zero on SIGTERM leaves its pod Failed until deletion completes,
+		// which is normal during a restart or node drain.
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+
 		isOldRevision := currentRevision != "" && !podMatchesRevision(p, currentRevision)
 
 		if p.Status.Phase == corev1.PodFailed {
