@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/operator"
 )
 
 var globalFlags = append([]cli.Flag{debugFlag}, append(ciFlags, slackFlags...)...)
@@ -108,6 +110,12 @@ var (
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("DEV_TAG_SUFFIX"), defaults.MK(defaults.KeyDevTagSuffix)),
 		Value:    defaults.Builtin(defaults.KeyDevTagSuffix),
 	}
+	versionFlag = &cli.StringFlag{
+		Name:     "version",
+		Category: gitCategory,
+		Usage:    "The release version, such as v3.32.5. Read from git when unset",
+		Sources:  cli.EnvVars("VERSION"),
+	}
 	mainBranchFlag = &cli.StringFlag{
 		Name:     "main-branch",
 		Category: gitCategory,
@@ -182,15 +190,7 @@ var (
 			if b {
 				return nil
 			}
-			if c.Bool(branchCheckFlagName) {
-				return fmt.Errorf("--%s must be set when --%s is set", inverseFlagName(branchCheckFlagName), inverseFlagName(validationFlagName))
-			}
-			// image-scan is only registered on publish commands; only enforce the
-			// dependency where the flag actually exists.
-			if hasFlag(c, imageScanFlagName) && c.Bool(imageScanFlagName) {
-				return fmt.Errorf("--%s must be set when --%s is set", inverseFlagName(imageScanFlagName), inverseFlagName(validationFlagName))
-			}
-			return nil
+			return errors.Join(skipWithValidation(c, branchCheckFlagName), skipWithValidation(c, imageScanFlagName))
 		},
 	}
 	branchCheckFlagName = "branch-check"
@@ -298,35 +298,88 @@ var (
 
 // Operator flags are flags used to interact with Tigera operator repository
 var (
-	operatorBuildCommandFlags = []cli.Flag{
-		operatorRegistryFlag,
-		operatorFlag(envBuildOperator, envReleaseOperator),
+	operatorGitFlags = []cli.Flag{
+		operatorRemoteFlag, operatorOrgFlag, operatorRepoFlag,
+		operatorBranchFlag, operatorDevTagSuffixFlag,
+	}
+	// The operator's own release needs this release's tag and images, so a
+	// release leaves it out by default.
+	operatorBuildCommandFlags = func(hashrelease bool) []cli.Flag {
+		return append(
+			slices.Clone(operatorGitFlags),
+			operatorRegistryFlag, operatorImageFlag,
+			operatorFlag(hashrelease, envBuildOperator, envReleaseOperator),
+		)
+	}
+	operatorPublishCommandFlags = func(hashrelease bool) []cli.Flag {
+		return append(
+			slices.Clone(operatorGitFlags),
+			operatorRegistryFlag, operatorImageFlag,
+			operatorFlag(hashrelease, envPublishOperator, envReleaseOperator),
+		)
 	}
 
-	operatorPublishCommandFlags = []cli.Flag{
-		operatorRegistryFlag,
-		operatorFlag(envPublishOperator, envReleaseOperator),
+	operatorOrgFlag = &cli.StringFlag{
+		Name:     "operator-org",
+		Category: operatorCategory,
+		Usage:    "The GitHub organization of the operator repository",
+		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_ORGANIZATION"), defaults.MK(defaults.KeyOperatorOrganization)),
+		Value:    defaults.TigeraOrg,
+	}
+	operatorRepoFlag = &cli.StringFlag{
+		Name:     "operator-repo",
+		Category: operatorCategory,
+		Usage:    "The GitHub repository of the operator",
+		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_GIT_REPO"), defaults.MK(defaults.KeyOperatorGitRepo)),
+		Value:    operator.Repo,
+	}
+	operatorBranchFlag = &cli.StringFlag{
+		Name:     "operator-branch",
+		Category: operatorCategory,
+		Usage:    "The operator branch to build from",
+		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_BRANCH"), defaults.MK(defaults.KeyOperatorBranch)),
+	}
+	operatorDevTagSuffixFlag = &cli.StringFlag{
+		Name:     "operator-dev-tag-suffix",
+		Category: operatorCategory,
+		Usage:    "The dev tag suffix for the operator",
+		Sources:  cli.EnvVars("OPERATOR_DEV_TAG_SUFFIX"),
+		Value:    operator.DevTagSuffix,
+	}
+	operatorRemoteFlag = &cli.StringFlag{
+		Name:     "operator-remote",
+		Category: operatorCategory,
+		Usage:    "The remote for the operator repository",
+		Sources:  cli.EnvVars("OPERATOR_REMOTE"),
+		Value:    defaults.Builtin(defaults.KeyGitRemote),
 	}
 
 	// Container image flags
-	operatorRegistryFlag = &cli.StringSliceFlag{
+	operatorRegistryFlag = &cli.StringFlag{
 		Name:     "operator-registry",
 		Category: operatorCategory,
-		Usage:    "The registry to use for operator, repeat for multiple registries. If not set, the default registries will be used.",
-		Sources:  cli.EnvVars("OPERATOR_REGISTRY", "OPERATOR_REGISTRIES"),
+		Usage:    "The registry to use for operator. If not set, the default registry will be used.",
+		Sources:  cli.EnvVars("OPERATOR_REGISTRY"),
+	}
+	operatorImageFlag = &cli.StringFlag{
+		Name:     "operator-image",
+		Category: operatorCategory,
+		Usage:    "The operator's image path within its registry. If not set, the default image will be used.",
+		Sources:  cli.EnvVars("OPERATOR_IMAGE"),
 	}
 
-	operatorFlagName   = "operator"
-	envBuildOperator   = "BUILD_OPERATOR"
-	envPublishOperator = "PUBLISH_OPERATOR"
-	envReleaseOperator = "RELEASE_OPERATOR"
-	operatorFlag       = func(envVars ...string) *cli.BoolWithInverseFlag {
+	operatorFlagName    = "operator"
+	envBuildOperator    = "BUILD_OPERATOR"
+	envPublishOperator  = "PUBLISH_OPERATOR"
+	envReleaseOperator  = "RELEASE_OPERATOR"
+	envValidateOperator = "VALIDATE_OPERATOR"
+	operatorFlag        = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
 		return &cli.BoolWithInverseFlag{
 			Name:     operatorFlagName,
 			Category: operatorCategory,
 			Usage:    "Include Tigera operator in the release steps",
 			Sources:  cli.EnvVars(envVars...),
-			Value:    true,
+			Value:    value,
 		}
 	}
 )
@@ -445,6 +498,11 @@ func checkImageScanning(c *cli.Command) error {
 
 // Hashrelease specific flags.
 var (
+	standaloneHashreleaseFlags = append(
+		slices.Clone(operatorGitFlags),
+		hashreleaseFlag, releaseBranchPrefixFlag,
+		operatorRegistryFlag, operatorImageFlag,
+	)
 	hashreleaseFlag = &cli.BoolFlag{
 		Name:     "hashrelease",
 		Category: stepControlCategory,
@@ -521,13 +579,13 @@ const (
 	envReleaseNotes       = "RELEASE_NOTES"
 
 	// Publish-only.
-	envPublishGitRefLegacy  = "PUBLISH_GIT_TAG"
-	envPublishGitRef        = "PUBLISH_GIT_REF"
-	envReleaseGitRef        = "RELEASE_GIT_REF"
-	envCreateGithubRelease  = "CREATE_GITHUB_RELEASE"
-	envReleaseGithubCreate  = "RELEASE_GITHUB_CREATE"
-	envReleaseGithubPublish = "RELEASE_GITHUB_PUBLISH"
-	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
+	envPublishGitRefLegacy   = "PUBLISH_GIT_TAG"
+	envPublishGitRef         = "PUBLISH_GIT_REF"
+	envReleaseGitRef         = "RELEASE_GIT_REF"
+	envCreateGithubRelease   = "CREATE_GITHUB_RELEASE"
+	envReleaseGithubCreate   = "RELEASE_GITHUB_CREATE"
+	envDraftGithubRelease    = "DRAFT_GITHUB_RELEASE"
+	envValidateGithubRelease = "VALIDATE_GITHUB_RELEASE"
 )
 
 var (
@@ -539,12 +597,11 @@ var (
 			archiveImagesFlag(!hashrelease, envArchiveImages, envBuildArchiveImages, envReleaseArchiveImages),
 			binariesFlag,
 			helmChartsFlag(envBuildCharts, envReleaseCharts),
-			helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex),
 			tarballFlag,
 			windowsArchiveFlag(envBuildWindowsArchive, envReleaseWindowsArchive),
 		}
 		if hashrelease {
-			f = append(f, releaseNotesFlag, e2eBinariesFlag)
+			f = append(f, helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex), releaseNotesFlag, e2eBinariesFlag)
 		}
 		return f
 	}
@@ -557,10 +614,9 @@ var (
 			return f
 		}
 		return append(f,
-			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
-			githubReleaseFlag,
-			publishGithubReleaseFlag)
+			createGithubReleaseFlag,
+			draftGithubReleaseFlag)
 	}
 
 	imagesFlag = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
@@ -698,29 +754,33 @@ var (
 		Sources:  cli.EnvVars(envPublishGitRefLegacy, envPublishGitRef, envReleaseGitRef),
 		Value:    true,
 	}
-	publishGithubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "publish-github-release",
+	draftGithubReleaseFlag = &cli.BoolWithInverseFlag{
+		Name:     "draft-github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish the GitHub release; the inverse leaves it as a draft",
-		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithubPublish),
+		Usage:    "Leave the GitHub release as a draft; the inverse publishes it",
+		Sources:  cli.EnvVars(envDraftGithubRelease),
 		Value:    true,
 	}
-	githubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "github-release",
-		Category: stepControlCategory,
-		Usage:    "Create the GitHub release",
-		Sources:  cli.EnvVars(envCreateGithubRelease, envReleaseGithubCreate),
-		Value:    true,
-		Action: func(_ context.Context, _ *cli.Command, b bool) error {
-			if !b {
+	githubReleaseFlag = func(usage string, envVars ...string) *cli.BoolWithInverseFlag {
+		return &cli.BoolWithInverseFlag{
+			Name:     "github-release",
+			Category: stepControlCategory,
+			Usage:    usage,
+			Sources:  cli.EnvVars(envVars...),
+			Value:    true,
+			Action: func(_ context.Context, _ *cli.Command, b bool) error {
+				if !b {
+					return nil
+				}
+				if !github.Authenticated(commandRunner) {
+					return fmt.Errorf("the GitHub release needs GitHub authentication")
+				}
 				return nil
-			}
-			if !github.Authenticated(commandRunner) {
-				return fmt.Errorf("publishing a release needs GitHub authentication")
-			}
-			return nil
-		},
+			},
+		}
 	}
+	createGithubReleaseFlag   = githubReleaseFlag("Create the GitHub release", envCreateGithubRelease, envReleaseGithubCreate)
+	validateGithubReleaseFlag = githubReleaseFlag("Check the published GitHub release", envValidateGithubRelease)
 )
 
 func inverseFlagName(name string) string {
@@ -735,4 +795,18 @@ func hasFlag(c *cli.Command, name string) bool {
 	return slices.ContainsFunc(c.Flags, func(f cli.Flag) bool {
 		return slices.Contains(f.Names(), name)
 	})
+}
+
+// skipWithValidation turns a check off when validation is.
+func skipWithValidation(c *cli.Command, name string) error {
+	if !hasFlag(c, name) {
+		return nil
+	}
+	if c.IsSet(name) {
+		if c.Bool(name) {
+			return fmt.Errorf("--%s cannot be used with --%s", name, inverseFlagName(validationFlagName))
+		}
+		return nil
+	}
+	return c.Set(inverseFlagName(name), "true")
 }

@@ -3,7 +3,9 @@ package postrelease
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 
@@ -28,9 +30,9 @@ func releaseAssets() []string {
 		outputs.MetadataFileName,
 		outputs.SumsFileName,
 		manifests.OCPBundleFileName,
-		archives.WindowsFileName(releaseVersion),
 		archives.ArchiveFileName(archives.Archive{Version: releaseVersion}),
 	}
+	assets = slices.AppendSeq(assets, maps.Keys(archives.WindowsFiles(archives.Archive{Version: releaseVersion})))
 	for _, arch := range linuxArches {
 		assets = append(assets, fmt.Sprintf("%s-linux-%s", binaries.CalicoctlComponent, arch))
 	}
@@ -55,6 +57,7 @@ func TestGitHub(t *testing.T) {
 
 	t.Run("release assets", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease, actionRelease)
 		release, resp, err := githubClient().Repositories.GetReleaseByTag(ctx, githubRepo.Owner, githubRepo.Name, releaseVersion)
 		if err != nil {
 			t.Fatalf("getting release %s: %v", releaseVersion, err)

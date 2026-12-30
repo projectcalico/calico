@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,31 +66,65 @@ func assertRun(t *testing.T, flags []cli.Flag, args []string, wantErr string) {
 }
 
 func TestValidationFlagAction(t *testing.T) {
-	cases := []struct {
+	names := []string{validationFlagName, branchCheckFlagName, imageScanFlagName}
+	scanner := []string{"--image-scanner-api", "https://scan.test", "--image-scanner-token", "t", "--image-scanner-select", "s"}
+	for _, tc := range []struct {
 		name    string
+		env     string
 		args    []string
+		wantOn  []string
 		wantErr string
 	}{
-		{"defaults pass", nil, ""},
-		{"--no-validation alone errors (default branch-check=true)", []string{"--no-validation"}, "--no-branch-check must be set"},
-		{"--no-validation --no-branch-check but image-scan default true errors", []string{"--no-validation", "--no-branch-check"}, "--no-image-scan must be set"},
-		{"all three negated passes", []string{"--no-validation", "--no-branch-check", "--no-image-scan"}, ""},
-		{"--no-branch-check alone passes (dependent disabled, prerequisite still on)", []string{"--no-branch-check"}, ""},
-		{"--no-image-scan alone passes", []string{"--no-image-scan"}, ""},
-	}
-	for _, tc := range cases {
+		{name: "every check is on by default", wantOn: names},
+		{name: "turns off the branch check and image scan", args: []string{"--no-validation"}},
+		{name: "does the same from the environment", env: "false"},
+		{name: "accepts them already off", args: []string{"--no-validation", "--no-branch-check", "--no-image-scan"}},
+		{name: "rejects a branch check", args: []string{"--no-validation", "--branch-check"}, wantErr: "--branch-check cannot be used with --no-validation"},
+		{name: "rejects an image scan", args: append([]string{"--no-validation", "--image-scan"}, scanner...), wantErr: "--image-scan cannot be used with --no-validation"},
+		{name: "leaves the rest on without the branch check", args: []string{"--no-branch-check"}, wantOn: []string{validationFlagName, imageScanFlagName}},
+		{name: "leaves the rest on without the image scan", args: []string{"--no-image-scan"}, wantOn: []string{validationFlagName, branchCheckFlagName}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertRun(t, []cli.Flag{validationFlag, branchCheckFlag, imageScanFlag}, tc.args, tc.wantErr)
+			for _, k := range []string{"VALIDATION", "RELEASE_VALIDATION", "BRANCH_CHECK", "RELEASE_BRANCH_CHECK", "RELEASE_IMAGE_SCAN"} {
+				t.Setenv(k, "")
+				if err := os.Unsetenv(k); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.env != "" {
+				t.Setenv("VALIDATION", tc.env)
+			}
+			var on []string
+			cmd := &cli.Command{
+				Flags: freshFlags(append([]cli.Flag{validationFlag, branchCheckFlag, localFlag}, imageScanFlags...)),
+				Action: func(_ context.Context, c *cli.Command) error {
+					for _, name := range names {
+						if c.Bool(name) {
+							on = append(on, name)
+						}
+					}
+					return nil
+				},
+			}
+			err := cmd.Run(context.Background(), append([]string{"test"}, tc.args...))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("run = %v, want an error containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if !slices.Equal(on, tc.wantOn) {
+				t.Errorf("checks on = %v, want %v", on, tc.wantOn)
+			}
 		})
 	}
-}
 
-// TestValidationFlagActionWithoutImageScan covers the build-side case where
-// imageScanFlag isn't registered. validationFlag.Action must skip the
-// image-scan dependency check rather than misfire.
-func TestValidationFlagActionWithoutImageScan(t *testing.T) {
-	flags := []cli.Flag{validationFlag, branchCheckFlag}
-	assertRun(t, flags, []string{"--no-validation", "--no-branch-check"}, "")
+	t.Run("allows a command with no image scan", func(t *testing.T) {
+		assertRun(t, freshFlags([]cli.Flag{validationFlag, branchCheckFlag}), []string{"--no-validation"}, "")
+	})
 }
 
 func TestHelmChartsFlagAction(t *testing.T) {
@@ -306,36 +341,34 @@ func TestEnvVarPrecedence(t *testing.T) {
 	}
 }
 
-func TestPublishGithubReleaseFlag(t *testing.T) {
+func TestDraftGithubReleaseFlag(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		env  string
 		args []string
 		want bool
 	}{
-		{name: "publishes by default", want: true},
-		{name: "env keeps a draft", env: "false", want: false},
-		{name: "inverse flag keeps a draft", args: []string{"--no-publish-github-release"}, want: false},
-		{name: "flag publishes over the env", env: "false", args: []string{"--publish-github-release"}, want: true},
+		{name: "drafts by default", want: true},
+		{name: "env publishes", env: "false", want: false},
+		{name: "inverse flag publishes over the env", env: "true", args: []string{"--no-draft-github-release"}, want: false},
+		{name: "flag drafts over the env", env: "false", args: []string{"--draft-github-release"}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, env := range []string{envPublishGithubRelease, envReleaseGithubPublish} {
-				t.Setenv(env, "")
-				if err := os.Unsetenv(env); err != nil {
-					t.Fatal(err)
-				}
+			t.Setenv(envDraftGithubRelease, "")
+			if err := os.Unsetenv(envDraftGithubRelease); err != nil {
+				t.Fatal(err)
 			}
 			if tc.env != "" {
-				t.Setenv(envPublishGithubRelease, tc.env)
+				t.Setenv(envDraftGithubRelease, tc.env)
 			}
 			var got bool
 			// A flag keeps its state after one run.
-			fresh := *publishGithubReleaseFlag
+			fresh := *draftGithubReleaseFlag
 			cmd := &cli.Command{
 				Name:  "test",
 				Flags: []cli.Flag{&fresh},
 				Action: func(_ context.Context, c *cli.Command) error {
-					got = c.Bool(publishGithubReleaseFlag.Name)
+					got = c.Bool(draftGithubReleaseFlag.Name)
 					return nil
 				},
 			}
@@ -343,7 +376,7 @@ func TestPublishGithubReleaseFlag(t *testing.T) {
 				t.Fatalf("run: %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("publish = %t, want %t", got, tc.want)
+				t.Errorf("draft = %t, want %t", got, tc.want)
 			}
 		})
 	}

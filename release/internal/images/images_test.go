@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -460,6 +461,56 @@ func TestBuilt(t *testing.T) {
 			t.Errorf("missing (-want +got):\n%s", diff)
 		}
 	})
+}
+
+func TestCanPublish(t *testing.T) {
+	variants := []Variant{
+		{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node"}},
+		{Name: WindowsVariant, Target: "release-windows", ReleaseDirs: []string{"node"}},
+	}
+	node := testRegistry + "/node:" + testVersion
+	for _, tc := range []struct {
+		name    string
+		arches  []string
+		labels  map[string]string // by ref; a ref not listed is not built
+		wantErr []string
+	}{
+		{name: "amd64 checks the bare tag too", arches: []string{"amd64"}, labels: map[string]string{node: testVersion, node + "-amd64": testVersion}},
+		{name: "without amd64 there is no bare tag", arches: []string{"arm64"}, labels: map[string]string{node + "-arm64": testVersion}},
+		{name: "an arch the directory does not build", arches: []string{"arm64", "s390x"}, labels: map[string]string{node + "-arm64": testVersion}},
+		{name: "only arches the directory does not build", arches: []string{"s390x"}},
+		{
+			name: "names every image it rejects", arches: []string{"amd64", "arm64"},
+			labels:  map[string]string{node: testVersion, node + "-amd64": "v0.0.1"},
+			wantErr: []string{"version does not match for image " + node + "-amd64", "get version from image " + node + "-arm64"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				switch {
+				case slices.Contains(c.Args, "valid-arches"):
+					return "amd64 arm64", nil
+				case slices.Contains(c.Args, "build-images"):
+					return "node node-windows", nil
+				case c.Name == "make":
+					return "", nil
+				}
+				if label, ok := tc.labels[c.Args[len(c.Args)-1]]; ok {
+					return label, nil
+				}
+				return "", errors.New("no such image")
+			}}
+			err := CanPublish(testRepoRoot, testVersion, variants, publishOpts(r, WithArches(tc.arches...))...)
+			if len(tc.wantErr) == 0 && err != nil {
+				t.Errorf("CanPublish() = %v, want nil", err)
+			}
+			for _, want := range tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("CanPublish() = %v, want %q", err, want)
+				}
+			}
+		})
+	}
 }
 
 func TestLogPaths(t *testing.T) {
@@ -915,12 +966,11 @@ func TestPrefixedVariantRecordsPrefixedRefs(t *testing.T) {
 	}
 }
 
-// The tarball ships what a user deploys: standard images only, since the
-// Windows images have an archive of their own.
-func TestArchiveSavesStandardImagesOnly(t *testing.T) {
+// Users unpack these by name, so a new image directory must not add to them.
+func TestArchiveSavesOnlyListedImages(t *testing.T) {
 	f := imageNameRunner{images: "node node-windows"}.runner()
 	dir := t.TempDir()
-	sources, err := Archive(testRepoRoot, testVersion, []string{"node"}, archiveOpts(f)...)
+	sources, err := Archive(testRepoRoot, testVersion, nil, archiveOpts(f)...)
 	if err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
@@ -929,16 +979,18 @@ func TestArchiveSavesStandardImagesOnly(t *testing.T) {
 			t.Fatalf("Contribute(%s): %v", a.Name(), err)
 		}
 	}
-	var saved []string
+	got := map[string]string{}
 	for _, c := range f.Calls() {
-		if slices.Contains(c.Args, "save") {
-			saved = append(saved, c.Args[len(c.Args)-1])
+		if i := slices.Index(c.Args, "--output"); i >= 0 {
+			got[filepath.Base(c.Args[i+1])] = c.Args[len(c.Args)-1]
 		}
 	}
-	slices.Sort(saved)
-	want := []string{testRegistry + "/node:" + testVersion}
-	if !slices.Equal(saved, want) {
-		t.Errorf("archived\n got %v\nwant %v", saved, want)
+	want := map[string]string{
+		"calico.tar":      testRegistry + "/calico:" + testVersion,
+		"calico-node.tar": testRegistry + "/node:" + testVersion,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("archived\n got %v\nwant %v", got, want)
 	}
 }
 

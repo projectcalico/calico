@@ -100,7 +100,6 @@ flowchart LR
         sums --> dest{release?}
         dest -- hashrelease --> server[hashrelease server]
         dest -- release --> tag[git tag] --> gh[GitHub release]
-        gh --> index[helm index]
     end
     build --> publish
 ```
@@ -111,8 +110,8 @@ set the order:
 - Registries publish before `metadata.yaml` is written, because metadata records
   the digests they produced.
 - An index goes after everything it names. An index that names a missing file
-  breaks its clients. The helm index goes last, since it points at GitHub
-  release download URLs.
+  breaks its clients. A release's helm index is published outside this flow,
+  since it points at GitHub release download URLs and the release is a draft.
 - `SHA256SUMS`, if written, is the last write into the upload directory, so it
   covers `metadata.yaml` and every other file there.
 - The list stops at the first failure, since a later upload may depend on an

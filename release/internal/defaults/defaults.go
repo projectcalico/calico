@@ -15,6 +15,7 @@
 package defaults
 
 const (
+	TigeraOrg        = "tigera"
 	ProjectCalicoOrg = "projectcalico"
 	CalicoRepoName   = "calico"
 	BirdRepoName     = "bird"
