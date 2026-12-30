@@ -39,9 +39,11 @@ const (
 
 	windowsComponent = "node"
 	windowsDistDir   = "dist"
+	WindowsScript    = "install-calico-windows.ps1"
 
-	// Make target that produces the Windows archive.
+	// Make targets that produce the Windows archive and its install script.
 	windowsArchiveTarget = "release-windows-archive"
+	windowsScriptTarget  = windowsDistDir + "/" + WindowsScript
 
 	WindowsDirName = "windows"
 )
@@ -52,6 +54,10 @@ var (
 	}
 
 	WindowsDir = func(outputDir string) string {
+		return outputDir
+	}
+
+	WindowsScriptDir = func(outputDir string) string {
 		return outputDir
 	}
 
