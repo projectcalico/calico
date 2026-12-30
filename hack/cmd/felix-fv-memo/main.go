@@ -73,6 +73,8 @@ var memoExclusions = map[class][]string{
 		`^felix/bpf-gpl/(include|ut)/`,
 		`^felix/bpf-gpl/[^/]*\.[ch]$`,
 		`^felix/bpf-gpl/(calculate-flags|check-headers|list-objs|list-ut-objs)$`,
+		// The BPF UT runners; only the BPF lanes' with-ut riders run them.
+		`^felix/hack/(bpf-kernels/|run-ut-bpf$)`,
 	}),
 	classBPF: commonExclusions,
 }
@@ -123,6 +125,8 @@ var nonBPFBuild = fvBuild{
 		"./node/pkg/node",
 		// Not run by FV, but a change to how keys are computed must change them.
 		"./hack/cmd/felix-fv-memo",
+		// Runs the batches whose passes the keys cache.
+		"./hack/cmd/vm-runner/...",
 	},
 }
 

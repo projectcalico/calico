@@ -196,6 +196,9 @@ func TestManifestInputs(t *testing.T) {
 		{classBPF, `^felix/bpf/bpf_test\.go$`, true},
 		{classNonBPF, `^felix/bpf/ut/`, false},
 		{classNonBPF, `^felix/bpf/bpf_test\.go$`, false},
+		{classBPF, `^felix/hack/run-ut-bpf$`, true},
+		{classNonBPF, `^felix/hack/run-ut-bpf$`, false},
+		{classNonBPF, `^felix/hack/bpf-kernels/`, false},
 		// Not compiled into anything FV runs.
 		{classNonBPF, `^felix/bpf/mock/`, false},
 		{classNonBPF, `^felix/k8sfv/`, false},
@@ -215,6 +218,10 @@ func TestManifestInputs(t *testing.T) {
 		{classNonBPF, `^kube-controllers/deps\.txt$`, false},
 		{classNonBPF, `^docker/calico/Dockerfile$`, true},
 		{classNonBPF, `^\.semaphore/vms/`, true},
+		// The runner that decides which batches passed, all of its packages.
+		{classNonBPF, `^hack/cmd/vm-runner/main\.go$`, true},
+		{classNonBPF, `^hack/cmd/vm-runner/internal/vmmanager/vmmanager\.go$`, true},
+		{classBPF, `^hack/cmd/vm-runner/internal/worker/worker\.go$`, true},
 	} {
 		files := manifestFiles(t, tc.class)
 		re := regexp.MustCompile(tc.pattern)
