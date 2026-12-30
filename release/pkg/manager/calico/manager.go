@@ -132,7 +132,6 @@ func NewManager(opts ...Option) (*CalicoManager, error) {
 				Registry: registry.DefaultOperatorRegistry,
 				Image:    operator.Image,
 			},
-			Skip: true,
 		},
 	}
 
@@ -161,9 +160,6 @@ func NewManager(opts ...Option) (*CalicoManager, error) {
 type CalicoManager struct {
 	// Allow specification of command runner so it can be overridden in tests.
 	runner command.CommandRunner
-
-	// releaseImages defaults to sweeping the release dirs with make.
-	releaseImages func() ([]string, error)
 
 	// The product code for the release.
 	productCode string
@@ -429,7 +425,7 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 	}
 	nodes = append(
 		nodes,
-		r.operatorNode(),
+		r.operator.Node(),
 		plan.Node{
 			Name:      images.Step,
 			When:      func() bool { return r.images },
@@ -526,16 +522,6 @@ func (r *CalicoManager) createTagNode() plan.Node {
 		Rollback: func() error {
 			return branch.DeleteTag(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String())
 		},
-	}
-}
-
-func (r *CalicoManager) operatorNode() plan.Node {
-	return plan.Node{
-		Name:      operator.Step,
-		Preflight: r.operator.Preflight,
-		Do:        func() error { return r.operator.Do() },
-		When:      func() bool { return !r.operator.Skip },
-		Verify:    r.operator.Verify,
 	}
 }
 
@@ -878,7 +864,7 @@ func (r *CalicoManager) PublishRelease() error {
 func (r *CalicoManager) publishPlan() []plan.Node {
 	nodes := []plan.Node{
 		{Name: prepPublishStep, Preflight: r.publishPrereqs},
-		r.operatorNode(),
+		r.operator.Node(),
 	}
 	checks := map[string]func() error{
 		branch.PushTagStep: r.checkTagAtHEAD,
@@ -909,10 +895,11 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 				if err := r.checkReleaseRegistries(); err != nil {
 					return err
 				}
-				if r.isHashRelease && !r.images {
+				if !r.images {
 					return nil
 				}
-				return r.assertImageVersions()
+				return images.CanPublish(r.repoRoot, r.calicoVersion.String(), r.publishVariants(),
+					images.WithRunner(r.runner), images.WithRegistries(r.imageRegistries...), images.WithArches(r.architectures...))
 			}},
 			Requires: r.beforeImagesPublish(),
 			Verify: func() error {
@@ -1021,56 +1008,6 @@ func (r *CalicoManager) releasedComponents() map[string]registry.Component {
 		released[name] = component
 	}
 	return released
-}
-
-// Check that the images exists with the correct version.
-func (r *CalicoManager) assertImageVersions() error {
-	logrus.Info("Checking built images exists with the correct version")
-	buildInfoVersionRegex := regexp.MustCompile(`(?m)^Version:\s+(.*)$`)
-	list := r.releaseImages
-	if list == nil {
-		list = func() ([]string, error) { return images.ReleaseImages(r.runner, r.repoRoot) }
-	}
-	imgs, err := list()
-	if err != nil {
-		return fmt.Errorf("failed to determine release images: %w", err)
-	}
-	for _, img := range imgs {
-		switch img {
-		case "calico":
-			for _, reg := range r.imageRegistries {
-				out, err := r.docker("run", "--rm", fmt.Sprintf("%s/%s:%s", reg, img, r.calicoVersion.String()), "version")
-				if err != nil {
-					return fmt.Errorf("failed to run get version from %s image: %s", img, err)
-				} else if len(buildInfoVersionRegex.FindStringSubmatch(out)) == 0 {
-					return fmt.Errorf("version does not match for image %s/%s:%s", reg, img, r.calicoVersion.String())
-				}
-			}
-		case "cni-windows", "node-windows":
-			// Skip windows images
-		case "third-party-cni-plugins", "envoy-gateway", "envoy-proxy", "envoy-ratelimit", "istio-install-cni", "istio-pilot", "istio-proxyv2", "istio-ztunnel", "whisker":
-			for _, reg := range r.imageRegistries {
-				out, err := r.docker("inspect", `--format='{{ index .Config.Labels "org.opencontainers.image.version" }}'`, fmt.Sprintf("%s/%s:%s", reg, img, r.calicoVersion.String()))
-				if err != nil {
-					return fmt.Errorf("failed to run get version from %s image: %s", img, err)
-				} else if !strings.Contains(out, r.calicoVersion.String()) {
-					return fmt.Errorf("version does not match for image %s/%s:%s", reg, img, r.calicoVersion.String())
-				}
-			}
-		case "node":
-			for _, reg := range r.imageRegistries {
-				out, err := r.docker("run", "--rm", fmt.Sprintf("%s/%s:%s", reg, img, r.calicoVersion.String()), "versions")
-				if err != nil {
-					return fmt.Errorf("failed to run get version from %s image: %s", img, err)
-				} else if len(buildInfoVersionRegex.FindStringSubmatch(out)) == 0 {
-					return fmt.Errorf("version does not match for image %s/%s:%s", reg, img, r.calicoVersion.String())
-				}
-			}
-		default:
-			return fmt.Errorf("unknown image: %s, update assertion to include validating image", img)
-		}
-	}
-	return nil
 }
 
 // Prerequisites specific to publishing a release.
@@ -1512,10 +1449,6 @@ func (r *CalicoManager) determineBranch() (string, error) {
 		return "", fmt.Errorf("not on a branch")
 	}
 	return strings.TrimSpace(out), nil
-}
-
-func (r *CalicoManager) docker(args ...string) (string, error) {
-	return r.runner.Run("docker", args)
 }
 
 func (r *CalicoManager) git(args ...string) (string, error) {

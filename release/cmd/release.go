@@ -193,7 +193,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 				if err != nil {
 					return err
 				}
-				opts = append(opts, calico.WithComponents(pin.Released()), calico.WithReleaseImages(cfg.ReleaseImages))
+				opts = append(opts, calico.WithComponents(pin.Released()))
 				if reg := c.StringSlice(helmRegistryFlag.Name); len(reg) > 0 {
 					opts = append(opts, calico.WithHelmRegistries(reg))
 				}

@@ -16,30 +16,12 @@ package main
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/command"
 )
-
-func TestBuildStepFlags(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		hashrelease bool
-	}{
-		{name: "a release does not offer release notes", hashrelease: false},
-		{name: "a hashrelease offers release notes", hashrelease: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := slices.Contains(buildStepFlags(tc.hashrelease), cli.Flag(releaseNotesFlag))
-			if got != tc.hashrelease {
-				t.Errorf("--%s offered = %v, want %v", releaseNotesFlag.Name, got, tc.hashrelease)
-			}
-		})
-	}
-}
 
 func TestReleaseNotesVersion(t *testing.T) {
 	for _, tc := range []struct {

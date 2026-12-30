@@ -340,7 +340,6 @@ func TestUploads(t *testing.T) {
 		return &CalicoManager{
 			runner: newFakeRunner(), calicoVersion: testVersion(t, "v3.30.0"), repo: repo,
 			imageRegistries: registries, validate: true,
-			releaseImages: func() ([]string, error) { return nil, errors.New("checked the built images") },
 		}
 	}
 
@@ -408,29 +407,25 @@ func TestUploads(t *testing.T) {
 			t.Fatalf("github.DefaultRepo() = %v, want %v", got, repo)
 		}
 		r := newManager(repo, "example.test/calico")
-		r.releaseImages = func() ([]string, error) { return nil, nil }
 		if err := imagesCheck(r); err != nil {
 			t.Errorf("images Check = %v, want nil", err)
 		}
 	})
 
-	t.Run("a hashrelease checks the images only when it built them", func(t *testing.T) {
-		r := newManager(calicoRepo, defaultRegistries...)
-		r.isHashRelease = true
-		if err := imagesCheck(r); err != nil {
-			t.Errorf("images Check with images skipped = %v, want nil", err)
-		}
-		r.images = true
-		if err := imagesCheck(r); err == nil {
-			t.Error("images Check with images built = nil, want the built images checked")
-		}
-	})
-	t.Run("a release always checks the images", func(t *testing.T) {
-		r := newManager(calicoRepo, defaultRegistries...)
-		if err := imagesCheck(r); err == nil {
-			t.Error("images Check with images skipped = nil, want the images checked")
-		}
-	})
+	// Images left out of a run are already published, and need not be local.
+	for _, hashrelease := range []bool{true, false} {
+		t.Run(fmt.Sprintf("checks the images only when it publishes them, hashrelease %v", hashrelease), func(t *testing.T) {
+			r := newManager(calicoRepo, defaultRegistries...)
+			r.isHashRelease = hashrelease
+			if err := imagesCheck(r); err != nil {
+				t.Errorf("images Check with images skipped = %v, want nil", err)
+			}
+			r.images = true
+			if err := imagesCheck(r); err == nil || !strings.Contains(err.Error(), "images") {
+				t.Errorf("images Check with images on = %v, want the built images checked", err)
+			}
+		})
+	}
 
 	t.Run("helm charts need a registry", func(t *testing.T) {
 		r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), helmCharts: true}
@@ -606,28 +601,6 @@ func TestCheckTagAtHEAD(t *testing.T) {
 			t.Errorf("error %q does not contain %q", err.Error(), sub)
 		}
 	}
-}
-
-func TestAssertImageVersions(t *testing.T) {
-	t.Run("checks the images it is given without sweeping", func(t *testing.T) {
-		const ver = "v3.30.0"
-		f := newFakeRunner().on("docker inspect", ver, nil)
-		r := &CalicoManager{
-			runner:          f,
-			calicoVersion:   testVersion(t, ver),
-			imageRegistries: []string{"quay.io/calico"},
-			releaseImages:   func() ([]string, error) { return []string{"whisker"}, nil },
-		}
-		if err := r.assertImageVersions(); err != nil {
-			t.Fatalf("assertImageVersions: %v", err)
-		}
-		if f.ran("make") {
-			t.Errorf("ran make, want the given list used: %v", f.calls())
-		}
-		if !f.ran("docker inspect") {
-			t.Errorf("did not inspect whisker: %v", f.calls())
-		}
-	})
 }
 
 func TestOwnerFromRemoteURL(t *testing.T) {
