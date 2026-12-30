@@ -57,6 +57,7 @@ type AttachPoint struct {
 	ToHostDrop                    bool
 	DSR                           bool
 	DSROptoutCIDRs                bool
+	NPCrossSubnetEncap            bool
 	SkipEgressRedirect            bool
 	TunnelMTU                     uint16
 	VXLANPort                     uint16
@@ -634,6 +635,10 @@ func (ap *AttachPoint) Configure() *libbpf.TcGlobalData {
 
 	if ap.DSROptoutCIDRs {
 		globalData.Flags |= libbpf.GlobalsNoDSRCidrs
+	}
+
+	if ap.NPCrossSubnetEncap {
+		globalData.Flags |= libbpf.GlobalsNPCrossSubnetEncap
 	}
 
 	if ap.SkipEgressRedirect {

@@ -214,6 +214,38 @@ skip_redir_ifindex:
 		CALI_DEBUG("Redirect directly to interface (%d) failed.", iface);
 		/* fall through to FIB if enabled or the IP stack, don't give up yet. */
 		rc = TC_ACT_UNSPEC;
+	} else if (CALI_F_FROM_HEP && CALI_F_DSR && rc == CALI_RES_REDIR_NODE) {
+		struct bpf_redir_neigh nh_params = {};
+
+#ifdef IPVER6
+		nh_params.nh_family = 10 /* AF_INET6 */;
+		__builtin_memcpy(nh_params.ipv6_nh, &state->ip_dst, sizeof(nh_params.ipv6_nh));
+#else
+		nh_params.nh_family = 2 /* AF_INET */;
+		nh_params.ipv4_nh = state->ip_dst;
+#endif
+
+		if (skb_refresh_validate_ptrs_l4(ctx)) {
+			deny_reason(ctx, CALI_REASON_SHORT);
+			CALI_DEBUG("Too short");
+			goto deny;
+		}
+
+		rc = bpf_redirect_neigh(state->ct_result.ifindex_fwd, &nh_params, sizeof(nh_params), 0);
+		if (rc != TC_ACT_REDIRECT) {
+			/* The host stack would route it by the service address. */
+			CALI_DEBUG("Redirect to node " IP_FMT " failed.", debug_ip(state->ip_dst));
+			goto deny;
+		}
+		counter_inc(ctx, CALI_REDIRECT_NEIGH);
+#ifndef UNITTEST
+#ifdef IPVER6
+		ip_hdr(ctx)->hop_limit--;
+#else
+		ip_dec_ttl(ip_hdr(ctx));
+#endif
+#endif /* UNITTEST - see the FIB path */
+		goto skip_fib;
 	} else if (CALI_F_FROM_HEP && bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_redirect_peer)) {
 		if ((rc = try_redirect_to_peer(ctx)) == TC_ACT_REDIRECT) {
 			goto skip_fib;

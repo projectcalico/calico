@@ -79,6 +79,8 @@ enum cali_globals_flags {
 	CALI_GLOBALS_EGRESS_CONN_LIMIT_CONFIGURED         = 0x00080000,
 	CALI_GLOBALS_RESERVED21                           = 0x00100000,
 	CALI_GLOBALS_RESERVED22                           = 0x00200000,
+	/* Service traffic for a backend node in our own subnet skips the tunnel. */
+	CALI_GLOBALS_NP_CROSS_SUBNET_ENCAP                = 0x00400000,
 };
 
 struct cali_ctlb_globals {

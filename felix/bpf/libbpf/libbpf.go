@@ -576,6 +576,7 @@ const (
 	GlobalsUDPGSOLinearize               uint32 = C.CALI_GLOBALS_UDP_GSO_LINEARIZE
 	GlobalsIngressConnLimitConfigured    uint32 = C.CALI_GLOBALS_INGRESS_CONN_LIMIT_CONFIGURED
 	GlobalsEgressConnLimitConfigured     uint32 = C.CALI_GLOBALS_EGRESS_CONN_LIMIT_CONFIGURED
+	GlobalsNPCrossSubnetEncap            uint32 = C.CALI_GLOBALS_NP_CROSS_SUBNET_ENCAP
 
 	AttachTypeTcxIngress uint32 = C.BPF_TCX_INGRESS
 	AttachTypeTcxEgress  uint32 = C.BPF_TCX_EGRESS

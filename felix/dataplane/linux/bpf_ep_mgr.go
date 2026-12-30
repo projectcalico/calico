@@ -359,6 +359,7 @@ type bpfEndpointManager struct {
 	wg6Port                 uint16
 	dsrEnabled              bool
 	dsrOptoutCidrs          bool
+	npCrossSubnetEncap      bool
 	bpfExtToServiceConnmark int
 	psnatPorts              numorstring.Port
 	commonMaps              *bpfmap.CommonMaps
@@ -639,6 +640,7 @@ func NewBPFEndpointManager(
 		wg6Port:                 uint16(config.Wireguard.ListeningPortV6),
 		dsrEnabled:              config.BPFNodePortDSREnabled,
 		dsrOptoutCidrs:          len(config.BPFDSROptoutCIDRs) > 0,
+		npCrossSubnetEncap:      config.BPFNodePortCrossSubnetEncap,
 		bpfExtToServiceConnmark: config.BPFExtToServiceConnmark,
 		psnatPorts:              config.BPFPSNATPorts,
 		commonMaps:              bpfmaps.CommonMaps,
@@ -3819,6 +3821,7 @@ func (m *bpfEndpointManager) calculateTCAttachPoint(ifaceName string) *tc.Attach
 	// DSR return path and must not get one.
 	ap.DSR = m.dsrEnabled && !ap.IfaceEncaps
 	ap.DSROptoutCIDRs = m.dsrOptoutCidrs
+	ap.NPCrossSubnetEncap = ap.DSR && m.npCrossSubnetEncap
 	ap.LogLevel, ap.LogFilter = m.apLogFilter(ap, ifaceName)
 	ap.VXLANPort = m.vxlanPort
 	ap.VXLANSrcPortMin = m.vxlanSrcPortMin

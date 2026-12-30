@@ -211,6 +211,11 @@ the default `tunnel`) with `BPFDSROptoutCIDRs` for per-destination
 opt-out. DSR is also a prerequisite for
 [Maglev](#maglev-load-balancer).
 
+With `BPFExternalServiceVXLANMode = CrossSubnet`, the ingress node stops
+encapsulating once the flow is known to exist in the backend node's conntrack.
+A plain packet still carries the service address, so the backend node can only
+place it by a conntrack hit: only the tunnel may introduce a flow.
+
 ### Intra-cluster access to NodePorts
 
 It is legal for a pod to connect to a service via a node IP:port

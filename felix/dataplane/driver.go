@@ -507,6 +507,9 @@ func StartDataplaneDriver(
 		if configParams.BPFExternalServiceMode == "dsr" {
 			dpConfig.BPFNodePortDSREnabled = true
 			dpConfig.BPFDSROptoutCIDRs = configParams.BPFDSROptoutCIDRs
+			dpConfig.BPFNodePortCrossSubnetEncap = configParams.BPFExternalServiceVXLANMode == string(apiv3.BPFExternalServiceVXLANModeCrossSubnet)
+		} else if configParams.BPFExternalServiceVXLANMode == string(apiv3.BPFExternalServiceVXLANModeCrossSubnet) {
+			log.Warn("BPFExternalServiceVXLANMode=CrossSubnet has no effect unless BPFExternalServiceMode is DSR.")
 		}
 
 		if configParams.WorkloadSourceSpoofing == "Any" {
