@@ -17,11 +17,13 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -164,6 +166,43 @@ func TestOperatorCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("a publish checks the images of the arches it is given", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			flags []cli.Flag
+		}{
+			{name: "release", flags: releasePublishFlags()},
+			{name: "hashrelease", flags: hashreleasePublishFlags()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := operator.Operator{RepoRoot: t.TempDir(), Version: "v1.44.0", Image: "operator", Registries: []string{"quay.io/a"}}
+				var got []string
+				prev := commandRunner
+				commandRunner = &command.Recorder{Reply: func(c command.Call) (string, error) {
+					if arches, ok := replyArches(c); ok {
+						return arches, nil
+					}
+					got = append(got, c.Args[len(c.Args)-1])
+					return "'" + o.Version + "'", nil
+				}}
+				t.Cleanup(func() { commandRunner = prev })
+
+				cmd := &cli.Command{
+					Flags: freshFlags(tc.flags),
+					Action: func(_ context.Context, c *cli.Command) error {
+						return operatorPublishDriver(c, o, operatorVariants(c), false, t.TempDir(), t.TempDir()).Preflight()
+					},
+				}
+				if err := cmd.Run(context.Background(), []string{"publish", "--architecture", "arm64"}); err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				if want := []string{"quay.io/a/operator:v1.44.0-arm64"}; !slices.Equal(got, want) {
+					t.Errorf("inspected %q, want %q", got, want)
+				}
+			})
+		}
+	})
+
 	t.Run("hashrelease", func(t *testing.T) {
 		cfg := &Config{RepoRootDir: "/repo"}
 		pin := func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
@@ -289,4 +328,47 @@ func TestOperatorCommand(t *testing.T) {
 			t.Errorf("ProductRegistry = %q, want gcr.io/chosen/path", got.ProductRegistry)
 		}
 	})
+}
+
+func TestOperatorDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		wantOn    bool
+		wantCheck bool
+	}{
+		{name: "the operator on gives its steps and its checks", wantOn: true, wantCheck: true},
+		{name: "the operator off gives none of them", args: []string{"--no-operator"}},
+		{name: "validation off drops the publish check", args: []string{"--no-validation"}, wantOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var build, publish operator.Driver
+			c := &cli.Command{
+				Name:  "build",
+				Flags: append([]cli.Flag{operatorFlag()}, freshFlags([]cli.Flag{validationFlag})...),
+				Action: func(_ context.Context, c *cli.Command) error {
+					build = operatorBuildDriver(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
+					publish = operatorPublishDriver(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
+					return nil
+				},
+			}
+			if err := c.Run(context.Background(), append([]string{"build"}, tc.args...)); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			for name, d := range map[string]operator.Driver{"build": build, "publish": publish} {
+				if d.Skip == tc.wantOn {
+					t.Errorf("%s skip = %v, want %v", name, d.Skip, !tc.wantOn)
+				}
+				if (d.Do != nil) != tc.wantOn {
+					t.Errorf("%s step on = %v, want %v", name, d.Do != nil, tc.wantOn)
+				}
+				if (d.Verify != nil) != tc.wantOn {
+					t.Errorf("%s done check on = %v, want %v", name, d.Verify != nil, tc.wantOn)
+				}
+			}
+			if (publish.Preflight != nil) != tc.wantCheck {
+				t.Errorf("publish check on = %v, want %v", publish.Preflight != nil, tc.wantCheck)
+			}
+		})
+	}
 }

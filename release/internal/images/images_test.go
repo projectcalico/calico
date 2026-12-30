@@ -462,6 +462,56 @@ func TestBuilt(t *testing.T) {
 	})
 }
 
+func TestCanPublish(t *testing.T) {
+	variants := []Variant{
+		{Name: StandardVariant, Target: "release-publish", ReleaseDirs: []string{"node"}},
+		{Name: WindowsVariant, Target: "release-windows", ReleaseDirs: []string{"node"}},
+	}
+	node := testRegistry + "/node:" + testVersion
+	for _, tc := range []struct {
+		name    string
+		arches  []string
+		labels  map[string]string // by ref; a ref not listed is not built
+		wantErr []string
+	}{
+		{name: "amd64 checks the bare tag too", arches: []string{"amd64"}, labels: map[string]string{node: testVersion, node + "-amd64": testVersion}},
+		{name: "without amd64 there is no bare tag", arches: []string{"arm64"}, labels: map[string]string{node + "-arm64": testVersion}},
+		{name: "an arch the directory does not build", arches: []string{"arm64", "s390x"}, labels: map[string]string{node + "-arm64": testVersion}},
+		{name: "only arches the directory does not build", arches: []string{"s390x"}},
+		{
+			name: "names every image it rejects", arches: []string{"amd64", "arm64"},
+			labels:  map[string]string{node: testVersion, node + "-amd64": "v0.0.1"},
+			wantErr: []string{"version does not match for image " + node + "-amd64", "get version from image " + node + "-arm64"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				switch {
+				case slices.Contains(c.Args, "valid-arches"):
+					return "amd64 arm64", nil
+				case slices.Contains(c.Args, "build-images"):
+					return "node node-windows", nil
+				case c.Name == "make":
+					return "", nil
+				}
+				if label, ok := tc.labels[c.Args[len(c.Args)-1]]; ok {
+					return label, nil
+				}
+				return "", errors.New("no such image")
+			}}
+			err := CanPublish(testRepoRoot, testVersion, variants, publishOpts(r, WithArches(tc.arches...))...)
+			if len(tc.wantErr) == 0 && err != nil {
+				t.Errorf("CanPublish() = %v, want nil", err)
+			}
+			for _, want := range tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("CanPublish() = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestLogPaths(t *testing.T) {
 	t.Run("no logs dir captures in memory", func(t *testing.T) {
 		f := newFakeRunner(nil)
