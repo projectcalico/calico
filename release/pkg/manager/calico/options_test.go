@@ -70,13 +70,15 @@ func TestNewManager(t *testing.T) {
 		}
 	})
 
-	t.Run("an operator with nothing to do is off", func(t *testing.T) {
-		m, err := NewManager(append(requiredOpts(), WithOperator(operator.Driver{}))...)
-		if err != nil {
-			t.Fatalf("NewManager: %v", err)
+	t.Run("an operator needs something to run", func(t *testing.T) {
+		_, err := NewManager(append(requiredOpts(), WithOperator(operator.Driver{}))...)
+		if want := "nothing to run"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("NewManager() error = %v, want %q", err, want)
 		}
-		if m.operator.Do != nil {
-			t.Error("operator is on")
+	})
+	t.Run("a skipped operator needs nothing to run", func(t *testing.T) {
+		if _, err := NewManager(append(requiredOpts(), WithOperator(operator.Driver{Skip: true}))...); err != nil {
+			t.Errorf("NewManager: %v", err)
 		}
 	})
 
@@ -89,7 +91,7 @@ func TestNewManager(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Run("skipping the operator keeps it configured", func(t *testing.T) {
-		if m.operator.Do == nil {
+		if m.operator.Skip {
 			t.Error("operator is no longer configured")
 		}
 	})
