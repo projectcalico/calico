@@ -313,7 +313,10 @@ maintains the `cali_iface` hash map (key: ifindex,
 `felix/bpf/ifstate/map.go` and `felix/bpf-gpl/ifstate.h`). The value
 carries per-interface flags — notably `IFACE_STATE_V4_READY` /
 `IFACE_STATE_V6_READY` and `IFACE_STATE_WEP` / `IFACE_STATE_HEP` —
-plus the per-direction policy jump-map indices.
+plus the per-direction policy jump-map indices. An interface's entry,
+counters and jump-map slots live as long as the device exists, down or up:
+its attached programs drop every packet without them, and the link may come
+back while Felix is not running.
 
 `fib_approve` (in `felix/bpf-gpl/fib_common.h`) consults this map
 before approving a direct forward. For any connection that is not yet
