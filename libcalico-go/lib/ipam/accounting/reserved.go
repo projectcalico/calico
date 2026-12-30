@@ -199,8 +199,8 @@ func numIPsInPrefix(p netip.Prefix) *big.Int {
 	return new(big.Int).Lsh(big.NewInt(1), uint(p.Addr().BitLen()-p.Bits()))
 }
 
-// ClampToInt converts n to an int, saturating at math.MaxInt rather than wrapping negative. Real pools are far smaller,
-// so this is purely defensive.
+// ClampToInt converts n to an int, saturating at math.MaxInt rather than wrapping negative. Counts over an IPv6 pool
+// of /64 or larger saturate, so report those as big.Ints.
 func ClampToInt(n *big.Int) int {
 	if !n.IsInt64() || n.Int64() > math.MaxInt {
 		return math.MaxInt

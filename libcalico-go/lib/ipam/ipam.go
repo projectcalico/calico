@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"math/bits"
 	"runtime"
 	"slices"
@@ -2383,11 +2384,11 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 		poolUse := &PoolUtilization{
 			Name:     pool.Name,
 			CIDR:     net.MustParseNetwork(pool.Spec.CIDR).IPNet,
-			Capacity: accounting.ClampToInt(counts.Total),
+			Capacity: counts.Total,
 			InUse:    counts.InUse,
 			Cooling:  counts.Cooling,
-			Reserved: accounting.ClampToInt(counts.Reserved),
-			Free:     accounting.ClampToInt(counts.Free()),
+			Reserved: counts.Reserved,
+			Free:     counts.Free(),
 		}
 		for _, b := range tracker.PoolBlockCounts(pool.Name) {
 			poolUse.Blocks = append(poolUse.Blocks, toBlockUtilization(b))
@@ -2398,8 +2399,11 @@ func (c ipamClient) GetUtilization(ctx context.Context, args GetUtilizationArgs)
 	// Blocks no pool claims are listed so stray allocations stay visible. Totals over a 0.0.0.0/0 "pool" would mean nothing, so it has none.
 	if wantAllPools {
 		orphanedBlocks := &PoolUtilization{
-			Name: "orphaned allocation blocks",
-			CIDR: net.MustParseNetwork("0.0.0.0/0").IPNet,
+			Name:     "orphaned allocation blocks",
+			CIDR:     net.MustParseNetwork("0.0.0.0/0").IPNet,
+			Capacity: big.NewInt(0),
+			Reserved: big.NewInt(0),
+			Free:     big.NewInt(0),
 		}
 		for _, counts := range tracker.NoPoolBlockCounts() {
 			orphanedBlocks.Blocks = append(orphanedBlocks.Blocks, toBlockUtilization(counts))

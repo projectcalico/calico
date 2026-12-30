@@ -160,13 +160,66 @@ check_component_logs() {
   return 0
 }
 
+# install_calicoctl_pod - give the tests a kube-system/calicoctl pod to exec
+# into, for clusters that serve no projectcalico.org/v3 API.
+#
+# Installing the cluster doesn't reliably create the pod: that depends on which
+# addons the lane enables.
+# Prefer the manifest URL bz installed the cluster from, so the pod's calicoctl
+# matches the cluster; the latest hashrelease may have moved on since.
+install_calicoctl_pod() {
+  local url hashrel kubectl=("${BZ_LOCAL_DIR}/bin/kubectl" --kubeconfig "${BZ_LOCAL_DIR}/kubeconfig")
+  # bz installs no kubectl into the profile for local-kind with the manual installer.
+  [[ -x "${kubectl[0]}" ]] || kubectl[0]=kubectl
+
+  url="${DOCS_MANIFEST_URL:-}"
+  if [[ -z "${url}" ]]; then
+    url="$("${BZ_LOCAL_DIR}/bin/yq" r "${BZ_HOME}/Taskvars.yml" DOCS_MANIFEST_URL 2>/dev/null)" || url=""
+    [[ "${url}" == "null" ]] && url=""
+  fi
+  if [[ -z "${url}" ]]; then
+    if [[ "${USE_HASH_RELEASE:-true}" != "true" ]]; then
+      echo "[ERROR] CALICOCTL_INSTALL_TYPE=k8s-pod needs DOCS_MANIFEST_URL when USE_HASH_RELEASE is not true"
+      exit 1
+    fi
+    hashrel="${HASHREL_URL:-$(e2e_hashrelease_url)}" || hashrel=""
+    [[ -n "${hashrel}" ]] || { echo "[ERROR] could not look up the hashrelease for calicoctl.yaml"; exit 1; }
+    url="${hashrel%/}/manifests"
+  fi
+  url="${url%/}"
+
+  # Host endpoint specs cut kubelet off on the workers they target, so pin the
+  # pod to the control plane.
+  local pin='.'
+  if [[ -n "$("${kubectl[@]}" get nodes -l node-role.kubernetes.io/control-plane -o name)" ]]; then
+    pin='if .kind == "Pod" then
+           .spec.nodeSelector = {"node-role.kubernetes.io/control-plane": ""}
+           | .spec.tolerations = [{"operator": "Exists", "effect": "NoSchedule"}]
+         else . end'
+  else
+    echo "[WARN] no control-plane node; host endpoint specs may cut off the calicoctl pod"
+  fi
+
+  # A pod banzai's calicoctl:install made is unpinned, and a pod's nodeSelector can't change.
+  "${kubectl[@]}" delete pod calicoctl -n kube-system --ignore-not-found --wait
+
+  echo "[INFO] installing calicoctl pod from ${url}/calicoctl.yaml"
+  "${kubectl[@]}" create --dry-run=client -o json -f "${url}/calicoctl.yaml" \
+    | jq "${pin}" \
+    | "${kubectl[@]}" apply -f - \
+    && "${kubectl[@]}" wait --for=condition=Ready pod/calicoctl -n kube-system --timeout=5m \
+    && "${kubectl[@]}" exec -n kube-system calicoctl -- calicoctl version \
+    || { echo "[ERROR] calicoctl pod did not become usable"; exit 1; }
+}
+
 if [[ -n "${RUN_LOCAL_TESTS:-}" ]]; then
   pushd "${CI_HOME}/${CI_GIT_DIR}" || exit
   if [[ -n "${E2E_PREBUILT:-}" ]]; then
     echo "[INFO] using the prebuilt e2e binary"
   else
     echo "[INFO] building e2e binary from local source..."
-    make -C e2e build |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/${TEST_TYPE}-build.log.gz")
+    # A lane may set KIND_CONFIG to inline YAML, but make reads it as a file path.
+    env -u KIND_CONFIG make -C e2e build |& tee >(gzip --stdout > "${BZ_LOGS_DIR}/${TEST_TYPE}-build.log.gz")
   fi
   E2E_BINARY=/go/src/github.com/projectcalico/calico/e2e/bin/k8s/e2e.test
   popd || exit
@@ -217,6 +270,10 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
 
   pushd "${CI_HOME}/${CI_GIT_DIR}" || exit
 
+  if [[ "${CALICOCTL_INSTALL_TYPE:-}" == "k8s-pod" ]]; then
+    install_calicoctl_pod
+  fi
+
   # Pick a runtime image. The local-build path already pulled
   # calico/go-build to compile the binary, so reusing it for the run
   # step is free. The hashrelease path didn't compile anything, so
@@ -242,7 +299,8 @@ if [[ -n "${E2E_BINARY:-}" ]]; then
   # the runner. Fetch a K8S_VERSION-pinned binary via the repo's `make
   # kubectl` target; it lands in hack/test/kind/ which is bind-mounted into
   # the container, and we prepend that to PATH inside the bash -c below.
-  make kubectl
+  # A lane may set KIND_CONFIG to inline YAML, but make reads it as a file path.
+  env -u KIND_CONFIG make kubectl
 
   # EKS kubeconfigs exec aws-iam-authenticator (PATH lookup), which the stock
   # golang image lacks, so client-go fails before any tests run. The aws-eks

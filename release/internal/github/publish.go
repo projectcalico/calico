@@ -19,6 +19,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -100,6 +101,7 @@ func (l Link) String() string {
 // ReleaseUpload returns a distribution.Upload for a GitHub release, setting up its dependencies and handler.
 func ReleaseUpload(o ReleaseOptions, requires ...string) distribution.Upload {
 	ver := o.Version.String()
+	requires = slices.Clone(requires)
 	if o.Source != "" {
 		requires = append(requires, outputs.MetadataStep)
 	}

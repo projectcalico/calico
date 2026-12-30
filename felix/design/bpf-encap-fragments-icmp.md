@@ -77,7 +77,9 @@ disjoint VNIs. Sending is not filtered.
 - **Upgrade:** the flag can't be toggled on a live device, so
   `vxlanLinksIncompat` recreates `vxlan.calico` once.
 - **Reconcile:** `ensureVNIFilter` (`route_mgr.go`) sets the exact VNI
-  set on every sync pass, repairing VNIs that other programs remove.
+  set on every sync pass, repairing VNIs that other programs remove. A
+  VNI it can't hold (overlay VNI 0 or `0xca11c0`, or one another device
+  owns) makes Felix non-ready via the `VXLANVNIFilter` health reporter.
 - **Classic devices:** a fixed-VNI device can never share a port with a
   flow-based one; the kernel shares a socket only between devices with
   identical receive flags.
@@ -190,6 +192,11 @@ than pinned to a specific device.
   `bpf_skb_set_tunnel_key` (or equivalent) on a flow-based device;
   the device will not apply anything that does not come in via the
   tunnel key.
+- The inner frame of an overlay packet carries the VTEP MACs. The
+  kernel writes them from a neighbour for each remote node IP on the
+  tunnel device. A `*tables` receiver drops any other inner frame as
+  `PACKET_OTHERHOST`; a BPF receiver accepts it, so BPF-only tests
+  do not catch a regression.
 - Keep the positional arguments to `bpf_tc_set_globals` in
   `felix/bpf/libbpf/libbpf.go` aligned with its signature in
   `felix/bpf/libbpf/libbpf_api.h`. The C global-data struct is

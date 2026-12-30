@@ -17,15 +17,19 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/charts"
+	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -103,15 +107,25 @@ var runCharts = func(t *testing.T, args ...string) (*fakeRunner, *Config) {
 	return runChartsIn(t, cfg, args...), cfg
 }
 
+// chartsCLIIndexGets counts downloads of the published index in one run.
+var chartsCLIIndexGets atomic.Int32
+
 // runChartsIn drives the charts command against an existing config, so a test
 // can run twice over one output directory.
 func runChartsIn(t *testing.T, cfg *Config, args ...string) *fakeRunner {
 	t.Helper()
 	r := newFakeRunner()
-	prev, prevResolve := commandRunner, registryDigestResolver
+	chartsCLIIndexGets.Store(0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		chartsCLIIndexGets.Add(1)
+		_, _ = w.Write([]byte("entries:"))
+	}))
+	t.Cleanup(srv.Close)
+	prev, prevResolve, prevRepo := commandRunner, registryDigestResolver, charts.DefaultRepoURL
 	commandRunner = r
 	registryDigestResolver = func(string) (string, bool, error) { return chartsCLIDigest, true, nil }
-	t.Cleanup(func() { commandRunner, registryDigestResolver = prev, prevResolve })
+	charts.DefaultRepoURL = srv.URL
+	t.Cleanup(func() { commandRunner, registryDigestResolver, charts.DefaultRepoURL = prev, prevResolve, prevRepo })
 
 	cmd := chartsCommand(cfg)
 	if err := cmd.Run(context.Background(), append([]string{"charts"}, args...)); err != nil {
@@ -161,7 +175,7 @@ func TestChartsBuildSkipsTheIndexWhenDisabled(t *testing.T) {
 	if r.ran("repo", "index") {
 		t.Error("expected no index build when --no-helm-index is set")
 	}
-	if r.ran("curl") {
+	if chartsCLIIndexGets.Load() != 0 {
 		t.Error("expected no index download when --no-helm-index is set")
 	}
 }
@@ -177,8 +191,8 @@ func TestChartsBuildBuildsTheIndexByDefault(t *testing.T) {
 	if !r.ran("--merge") {
 		t.Error("expected the published index to be merged rather than replaced")
 	}
-	if repo := charts.DefaultRepoURL; !r.ran(repo) {
-		t.Errorf("expected the index at %q to be downloaded", repo)
+	if chartsCLIIndexGets.Load() != 1 {
+		t.Error("expected the published index to be downloaded once")
 	}
 	indexDir := chartsCLIIndexDir(cfg)
 	if _, err := os.Stat(filepath.Join(indexDir, "index.yaml")); err != nil {
@@ -375,8 +389,12 @@ func TestChartsBuildForAHashrelease(t *testing.T) {
 	if !strings.Contains(string(values), pinned) {
 		t.Errorf("expected the chart values rewritten to %s, got %q", pinned, values)
 	}
-	if !r.ran("--url", "gentle-otter") {
-		t.Error("expected the index to point at the hashrelease")
+	want, err := charts.SiteURL(hashreleaseserver.HashreleaseURL("gentle-otter"), filepath.Join(baseHashreleaseOutputDir(cfg.RepoRootDir), "abc123"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.ran("--url", want) {
+		t.Errorf("expected the index to point at %s", want)
 	}
 	if r.ran("--url", "releases/download") {
 		t.Error("expected no GitHub release url for a hashrelease")

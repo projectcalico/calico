@@ -17,6 +17,7 @@ package intdataplane
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -97,8 +98,25 @@ func vxlanMgrWithVNIFilter(overlayVNI uint32) vxlanMgrOption {
 		m.vniFilter = true
 		m.routeMgr.vniFilterSupported = true
 		m.routeMgr.deferVNIFilterRecreate.Store(true)
-		m.routeMgr.tunnelVNIs = []uint32{overlayVNI, bpfnat.NodePortVXLANTunnelVNI}
+		m.routeMgr.overlayVNIErr = checkBPFOverlayVNI(overlayVNI)
+		if m.routeMgr.overlayVNIErr != nil {
+			m.routeMgr.tunnelVNIs = []uint32{bpfnat.NodePortVXLANTunnelVNI}
+		} else {
+			m.routeMgr.tunnelVNIs = []uint32{overlayVNI, bpfnat.NodePortVXLANTunnelVNI}
+		}
 	}
+}
+
+// checkBPFOverlayVNI returns why overlayVNI can't go in the VNI filter. The overlay VNI is
+// VXLANVNI unless it is the fixed ID shared with IPIP/WireGuard, so the error names VXLANVNI.
+func checkBPFOverlayVNI(overlayVNI uint32) error {
+	switch overlayVNI {
+	case 0:
+		return errors.New("VXLANVNI 0 is not supported by the eBPF dataplane: the kernel's VXLAN VNI filter rejects VNI 0")
+	case bpfnat.NodePortVXLANTunnelVNI:
+		return fmt.Errorf("VXLANVNI %d is reserved by the eBPF dataplane for NodePort forwarding", overlayVNI)
+	}
+	return nil
 }
 
 type VXLANFDB interface {
@@ -184,6 +202,9 @@ func newVXLANManagerWithShims(
 
 	for _, o := range opts {
 		o(m)
+	}
+	if m.vniFilter && !m.routeMgr.maintainIPOnly {
+		m.routeMgr.registerVNIFilterHealth()
 	}
 
 	m.routeMgr.setTunnelRouteFunc(m.tunnelRoute)

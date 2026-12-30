@@ -17,7 +17,9 @@ package charts
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -250,7 +252,11 @@ func (s settings) buildIndex() error {
 		}
 	}()
 	// The charts are linked in rather than copied.
+	indexed := Indexed()
 	for _, chart := range s.Names {
+		if !slices.Contains(indexed, chart) {
+			continue
+		}
 		if err := os.Link(s.path(chart), filepath.Join(staging, s.fileName(chart))); err != nil {
 			return s.Errorf("linking %s chart for building helm index: %w", chart, err)
 		}
@@ -277,7 +283,7 @@ func (s settings) buildIndex() error {
 }
 
 func (s settings) downloadIndex() (string, error) {
-	indexURL, err := url.JoinPath(s.Repo(), indexFileName)
+	indexURL, err := url.JoinPath(s.Repo(), IndexFileName)
 	if err != nil {
 		return "", s.Errorf("constructing helm index url: %w", err)
 	}
@@ -285,10 +291,37 @@ func (s settings) downloadIndex() (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), fsutil.DirPerms); err != nil {
 		return "", s.Errorf("creating dir for downloaded helm index: %w", err)
 	}
-	if _, err := s.Runner().Run("curl", []string{"-fsSL", "--retry", "3", indexURL, "-o", dest}); err != nil {
+	for attempt := 0; ; attempt++ {
+		err := download(indexURL, dest)
+		if err == nil {
+			return dest, nil
+		}
+		if attempt < steps.MaxRetries {
+			s.Logger().WithError(err).WithField("attempt", attempt).Warn("Helm index download failed, retrying")
+			continue
+		}
 		return "", s.Errorf("downloading previous helm index from %s: %w", indexURL, err)
 	}
-	return dest, nil
+}
+
+func download(src, dest string) error {
+	resp, err := http.Get(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	out, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func (s settings) present() error {

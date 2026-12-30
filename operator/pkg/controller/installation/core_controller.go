@@ -756,7 +756,42 @@ func mergeProvider(cr *operatorv1.Installation, provider operatorv1.Provider) er
 	return nil
 }
 
+// Reconcile brings the cluster in line with the Installation, and keeps polling while the Installation is being deleted.
+// Teardown waits on things this controller doesn't watch, such as kube-controllers pods terminating, so without
+// the poll a deletion can stall until the periodic reconcile.
 func (r *ReconcileInstallation) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
+	result, err := r.reconcileInstallation(ctx, request)
+	if err != nil {
+		// Errors already get retried with backoff, so there's nothing to add.
+		return result, err
+	}
+	return r.pollWhileTerminating(ctx, result)
+}
+
+// pollWhileTerminating shortens the requeue to FinalizerRemovalRetry while the Installation has a deletion timestamp.
+// It returns the result unchanged once the Installation is gone or isn't being deleted.
+func (r *ReconcileInstallation) pollWhileTerminating(ctx context.Context, result reconcile.Result) (reconcile.Result, error) {
+	instance := &operatorv1.Installation{}
+	if err := r.client.Get(ctx, utils.DefaultInstanceKey, instance); err != nil {
+		// A deleted Installation has nothing left to finalize.
+		if apierrors.IsNotFound(err) {
+			return result, nil
+		}
+		return result, err
+	}
+	if instance.DeletionTimestamp == nil {
+		return result, nil
+	}
+
+	// Keep an existing requeue if it's already sooner than the poll.
+	if result.RequeueAfter == 0 || result.RequeueAfter > utils.FinalizerRemovalRetry {
+		result.RequeueAfter = utils.FinalizerRemovalRetry
+	}
+	return result, nil
+}
+
+// reconcileInstallation runs one pass of the Installation reconcile, including teardown when the Installation is being deleted.
+func (r *ReconcileInstallation) reconcileInstallation(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	reqLogger := log.WithValues("Request.Namespace", request.Namespace, "Request.Name", request.Name)
 	reqLogger.V(2).Info("Reconciling Installation.operator.tigera.io")
 

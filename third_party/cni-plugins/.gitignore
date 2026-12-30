@@ -2,6 +2,7 @@ bin/
 containernetworking-plugins/
 flannel-cni-plugin/
 .containernetworking-plugins-*.cloned
+.containernetworking-plugins-*.patched
 .flannel-cni-plugin-*.cloned
 .cni-plugins.created-*
 .release-*.created

@@ -73,7 +73,7 @@ func (s settings) unitBuilt(u unit) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if len(s.Arches) > 0 && !slices.Contains(s.Arches, "amd64") {
+	if len(s.Arches) > 0 && !slices.Contains(tags, tags[0]+"-amd64") {
 		// Only an amd64 build gets the bare version tag, which unitTags lists first.
 		tags = tags[1:]
 	}
@@ -212,6 +212,9 @@ func Publish(repoRoot, version string, variants []Variant, recordsDir string, co
 	units, err := pending(s, s.units(publishEnv(s)))
 	if err != nil {
 		return errors.Join(depErr, err)
+	}
+	if s.retag != nil {
+		checkRetag(s, units)
 	}
 	if len(units) == 0 {
 		s.Logger().Info("Every image is already published")

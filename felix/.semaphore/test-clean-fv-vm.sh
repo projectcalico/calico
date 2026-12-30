@@ -61,7 +61,11 @@ case "$1" in
       fi
     done ;;
   network) ;;
-  images) [ "${STUB_IMAGES:-}" = none ] || echo felix-test:latest-amd64 ;;
+  images)
+    repo="${!#}"
+    imgs="${STUB_IMAGES:-felix-test:latest-amd64}"
+    [ "$imgs" = none ] && imgs=
+    for i in $imgs; do [ "${i%:*}" = "$repo" ] && echo "$i"; done ;;
   run)
     echo "docker $*" >>"$STUB_LOG"
     [ "${STUB_RUN:-}" != fails ] ;;
@@ -99,6 +103,7 @@ clean() {
   : >"$work/log"
   (cd "$work" && env -u CALICO_DIR_NAME PATH="$work/bin:$PATH" STUB_CONTAINERS="$work/containers" \
     STUB_LOG="$work/log" STUB_RESTART="${2:-}" STUB_STOP="${STUB_STOP:-}" STUB_IMAGES="${STUB_IMAGES:-}" STUB_RUN="${STUB_RUN:-}" \
+    CLEAN_PROBE_IMAGE="${CLEAN_PROBE_IMAGE:-}" \
     felix/.semaphore/clean-fv-vm vm-1 2>"$work/err")
   rc=$?
   err="$(cat "$work/err")"
@@ -121,6 +126,16 @@ check "docker can't start the probe: it says so" grep -q "could not start a prob
 STUB_IMAGES=none clean ""
 check "no felix-test image: clean fails" [ "$rc" -ne 0 ]
 check "no felix-test image: it says so" grep -q "no felix-test image" <<<"$err"
+
+STUB_IMAGES=calico/go-build:1.27 clean ""
+check "only another image: clean fails" [ "$rc" -ne 0 ]
+
+STUB_IMAGES=calico/go-build:1.27 CLEAN_PROBE_IMAGE=calico/go-build clean ""
+check "a lane's own probe image: clean succeeds" [ "$rc" -eq 0 ]
+check "a lane's own probe image: docker is probed with it" grep -q "^docker run .* calico/go-build:1.27 300$" <<<"$log"
+
+CLEAN_PROBE_IMAGE=calico/go-build clean ""
+check "no image of the lane's: it says which" grep -q "no calico/go-build image" <<<"$err"
 
 clean $'a live\nb live\n'
 check "removable containers: clean succeeds" [ "$rc" -eq 0 ]

@@ -4,7 +4,7 @@
 # The project Go version
 GO_VERSION=1.27.5
 # Version of Kubernetes to use for dependencies, tests, registry.k8s.io/kubectl, and kubectl binary release.
-K8S_VERSION=v1.38.0-beta.0
+K8S_VERSION=v1.38.0
 # The version of LLVM to use for go-build and calico/base images.
 LLVM_VERSION=22.1.8
 # Calico toolchain versions and the calico/base image to use.
@@ -20,7 +20,7 @@ CALICO_BASE_VER=ubi9-1796761400
 # Version of various tools used in the build and tests.
 COREDNS_VERSION=1.5.2
 DOCKER_DIND_VERSION=28.5.2
-ETCD_VERSION=v3.5.31
+ETCD_VERSION=v3.5.36
 GHR_VERSION=v0.18.3
 GITHUB_CLI_VERSION=2.94.0
 HELM_VERSION=v3.21.1
@@ -54,7 +54,7 @@ GIT_REPO_SLUG ?= $(ORGANIZATION)/$(GIT_REPO)
 GIT_USE_SSH = true
 
 # The version of BIRD to use for calico/node builds and confd tests.
-BIRD_VERSION=v0.3.3-211-g9111ec3c
+BIRD_VERSION=v0.3.3-223-gdfb7352a
 
 # DEV_REGISTRIES configures the container image registries which are built from this
 # repository. By default, just build images with calico/. Allow this variable to be overridden,

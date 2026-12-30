@@ -274,6 +274,29 @@ var _ = Describe("ComponentRendering", func() {
 		}
 	})
 
+	It("should reference the pull secrets without rendering a copy of them", func() {
+		cfg := &whisker.Configuration{
+			Installation: &operatorv1.InstallationSpec{
+				KubernetesProvider: operatorv1.ProviderGKE,
+				Variant:            operatorv1.Calico,
+			},
+			PullSecrets:           []*corev1.Secret{{ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "tigera-operator"}}},
+			TrustedCertBundle:     defaultTrustedCertBundle,
+			WhiskerKeyPair:        defaultWhiskerKeyPair,
+			WhiskerBackendKeyPair: defaultTLSKeyPair,
+			Whisker:               &operatorv1.Whisker{Spec: operatorv1.WhiskerSpec{Notifications: ptr.To(operatorv1.Enabled)}},
+		}
+		objsToCreate, _ := whisker.Whisker(cfg).Objects()
+
+		// The Installation controller owns the copy in calico-system, so Whisker must not render one.
+		_, err := rtest.GetResourceOfType[*corev1.Secret](objsToCreate, "pull-secret", whisker.WhiskerNamespace)
+		Expect(err).To(HaveOccurred())
+
+		d, err := rtest.GetResourceOfType[*appsv1.Deployment](objsToCreate, whisker.WhiskerDeploymentName, whisker.WhiskerNamespace)
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(d.Spec.Template.Spec.ImagePullSecrets).To(ConsistOf(corev1.LocalObjectReference{Name: "pull-secret"}))
+	})
+
 	It("should render a service with HTTPS port", func() {
 		cfg := &whisker.Configuration{
 			Installation: &operatorv1.InstallationSpec{

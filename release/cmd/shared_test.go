@@ -26,6 +26,8 @@ import (
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/env"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -42,12 +44,30 @@ func newFakeRunner() *fakeRunner {
 		if len(c.Args) > 2 && c.Args[0] == "repo" && c.Args[1] == "index" {
 			_ = os.WriteFile(filepath.Join(c.Args[2], "index.yaml"), []byte("entries:"), 0o644)
 		}
+		if arches, ok := replyArches(c); ok {
+			return arches, nil
+		}
 		if slices.Contains(c.Args, "build-images") {
 			// The publish asks each directory for its image names.
 			return "calico calico-windows", nil
 		}
 		return "", nil
 	}}}
+}
+
+// replyArches answers make valid-arches as lib.Makefile does for a Makefile
+// that keeps the ARCHES it is given.
+func replyArches(c command.Call) (string, bool) {
+	if c.Name != "make" || !slices.Contains(c.Args, "valid-arches") {
+		return "", false
+	}
+	arches := ""
+	for _, kv := range c.Env {
+		if v, ok := strings.CutPrefix(kv, env.Arches+"="); ok {
+			arches = v
+		}
+	}
+	return arches, true
 }
 
 // dirAndArgs lets a match name the dir a command ran in as if it were an arg.
@@ -75,10 +95,13 @@ func (r *fakeRunner) envs() [][]string {
 	return out
 }
 
+// logPaths skips calls that write no log, such as make reading a value.
 func (r *fakeRunner) logPaths() []string {
 	var out []string
 	for _, c := range r.Calls() {
-		out = append(out, c.LogFile)
+		if c.LogFile != "" {
+			out = append(out, c.LogFile)
+		}
 	}
 	return out
 }
@@ -348,6 +371,98 @@ func TestPinForRelease(t *testing.T) {
 		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) { return &pinnedversion.Pin{}, nil }
 		if _, err := pinForRelease(&Config{RepoRootDir: t.TempDir()}, nil); err == nil {
 			t.Error("pinForRelease succeeded without manifests")
+		}
+	})
+}
+
+func TestPostreleaseChecksArgs(t *testing.T) {
+	base := postreleaseChecks{
+		Action:           "release",
+		RepoRoot:         "/repo",
+		HelmRelease:      "1",
+		Images:           []string{"node", "cni"},
+		Registries:       []string{"quay.io/calico", "docker.io/calico"},
+		OperatorRegistry: "quay.io/tigera",
+		HelmRegistries:   []string{"quay.io/calico/charts"},
+	}
+	t.Run("runs only the checks' own package", func(t *testing.T) {
+		args, err := base.args()
+		if err != nil {
+			t.Fatalf("args: %v", err)
+		}
+		if slices.Contains(args, "./...") || !slices.Contains(args, ".") {
+			t.Errorf("args %v: want package . and not ./...", args)
+		}
+	})
+	t.Run("passes the action and each run registry", func(t *testing.T) {
+		p := base
+		p.Registries = []string{"example.com/custom"}
+		args, err := p.args()
+		if err != nil {
+			t.Fatalf("args: %v", err)
+		}
+		for _, want := range []string{"-action=release", "-repo-root=/repo", "-helm-release=1", "-images=node,cni", "-registry=example.com/custom", "-operator-registry=quay.io/tigera", "-helm-registry=quay.io/calico/charts"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("args %v: missing %s", args, want)
+			}
+		}
+		if slices.Contains(args, "-registry=quay.io/calico") {
+			t.Errorf("args %v: carry a registry the run did not use", args)
+		}
+	})
+	t.Run("rejects the operator in the image list", func(t *testing.T) {
+		p := base
+		p.Images = []string{"node", "operator"}
+		if _, err := p.args(); err == nil {
+			t.Error("args: want an error for the operator image")
+		}
+	})
+	t.Run("rejects an empty image list", func(t *testing.T) {
+		p := base
+		p.Images = nil
+		if _, err := p.args(); err == nil {
+			t.Error("args: want an error for no images")
+		}
+	})
+}
+
+func TestImagesToCheck(t *testing.T) {
+	const productVer = "v3.31.0-1-gabc"
+	op := operator.Operator{Version: "v1.40.0-1-gdef", Image: registry.OperatorImage, Registries: []string{"quay.io/calico"}}
+	orig := operator.Variants
+	t.Cleanup(func() { operator.Variants = orig })
+	operator.Variants = func() []operator.Variant { return []operator.Variant{{Name: "standard"}} }
+
+	t.Run("names images by version and skips those with their own check", func(t *testing.T) {
+		imgs := map[string]registry.Component{
+			"node":                 {Image: "node", Version: productVer},
+			"addon":                {Image: "addon", Version: "v1.2.3-4-g567"},
+			"flannel":              pinnedversion.FlannelComponent,
+			registry.OperatorImage: {Image: registry.OperatorImage, Version: op.Version, Registry: "quay.io/calico"},
+		}
+		want := []string{"addon:v1.2.3-4-g567", "node"}
+		if diff := cmp.Diff(want, imagesToCheck(imgs, productVer, op)); diff != "" {
+			t.Errorf("imagesToCheck (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("lists an image two components share once", func(t *testing.T) {
+		imgs := map[string]registry.Component{
+			"cni-windows":   {Image: "cni-windows", Version: productVer},
+			"cni-windows-2": {Image: "cni-windows", Version: productVer},
+		}
+		if diff := cmp.Diff([]string{"cni-windows"}, imagesToCheck(imgs, productVer, op)); diff != "" {
+			t.Errorf("imagesToCheck (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("adds each operator variant with an image of its own", func(t *testing.T) {
+		operator.Variants = func() []operator.Variant {
+			return []operator.Variant{{Name: "standard"}, {Name: "other", Image: "operator-other"}}
+		}
+		got := imagesToCheck(map[string]registry.Component{}, productVer, op)
+		if diff := cmp.Diff([]string{"operator-other:" + op.Version}, got); diff != "" {
+			t.Errorf("imagesToCheck (-want +got):\n%s", diff)
 		}
 	})
 }

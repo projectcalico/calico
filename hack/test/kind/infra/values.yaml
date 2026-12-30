@@ -9,9 +9,8 @@ installation:
   # Disable HA control plane.
   controlPlaneReplicas: 1
 
-  # Disable CSI / flexVolume as they are not used by these tests.
+  # Disable CSI as it is not used by these tests.
   kubeletVolumePluginPath: "None"
-  flexVolumePath: "None"
 
   # kind node images already ship the upstream CNI plugins under /opt/cni/bin,
   # so skip the cni-plugins init container that stages them.

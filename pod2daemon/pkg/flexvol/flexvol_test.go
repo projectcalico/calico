@@ -15,229 +15,193 @@
 package flexvol
 
 import (
-	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-func TestInstallDriverCopiesRunningBinary(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "uds")
-
-	if err := installDriver(dst); err != nil {
-		t.Fatalf("installDriver: %v", err)
-	}
-
-	// Destination must be byte-identical to the source so argv[0]
-	// dispatch routes kubelet's "uds <args>" into the same binary.
-	src, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-	srcBytes, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatalf("read src: %v", err)
-	}
-	dstBytes, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatalf("read dst: %v", err)
-	}
-	if !bytes.Equal(srcBytes, dstBytes) {
-		t.Fatalf("dst (%d bytes) does not match src (%d bytes)", len(dstBytes), len(srcBytes))
-	}
-
-	info, err := os.Stat(dst)
-	if err != nil {
-		t.Fatalf("stat dst: %v", err)
-	}
-	if mode := info.Mode().Perm(); mode != 0o550 {
-		t.Errorf("dst permissions = %#o, want 0550", mode)
-	}
+// installedDriver returns a host root and the driver directory installed under it.
+func installedDriver(t *testing.T) (hostRoot, driverDir string) {
+	t.Helper()
+	hostRoot = t.TempDir()
+	driverDir = filepath.Join(hostRoot, "plugins", driverDirName)
+	installDriverIn(t, driverDir)
+	return hostRoot, driverDir
 }
 
-func TestInstallDriverRequiresTarget(t *testing.T) {
-	if err := installDriver(""); err == nil {
-		t.Fatal("expected error when target is empty")
+func installDriverIn(t *testing.T, driverDir string) {
+	t.Helper()
+	if err := os.MkdirAll(driverDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
 	}
-}
-
-func TestInstallDriverRejectsNonUdsBasename(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "policysync")
-	if err := installDriver(dst); err == nil {
-		t.Fatal("expected error when target basename is not \"uds\"")
-	}
-}
-
-func TestInstallDriverOverwritesExistingFile(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "uds")
-	if err := os.WriteFile(dst, []byte("stale"), 0o644); err != nil {
-		t.Fatalf("seed dst: %v", err)
-	}
-
-	if err := installDriver(dst); err != nil {
-		t.Fatalf("installDriver: %v", err)
-	}
-
-	got, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatalf("read dst: %v", err)
-	}
-	if bytes.Equal(got, []byte("stale")) {
-		t.Fatal("install did not overwrite existing file")
-	}
-}
-
-func TestInstallDriverIfPresentSkipsMissingDriver(t *testing.T) {
-	root := t.TempDir()
-	if err := installDriverIfPresent(filepath.Join(root, "nodeagent~uds", "uds")); err != nil {
-		t.Fatalf("installDriverIfPresent: %v", err)
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("expected nothing created, got %v", entries)
-	}
-}
-
-func TestInstallDriverIfPresentReplacesInstalledDriver(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "uds")
-	if err := os.WriteFile(dst, []byte("old"), 0o550); err != nil {
-		t.Fatal(err)
-	}
-	if err := installDriverIfPresent(dst); err != nil {
-		t.Fatalf("installDriverIfPresent: %v", err)
-	}
-	got, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Equal(got, []byte("old")) {
-		t.Fatal("installed driver was not replaced")
-	}
-}
-
-const (
-	testUID      = "20154c76-bf4e-11e7-8a7e-080027631ab3"
-	testOtherUID = "2dc75e9a-cbec-11e7-b158-0800270da466"
-)
-
-func volumeDir(root, uid string) string {
-	return root + "/pods/" + uid + "/volumes/nodeagent~uds/test-volume"
-}
-
-func TestCheckValidMountOptsAcceptsKubeletOptions(t *testing.T) {
-	for _, uid := range []string{testUID, "0c6d6e1d9b3c4c2e8f0a1b2c3d4e5f60"} {
-		opts := `{"kubernetes.io/pod.uid":"` + uid + `","kubernetes.io/pod.name":"p","kubernetes.io/pod.namespace":"ns","kubernetes.io/serviceAccount.name":"sa"}`
-		c, path, ok := checkValidMountOpts(volumeDir("/var/lib/kubelet", uid), opts)
-		if !ok {
-			t.Fatalf("uid %q: expected valid opts", uid)
-		}
-		if path != uid || c.UID != uid || c.Workload != "p" || c.Namespace != "ns" || c.ServiceAccount != "sa" {
-			t.Errorf("uid %q: unexpected result path=%q creds=%+v", uid, path, c)
+	for _, name := range []string{driverBinary, tmpBinaryPrefix + "123456"} {
+		if err := os.WriteFile(filepath.Join(driverDir, name), []byte("driver"), 0o550); err != nil {
+			t.Fatalf("write %s: %v", name, err)
 		}
 	}
 }
 
-func TestCheckValidMountOptsRejectsUIDNotMatchingDir(t *testing.T) {
-	for _, uid := range []string{"", "x", testOtherUID} {
-		opts := `{"kubernetes.io/pod.uid":"` + uid + `"}`
-		if _, _, ok := checkValidMountOpts(volumeDir("/var/lib/kubelet", testUID), opts); ok {
-			t.Errorf("uid %q: expected rejection", uid)
-		}
+func expectAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s still present, lstat err = %v", path, err)
 	}
 }
 
-func TestCheckValidMountOptsUsesExactKeys(t *testing.T) {
-	opts := `{"kubernetes.io/pod.uid":"` + testUID + `",` +
-		`"kubernetes.io/pod.name":"p","kubernetes.io/pod.namespace":"ns","kubernetes.io/serviceAccount.name":"sa",` +
-		`"Kubernetes.io/pod.uid":"` + testOtherUID + `",` +
-		`"Kubernetes.io/pod.name":"other","Kubernetes.io/pod.namespace":"other","Kubernetes.io/serviceAccount.name":"other"}`
-	c, path, ok := checkValidMountOpts(volumeDir("/var/lib/kubelet", testUID), opts)
-	if !ok {
-		t.Fatal("expected valid opts")
+func TestUninstallRemovesEveryTarget(t *testing.T) {
+	firstRoot, firstDir := installedDriver(t)
+	secondRoot, secondDir := installedDriver(t)
+
+	cmd := NewCommand()
+	cmd.SetArgs([]string{"uninstall", "--host-root", firstRoot, "--host-root", secondRoot, "--target", firstDir, "--target", secondDir})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("uninstall: %v", err)
 	}
-	if path != testUID || c.Workload != "p" || c.Namespace != "ns" || c.ServiceAccount != "sa" {
-		t.Errorf("non-exact keys used: path=%q creds=%+v", path, c)
+	expectAbsent(t, firstDir)
+	expectAbsent(t, secondDir)
+}
+
+func TestUninstallAttemptsTargetsAfterAFailure(t *testing.T) {
+	hostRoot, driverDir := installedDriver(t)
+	// A driver that cannot be removed: a non-empty directory where the binary should be.
+	stuckDir := filepath.Join(hostRoot, "stuck", driverDirName)
+	if err := os.MkdirAll(filepath.Join(stuckDir, driverBinary, "child"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	cmd := NewCommand()
+	cmd.SetArgs([]string{"uninstall", "--host-root", hostRoot, "--target", stuckDir, "--target", driverDir})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected an error for the driver that could not be removed")
+	}
+	expectAbsent(t, driverDir)
+}
+
+func TestUninstallRequiresTarget(t *testing.T) {
+	cmd := NewCommand()
+	cmd.SetArgs([]string{"uninstall"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected an error")
 	}
 }
 
-func TestPodUIDFromDir(t *testing.T) {
-	for _, root := range []string{
-		"/var/lib/kubelet",
-		"/var/snap/microk8s/common/var/lib/kubelet",
-		"/var/lib/k0s/kubelet",
-		"/data/custom-kubelet",
+func TestUninstallRejectsTargetOutsideHostRoots(t *testing.T) {
+	_, driverDir := installedDriver(t)
+
+	cmd := NewCommand()
+	cmd.SetArgs([]string{"uninstall", "--host-root", t.TempDir(), "--target", driverDir})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected an error")
+	}
+	if _, err := os.Lstat(filepath.Join(driverDir, driverBinary)); err != nil {
+		t.Fatalf("driver outside the host roots was touched: %v", err)
+	}
+}
+
+func TestUninstallDriverRemovesMisplacedDriverDir(t *testing.T) {
+	hostRoot := t.TempDir()
+	driverDir := filepath.Join(hostRoot, misplacedDriverDirName)
+	installDriverIn(t, driverDir)
+
+	if err := uninstallDriver(hostRoot, driverDir); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	expectAbsent(t, driverDir)
+}
+
+func TestUninstallDriverMissingDriverIsNoOp(t *testing.T) {
+	hostRoot := t.TempDir()
+
+	for _, driverDir := range []string{
+		filepath.Join(hostRoot, driverDirName),
+		filepath.Join(hostRoot, "no", "such", "plugins", driverDirName),
 	} {
-		for _, dir := range []string{volumeDir(root, testUID), volumeDir(root, testUID) + "/"} {
-			if uid, err := podUIDFromDir(dir); err != nil || uid != testUID {
-				t.Errorf("podUIDFromDir(%q) = %q, %v", dir, uid, err)
-			}
+		if err := uninstallDriver(hostRoot, driverDir); err != nil {
+			t.Fatalf("uninstallDriver(%s): %v", driverDir, err)
 		}
 	}
+}
 
-	for _, dir := range []string{
-		"",
-		"/",
-		"/var/lib/kubelet/pods/" + testUID,
-		"/var/lib/kubelet/pods/" + testUID + "/volumes/other~driver/test-volume",
-		"/var/lib/kubelet/notpods/" + testUID + "/volumes/nodeagent~uds/test-volume",
-		volumeDir("/var/lib/kubelet", ".."),
-		volumeDir("/var/lib/kubelet", "------------------------------------"),
-		volumeDir("/var/lib/kubelet", "0c6d6e1d9b3c4c2e8f0a1b2c3d4e5f6"),
+func TestUninstallDriverKeepsForeignFiles(t *testing.T) {
+	hostRoot, driverDir := installedDriver(t)
+	foreign := filepath.Join(driverDir, "other")
+	if err := os.WriteFile(foreign, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err := uninstallDriver(hostRoot, driverDir); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("foreign file was removed: %v", err)
+	}
+	expectAbsent(t, filepath.Join(driverDir, driverBinary))
+	expectAbsent(t, filepath.Join(driverDir, tmpBinaryPrefix+"123456"))
+}
+
+func TestUninstallDriverRejectsUnexpectedBasename(t *testing.T) {
+	hostRoot := t.TempDir()
+	if err := uninstallDriver(hostRoot, filepath.Join(hostRoot, "plugins")); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func TestUninstallDriverRemovesSymlinkedDriverDir(t *testing.T) {
+	hostRoot := t.TempDir()
+	linkedDir := filepath.Join(hostRoot, "elsewhere")
+	victim := filepath.Join(linkedDir, driverBinary)
+	if err := os.Mkdir(linkedDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(victim, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	link := filepath.Join(hostRoot, driverDirName)
+	if err := os.Symlink(linkedDir, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := uninstallDriver(hostRoot, link); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	expectAbsent(t, link)
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("file behind the symlink was removed: %v", err)
+	}
+}
+
+func TestUninstallDriverFollowsRelativeSymlinkOnThePath(t *testing.T) {
+	hostRoot := t.TempDir()
+	driverDir := filepath.Join(hostRoot, "real", "plugins", driverDirName)
+	installDriverIn(t, driverDir)
+	if err := os.Symlink(filepath.Join("real", "plugins"), filepath.Join(hostRoot, "linked")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := uninstallDriver(hostRoot, filepath.Join(hostRoot, "linked", driverDirName)); err != nil {
+		t.Fatalf("uninstallDriver: %v", err)
+	}
+	expectAbsent(t, driverDir)
+}
+
+// An absolute link resolves against the container's filesystem, not the host's, so following it would report an
+// installed driver as absent.
+func TestUninstallDriverFailsOnSymlinkItCannotFollow(t *testing.T) {
+	for name, linkTarget := range map[string]string{
+		"absolute":            "/somewhere/on/the/host",
+		"leaves the host dir": filepath.Join("..", "outside"),
 	} {
-		if uid, err := podUIDFromDir(dir); err == nil {
-			t.Errorf("podUIDFromDir(%q) = %q, expected error", dir, uid)
-		}
-	}
-}
-
-func TestUnmountCleansUpUnderAnyKubeletRoot(t *testing.T) {
-	useTempConfiguration(t)
-	for _, root := range []string{"/var/lib/kubelet", "/var/snap/microk8s/common/var/lib/kubelet", "/var/lib/k0s/kubelet"} {
-		workloadDir := filepath.Join(configuration.NodeAgentWorkloadHomeDir, testUID)
-		credsFile := filepath.Join(configuration.NodeAgentCredentialsHomeDir, testUID+".json")
-		if err := os.MkdirAll(workloadDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(credsFile, []byte("{}"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := unmount(volumeDir(root, testUID)); err != nil {
-			t.Fatalf("root %q: unmount: %v", root, err)
-		}
-		for _, p := range []string{workloadDir, credsFile} {
-			if _, err := os.Stat(p); !os.IsNotExist(err) {
-				t.Errorf("root %q: %s not removed", root, p)
+		t.Run(name, func(t *testing.T) {
+			hostRoot := t.TempDir()
+			if err := os.Symlink(linkTarget, filepath.Join(hostRoot, "plugins")); err != nil {
+				t.Fatalf("symlink: %v", err)
 			}
-		}
-	}
-}
 
-func useTempConfiguration(t *testing.T) {
-	home := t.TempDir()
-	prev := configuration
-	configuration = &ConfigurationOptions{
-		NodeAgentManagementHomeDir:  home,
-		NodeAgentWorkloadHomeDir:    filepath.Join(home, "mount"),
-		NodeAgentCredentialsHomeDir: filepath.Join(home, "creds"),
-		LogLevel:                    LOG_LEVEL_WARN,
-	}
-	if err := os.MkdirAll(configuration.NodeAgentCredentialsHomeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { configuration = prev })
-}
-
-func TestPathUnder(t *testing.T) {
-	if p, err := pathUnder("/var/run/nodeagent/mount", "abc"); err != nil || p != "/var/run/nodeagent/mount/abc" {
-		t.Errorf("pathUnder valid: got %q, %v", p, err)
-	}
-	for _, elem := range []string{"", ".", "..", "../x", "a/b", "/etc"} {
-		if _, err := pathUnder("/var/run/nodeagent/mount", elem); err == nil {
-			t.Errorf("pathUnder(%q): expected error", elem)
-		}
+			if err := uninstallDriver(hostRoot, filepath.Join(hostRoot, "plugins", driverDirName)); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
 	}
 }

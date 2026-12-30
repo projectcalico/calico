@@ -834,7 +834,8 @@ func (c *IPAMController) updatePoolMetrics() {
 		}
 		size, _ := new(big.Float).SetInt(counts.Total).Float64()
 		poolSizeGauge.With(prometheus.Labels{"ippool": poolName}).Set(size)
-		poolReservedGauge.With(prometheus.Labels{"ippool": poolName}).Set(float64(accounting.ClampToInt(counts.Reserved)))
+		reserved, _ := new(big.Float).SetInt(counts.Reserved).Float64()
+		poolReservedGauge.With(prometheus.Labels{"ippool": poolName}).Set(reserved)
 	}
 }
 

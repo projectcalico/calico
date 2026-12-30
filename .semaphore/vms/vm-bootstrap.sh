@@ -45,15 +45,18 @@ fi
 retry apt-get update -y
 retry apt-get install -y --no-install-recommends ca-certificates curl software-properties-common
 
-# Add Docker's official GPG key:
-install -m 0755 -d /etc/apt/keyrings
-retry curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-chmod a+r /etc/apt/keyrings/docker.asc
+# An image with Docker already installed keeps it: apt won't downgrade to our pin.
+docker_pkgs=()
+if ! command -v docker >/dev/null; then
+  # Add Docker's official GPG key:
+  install -m 0755 -d /etc/apt/keyrings
+  retry curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
 
-ubuntu_codename=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+  ubuntu_codename=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
 
-# Add the repository to Apt sources:
-tee /etc/apt/sources.list.d/docker.sources <<EOF
+  # Add the repository to Apt sources:
+  tee /etc/apt/sources.list.d/docker.sources <<EOF
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
 Suites: $ubuntu_codename
@@ -61,28 +64,30 @@ Components: stable
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 
-# Pinned so a docker release can't change the test environment under a PR.
-# buildx is pinned too: a newer one can need a newer daemon API than the
-# pinned engine serves.
-docker_version=""
-buildx_version=""
-if [ "$ubuntu_codename" = "jammy" ]; then
-  docker_version="=5:27.5.1-1~ubuntu.22.04~jammy"
-  buildx_version="=0.39.1-1~ubuntu.22.04~jammy"
-elif [ "$ubuntu_codename" = "noble" ]; then
-  docker_version="=5:27.5.1-1~ubuntu.24.04~noble"
-  buildx_version="=0.39.1-1~ubuntu.24.04~noble"
-elif [ "$ubuntu_codename" = "plucky" ]; then
-  docker_version="=5:28.3.3-1~ubuntu.25.04~plucky"
-  buildx_version="=0.31.1-1~ubuntu.25.04~plucky"
-elif [ "$ubuntu_codename" = "resolute" ]; then
-  # 26.04's repo starts at docker 29.
-  docker_version="=5:29.10.1-1~ubuntu.26.04~resolute"
-  buildx_version="=0.39.1-1~ubuntu.26.04~resolute"
+  # Pinned so a docker release can't change the test environment under a PR.
+  # buildx is pinned too: a newer one can need a newer daemon API than the
+  # pinned engine serves.
+  docker_version=""
+  buildx_version=""
+  if [ "$ubuntu_codename" = "jammy" ]; then
+    docker_version="=5:27.5.1-1~ubuntu.22.04~jammy"
+    buildx_version="=0.39.1-1~ubuntu.22.04~jammy"
+  elif [ "$ubuntu_codename" = "noble" ]; then
+    docker_version="=5:27.5.1-1~ubuntu.24.04~noble"
+    buildx_version="=0.39.1-1~ubuntu.24.04~noble"
+  elif [ "$ubuntu_codename" = "plucky" ]; then
+    docker_version="=5:28.3.3-1~ubuntu.25.04~plucky"
+    buildx_version="=0.31.1-1~ubuntu.25.04~plucky"
+  elif [ "$ubuntu_codename" = "resolute" ]; then
+    # 26.04's repo starts at docker 29.
+    docker_version="=5:29.10.1-1~ubuntu.26.04~resolute"
+    buildx_version="=0.39.1-1~ubuntu.26.04~resolute"
+  fi
+  docker_pkgs=(docker-ce"${docker_version}" docker-ce-cli"${docker_version}" docker-buildx-plugin"${buildx_version}" containerd.io)
 fi
 
 retry apt-get update -y
-retry apt-get install -y --no-install-recommends git docker-ce"${docker_version}" docker-ce-cli"${docker_version}" docker-buildx-plugin"${buildx_version}" containerd.io make iproute2 wireguard-tools zstd
+retry apt-get install -y --no-install-recommends git "${docker_pkgs[@]}" make iproute2 wireguard-tools zstd
 usermod -a -G docker ubuntu
 
 # The IPIP module is loaded on demand, but pre-loading it prevents flakes in

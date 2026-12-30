@@ -154,6 +154,17 @@ func TestReleaseUpload(t *testing.T) {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
 	})
+
+	t.Run("leaves the caller's requires alone", func(t *testing.T) {
+		requires := make([]string, 1, 4)
+		requires[0] = "extra"
+		u := ReleaseUpload(opts, requires...)
+		_ = append(requires, "images")
+		want := []string{"extra", outputs.MetadataStep, branch.PushTagStep}
+		if diff := cmp.Diff(want, u.Requires); diff != "" {
+			t.Errorf("Requires (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestReleasePublish(t *testing.T) {
@@ -247,7 +258,7 @@ func TestReleasePublish(t *testing.T) {
 		wantLatest     string
 	}{
 		{name: "a final release newer than the latest becomes latest", tag: "v3.30.0", wantLatest: "true"},
-		{name: "a pre-release is never latest", tag: "v3.30.0-1.0", wantPrerelease: true},
+		{name: "a pre-release is never latest", tag: "v3.30.0-1.0", wantPrerelease: true, wantLatest: "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := publish(t, tc.tag, "")

@@ -1,5 +1,5 @@
 {{- if .Values.useV3CRDs }}
-# Calico webhooks for tiered RBAC enforcement on policy resources.
+# Calico webhooks for tiered RBAC enforcement on policy resources, and for API validation that CRD schemas can't express.
 # Requires TLS certificates:
 #   1. Create a cert/key pair valid for calico-webhooks.kube-system.svc
 #   2. kubectl -n kube-system create secret tls calico-webhooks-tls --cert=<cert> --key=<key>
@@ -224,5 +224,33 @@ webhooks:
           - DELETE
         resources:
           - clusterinformations
+        scope: '*'
+  # Runs Calico's API validator on IPPools and BGPPeers, catching what the CRD schema and CEL cannot, such as selector syntax.
+  - name: validation.api.projectcalico.org
+    admissionReviewVersions:
+      - v1
+    clientConfig:
+      # Replace with the CA bundle for the webhook TLS certificate.
+      caBundle: ""
+      service:
+        name: calico-webhooks
+        namespace: kube-system
+        path: /validate
+    # Ignore rather than Fail: the default IPPool is created while the cluster bootstraps, before
+    # the webhook pod has networking, so Fail would deadlock a fresh install.
+    failurePolicy: Ignore
+    sideEffects: None
+    timeoutSeconds: 5
+    rules:
+      - apiGroups:
+          - projectcalico.org
+        apiVersions:
+          - v3
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - ippools
+          - bgppeers
         scope: '*'
 {{- end }}

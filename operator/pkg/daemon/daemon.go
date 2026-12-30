@@ -343,8 +343,11 @@ admission policy installation; once an Installation exists it is the authority o
 		WebhookServer: webhook.NewServer(webhook.Options{
 			Port: 9443,
 		}),
-		LeaderElection:   enableLeaderElection,
-		LeaderElectionID: "operator-lock",
+		// Hold the leader lease in the operator's own namespace. Without this, controller-runtime reads the
+		// mounted service account namespace, which fails when the operator runs outside the cluster it manages.
+		LeaderElection:          enableLeaderElection,
+		LeaderElectionID:        "operator-lock",
+		LeaderElectionNamespace: common.OperatorNamespace(),
 		Client: client.Options{
 			Cache: &client.CacheOptions{DisableFor: uncachedObjects(opts.UncachedObjects)},
 		},

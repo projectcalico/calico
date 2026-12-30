@@ -423,7 +423,7 @@ DOCKER_PULL =
 endif
 
 # DOCKER_BUILD is the base build command used for building all images.
-DOCKER_BUILD=docker buildx build --load --platform=linux/$(ARCH) $(DOCKER_PULL) \
+DOCKER_BUILD=docker buildx build --load --provenance=false --platform=linux/$(ARCH) $(DOCKER_PULL) \
 	--build-arg CALICO_BASE=$(CALICO_BASE) \
 	--build-arg GIT_VERSION=$(GIT_VERSION) \
 	--build-arg UBI_IMAGE=$(UBI_IMAGE)
@@ -1398,6 +1398,11 @@ build-images: var-require-all-BUILD_IMAGES
 # a variant selects through its own environment. Empty for an unprefixed build.
 image-tag-prefix:
 	@echo $(IMAGETAG_PREFIX)
+
+# valid-arches echoes the arches this component builds. A Makefile that sets
+# ARCHES itself overrides the ones a release asks for.
+valid-arches:
+	@echo $(VALIDARCHES)
 
 # sem-cut-release triggers the cut-release pipeline (or test-cut-release if CONFIRM is not specified) in semaphore to
 # cut the release. The pipeline is triggered for the current commit, and the branch it's triggered on is calculated

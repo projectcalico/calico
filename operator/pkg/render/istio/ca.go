@@ -19,8 +19,8 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -73,12 +73,21 @@ const (
 	CASecretLabel = "operator.tigera.io/istio-ca"
 	// CACertsHashAnnotation on the istiod pod template rolls istiod when cacerts changes.
 	CACertsHashAnnotation = "hash.operator.tigera.io/cacerts"
+	// ZTunnelTrustHashAnnotation on the ztunnel pod template rolls ztunnel when
+	// the roots it trusts beyond the signers' own change, once istiod serves them.
+	ZTunnelTrustHashAnnotation = "hash.operator.tigera.io/istio-trust-anchors"
+	// ZTunnelTrustRollPendingAnnotation on cacerts marks a change to those roots
+	// that waits for istiod, and ZTunnelTrustRollCountAnnotation counts the
+	// ones that settled, so the record survives an operator restart. The ztunnel
+	// DaemonSet carries the count its hash stands for, which shows a cacerts
+	// that is behind it.
+	ZTunnelTrustRollPendingAnnotation = "operator.tigera.io/istio-ztunnel-trust-roll-pending"
+	ZTunnelTrustRollCountAnnotation   = "operator.tigera.io/istio-ztunnel-trust-roll-count"
 
 	DefaultTrustDomain = "cluster.local"
 
-	// The operator-managed CA takes the key type istiod gives its own self-signed
-	// CA. Nothing renews it, so it lives as long as the operator's cluster CA.
-	operatorCAKeyBits    = 2048
+	// Nothing renews the operator-managed CA, so it lives as long as the
+	// operator's cluster CA.
 	operatorCAValidity   = 100 * 365 * 24 * time.Hour
 	operatorCANamePrefix = "tigera-operator-istio-ca"
 
@@ -127,7 +136,7 @@ func TrustDomain(i *operatorv1.Istio) string {
 
 // GenerateCA makes a self-signed root CA for the trust domain.
 func GenerateCA(trustDomain string) (*CA, error) {
-	key, err := rsa.GenerateKey(rand.Reader, operatorCAKeyBits)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return nil, fmt.Errorf("generating the CA key: %w", err)
 	}
@@ -148,9 +157,13 @@ func GenerateCA(trustDomain string) (*CA, error) {
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
 		return nil, fmt.Errorf("creating the CA certificate: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the CA key: %w", err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -158,7 +171,7 @@ func GenerateCA(trustDomain string) (*CA, error) {
 	}
 	return &CA{
 		CertPEM: EncodeCertificates(cert),
-		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
 		Chain:   []*x509.Certificate{cert},
 		Roots:   []*x509.Certificate{cert},
 	}, nil

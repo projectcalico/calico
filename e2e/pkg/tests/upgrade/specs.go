@@ -40,7 +40,6 @@ import (
 	admissionapi "k8s.io/pod-security-admission/api"
 
 	"github.com/projectcalico/calico/e2e/pkg/describe"
-	"github.com/projectcalico/calico/e2e/pkg/testconfig"
 	"github.com/projectcalico/calico/e2e/pkg/utils"
 )
 
@@ -57,7 +56,7 @@ const (
 func declareSpecs(s *Scenario) {
 	var decorators []any
 	for _, f := range s.From {
-		decorators = append(decorators, framework.WithLabel(testconfig.UpgradeFromLabel(f)))
+		decorators = append(decorators, describe.UpgradeFrom(f))
 	}
 	decorators = append(decorators, s.Labels...)
 	if s.Serial {
@@ -76,7 +75,7 @@ func declareSpecs(s *Scenario) {
 			// Per-scenario decorators go on an inner container so that
 			// Covers stays a literal CalicoDescribe argument.
 			framework.Context(append(decorators, "scenario", func() {
-				seedArgs := []any{"seed", framework.WithLabel(testconfig.UpgradeSeedLabel)}
+				seedArgs := []any{"seed", describe.UpgradeSeed()}
 				if s.SerialSeed && !s.Serial {
 					seedArgs = append(seedArgs, describe.WithSerial())
 				}
@@ -87,7 +86,7 @@ func declareSpecs(s *Scenario) {
 					framework.ExpectNoError(runSeed(ctx, s, e), "seeding upgrade scenario %s", s.Name)
 				})...)
 
-				framework.It("verify", framework.WithLabel(testconfig.UpgradeVerifyLabel), func(ctx context.Context) {
+				framework.It("verify", describe.UpgradeVerify(), func(ctx context.Context) {
 					ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 					defer cancel()
 					e := newEnv(ctx, f, s)

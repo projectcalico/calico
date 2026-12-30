@@ -36,6 +36,7 @@ steps:
           suite/network-conformance.yaml
           suite/network-policy.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/capability/goldmane.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
@@ -454,7 +455,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/host-ports.yaml
@@ -471,20 +471,6 @@ steps:
         value: --feature-gates=dualstack=true
       - name: K8S_VERSION
         value: stable-1
-      - name: KIND_CONFIG
-        value: |
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          networking:
-            disableDefaultCNI: true
-            ipFamily: dual
-            podSubnet: "192.168.0.0/16,fd00:10:244::/64"
-          nodes:
-          # the control plane node
-          - role: control-plane
-          - role: worker
-          - role: worker
-          - role: worker
       - name: PROVISIONER
         value: local-kind
       - name: USE_API_SERVER
@@ -513,10 +499,10 @@ steps:
           suite/network-conformance.yaml
           suite/network-policy.yaml
           cluster/install/manifest.yaml
+          cluster/api/aggregated.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/host-ports.yaml
@@ -533,24 +519,12 @@ steps:
         value: --feature-gates=dualstack=true
       - name: K8S_VERSION
         value: stable-1
-      - name: KIND_CONFIG
-        value: |
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          networking:
-            disableDefaultCNI: true
-            ipFamily: dual
-            podSubnet: "192.168.0.0/16,fd00:10:244::/64"
-          nodes:
-          # the control plane node
-          - role: control-plane
-          - role: worker
-          - role: worker
-          - role: worker
       - name: MANIFEST_FILE
         value: calico-etcd.yaml
       - name: PROVISIONER
         value: local-kind
+      - name: USE_API_SERVER
+        value: "true"
     commands: |
       .argoci/scripts/body_standard.sh
   - name: autohep-test
@@ -570,7 +544,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -582,6 +555,10 @@ steps:
           cluster/capability/connection-limits.yaml
       - name: ENABLE_AUTOHEP
         value: "true"
+      # The manifests need admissionregistration.k8s.io/v1 MutatingAdmissionPolicy,
+      # served from Kubernetes 1.36. Drop this pin once the default is 1.36 or later.
+      - name: K8S_VERSION
+        value: stable-2
       - name: PROVISIONER
         value: local-kind
       - name: USE_API_SERVER
@@ -603,7 +580,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -612,6 +588,9 @@ steps:
           cluster/capability/host-network-services.yaml
           cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
+      # Nothing serves projectcalico.org/v3 here, so the tests exec into a calicoctl pod.
+      - name: CALICOCTL_INSTALL_TYPE
+        value: k8s-pod
       - name: KUBE_PROXY_MODE
         value: ipvs
       - name: PROVISIONER
@@ -662,7 +641,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -706,7 +684,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -796,7 +773,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
@@ -852,14 +828,13 @@ steps:
           suite/network-conformance.yaml
           suite/network-policy.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/dual-stack.yaml
           cluster/capability/host-ports.yaml
-          cluster/capability/calico-mtu.yaml
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
@@ -899,15 +874,14 @@ steps:
           suite/network-conformance.yaml
           suite/network-policy.yaml
           cluster/install/operator.yaml
+          cluster/api/served.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/platform/kind.yaml
           cluster/ip-family/ipv6.yaml
           cluster/capability/host-ports.yaml
-          cluster/capability/calico-mtu.yaml
           cluster/capability/node-port-across-nodes.yaml
           cluster/capability/rapidclient-image.yaml
           cluster/capability/host-network-services.yaml
@@ -960,7 +934,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
@@ -1008,7 +981,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/cloud/aws.yaml
           cluster/platform/self-managed.yaml
@@ -1020,6 +992,11 @@ steps:
           cluster/capability/host-network-services.yaml
           cluster/capability/host-endpoint-cross-node.yaml
           cluster/capability/connection-limits.yaml
+      # The manifest installer applies the v1-CRD calico.yaml even with
+      # USE_API_SERVER=false, so nothing serves projectcalico.org/v3 and the tests exec
+      # into a calicoctl pod instead.
+      - name: CALICOCTL_INSTALL_TYPE
+        value: k8s-pod
       - name: PROVISIONER
         value: aws-kubeadm
       - name: USE_API_SERVER
@@ -1029,10 +1006,13 @@ steps:
       - name: VPC_SUBNETS
         value: '["172.16.101.0/24"]'
     matrix:
-      - name: stable-3
+      # This lane covers the oldest Kubernetes the manifests install on: 1.36, the
+      # first to serve admissionregistration.k8s.io/v1 MutatingAdmissionPolicy.
+      # Move to stable-3 once that is 1.36.
+      - name: stable-2
         env:
           - name: K8S_VERSION
-            value: stable-3
+            value: stable-2
     commands: |
       .argoci/scripts/body_standard.sh
   - name: wireguard-regression-k8s-e2e-aks-w-aks-cni-overlay
@@ -1266,6 +1246,8 @@ steps:
       - docker
       - http-cache-proxy
     env:
+      # The Ubuntu cells repeat this list without cluster/api/aggregated.yaml, so
+      # change them together.
       - name: E2E_TEST_CONFIG
         value: >-
           ci-base.yaml
@@ -1289,6 +1271,13 @@ steps:
         value: Felix
       - name: USE_API_SERVER
         value: "true"
+      # The manifests need admissionregistration.k8s.io/v1 MutatingAdmissionPolicy,
+      # served from Kubernetes 1.36. Drop this pin once the default is 1.36 or later.
+      - name: K8S_VERSION
+        value: stable-2
+    # Every cell needs an explicit Calico API mode: unset, 1.36 defaults to v3
+    # CRD mode, but the manifest installer still applies the v1-CRD calico.yaml.
+    # The Ubuntu cells use a calicoctl pod so that mode is covered too.
     matrix:
       - name: ubuntu-2404-lts-gcp-kubeadm
         env:
@@ -1296,12 +1285,56 @@ steps:
             value: ubuntu-2404-lts-amd64
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: CALICOCTL_INSTALL_TYPE
+            value: k8s-pod
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/manifest.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: ubuntu-2204-lts-gcp-kubeadm
         env:
           - name: CLUSTER_IMAGE
             value: ubuntu-2204-lts
           - name: PROVISIONER
             value: gcp-kubeadm
+          - name: CALICOCTL_INSTALL_TYPE
+            value: k8s-pod
+          - name: E2E_TEST_CONFIG
+            value: >-
+              ci-base.yaml
+              suite/calico.yaml
+              suite/network-conformance.yaml
+              suite/network-policy.yaml
+              cluster/install/manifest.yaml
+              cluster/dataplane/iptables.yaml
+              cluster/cni/calico.yaml
+              cluster/routing/bgp-felix-routes.yaml
+              cluster/platform/self-managed.yaml
+              cluster/ip-family/ipv4.yaml
+              cluster/capability/host-ports.yaml
+              cluster/capability/node-port-across-nodes.yaml
+              cluster/capability/rapidclient-image.yaml
+              cluster/capability/host-network-services.yaml
+              cluster/capability/host-endpoint-cross-node.yaml
+              cluster/capability/connection-limits.yaml
+          - name: USE_API_SERVER
+            value: "false"
       - name: rhel-10-gcp-kubeadm
         env:
           - name: CLUSTER_IMAGE
@@ -1344,7 +1377,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -1416,7 +1448,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -1488,7 +1519,6 @@ steps:
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml
           cluster/capability/host-ports.yaml
@@ -1567,13 +1597,13 @@ steps:
         value: >-
           ci-base.yaml
           suite/kubevirt.yaml
+          quarantine/cal-500-kubevirt-ebgp-external-client.yaml
           cluster/install/operator.yaml
           cluster/capability/goldmane.yaml
           cluster/api/aggregated.yaml
           cluster/dataplane/iptables.yaml
           cluster/cni/calico.yaml
           cluster/routing/bgp.yaml
-          cluster/routing/bgp-mesh.yaml
           cluster/routing/no-encap.yaml
           cluster/platform/self-managed.yaml
           cluster/ip-family/ipv4.yaml

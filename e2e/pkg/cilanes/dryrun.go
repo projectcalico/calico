@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -93,17 +94,61 @@ type ginkgoReport struct {
 
 // specReport is one spec in a ginkgoReport.
 type specReport struct {
-	ContainerHierarchyTexts  []string   `json:"ContainerHierarchyTexts"`
-	ContainerHierarchyLabels [][]string `json:"ContainerHierarchyLabels"`
-	LeafNodeText             string     `json:"LeafNodeText"`
-	LeafNodeLabels           []string   `json:"LeafNodeLabels"`
-	LeafNodeType             string     `json:"LeafNodeType"`
-	State                    string     `json:"State"`
+	ContainerHierarchyTexts  []string     `json:"ContainerHierarchyTexts"`
+	ContainerHierarchyLabels [][]string   `json:"ContainerHierarchyLabels"`
+	LeafNodeText             string       `json:"LeafNodeText"`
+	LeafNodeLabels           []string     `json:"LeafNodeLabels"`
+	LeafNodeType             string       `json:"LeafNodeType"`
+	LeafNodeLocation         codeLocation `json:"LeafNodeLocation"`
+	State                    string       `json:"State"`
+}
+
+// codeLocation is where in the source a spec's It is written.
+type codeLocation struct {
+	FileName string `json:"FileName"`
+}
+
+// calicoTestsDir is the directory every Calico spec is written under. A spec
+// written anywhere else comes from upstream Kubernetes.
+const calicoTestsDir = "/e2e/pkg/tests/"
+
+// DefinedSpec is a spec the e2e binary defines, and the file it is written in.
+type DefinedSpec struct {
+	testconfig.Spec
+
+	// File is the absolute path of the source file holding the spec's It.
+	File string
+}
+
+// Calico reports whether the spec is one of ours rather than upstream
+// Kubernetes', which decides whether Calico's label rules apply to it.
+func (s DefinedSpec) Calico() bool {
+	return strings.Contains(filepath.ToSlash(s.File), calicoTestsDir)
+}
+
+// ListSpecs dry-runs the binary with no selection and returns every spec it
+// defines, sorted by text. The lane checks compare it with what the lanes run.
+func ListSpecs(binary, workDir string) ([]DefinedSpec, error) {
+	return dryRunDefined(binary, workDir, nil)
 }
 
 // dryRun returns the specs a selection would run, sorted by text. A dry run
 // passes selected specs and skips filtered ones.
 func dryRun(binary, workDir string, args []string) ([]testconfig.Spec, error) {
+	defined, err := dryRunDefined(binary, workDir, args)
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]testconfig.Spec, 0, len(defined))
+	for _, d := range defined {
+		specs = append(specs, d.Spec)
+	}
+	return specs, nil
+}
+
+// dryRunDefined returns the specs a selection would run with the file each is
+// written in, sorted by text.
+func dryRunDefined(binary, workDir string, args []string) ([]DefinedSpec, error) {
 	report, err := os.CreateTemp("", "gen-test-set-*.json")
 	if err != nil {
 		return nil, err
@@ -136,13 +181,13 @@ func dryRun(binary, workDir string, args []string) ([]testconfig.Spec, error) {
 		return nil, err
 	}
 
-	var specs []testconfig.Spec
+	var specs []DefinedSpec
 	for _, suite := range suites {
 		for _, spec := range suite.SpecReports {
 			if spec.LeafNodeType != "It" || spec.State != "passed" {
 				continue
 			}
-			specs = append(specs, specOf(suite, spec))
+			specs = append(specs, DefinedSpec{Spec: specOf(suite, spec), File: spec.LeafNodeLocation.FileName})
 		}
 	}
 	sort.SliceStable(specs, func(i, j int) bool { return specs[i].Text < specs[j].Text })

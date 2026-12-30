@@ -146,6 +146,27 @@ func buildImages(r command.CommandRunner, dir string, vars []string) ([]string, 
 	return strings.Fields(out), nil
 }
 
+// Arches returns the arches in want that the Makefile in dir builds. A Makefile
+// that sets ARCHES itself overrides the ones a release asks for, but only when
+// vars pass ARCHES as env.
+func Arches(r command.CommandRunner, dir string, want, vars []string) ([]string, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	out, err := command.Make(r, dir).Print("valid-arches", command.WithEnv(vars...))
+	if err != nil {
+		return nil, fmt.Errorf("reading arches in %s: %w", dir, err)
+	}
+	built := strings.Fields(out)
+	var got []string
+	for _, arch := range want {
+		if slices.Contains(built, arch) {
+			got = append(got, arch)
+		}
+	}
+	return got, nil
+}
+
 // Variant is one kind of image and the directories that ship it.
 type Variant struct {
 	Name        string
@@ -262,6 +283,9 @@ type settings struct {
 	scan  *ScanRequest
 	deps  []Dependency
 	refs  steps.RefRecorder
+
+	// hashrelease is the one a retag copies; only checkRetag reads it.
+	hashrelease string
 
 	// resolve reports a published tag's digest. Defaults to the registry.
 	resolve registry.DigestResolver
@@ -404,6 +428,17 @@ func WithRetag(registry, tag string, skipDev bool) PublishOption {
 	})
 }
 
+// FromHashrelease names the hashrelease a retag copies. It must follow WithRetag.
+func FromHashrelease(name string) PublishOption {
+	return publishSetting(func(s *settings) error {
+		if s.retag == nil {
+			return fmt.Errorf("a hashrelease is only copied by a retag; set WithRetag first")
+		}
+		s.hashrelease = name
+		return nil
+	})
+}
+
 func WithScan(req *ScanRequest) PublishResolveOption {
 	return publishResolveSetting(func(s *settings) error {
 		if req == nil {
@@ -450,6 +485,10 @@ func WithForce(force bool) PublishOption {
 		return nil
 	})
 }
+
+// checkRetag sees the units a retag is about to copy. A product that records
+// what its hashreleases tested swaps it in; it must not fail the publish.
+var checkRetag = func(settings, []unit) {}
 
 type retag struct {
 	registry string
@@ -764,8 +803,12 @@ func (c Image) unitTags(u unit) ([]string, error) {
 	if u.variant == WindowsVariant {
 		return []string{prefix + c.Version}, nil
 	}
+	arches, err := Arches(c.Runner(), filepath.Join(c.RepoRoot, u.dir), c.Arches, u.env)
+	if err != nil {
+		return nil, err
+	}
 	tags := []string{prefix + c.Version}
-	for _, arch := range c.Arches {
+	for _, arch := range arches {
 		tags = append(tags, fmt.Sprintf("%s%s-%s", prefix, c.Version, arch))
 	}
 	return tags, nil

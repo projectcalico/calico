@@ -1271,6 +1271,57 @@ var _ = Describe("Testing core-controller installation", func() {
 			Expect(pullSecret.Kind).To(Equal("Installation"))
 		})
 
+		It("should poll for teardown progress while the Installation is being deleted", func() {
+			mockStatus.On("SetDegraded", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+			// A healthy reconcile settles with no requeue, so nothing polls for progress.
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			result, err := r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+
+			// Delete the Installation while it still holds its finalizers, which leaves it terminating.
+			Expect(c.Get(ctx, utils.DefaultInstanceKey, cr)).NotTo(HaveOccurred())
+			Expect(cr.Finalizers).To(ContainElement(render.OperatorCompleteFinalizer))
+			Expect(c.Delete(ctx, cr)).NotTo(HaveOccurred())
+
+			// Teardown waits on objects the controller doesn't watch, so the reconcile has to come back on its own.
+			result, err = r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(utils.FinalizerRemovalRetry))
+
+			// The Installation is still there, so teardown hasn't finished.
+			Expect(c.Get(ctx, utils.DefaultInstanceKey, cr)).NotTo(HaveOccurred())
+			Expect(cr.DeletionTimestamp).NotTo(BeNil())
+		})
+
+		It("should not poll once the Installation is gone", func() {
+			result, err := r.pollWhileTerminating(ctx, reconcile.Result{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+		})
+
+		It("should not poll while the Installation isn't being deleted", func() {
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			result, err := r.pollWhileTerminating(ctx, reconcile.Result{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+		})
+
+		It("should keep a requeue that is already sooner than the poll", func() {
+			cr.Finalizers = []string{render.OperatorCompleteFinalizer}
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			Expect(c.Delete(ctx, cr)).NotTo(HaveOccurred())
+
+			result, err := r.pollWhileTerminating(ctx, reconcile.Result{RequeueAfter: time.Second})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(time.Second))
+
+			result, err = r.pollWhileTerminating(ctx, reconcile.Result{RequeueAfter: utils.StandardRetry})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(utils.FinalizerRemovalRetry))
+		})
+
 		It("should not patch FelixConfig and BGPConfig when ClusterRouteMode not set", func() {
 			cr.Spec.CalicoNetwork = &operator.CalicoNetworkSpec{}
 			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())

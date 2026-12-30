@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/cliext"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/images"
@@ -341,11 +342,12 @@ var (
 		Sources:  cli.EnvVars("CI"),
 		Value:    false,
 	}
-	ciBaseURLFlag = &cli.StringFlag{
+	ciBaseURLFlag = &cliext.URLFlag{
 		Name:     "ci-url",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: ciCategory,
-		Usage:    "The CI base URL, used to build links to CI jobs",
-		Sources:  cli.EnvVars("SEMAPHORE_ORGANIZATION_URL"),
+		Usage:    "The CI base URL, used to build links to CI jobs. Without --ci-job-id, the link to the run itself.",
+		Sources:  cli.EnvVars("SEMAPHORE_ORGANIZATION_URL", "CI_WORKFLOW_URL"),
 	}
 	ciJobIDFlag = &cli.StringFlag{
 		Name:     "ci-job-id",
@@ -358,12 +360,14 @@ var (
 	slackFlags     = []cli.Flag{slackTokenFlag, slackChannelFlag, notifyFlag}
 	slackTokenFlag = &cli.StringFlag{
 		Name:     "slack-token",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: slackCategory,
 		Usage:    "The Slack token to use for posting messages",
 		Sources:  cli.EnvVars("SLACK_API_TOKEN"),
 	}
 	slackChannelFlag = &cli.StringFlag{
 		Name:     "slack-channel",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: slackCategory,
 		Usage:    "The Slack channel to post messages",
 		Sources:  cli.EnvVars("SLACK_CHANNEL"),
@@ -393,14 +397,16 @@ var (
 		imageScannerTokenFlag,
 		imageScannerSelectFlag,
 	}
-	imageScannerAPIFlag = &cli.StringFlag{
+	imageScannerAPIFlag = &cliext.URLFlag{
 		Name:     "image-scanner-api",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The URL for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNER_API"),
 	}
 	imageScannerTokenFlag = &cli.StringFlag{
 		Name:     "image-scanner-token",
+		Config:   cli.StringConfig{TrimSpace: true},
 		Category: imageScannerCategory,
 		Usage:    "The token for the Image Scanning Service API",
 		Sources:  cli.EnvVars("IMAGE_SCANNING_TOKEN"),
@@ -420,17 +426,22 @@ var (
 		Sources:  cli.EnvVars("RELEASE_IMAGE_SCAN"),
 		Value:    true,
 		Action: func(_ context.Context, c *cli.Command, b bool) error {
-			logrus.WithField(imageScanFlagName, b).Info("Image scanning configuration")
-			if b && !imageScanningAPIConfig(c).Valid() {
-				if !c.Bool(ciFlag.Name) {
-					logrus.Warn("Image scanning configuration is incomplete")
-				}
-				return fmt.Errorf("invalid configuration for image scanning. Either set --%s and --%s or set --%s", imageScannerAPIFlag.Name, imageScannerTokenFlag.Name, inverseFlagName(imageScanFlagName))
-			}
-			return nil
+			return checkImageScanning(c)
 		},
 	}
 )
+
+// Scanning is on by default, and a flag's Action runs only when the flag is set.
+func checkImageScanning(c *cli.Command) error {
+	if !c.Bool(imageScanFlagName) || c.Bool(localFlag.Name) {
+		return nil
+	}
+	if err := imageScanningAPIConfig(c).Valid(); err != nil {
+		return fmt.Errorf("image scanning: %w (set --%s and --%s, or --%s)", err,
+			imageScannerAPIFlag.Name, imageScannerTokenFlag.Name, inverseFlagName(imageScanFlagName))
+	}
+	return nil
+}
 
 // Hashrelease specific flags.
 var (
@@ -513,11 +524,10 @@ const (
 	envPublishGitRefLegacy  = "PUBLISH_GIT_TAG"
 	envPublishGitRef        = "PUBLISH_GIT_REF"
 	envReleaseGitRef        = "RELEASE_GIT_REF"
+	envCreateGithubRelease  = "CREATE_GITHUB_RELEASE"
+	envReleaseGithubCreate  = "RELEASE_GITHUB_CREATE"
+	envReleaseGithubPublish = "RELEASE_GITHUB_PUBLISH"
 	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
-	envReleaseGithub        = "RELEASE_GITHUB"
-	envReleaseGithubRelease = "RELEASE_GITHUB_RELEASE"
-	envDraftGithubRelease   = "PUBLISH_GITHUB_RELEASE_DRAFT"
-	envReleaseGithubDraft   = "RELEASE_GITHUB_DRAFT"
 )
 
 var (
@@ -550,7 +560,7 @@ var (
 			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
 			githubReleaseFlag,
-			draftGithubReleaseFlag)
+			publishGithubReleaseFlag)
 	}
 
 	imagesFlag = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
@@ -688,18 +698,18 @@ var (
 		Sources:  cli.EnvVars(envPublishGitRefLegacy, envPublishGitRef, envReleaseGitRef),
 		Value:    true,
 	}
-	draftGithubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "draft-github-release",
+	publishGithubReleaseFlag = &cli.BoolWithInverseFlag{
+		Name:     "publish-github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish GitHub Release in drafts mode",
-		Sources:  cli.EnvVars(envDraftGithubRelease, envReleaseGithubDraft),
+		Usage:    "Publish the GitHub release; the inverse leaves it as a draft",
+		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithubPublish),
 		Value:    true,
 	}
 	githubReleaseFlag = &cli.BoolWithInverseFlag{
 		Name:     "github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish the GitHub release",
-		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithub, envReleaseGithubRelease),
+		Usage:    "Create the GitHub release",
+		Sources:  cli.EnvVars(envCreateGithubRelease, envReleaseGithubCreate),
 		Value:    true,
 		Action: func(_ context.Context, _ *cli.Command, b bool) error {
 			if !b {

@@ -1,4 +1,4 @@
-// Copyright (c) 2018-2021 Tigera, Inc. All rights reserved.
+// Copyright (c) 2018-2026 Tigera, Inc. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -25,13 +25,13 @@ import (
 
 	"github.com/Microsoft/hcsshim"
 	"github.com/Microsoft/hcsshim/hcn"
-	"github.com/buger/jsonparser"
 	"github.com/containernetworking/cni/pkg/skel"
 	cniv1 "github.com/containernetworking/cni/pkg/types/100"
 	"github.com/containernetworking/plugins/pkg/hns"
 	"github.com/juju/clock"
 	"github.com/juju/errors"
 	"github.com/juju/mutex"
+	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	"github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/util/wait"
 
@@ -173,6 +173,17 @@ func (d *windowsDataplane) DoNetworking(
 		return "", "", err
 	}
 
+	// Exclusions only matter when the pod's pool NATs outgoing traffic. If it does, read the
+	// cluster-wide FelixConfiguration setting so the endpoint policies can exclude host IPs too.
+	var natOutgoingExclusions *apiv3.NATOutgoingExclusionsType
+	if natOutgoing {
+		natOutgoingExclusions, err = lookupNATOutgoingExclusions(ctx, calicoClient)
+		if err != nil {
+			d.logger.WithError(err).Error("Failed to look up NAT outgoing exclusions")
+			return "", "", err
+		}
+	}
+
 	// Acquire mutex lock
 	m, err := acquireLock()
 	if err != nil {
@@ -203,7 +214,7 @@ func (d *windowsDataplane) DoNetworking(
 	}
 
 	// Create endpoint for container
-	hnsEndpointCont, hcsEndpoint, err := d.createAndAttachContainerEP(args, hnsNetwork, subNet, allIPAMPools, natOutgoing, result, n)
+	hnsEndpointCont, hcsEndpoint, err := d.createAndAttachContainerEP(args, hnsNetwork, subNet, allIPAMPools, natOutgoing, natOutgoingExclusions, result, n)
 	if err != nil {
 		epName := hns.ConstructEndpointName(args.ContainerID, args.Netns, n.Name)
 		d.logger.Errorf("Unable to create container hns endpoint %s", epName)
@@ -512,19 +523,9 @@ func createAndAttachVxlanHostEP(epName string, hnsNetwork *hcsshim.HNSNetwork, s
 
 	// 1. Check if the HNSEndpoint exists and has the expected settings
 	existingEndpoint, err := hcsshim.GetHNSEndpointByName(epName)
-	if err == nil && existingEndpoint.VirtualNetwork == hnsNetwork.Id {
-		// Check policies if there is PA type
-		targetType := "PA"
-		for _, policy := range existingEndpoint.Policies {
-			policyType, _ := jsonparser.GetUnsafeString(policy, "Type")
-			if policyType == targetType {
-				actualPaIP, _ := jsonparser.GetUnsafeString(policy, targetType)
-				if actualPaIP == hnsNetwork.ManagementIP {
-					logger.Infof("Found existing remote HNSEndpoint %s", epName)
-					return existingEndpoint, nil
-				}
-			}
-		}
+	if err == nil && vxlanHostEPIsCurrent(existingEndpoint.VirtualNetwork, existingEndpoint.Policies, hnsNetwork.Id, hnsNetwork.ManagementIP) {
+		logger.Infof("Found existing remote HNSEndpoint %s", epName)
+		return existingEndpoint, nil
 	}
 
 	// 2. Create a new HNSNetwork
@@ -532,7 +533,16 @@ func createAndAttachVxlanHostEP(epName string, hnsNetwork *hcsshim.HNSNetwork, s
 		if _, err := existingEndpoint.Delete(); err != nil {
 			return nil, errors.Annotatef(err, "failed to delete existing remote HNSEndpoint %s", epName)
 		}
-		logger.Infof("Deleted stale HNSEndpoint %s", epName)
+		policies := make([]string, len(existingEndpoint.Policies))
+		for i, p := range existingEndpoint.Policies {
+			policies[i] = string(p)
+		}
+		logger.WithFields(logrus.Fields{
+			"endpointNetwork":  existingEndpoint.VirtualNetwork,
+			"expectedNetwork":  hnsNetwork.Id,
+			"endpointPolicies": policies,
+			"expectedPA":       hnsNetwork.ManagementIP,
+		}).Infof("Deleted stale HNSEndpoint %s", epName)
 	}
 
 	macAddr := GetMacAddr(hnsNetwork.ManagementIP)
@@ -548,7 +558,7 @@ func createAndAttachVxlanHostEP(epName string, hnsNetwork *hcsshim.HNSNetwork, s
 		},
 	}
 	if _, err := newEndpoint.Create(); err != nil {
-		return nil, errors.Annotatef(err, "failed to create remote HNSEndpoint %s", epName)
+		return nil, errors.Annotatef(err, "failed to create remote HNSEndpoint %s (IP %s, PA %q)", epName, endpointAddress, hnsNetwork.ManagementIP)
 	}
 	logger.Infof("Created HNSEndpoint %s", epName)
 
@@ -682,9 +692,10 @@ func (d *windowsDataplane) createAndAttachContainerEP(args *skel.CmdArgs,
 	affineBlockSubnet *net.IPNet,
 	allIPAMPools []*net.IPNet,
 	natOutgoing bool,
+	natOutgoingExclusions *apiv3.NATOutgoingExclusionsType,
 	result *cniv1.Result,
-	n *hns.NetConf) (*hcsshim.HNSEndpoint, *hcn.HostComputeEndpoint, error) {
-
+	n *hns.NetConf,
+) (*hcsshim.HNSEndpoint, *hcn.HostComputeEndpoint, error) {
 	var gatewayAddress string
 	if d.conf.Mode == "vxlan" {
 		gatewayAddress = getNthIP(affineBlockSubnet, 1).String()
@@ -692,12 +703,20 @@ func (d *windowsDataplane) createAndAttachContainerEP(args *skel.CmdArgs,
 		gatewayAddress = getNthIP(affineBlockSubnet, 2).String()
 	}
 
-	natExclusions := allIPAMPools
-
 	mgmtIP := net.ParseIP(hnsNetwork.ManagementIP)
 	if len(mgmtIP) == 0 {
 		// We just checked the management IP so we shouldn't lose it again.
 		return nil, nil, fmt.Errorf("HNS network lost its management IP")
+	}
+
+	// Work out which destinations skip outgoing NAT: the IP pools, plus the management subnet when
+	// FelixConfiguration asks for host IPs to be excluded as well.
+	natExclusions, err := calculateNATExclusions(allIPAMPools, natOutgoing, natOutgoingExclusions, func() (*net.IPNet, error) {
+		d.logger.Debug("Looking up management subnet to add outgoing NAT exclusion.")
+		return lookupManagementAddr(mgmtIP, d.logger)
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 
 	v1pols, v2pols, err := winpol.CalculateEndpointPolicies(n, natExclusions, natOutgoing, mgmtIP, d.logger)

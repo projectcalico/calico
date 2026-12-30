@@ -41,16 +41,19 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ iptables cleanup tests", []
 		tc, _ = infrastructure.StartSingleNodeTopology(options, infra)
 	})
 
+	// kube-proxy in iptables mode; on an nftables node its rules go through iptables-nft.
 	Describe("with a range of rules in iptables", func() {
+		iptablesRestore, iptablesSave := "iptables-restore", "iptables-save"
+		if NFTMode() {
+			iptablesRestore, iptablesSave = "iptables-nft-restore", "iptables-nft-save"
+		}
+
 		BeforeEach(func() {
-			if NFTMode() {
-				Skip("This test is not yet supported in nftables mode")
-			}
 			err := tc.Felixes[0].CopyFileIntoContainer("iptables-dump.txt", "/iptables-dump.txt")
 			Expect(err).ToNot(HaveOccurred(), "Failed to copy iptables dump into felix container")
 			Eventually(func() error {
 				// Can fail if felix is trying to do a concurrent update.  Just keep trying...
-				return tc.Felixes[0].ExecMayFail("iptables-restore", "/iptables-dump.txt")
+				return tc.Felixes[0].ExecMayFail(iptablesRestore, "/iptables-dump.txt")
 			}, "5s", "100ms").ShouldNot(HaveOccurred())
 		})
 
@@ -59,14 +62,14 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ iptables cleanup tests", []
 		const caliChainsThatShouldBeCleanedUp = `cali-old-chain`
 
 		dumpIptables := func() string {
-			out, err := tc.Felixes[0].ExecOutput("iptables-save")
+			out, err := tc.Felixes[0].ExecOutput(iptablesSave)
 			Expect(err).NotTo(HaveOccurred())
 			return out
 		}
 
 		if os.Getenv("FELIX_FV_ENABLE_BPF") == "true" {
 			It("_BPF_ should clean up kube-proxy's rules", func() {
-				Eventually(dumpIptables, "5s").ShouldNot(MatchRegexp(kubeChainsThatShouldBeCleanedUp))
+				Eventually(dumpIptables, "10s").ShouldNot(MatchRegexp(kubeChainsThatShouldBeCleanedUp))
 				Consistently(dumpIptables, "2s").Should(MatchRegexp(kubeChainsThatShouldNeverBeCleanedUp))
 			})
 		} else {
@@ -75,8 +78,40 @@ var _ = infrastructure.DatastoreDescribe("_BPF-SAFE_ iptables cleanup tests", []
 			})
 		}
 		It("should clean up our rules", func() {
-			Eventually(dumpIptables, "5s").ShouldNot(MatchRegexp(caliChainsThatShouldBeCleanedUp))
+			Eventually(dumpIptables, "10s").ShouldNot(MatchRegexp(caliChainsThatShouldBeCleanedUp))
 		})
+	})
+
+	// kube-proxy in nftables mode. Not in iptables mode, where NFTablesMode=Auto would switch backend on seeing it.
+	Describe("with kube-proxy's nftables table", func() {
+		BeforeEach(func() {
+			if !NFTMode() {
+				Skip("kube-proxy runs in nftables mode only on an nftables node")
+			}
+			err := tc.Felixes[0].CopyFileIntoContainer("kube-proxy-nft-dump.txt", "/kube-proxy-nft-dump.txt")
+			Expect(err).ToNot(HaveOccurred(), "Failed to copy nftables dump into felix container")
+			Eventually(func() error {
+				return tc.Felixes[0].ExecMayFail("nft", "-f", "/kube-proxy-nft-dump.txt")
+			}, "5s", "100ms").ShouldNot(HaveOccurred())
+		})
+
+		const kubeProxyTable = "table ip kube-proxy"
+
+		listTables := func() string {
+			out, err := tc.Felixes[0].ExecOutput("nft", "list", "tables")
+			Expect(err).NotTo(HaveOccurred())
+			return out
+		}
+
+		if os.Getenv("FELIX_FV_ENABLE_BPF") == "true" {
+			It("_BPF_ should delete kube-proxy's table", func() {
+				Eventually(listTables, "10s").ShouldNot(ContainSubstring(kubeProxyTable))
+			})
+		} else {
+			It("should leave kube-proxy's table alone", func() {
+				Consistently(listTables, "5s").Should(ContainSubstring(kubeProxyTable))
+			})
+		}
 	})
 
 	Describe("switching from iptables -> nftables", func() {

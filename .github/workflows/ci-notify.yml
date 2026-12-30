@@ -159,11 +159,19 @@ jobs:
             --jq '{login: .user.login, title: .title, url: .html_url,
                    labels: [.labels[].name], assignees: [.assignees[].login],
                    base: .base.ref}' > pr.json
-          # Semaphore is a no-op on master and may finish before ArgoCI posts.
+          # Semaphore is a no-op on master and release-v3.34+ and may finish before ArgoCI posts.
           if [[ "$CONTEXT" == "ci/semaphoreci/pr: Calico" ]]; then
             ARGO=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
               --jq 'any(.[]; .context == "continuous-integration/calico")' || echo false)
-            if [[ "$(jq -r .base pr.json)" == master || "$ARGO" == true ]]; then
+            BASE=$(jq -r .base pr.json)
+            ARGO_BASE=false
+            if [[ "$BASE" == master ]]; then
+              ARGO_BASE=true
+            elif [[ "$BASE" =~ ^release-v([0-9]+)\.([0-9]+)$ ]] &&
+                 (( BASH_REMATCH[1] > 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] >= 34) )); then
+              ARGO_BASE=true
+            fi
+            if [[ "$ARGO_BASE" == true || "$ARGO" == true ]]; then
               echo "::notice::ArgoCI reports this commit — skipping Semaphore's status"
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0

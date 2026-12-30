@@ -393,6 +393,56 @@ var _ = Describe("Test CertificateManagement suite", func() {
 		})
 	})
 
+	// The CSR init container runs only under certificate management or for a CSR
+	// key pair, so only those need the ImageSet to list its image.
+	Describe("resolving the CSR image", func() {
+		var calicoImage string
+
+		BeforeEach(func() {
+			var err error
+			calicoImage, err = components.ReferenceFor(components.ImageKeyCalico, installation, nil)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		createImageSetWithoutCalico := func() {
+			Expect(cli.Create(ctx, &operatorv1.ImageSet{
+				ObjectMeta: metav1.ObjectMeta{Name: components.ImageSetName()},
+				Spec: operatorv1.ImageSetSpec{
+					Images: []operatorv1.Image{
+						{
+							Image:  components.CalicoImagePath + components.ComponentCalicoWhisker.Image,
+							Digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+						},
+					},
+				},
+			})).To(Succeed())
+		}
+
+		It("gives a CSR key pair the calico image", func() {
+			keyPair, err := certificateManager.CreateCSRKeyPair(appSecretName, appNs, appDNSNames)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(keyPair.InitContainer(appNs, nil).Image).To(Equal(calicoImage))
+		})
+
+		It("needs no calico image in the ImageSet without certificate management", func() {
+			createImageSetWithoutCalico()
+			certificateManager, err := certificatemanager.Create(cli, installation, clusterDomain, common.OperatorNamespace(), certificatemanager.AllowCACreation())
+			Expect(err).NotTo(HaveOccurred())
+			_, err = certificateManager.GetOrCreateKeyPair(cli, appSecretName, appNs, appDNSNames)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = certificateManager.CreateCSRKeyPair(appSecretName, appNs, appDNSNames)
+			Expect(err).To(MatchError(ContainSubstring("ImageSet did not contain image")))
+		})
+
+		It("needs the calico image in the ImageSet under certificate management", func() {
+			createImageSetWithoutCalico()
+			installation.CertificateManagement = cm
+			_, err := certificatemanager.Create(cli, installation, clusterDomain, common.OperatorNamespace(), certificatemanager.AllowCACreation())
+			Expect(err).To(MatchError(ContainSubstring("ImageSet did not contain image")))
+		})
+	})
+
 	Describe("test KeyPair interface", func() {
 		It("should not be possible to modify its internal secret", func() {
 			By("creating a key pair")

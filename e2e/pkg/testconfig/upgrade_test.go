@@ -19,9 +19,18 @@ import (
 	"testing"
 )
 
-const upgradeLaneYAML = `
+var (
+	// upgradeSuite is the lane's scope.
+	upgradeSuite = configFile{path: "suite/conformance.yaml", content: `
+kind: suite
 include:
   - Conformance && sig-calico
+`}
+
+	// upgradePolicy excludes the scenario specs from a normal run, and one
+	// platform label the lane's cluster cannot serve.
+	upgradePolicy = configFile{path: "ci-base.yaml", content: `
+kind: policy
 exclude:
   labels:
     - label: Upgrade:Seed
@@ -30,17 +39,31 @@ exclude:
       reason: "upgrade phases only"
     - label: Dataplane:BPF
       reason: "iptables lane"
+`}
+
+	// upgradeScenarioPolicy is the scenario exclusions alone, for a lane whose
+	// scope is everything else.
+	upgradeScenarioPolicy = configFile{path: "ci-base.yaml", content: `
+kind: policy
+exclude:
+  labels:
+    - label: Upgrade:Seed
+      reason: "upgrade phases only"
+    - label: Upgrade:Verify
+      reason: "upgrade phases only"
+`}
+
+	// upgradeCluster declares the one capability the lane's cluster has.
+	upgradeCluster = configFile{path: "cluster/ipam/calico.yaml", content: `
+kind: cluster
 provides:
   - CalicoIPAM
-`
+`}
+)
 
 func loadUpgradeLane(t *testing.T) *Config {
 	t.Helper()
-	cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", upgradeLaneYAML)})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
-	return cfg
+	return mustLoadFiles(t, upgradeSuite, upgradePolicy, upgradeCluster)
 }
 
 var (
@@ -118,16 +141,7 @@ func TestUpgradePhaseRejectsBadInput(t *testing.T) {
 // An include-less lane keeps selecting everything else alongside its verify
 // specs.
 func TestUpgradePhaseVerifyOnIncludeLessLane(t *testing.T) {
-	cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", `exclude:
-  labels:
-    - label: Upgrade:Seed
-      reason: "upgrade phases only"
-    - label: Upgrade:Verify
-      reason: "upgrade phases only"
-`)})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, upgradeScenarioPolicy)
 	if err := ApplyUpgradePhase(cfg, UpgradePhaseVerify, "v3.33"); err != nil {
 		t.Fatalf("ApplyUpgradePhase: %v", err)
 	}
@@ -139,13 +153,10 @@ func TestUpgradePhaseVerifyOnIncludeLessLane(t *testing.T) {
 	})
 }
 
-// A normal run of a lane that doesn't name ci-base.yaml still leaves the
+// A normal run of a lane that doesn't name the policy file still leaves the
 // scenario specs out.
 func TestUpgradePhaseUnsetWithoutBaseExcludes(t *testing.T) {
-	cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", "include:\n  - sig-calico\n")})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, networkingSuite)
 	if err := ApplyUpgradePhase(cfg, "", ""); err != nil {
 		t.Fatalf("ApplyUpgradePhase: %v", err)
 	}
@@ -159,10 +170,7 @@ func TestUpgradePhaseUnsetWithoutBaseExcludes(t *testing.T) {
 // A lane that forgot ci-base.yaml would otherwise run scenario specs in
 // every normal run.
 func TestUpgradePhaseNeedsBaseExcludes(t *testing.T) {
-	cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", "include:\n  - sig-calico\n")})
-	if err != nil {
-		t.Fatalf("LoadAll: %v", err)
-	}
+	cfg := mustLoadFiles(t, networkingSuite)
 	if err := ApplyUpgradePhase(cfg, UpgradePhaseVerify, "v3.33"); err == nil {
 		t.Fatal("ApplyUpgradePhase accepted a lane that doesn't exclude the upgrade labels")
 	}
@@ -171,18 +179,8 @@ func TestUpgradePhaseNeedsBaseExcludes(t *testing.T) {
 // A phase include on a name-pattern lane would AND with its focus, so verify
 // would drop the lane's whole normal suite.
 func TestUpgradePhaseRejectsNamePatternLane(t *testing.T) {
-	lane := namePatternsYAML + `exclude:
-  labels:
-    - label: Upgrade:Seed
-      reason: "upgrade phases only"
-    - label: Upgrade:Verify
-      reason: "upgrade phases only"
-`
 	for _, phase := range []string{UpgradePhaseSeed, UpgradePhaseVerify} {
-		cfg, err := LoadAll([]string{writeFile(t, t.TempDir(), "lane.yaml", lane)})
-		if err != nil {
-			t.Fatalf("LoadAll: %v", err)
-		}
+		cfg := mustLoadFiles(t, smokeSuite, upgradeScenarioPolicy)
 		if err := ApplyUpgradePhase(cfg, phase, "v3.33"); err == nil || !strings.Contains(err.Error(), "name pattern") {
 			t.Errorf("ApplyUpgradePhase(%s) on a name-pattern lane = %v, want a name pattern error", phase, err)
 		}

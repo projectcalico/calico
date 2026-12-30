@@ -8,18 +8,25 @@ defaults:
   services:
     - docker
   secretBundles:
-    - docker-hub
-    - quay-repo-push-access-public-repos
+    - name: oss-registry-publisher
+      keys:
+        - name: QUAY_USER
+        - name: QUAY_TOKEN
+        - name: QUAY_API_TOKEN
+        - name: DOCKER_USER
+        - name: DOCKER_TOKEN
   env:
     - name: DEV_REGISTRIES
       value: quay.io/calico docker.io/calico
+    - name: BUILDX_NO_DEFAULT_ATTESTATIONS
+      value: "1"
 
 steps:
   - name: push-images
     requests: {cpu: 2000m, memory: 3Gi}
     commands: |
-      echo "$DOCKERHUB_PASSWORD" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
-      echo "$QUAY_TOKEN" | docker login --username "$QUAY_USERNAME" --password-stdin quay.io
+      echo "$DOCKER_TOKEN" | docker login --username "$DOCKER_USER" --password-stdin
+      echo "$QUAY_TOKEN" | docker login --username "$QUAY_USER" --password-stdin quay.io
       export BRANCH_NAME="${CI_GIT_BRANCH}"
 
       manifests=""
