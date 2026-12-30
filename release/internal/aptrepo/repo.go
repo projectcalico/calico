@@ -13,7 +13,8 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/utils"
+	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/gpg"
 )
 
 // Reprepro is a terrible name but it's what we have
@@ -47,13 +48,15 @@ type Repo struct {
 	Config RepoConfig
 	// PublishingURL is the full URL to the root of the published repository, e.g. https://host.com/ubuntu
 	PublishingURL string
+
+	runner command.CommandRunner
 }
 
 //go:embed templates/reprepro-conf.gotmpl
 var repoDistributionsTemplate string
 
 // NewRepo creates a new Repo instance with the appropriate fields populated
-func NewRepo(tempDir, outputDir string, repoConfig RepoConfig, url string) (*Repo, error) {
+func NewRepo(tempDir, outputDir string, repoConfig RepoConfig, url string, runner command.CommandRunner) (*Repo, error) {
 	if outputDir == "" {
 		outputDir = filepath.Join(tempDir, "_apt_output_dir")
 	}
@@ -63,6 +66,7 @@ func NewRepo(tempDir, outputDir string, repoConfig RepoConfig, url string) (*Rep
 		OutputDirectory: outputDir,
 		Config:          repoConfig,
 		PublishingURL:   url,
+		runner:          runner,
 	}
 	return &repo, nil
 }
@@ -71,7 +75,7 @@ func NewRepo(tempDir, outputDir string, repoConfig RepoConfig, url string) (*Rep
 // a repo database; we need this to update existing remote repositories.
 func (repo *Repo) RepositoryDBExists() (bool, error) {
 	dbPath := filepath.Join(repo.BaseDirectory, "db")
-	exist, err := utils.DirExists(dbPath)
+	exist, err := fsutil.DirExists(dbPath)
 	if err != nil || !exist {
 		return exist, err
 	}
@@ -101,9 +105,8 @@ func (repo *Repo) execWithOutput(args ...string) (string, error) {
 	}
 	cmdArgs = append(cmdArgs, args...)
 	logrus.Debugf("running reprepro command %s", strings.Join(cmdArgs, " "))
-	out, err := command.Run("reprepro", cmdArgs)
+	out, err := repo.runner.Run("reprepro", cmdArgs)
 	if err != nil {
-		logrus.Error(out)
 		return "", fmt.Errorf("running 'reprepro %s': %w", strings.Join(args, " "), err)
 	}
 	return out, nil
@@ -159,7 +162,7 @@ func (repo *Repo) PrepareForBuild() error {
 
 // WriteRepoConfig generates and writes the config file for the repo software to the appropriate path
 func (repo *Repo) WriteRepoConfig() error {
-	if err := os.MkdirAll(repo.configDirPath(), utils.DirPerms); err != nil {
+	if err := os.MkdirAll(repo.configDirPath(), fsutil.DirPerms); err != nil {
 		return fmt.Errorf("failed to create config dir: %w", err)
 	}
 	repoConfigFile, err := os.OpenFile(repo.configFilePath(), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
@@ -201,7 +204,7 @@ func (repo *Repo) IncludeDeb(component, debFile string) error {
 // RecursiveAddDebsFromDirectories takes a list of paths to search and finds all debian packages
 // under those paths, gets their suite/component name, and adds them to the repo
 func (repo *Repo) RecursiveAddDebsFromDirectories(searchPaths []string) error {
-	debsBySuite, err := getRecursiveDebsBySuite(searchPaths)
+	debsBySuite, err := getRecursiveDebsBySuite(repo.runner, searchPaths)
 	if err != nil {
 		return fmt.Errorf("could not scan for debian packages: %w", err)
 	}
@@ -210,6 +213,18 @@ func (repo *Repo) RecursiveAddDebsFromDirectories(searchPaths []string) error {
 
 	for suite, filesList := range debsBySuite {
 		for _, filename := range filesList {
+			// Packages whose version didn't change since a previous release
+			// get rebuilt with different contents; reprepro refuses to replace the existing
+			// file, so keep the already-published package instead.
+			published, err := repo.isPublished(suite, filename)
+			if err != nil {
+				publishingErrors = append(publishingErrors, err)
+				continue
+			}
+			if published {
+				logrus.WithField("suite", suite).Warnf("Package version from %s is already published, skipping", filename)
+				continue
+			}
 			if err := repo.IncludeDeb(suite, filename); err != nil {
 				publishingErrors = append(publishingErrors, err)
 			}
@@ -221,12 +236,26 @@ func (repo *Repo) RecursiveAddDebsFromDirectories(searchPaths []string) error {
 	return nil
 }
 
+// isPublished checks whether the package name, version and architecture of debFile
+// are already present in the specified component of the repo
+func (repo *Repo) isPublished(component, debFile string) (bool, error) {
+	info, err := getPackageInfoFromDebFile(repo.runner, debFile)
+	if err != nil {
+		return false, err
+	}
+	out, err := repo.execWithOutput("--list-format", "${architecture} ${version}\\n", "list", component, info.Name)
+	if err != nil {
+		return false, fmt.Errorf("could not check if %s is already published in component %s: %w", debFile, component, err)
+	}
+	return slices.Contains(strings.Split(out, "\n"), info.Architecture+" "+info.Version), nil
+}
+
 // WriteSourcesFile writes out the <codename>.sources file for a given codename to the repo's output directory
 func (repo *Repo) WriteSourcesFile(codename string) error {
 	if !slices.Contains(repo.Config.Components, codename) {
 		return fmt.Errorf("specified codename %s does not exist in defined codenames (%s)", codename, strings.Join(repo.Config.Components, ", "))
 	}
-	gpgPubKey, err := utils.GetGPGPubKey(repo.Config.GPGKeyID)
+	gpgPubKey, err := gpg.PubKey(repo.runner, repo.Config.GPGKeyID)
 	if err != nil {
 		return fmt.Errorf("could not fetch GPG key %s: %w", repo.Config.GPGKeyID, err)
 	}
