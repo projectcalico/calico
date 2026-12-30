@@ -25,8 +25,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
-	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"google.golang.org/api/iterator"
@@ -113,11 +112,11 @@ func (s s3Store) put(ctx context.Context, key, src string) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	input := &transfermanager.UploadObjectInput{
+	input := &s3.PutObjectInput{
 		Bucket:      &s.bucket,
 		Key:         &key,
 		Body:        in,
-		ACL:         tmtypes.ObjectCannedACL(s.acl),
+		ACL:         s.acl,
 		ContentType: aws.String(s3DefaultType),
 	}
 	if ct := contentType(key); ct != "" {
@@ -126,7 +125,7 @@ func (s s3Store) put(ctx context.Context, key, src string) error {
 	if s.cacheControl != "" {
 		input.CacheControl = &s.cacheControl
 	}
-	_, err = transfermanager.New(s.client).UploadObject(ctx, input)
+	_, err = manager.NewUploader(s.client).Upload(ctx, input)
 	return err
 }
 

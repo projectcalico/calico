@@ -438,7 +438,8 @@ func sendImagesToISS(s settings, unscanned []string) {
 
 // newSettings is generic so each step accepts only its own option type.
 func newSettings[O any](step, repoRoot, version string, variants []Variant, opts []O) (settings, error) {
-	s := settings{RepoRoot: repoRoot, Version: version, Variants: variants}
+	var s settings
+	s.RepoRoot, s.Version, s.Variants = repoRoot, version, variants
 	s.Apply([]steps.Option{steps.WithName(step)})
 	errs := []error{s.validate()}
 	if step != ResolveStep {
