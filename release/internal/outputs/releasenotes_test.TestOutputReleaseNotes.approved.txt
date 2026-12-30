@@ -1,10 +1,12 @@
 [Date]
 
-#### Bug fixes
+#### Headline feature 1
 
-- A test bug fix release note. [calico 456](https://github.com/projectcalico/calico/pull/456) (@)
+#### Headline feature 2
+
+#### Bug fixes
 
 #### Other changes
 
 - This is a test release note. [calico 123](https://github.com/projectcalico/calico/pull/123) (@)
-- Another test release note. [calico 789](https://github.com/projectcalico/calico/pull/789) (@)
+- Another test release note. [calico 456](https://github.com/projectcalico/calico/pull/456) (@)

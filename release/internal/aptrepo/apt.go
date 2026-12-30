@@ -6,12 +6,13 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"text/template"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/projectcalico/calico/release/internal/command"
 )
 
 // A brief note on Ubuntu/Debian/apt repo terminology:
@@ -67,6 +68,10 @@ type aptSourcesData struct {
 	Architectures []string
 }
 
+func SourcesFileName(suite string) string {
+	return suite + ".sources"
+}
+
 //go:embed templates/repo.sources.gotmpl
 var aptSourcesTemplate string
 
@@ -75,7 +80,7 @@ var aptSourcesTemplate string
 // For more info on the format: https://repolib.readthedocs.io/en/latest/deb822-format.html
 func (asd *aptSourcesData) writeAptSourcesFile(rootPath string) error {
 	logrus.WithField("suite", asd.Suite).Info("Generating apt .sources file")
-	sourcesFilePath := filepath.Join(rootPath, fmt.Sprintf("%s.sources", asd.Suite))
+	sourcesFilePath := filepath.Join(rootPath, SourcesFileName(asd.Suite))
 	sourcesFile, err := os.OpenFile(sourcesFilePath, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", sourcesFilePath, err)
@@ -101,14 +106,13 @@ func (asd *aptSourcesData) writeAptSourcesFile(rootPath string) error {
 	return nil
 }
 
-func getVersionFromDebfile(debfilePath string) (string, error) {
+func getVersionFromDebfile(runner command.CommandRunner, debfilePath string) (string, error) {
 	logrus.WithField("debfile", debfilePath).Debug("Getting version information from debian package")
-	cmd := exec.Command("dpkg-deb", "--show", "--showformat", "${Version}", "--", debfilePath)
-	out, err := cmd.Output()
+	out, err := runner.Run("dpkg-deb", []string{"--show", "--showformat", "${Version}", "--", debfilePath})
 	if err != nil {
 		return "", fmt.Errorf("getting version for %s: %w", debfilePath, err)
 	}
-	return string(out), nil
+	return out, nil
 }
 
 func getComponentNameFromVersion(version string) (string, error) {
@@ -118,8 +122,8 @@ func getComponentNameFromVersion(version string) (string, error) {
 	return "", fmt.Errorf("version %s does not contain a tilde separator", version)
 }
 
-func getSuiteNameFromDebFile(debfilePath string) (string, error) {
-	version, err := getVersionFromDebfile(debfilePath)
+func getSuiteNameFromDebFile(runner command.CommandRunner, debfilePath string) (string, error) {
+	version, err := getVersionFromDebfile(runner, debfilePath)
 	if err != nil {
 		return "", fmt.Errorf("getting version for %s: %w", debfilePath, err)
 	}
@@ -157,7 +161,7 @@ func formatGPGKeyForSourcesFile(gpgKey string) string {
 	return processedKey.String()
 }
 
-func getRecursiveDebsBySuite(searchPaths []string) (map[string][]string, error) {
+func getRecursiveDebsBySuite(runner command.CommandRunner, searchPaths []string) (map[string][]string, error) {
 	debsBySuite := make(map[string][]string, 0)
 
 	files, err := getRecursiveDebs(searchPaths)
@@ -167,7 +171,7 @@ func getRecursiveDebsBySuite(searchPaths []string) (map[string][]string, error) 
 
 	logrus.Debugf("Found %d debian package files to process", len(files))
 	for _, debFile := range files {
-		suite, err := getSuiteNameFromDebFile(debFile)
+		suite, err := getSuiteNameFromDebFile(runner, debFile)
 		if err != nil {
 			return map[string][]string{}, fmt.Errorf("getting suite name for %s: %w", debFile, err)
 		}

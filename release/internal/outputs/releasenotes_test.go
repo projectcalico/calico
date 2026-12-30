@@ -17,12 +17,10 @@ package outputs
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"testing"
 
 	approvals "github.com/approvals/go-approval-tests"
-	"github.com/google/go-github/v53/github"
 )
 
 func TestOutputReleaseNotes(t *testing.T) {
@@ -35,17 +33,10 @@ func TestOutputReleaseNotes(t *testing.T) {
 			URL:  "https://github.com/projectcalico/calico/pull/123",
 		},
 		{
-			ID:    456,
-			Note:  "A test bug fix release note.",
-			Repo:  "calico",
-			URL:   "https://github.com/projectcalico/calico/pull/456",
-			IsBug: true,
-		},
-		{
-			ID:   789,
+			ID:   456,
 			Note: "Another test release note.",
 			Repo: "calico",
-			URL:  "https://github.com/projectcalico/calico/pull/789",
+			URL:  "https://github.com/projectcalico/calico/pull/456",
 		},
 	}, outputFilePath); err != nil {
 		t.Fatalf("Failed to output release notes: %v", err)
@@ -59,77 +50,30 @@ func TestOutputReleaseNotes(t *testing.T) {
 		approvals.Options().AddScrubber(approvals.CreateRegexScrubber(dateRegex, "[Date]")))
 }
 
-func TestExtractReleaseNoteFromIssue(t *testing.T) {
-	tests := []struct {
-		name string
-		body string
-		want []string
-	}{
-		{
-			name: "single line",
-			body: "```release-note\nFixed a thing.\n```",
-			want: []string{"Fixed a thing."},
-		},
-		{
-			name: "word-wrapped note is joined",
-			body: "```release-note\nFixed a thing that\nwraps onto two lines.\n```",
-			want: []string{"Fixed a thing that wraps onto two lines."},
-		},
-		{
-			name: "bulleted notes with CRLF are split",
-			body: "```release-note\r\n* First fix.\r\n* Second fix.\r\n- Third fix.\r\n+ Fourth fix.\r\n```\r\n",
-			want: []string{"First fix.", "Second fix.", "Third fix.", "Fourth fix."},
-		},
-		{
-			name: "wrapped bullet continuation is joined",
-			body: "```release-note\n- First fix that\n  wraps.\n\n- Second fix.\n```",
-			want: []string{"First fix that wraps.", "Second fix."},
-		},
-		{
-			name: "multiple blocks",
-			body: "```release-note\nOne.\n```\ntext\n```release-note\nTwo.\n```",
-			want: []string{"One.", "Two."},
-		},
+func TestCheckReleaseNotes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(t *testing.T, name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	for _, tc := range tests {
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "present", path: write(t, "notes.md", "notes")},
+		{name: "missing", path: filepath.Join(dir, "missing.md"), wantErr: true},
+		{name: "empty", path: write(t, "empty.md", ""), wantErr: true},
+		{name: "a directory", path: dir, wantErr: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := tc.body
-			got, err := extractReleaseNoteFromIssue(&github.Issue{Body: &body})
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("got %q, want %q", got, tc.want)
+			if err := CheckReleaseNotes(tc.path); (err != nil) != tc.wantErr {
+				t.Errorf("CheckReleaseNotes(%s) = %v, want error %v", tc.path, err, tc.wantErr)
 			}
 		})
-	}
-}
-
-func TestExtractReleaseNoteDetectsBugLabel(t *testing.T) {
-	body := "```release-note\nFixed a thing.\n```"
-	issues := []*github.Issue{
-		{
-			Number: github.Int(1),
-			Body:   &body,
-			Labels: []*github.Label{{Name: github.String(releaseNoteRequiredLabel)}, {Name: github.String(bugLabel)}},
-		},
-		{
-			Number: github.Int(2),
-			Body:   &body,
-			Labels: []*github.Label{{Name: github.String(releaseNoteRequiredLabel)}},
-		},
-	}
-	notes, err := extractReleaseNote("calico", issues)
-	if err != nil {
-		t.Fatalf("extractReleaseNote returned error: %v", err)
-	}
-	if len(notes) != 2 {
-		t.Fatalf("expected 2 notes, got %d", len(notes))
-	}
-	if !notes[0].IsBug {
-		t.Errorf("expected issue 1 (labelled %s) to be a bug fix", bugLabel)
-	}
-	if notes[1].IsBug {
-		t.Errorf("expected issue 2 (no %s label) not to be a bug fix", bugLabel)
 	}
 }
