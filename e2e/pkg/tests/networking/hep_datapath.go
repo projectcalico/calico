@@ -235,12 +235,11 @@ var _ = describe.CalicoDescribe(
 		f := utils.NewDefaultFramework("hep-datapath")
 
 		var (
-			cli         ctrlclient.Client
-			dp          utils.ClusterDataplane
-			encapIface  string
-			nodeNames   []string
-			nodeIPs     []string
-			calicoNames []string
+			cli        ctrlclient.Client
+			dp         utils.ClusterDataplane
+			encapIface string
+			nodeNames  []string
+			nodeIPs    []string
 		)
 
 		// Pod index → node index mapping.
@@ -258,8 +257,7 @@ var _ = describe.CalicoDescribe(
 				"HEP datapath tests require at least 2 nodes with IPv4 addresses, found %d", len(allIPs))
 			nodeNames = allNames[:2]
 			nodeIPs = allIPs[:2]
-			calicoNames = nodesInfo.GetCalicoNames()[:2]
-			logrus.Infof("HEP nodes: %v IPs: %v calico: %v", nodeNames, nodeIPs, calicoNames)
+			logrus.Infof("HEP nodes: %v IPs: %v", nodeNames, nodeIPs)
 
 			dp = utils.DetectDataplane(cli, f.ClientSet)
 			encapIface = detectEncapInterface(cli)
@@ -406,7 +404,7 @@ var _ = describe.CalicoDescribe(
 					Labels: map[string]string{"hep": "node0"},
 				},
 				Spec: v3.HostEndpointSpec{
-					Node:        calicoNames[0],
+					Node:        nodeNames[0],
 					ExpectedIPs: []string{nodeIPs[0]},
 				},
 			}
