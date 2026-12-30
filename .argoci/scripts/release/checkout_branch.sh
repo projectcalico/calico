@@ -8,3 +8,7 @@ else
   export BRANCH_NAME="${CI_GIT_BRANCH}"
 fi
 git -C "${CI_HOME}/${CI_GIT_DIR}" checkout -q -B "${BRANCH_NAME}"
+
+# Argo leaves every file writable by any user which impacts files copied into the published images.
+umask 022
+chmod -R go-w "${CI_HOME:?}/${CI_GIT_DIR:?}"
