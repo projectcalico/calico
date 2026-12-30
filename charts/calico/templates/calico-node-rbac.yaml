@@ -10,7 +10,7 @@ rules:
     resources:
       - serviceaccounts/token
     resourceNames:
-{{- if eq .Values.network "flannel" }}
+{{- if or (eq .Values.network "flannel") .Values.flannel_migration }}
       - canal
       - calico-cni-plugin
 {{- else }}
@@ -75,6 +75,16 @@ rules:
     verbs:
       - watch
       - list
+{{- if .Values.flannel_migration }}
+  # Canal v3.29+ watches these; it runs on unmigrated nodes under this role during migration.
+  - apiGroups: ["policy.networking.k8s.io"]
+    resources:
+      - adminnetworkpolicies
+      - baselineadminnetworkpolicies
+    verbs:
+      - watch
+      - list
+{{- end }}
   # Used by Calico for policy information.
   - apiGroups: [""]
     resources:

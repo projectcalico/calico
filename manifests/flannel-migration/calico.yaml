@@ -14875,6 +14875,7 @@ rules:
     resources:
       - serviceaccounts/token
     resourceNames:
+      - canal
       - calico-cni-plugin
     verbs:
       - create
@@ -14929,6 +14930,14 @@ rules:
   - apiGroups: ["policy.networking.k8s.io"]
     resources:
       - clusternetworkpolicies
+    verbs:
+      - watch
+      - list
+  # Canal v3.29+ watches these; it runs on unmigrated nodes under this role during migration.
+  - apiGroups: ["policy.networking.k8s.io"]
+    resources:
+      - adminnetworkpolicies
+      - baselineadminnetworkpolicies
     verbs:
       - watch
       - list
