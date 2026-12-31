@@ -21,7 +21,7 @@ image: $(IMAGE_BUILD_MARKER)
 build: $(BINARIES)
 clean:
 	rm -rf bin
-	rm -f $(IMAGE_BUILD_MARKER)
+	rm -f *.created .release-*
 
 image-all: $(addprefix sub-image-,$(VALIDARCHES))
 sub-image-%:
@@ -53,7 +53,7 @@ bin/flowgen: $(shell find . -name '*.go')
 	$(call build_binary, $(PACKAGE_NAME)/cmd/flowgen, $@)
 
 # Update protobuf generation.
-protobuf proto/api.pb.go: proto/api.proto
+protobuf proto/api.pb.go: $(TRUST_GENERATED) proto/api.proto
 	$(DOCKER_RUN) -v $(CURDIR):/code $(CALICO_BUILD) sh -c 'protoc --proto_path=/code/proto --go_out=/code/proto --go-grpc_out=. --go_opt=paths=source_relative /code/proto/api.proto'
 	$(MAKE) fix-changed
 
@@ -90,12 +90,10 @@ cd: image-all cd-common
 
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	touch $@
 
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	touch $@
+.PHONY: release-publish
+release-publish: release-publish-images

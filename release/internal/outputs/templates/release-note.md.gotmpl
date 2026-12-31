@@ -1,15 +1,13 @@
 {{.Date}}
-
-#### Headline feature 1
-
-#### Headline feature 2
-
+{{if .BugFixes}}
 #### Bug fixes
 {{range .BugFixes}}
 - {{.Note}} [{{.Repo}} {{.ID}}]({{.URL}}) (@{{.Author}})
 {{- end}}
-
+{{end}}
+{{- if .OtherChanges}}
 #### Other changes
 {{range .OtherChanges}}
 - {{.Note}} [{{.Repo}} {{.ID}}]({{.URL}}) (@{{.Author}})
+{{- end}}
 {{- end}}

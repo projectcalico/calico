@@ -40,12 +40,21 @@ clean:
 	$(MAKE) -C cni-plugin clean
 	$(MAKE) -C confd clean
 	$(MAKE) -C felix clean
+	$(MAKE) -C goldmane clean
+	$(MAKE) -C guardian clean
+	$(MAKE) -C istio clean
 	$(MAKE) -C kube-controllers clean
 	$(MAKE) -C libcalico-go clean
 	$(MAKE) -C node clean
 	$(MAKE) -C pod2daemon clean
 	$(MAKE) -C key-cert-provisioner clean
+	$(MAKE) -C third_party/envoy-gateway clean
+	$(MAKE) -C third_party/envoy-proxy clean
+	$(MAKE) -C third_party/envoy-ratelimit clean
 	$(MAKE) -C typha clean
+	$(MAKE) -C webhooks clean
+	$(MAKE) -C whisker clean
+	$(MAKE) -C whisker-backend clean
 	$(MAKE) -C release clean
 	rm -rf ./bin .stamp.*
 
@@ -262,11 +271,8 @@ release: release/bin/release
 	@release/bin/release release build
 
 # Publish an already built release.
-release-publish: release/bin/release bin/ghr bin/helm
+release-publish: release/bin/release bin/gh bin/ghr bin/helm bin/crane
 	@release/bin/release release publish
-
-release-public: bin/gh release/bin/release
-	@release/bin/release release public
 
 # Create a release branch.
 create-release-branch: release/bin/release
@@ -331,5 +337,5 @@ update-pins: update-go-build-pin update-calico-base-pin
 bin/gotestsum:
 	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
 
-postrelease-checks release-validate: release/bin/release bin/gotestsum
+postrelease-checks release-validate: release/bin/release bin/helm bin/gotestsum
 	@release/bin/release release validate

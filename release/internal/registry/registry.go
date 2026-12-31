@@ -14,16 +14,20 @@
 
 package registry
 
-const DefaultCalicoRegistry = "quay.io/calico"
+const defaultCalicoRegistry = "quay.io/calico"
+
+var DefaultProductRegistry = defaultCalicoRegistry
 
 var DefaultCalicoRegistries = []string{
+	defaultCalicoRegistry,
 	"docker.io/calico",
-	DefaultCalicoRegistry,
 	"gcr.io/projectcalico-org",
 	"eu.gcr.io/projectcalico-org",
 	"asia.gcr.io/projectcalico-org",
 	"us.gcr.io/projectcalico-org",
 }
+
+var DefaultOperatorRegistry = "quay.io"
 
 var DefaultHelmRegistries = []string{
 	"quay.io/calico/charts",
