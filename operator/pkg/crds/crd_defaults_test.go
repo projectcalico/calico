@@ -22,7 +22,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/projectcalico/api/pkg/lib/numorstring"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -105,6 +107,58 @@ var _ = Describe("CRD schema defaults", Ordered, func() {
 
 			Expect(i.Spec.DSCPMark).To(HaveValue(Equal(numorstring.DSCPFromInt(42))))
 		})
+		DescribeTable("accepts a valid DSCPMark",
+			func(mark numorstring.DSCP) {
+				i := &opv1.Istio{
+					ObjectMeta: metav1.ObjectMeta{Name: "default"},
+					Spec:       opv1.IstioSpec{DSCPMark: &mark},
+				}
+				Expect(c.Create(ctx, i)).To(Succeed())
+				Expect(i.Spec.DSCPMark).To(HaveValue(Equal(mark)))
+			},
+			Entry("1", numorstring.DSCPFromInt(1)),
+			Entry("63", numorstring.DSCPFromInt(63)),
+			Entry("EF", numorstring.DSCPFromString("EF")),
+			Entry("af41", numorstring.DSCP{Type: numorstring.NumOrStringString, StrVal: "af41"}),
+			Entry("CS1", numorstring.DSCPFromString("CS1")),
+			Entry("CS6", numorstring.DSCPFromString("CS6")),
+			Entry("AF43", numorstring.DSCPFromString("AF43")),
+		)
+
+		DescribeTable("rejects an invalid DSCPMark",
+			func(mark any) {
+				i := &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "operator.tigera.io/v1",
+					"kind":       "Istio",
+					"metadata":   map[string]any{"name": "default"},
+					"spec":       map[string]any{"dscpMark": mark},
+				}}
+				err := c.Create(ctx, i)
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got: %v", err)
+				Expect(err.Error()).To(ContainSubstring("dscpMark"))
+			},
+			Entry("0", int64(0)),
+			Entry("DF", "DF"),
+			Entry("cs0", "cs0"),
+			Entry("64", int64(64)),
+			Entry("-1", int64(-1)),
+			Entry("256", int64(256)),
+			Entry("an unknown name", "XX"),
+			Entry("AF14", "AF14"),
+			Entry("CS7", "CS7"),
+			Entry("a number above 32 bits", int64(4294967296)),
+			Entry("the largest 64-bit number", int64(9223372036854775807)),
+			Entry("a fraction", 46.5),
+			Entry("a boolean", true),
+			Entry("a number in a string", "46"),
+			Entry("a hexadecimal number in a string", "0x2E"),
+			Entry("an exponent in a string", "1e1"),
+			Entry("non-ASCII digits", "４６"),
+			Entry("a name with a trailing space", "EF "),
+			Entry("a name with a leading space", " EF"),
+			Entry("a name with a suffix", "EF1"),
+			Entry("an empty string", ""),
+		)
 	})
 
 	Describe("ManagementClusterConnection", func() {
