@@ -1644,6 +1644,30 @@ var _ = Describe("Testing core-controller installation", func() {
 			Expect(*fc.Spec.BPFEnabled).To(BeTrue())
 		})
 
+		It("should set BPFEnabled and NFTablesMode together when the rollout completes during a reconcile", func() {
+			createNodeDaemonSet()
+
+			network := operator.LinuxDataplaneIptables
+			cr.Spec.CalicoNetwork = &operator.CalicoNetworkSpec{LinuxDataplane: &network}
+			Expect(c.Create(ctx, cr)).NotTo(HaveOccurred())
+			_, err := r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).ShouldNot(HaveOccurred())
+
+			// The fake client leaves the DaemonSet status alone, so the rollout looks complete as
+			// soon as the reconcile writes the eBPF template.
+			Expect(c.Get(ctx, types.NamespacedName{Name: "default"}, cr)).NotTo(HaveOccurred())
+			network = operator.LinuxDataplaneBPF
+			cr.Spec.CalicoNetwork.LinuxDataplane = &network
+			Expect(c.Update(ctx, cr)).NotTo(HaveOccurred())
+			_, err = r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).ShouldNot(HaveOccurred())
+
+			fc := &v3.FelixConfiguration{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: "default"}, fc)).NotTo(HaveOccurred())
+			Expect(fc.Spec.BPFEnabled).To(Equal(new(true)))
+			Expect(fc.Spec.NFTablesMode).To(Equal(new(v3.NFTablesModeEnabled)))
+		})
+
 		It("should set BPFEnabled to true on FelixConfiguration on a fresh install in BPF Mode", func() {
 			network := operator.LinuxDataplaneBPF
 			cr.Spec.CalicoNetwork = &operator.CalicoNetworkSpec{LinuxDataplane: &network}
