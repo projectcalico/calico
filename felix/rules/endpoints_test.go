@@ -1794,6 +1794,16 @@ func (b *ruleBuilder) conntrackRules() []generictables.Rule {
 		return rules
 	}
 
+	// Host endpoint forward chains return instead of accepting, so that
+	// established traffic still reaches the workload chains.
+	if b.forHostEndpoint && b.forForward {
+		rules = append(rules, conntrackRulesWithInvalidStateDisabled()...)
+		if !b.invalidCTStateDisabled {
+			rules = append(rules, b.conntrackDenyInvalidConnections())
+		}
+		return rules
+	}
+
 	// For normal policies
 	if b.invalidCTStateDisabled {
 		rules = append(rules, conntrackRulesWithInvalidStateDisabled()...)
