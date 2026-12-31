@@ -17,3 +17,7 @@ package components
 // CalicoBinaryPath is the absolute path to the combined "calico" binary inside the calico/calico image.
 // Components deployed from the combined image invoke this binary via Command / probe exec.
 const CalicoBinaryPath = "/usr/bin/calico"
+
+// CalicoHealthBinaryPath is the absolute path to the small health-check binary inside the calico/calico image.
+// Exec probes use it instead of `calico health`, because it starts without the combined binary's package inits.
+const CalicoHealthBinaryPath = "/usr/bin/calico-health"

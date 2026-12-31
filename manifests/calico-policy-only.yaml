@@ -15562,8 +15562,7 @@ spec:
           livenessProbe:
             exec:
               command:
-                - /usr/bin/calico
-                - health
+                - /usr/bin/calico-health
                 - --port=9440
                 - --type=liveness
             periodSeconds: 10
@@ -15573,8 +15572,7 @@ spec:
           readinessProbe:
             exec:
               command:
-                - /usr/bin/calico
-                - health
+                - /usr/bin/calico-health
                 - --port=9440
                 - --type=readiness
             periodSeconds: 10

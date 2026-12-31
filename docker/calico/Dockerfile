@@ -14,6 +14,9 @@ ARG BIN_DIR
 # checksum, so we stage both files together here under /shim.
 RUN mkdir -p /shim/usr/bin
 COPY ${BIN_DIR}/calico-${TARGETARCH} /shim/usr/bin/calico
+# Kubernetes exec probes run this small binary instead of `calico health`, so
+# they don't pay the combined binary's start-up cost.
+COPY ${BIN_DIR}/calico-health-${TARGETARCH} /shim/usr/bin/calico-health
 RUN ln -s calico /shim/usr/bin/calicoctl && \
     ln -s calico /shim/usr/bin/calico-ipam
 

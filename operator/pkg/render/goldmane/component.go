@@ -234,13 +234,13 @@ func (c *Component) goldmaneContainer() corev1.Container {
 		SecurityContext: securitycontext.NewNonRootContext(),
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
-				Command: []string{components.CalicoBinaryPath, "health", fmt.Sprintf("--port=%d", GoldmaneHealthPort), "--type=readiness"},
+				Command: []string{components.CalicoHealthBinaryPath, fmt.Sprintf("--port=%d", GoldmaneHealthPort), "--type=readiness"},
 			}},
 			PeriodSeconds: 10,
 		},
 		LivenessProbe: &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
-				Command: []string{components.CalicoBinaryPath, "health", fmt.Sprintf("--port=%d", GoldmaneHealthPort), "--type=liveness"},
+				Command: []string{components.CalicoHealthBinaryPath, fmt.Sprintf("--port=%d", GoldmaneHealthPort), "--type=liveness"},
 			}},
 			PeriodSeconds: 10,
 		},
