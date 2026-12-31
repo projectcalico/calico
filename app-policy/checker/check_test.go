@@ -1489,3 +1489,75 @@ func TestProtocolResolvedOncePerRequest(t *testing.T) {
 	Expect(checkStore(EnforcedOnly, store, ep, rules.RuleDirIngress, flow).Code).To(Equal(PERMISSION_DENIED))
 	Expect(flow.protocolCalls).To(Equal(1))
 }
+
+// Envoy's network ext_authz filter sends no HTTP attributes, and the v2 API converts that to an
+// empty HTTP request. A rule with an HTTP clause must match neither.
+func TestHTTPRuleDoesNotMatchNonHTTPRequest(t *testing.T) {
+	httpRequest := func(method, path string) *authz.AttributeContext_Request {
+		return &authz.AttributeContext_Request{
+			Http: &authz.AttributeContext_HttpRequest{Method: method, Path: path},
+		}
+	}
+	publicPath := []*proto.HTTPMatch_PathMatch{
+		{PathMatch: &proto.HTTPMatch_PathMatch_Prefix{Prefix: "/public"}},
+	}
+	requests := []struct {
+		name    string
+		request *authz.AttributeContext_Request
+		isHTTP  bool
+	}{
+		{"matching HTTP request", httpRequest("GET", "/public/rates"), true},
+		{"no request attributes", nil, false},
+		{"no HTTP attributes", &authz.AttributeContext_Request{}, false},
+		{"empty HTTP attributes", httpRequest("", ""), false},
+	}
+
+	for _, clause := range []struct {
+		name string
+		http *proto.HTTPMatch
+	}{
+		{"methods and paths", &proto.HTTPMatch{Methods: []string{"GET"}, Paths: publicPath}},
+		{"methods only", &proto.HTTPMatch{Methods: []string{"GET"}}},
+		{"wildcard method", &proto.HTTPMatch{Methods: []string{"*"}}},
+		{"paths only", &proto.HTTPMatch{Paths: publicPath}},
+		{"empty clause", &proto.HTTPMatch{}},
+		{"no HTTP clause", nil},
+	} {
+		for _, r := range requests {
+			t.Run(clause.name+"/"+r.name, func(t *testing.T) {
+				RegisterTestingT(t)
+
+				id := &proto.PolicyID{Name: "policy1", Kind: v3.KindGlobalNetworkPolicy}
+				store := policystore.NewPolicyStore()
+				store.Endpoint = &proto.WorkloadEndpoint{Tiers: []*proto.TierInfo{{
+					Name:            "tier1",
+					IngressPolicies: []*proto.PolicyID{id},
+					DefaultAction:   "Deny",
+				}}}
+				store.PolicyByID[types.ProtoToPolicyID(id)] = &proto.Policy{
+					Tier:         "tier1",
+					InboundRules: []*proto.Rule{{Action: "allow", HttpMatch: clause.http}},
+				}
+
+				want := PERMISSION_DENIED
+				if r.isHTTP || clause.http == nil {
+					want = OK
+				}
+				flow := NewCheckRequestToFlowAdapter(&authz.CheckRequest{
+					Attributes: &authz.AttributeContext{Request: r.request},
+				})
+				st := checkStore(EnforcedOnly, store, store.Endpoint, rules.RuleDirIngress, flow)
+				Expect(st.Code).To(Equal(want))
+			})
+		}
+	}
+}
+
+// Felix's flow log collector reports nil because it can't see L7. It must keep matching rules with
+// an HTTP clause, or its traces would blame the wrong rule.
+func TestHTTPRuleMatchesFlowWithUnknownL7(t *testing.T) {
+	RegisterTestingT(t)
+
+	rule := &proto.Rule{HttpMatch: &proto.HTTPMatch{Methods: []string{"GET"}}}
+	Expect(match("", rule, NewRequestCache(policystore.NewPolicyStore(), &MockFlow{Protocol: 6}))).To(BeTrue())
+}

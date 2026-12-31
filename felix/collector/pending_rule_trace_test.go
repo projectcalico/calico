@@ -119,3 +119,13 @@ func TestPendingTierDefaultActionNamesSamePolicyAsEnforced(t *testing.T) {
 		Expect(pending).To(Equal([]*calc.RuleID{eot}), "direction %v", tc.dir)
 	}
 }
+
+// Nil tells the matcher that L7 is unknown. An empty string would mean "not HTTP", and rules with an
+// HTTP clause would stop matching.
+func TestTupleAsFlowReportsUnknownL7(t *testing.T) {
+	RegisterTestingT(t)
+
+	flow := &TupleAsFlow{}
+	Expect(flow.GetHttpMethod()).To(BeNil())
+	Expect(flow.GetHttpPath()).To(BeNil())
+}
