@@ -314,6 +314,12 @@ func (rs *resourceStore) Watch(ctx context.Context, key string, opts storage.Lis
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInitialEvents(opts); err != nil {
+		return nil, err
+	}
+	if isStreamingList(opts) {
+		return rs.watchStreamingList(ctx, key, opts.Predicate, name, ns)
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
 }
 
@@ -330,7 +336,41 @@ func (rs *resourceStore) WatchList(ctx context.Context, key string, opts storage
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInitialEvents(opts); err != nil {
+		return nil, err
+	}
+	if isStreamingList(opts) {
+		return rs.watchStreamingList(ctx, key, opts.Predicate, name, ns)
+	}
 	return rs.watchResource(ctx, opts.ResourceVersion, opts.Predicate, name, ns)
+}
+
+// validateInitialEvents refuses the initial-events requests the watcher cannot honor. It starts from the
+// resource version alone, so it cannot send or skip the initial state on request for a given version.
+func validateInitialEvents(opts storage.ListOptions) error {
+	if opts.SendInitialEvents == nil {
+		return nil
+	}
+	// The server turns initial events on for every watch with no resource version or resource version 0, and
+	// the current state is what such a watch gets anyway.
+	if *opts.SendInitialEvents && hasNoResourceVersion(opts) {
+		return nil
+	}
+	listOptionsKind := schema.GroupKind{Group: metav1.GroupName, Kind: "ListOptions"}
+	return aapierrors.NewInvalid(listOptionsKind, "", field.ErrorList{
+		field.Forbidden(field.NewPath("sendInitialEvents"), "is only supported for a watch with no resource version"),
+	})
+}
+
+// isStreamingList reports whether the client waits for a bookmark that marks the end of the initial state.
+// Initial events alone do not say so, since the server defaults them on; allowing bookmarks as well does.
+func isStreamingList(opts storage.ListOptions) bool {
+	return opts.SendInitialEvents != nil && *opts.SendInitialEvents &&
+		hasNoResourceVersion(opts) && opts.Predicate.AllowWatchBookmarks
+}
+
+func hasNoResourceVersion(opts storage.ListOptions) bool {
+	return opts.ResourceVersion == "" || opts.ResourceVersion == "0"
 }
 
 // Get unmarshals json found at key into objPtr. On a not found error, will either
