@@ -20,6 +20,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
 
+	calicotls "github.com/projectcalico/calico/crypto/pkg/tls"
 	"github.com/projectcalico/calico/goldmane/pkg/client"
 	"github.com/projectcalico/calico/lib/httpmachinery/pkg/apiutil"
 	"github.com/projectcalico/calico/lib/httpmachinery/pkg/server"
@@ -76,7 +77,14 @@ func Run(ctx context.Context, cfg *config.Config, options ...Option) {
 	if cfg.ServerTLSCertPath == "" || cfg.ServerTLSKeyPath == "" {
 		logrus.Fatal("SERVER_TLS_CERT_PATH and SERVER_TLS_KEY_PATH must be set.")
 	}
-	opts = append(opts, server.WithTLSFiles(cfg.ServerTLSCertPath, cfg.ServerTLSKeyPath))
+	tlsConfig, err := calicotls.NewTLSConfig()
+	if err != nil {
+		logrus.WithError(err).Fatal("Failed to create TLS config.")
+	}
+	opts = append(opts,
+		server.WithTLSConfig(tlsConfig),
+		server.WithTLSFiles(cfg.ServerTLSCertPath, cfg.ServerTLSKeyPath),
+	)
 
 	flowsAPI := v1.NewFlows(backend, flowsOpts...)
 	endpoints := withMiddleware(flowsAPI.APIs(), endpointMiddleware...)

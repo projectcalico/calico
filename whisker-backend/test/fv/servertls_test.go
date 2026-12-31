@@ -15,6 +15,7 @@
 package fv
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,9 +33,11 @@ import (
 	wconfig "github.com/projectcalico/calico/whisker-backend/pkg/config"
 )
 
-// Verifies that whisker-backend serves HTTPS and rejects plain HTTP on the
-// same port.
+// Verifies that whisker-backend serves HTTPS, honours TLS_MIN_VERSION and rejects
+// plain HTTP on the same port.
 func TestServerTLS(t *testing.T) {
+	t.Setenv("TLS_MIN_VERSION", "VersionTLS13")
+
 	var wg sync.WaitGroup
 	defer func() {
 		logrus.Info("Waiting for goroutines to finish...")
@@ -106,6 +109,11 @@ func TestServerTLS(t *testing.T) {
 		}
 		return nil
 	}, "30s", "1s").Should(Succeed(), "expected whisker-backend to serve HTTPS")
+
+	tls12Client := newHTTPSClient(serverCertFile.Name())
+	tls12Client.Transport.(*http.Transport).TLSClientConfig.MaxVersion = tls.VersionTLS12
+	_, err := tls12Client.Get(url)
+	Expect(err).Should(MatchError(ContainSubstring("protocol version")))
 
 	// Plain HTTP on the TLS port is rejected by the server.
 	resp, err := http.Get(fmt.Sprintf("http://localhost:8090/%s?type=SourceName", whiskerv1.FlowsFilterHintsPath))
