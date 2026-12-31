@@ -51,18 +51,20 @@ type NodeController struct {
 	cfg config.NodeControllerConfig
 
 	// For syncing node objects from the k8s API.
-	nodeInformer cache.SharedIndexInformer
-	podInformer  cache.SharedIndexInformer
-	k8sClientset kubernetes.Interface
+	nodeInformer      cache.SharedIndexInformer
+	podInformer       cache.SharedIndexInformer
+	namespaceInformer cache.SharedIndexInformer
+	k8sClientset      kubernetes.Interface
 
 	// For accessing Calico datastore.
 	calicoClient client.Interface
 	dataFeed     *utils.DataFeed
 
 	// Sub-controllers
-	ipamCtrl               *IPAMController
-	hostEndpointController *autoHostEndpointController
-	nodeLabelController    *nodeLabelController
+	ipamCtrl                 *IPAMController
+	hostEndpointController   *autoHostEndpointController
+	hostNetworkSetController *hostNetworkSetController
+	nodeLabelController      *nodeLabelController
 }
 
 // NewNodeController Constructor for NodeController
@@ -70,19 +72,20 @@ func NewNodeController(ctx context.Context,
 	k8sClientset kubernetes.Interface,
 	calicoClient client.Interface,
 	cfg config.NodeControllerConfig,
-	nodeInformer, podInformer cache.SharedIndexInformer,
+	nodeInformer, podInformer, namespaceInformer cache.SharedIndexInformer,
 	dataFeed *utils.DataFeed,
 	tracker *accounting.Tracker,
 	deferredInformers *kubevirt.DeferredInformers,
 ) controller.Controller {
 	nc := &NodeController{
-		ctx:          ctx,
-		cfg:          cfg,
-		calicoClient: calicoClient,
-		k8sClientset: k8sClientset,
-		dataFeed:     dataFeed,
-		nodeInformer: nodeInformer,
-		podInformer:  podInformer,
+		ctx:               ctx,
+		cfg:               cfg,
+		calicoClient:      calicoClient,
+		k8sClientset:      k8sClientset,
+		dataFeed:          dataFeed,
+		nodeInformer:      nodeInformer,
+		podInformer:       podInformer,
+		namespaceInformer: namespaceInformer,
 	}
 
 	// Store functions to call on node deletion.
@@ -135,6 +138,12 @@ func NewNodeController(ctx context.Context,
 	// is responsible for cleaning up after itself in case it was previously enabled.
 	nc.hostEndpointController = NewAutoHEPController(cfg, calicoClient)
 	nc.hostEndpointController.RegisterWith(nc.dataFeed)
+
+	nc.hostNetworkSetController = NewHostNetworkSetController(calicoClient)
+	if err := nc.hostNetworkSetController.RegisterWith(nc.dataFeed, namespaceInformer); err != nil {
+		log.WithError(err).Error("failed to add event handler for namespace")
+		return nil
+	}
 
 	if cfg.SyncLabels {
 		// Note that the configuration code has already handled disabling this if
@@ -230,11 +239,17 @@ func (c *NodeController) Run(stopCh chan struct{}) {
 		return
 	}
 
-	log.Debug("Finished syncing with Kubernetes API (Nodes and Pods)")
+	if !cache.WaitForNamedCacheSync("namespaces", stopCh, c.namespaceInformer.HasSynced) {
+		log.Info("Failed to sync resources, received signal for controller to shut down.")
+		return
+	}
+
+	log.Debug("Finished syncing with Kubernetes API (Nodes, Pods and Namespaces)")
 
 	// We're in-sync. Start the sub-controllers.
 	c.ipamCtrl.Start(stopCh)
 	c.hostEndpointController.Start(stopCh)
+	c.hostNetworkSetController.Start(stopCh)
 
 	if c.cfg.SyncLabels {
 		c.nodeLabelController.Start(stopCh)

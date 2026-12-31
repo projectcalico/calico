@@ -474,12 +474,13 @@ func (cc *controllerControl) initControllers(
 			*cfg.Controllers.Node,
 			nodeInformer,
 			podInformer,
+			namespaceInformer,
 			dataFeed,
 			sharedIPAMFeed().Tracker(),
 			deferredInformers,
 		)
 		cc.controllers["Node"] = nodeController
-		cc.registerInformers(podInformer, nodeInformer)
+		cc.registerInformers(podInformer, nodeInformer, namespaceInformer)
 	}
 	if cfg.Controllers.ServiceAccount != nil {
 		serviceAccountController := serviceaccount.NewServiceAccountController(ctx, k8sClientset, calicoClient, *cfg.Controllers.ServiceAccount)

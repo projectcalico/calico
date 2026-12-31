@@ -95,6 +95,7 @@ var _ = Describe("kube-controllers IPAM FV tests (etcd mode)", Label("docker"), 
 		factory := informers.NewSharedInformerFactory(k8sClient, 0)
 		nodeInformer = factory.Core().V1().Nodes().Informer()
 		podInformer := factory.Core().V1().Pods().Informer()
+		namespaceInformer := factory.Core().V1().Namespaces().Informer()
 
 		dataFeed := utils.NewDataFeed(c, utils.Etcdv3)
 		ipamFeed := utils.NewIPAMFeed(dataFeed)
@@ -110,7 +111,7 @@ var _ = Describe("kube-controllers IPAM FV tests (etcd mode)", Label("docker"), 
 			k8sClient,
 			c,
 			cfg,
-			nodeInformer, podInformer,
+			nodeInformer, podInformer, namespaceInformer,
 			dataFeed,
 			ipamFeed.Tracker(),
 			nil,
@@ -118,6 +119,7 @@ var _ = Describe("kube-controllers IPAM FV tests (etcd mode)", Label("docker"), 
 
 		go nodeInformer.Run(stopCh)
 		go podInformer.Run(stopCh)
+		go namespaceInformer.Run(stopCh)
 		go ctrl.Run(stopCh)
 		dataFeed.Start()
 	})
