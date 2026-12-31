@@ -895,6 +895,9 @@ spec:
         - effect: NoSchedule
           key: node.cloudprovider.kubernetes.io/uninitialized
           operator: Exists
+        - effect: NoSchedule
+          key: kubernetes.io/arch
+          operator: Exists
       serviceAccountName: tigera-operator
       # Set the termination grace period to match how long the operator will wait for
       # resources to terminate when being uninstalled.
