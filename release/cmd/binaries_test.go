@@ -55,7 +55,7 @@ func stageBuiltBinaries(t *testing.T, root string) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, component+"-amd64"), []byte(component), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, component), []byte(component), 0o755); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
@@ -147,8 +147,7 @@ func TestBinariesBuildCollectsIntoTheRightDir(t *testing.T) {
 	runBinaries(t, root, "build")
 
 	dir := binariesCLICollectDir(releaseOutputDir(root, binariesCLITestVersion))
-	for component, collected := range binariesCLICollected {
-		name := component + "-amd64"
+	for name, collected := range binariesCLICollected {
 		_, err := os.Stat(filepath.Join(dir, name))
 		if collected && err != nil {
 			t.Errorf("%s was not collected into %s: %v", name, dir, err)
