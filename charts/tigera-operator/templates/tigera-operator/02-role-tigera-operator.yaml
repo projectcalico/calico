@@ -738,6 +738,7 @@ rules:
       - jobs
     verbs:
       - update
+      - delete
     resourceNames:
       - tigera-gateway-api-gateway-helm-certgen
   # 4. Gateway API resources for Whisker UI access through Calico Ingress Gateway.
