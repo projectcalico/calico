@@ -2,6 +2,6 @@
 # so a module that only moves as a consequence of a pin is not listed here.
 # No file, or no entries, means no pins and the generated patch is removed.
 
-go.opentelemetry.io/otel/sdk v1.47.0 # CVE-2026-128085
-golang.org/x/net v0.64.0             # CVE-2026-97044, CVE-2026-97047
-google.golang.org/grpc v1.84.0       # CVE-2026-84445
+go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0 # CVE-2026-162186, CVE-2026-162188, CVE-2026-162195
+go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0 # CVE-2026-162186, CVE-2026-162188, CVE-2026-162195
+golang.org/x/net v0.64.0                                                # CVE-2026-97044, CVE-2026-97047
