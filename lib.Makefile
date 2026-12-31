@@ -247,6 +247,10 @@ ifeq ($(RELEASE),true)
 	GIT_VERSION := $(shell git describe --tags --match '$(GIT_VERSION_TAG_MATCH)' --dirty --always --abbrev=12)
 endif
 
+# A fresh clone can make committed files look stale. Regenerating them in a release
+# marks the version dirty.
+TRUST_GENERATED = $(if $(RELEASE)$(VERSION),|)
+
 # Figure out version information.  To support builds from release tarballs, we default to
 # <unknown> if this isn't a git checkout.
 GIT_COMMIT:=$(shell git rev-parse HEAD || echo '<unknown>')

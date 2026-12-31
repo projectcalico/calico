@@ -144,19 +144,33 @@ func freshFlags(flags []cli.Flag) []cli.Flag {
 	for _, f := range flags {
 		switch v := f.(type) {
 		case *cli.StringFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		case *cli.StringSliceFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
 		case *cli.BoolFlag:
-			c := *v
-			out = append(out, &c)
+			out = append(out, freshFlag(v))
+		case *cli.BoolWithInverseFlag:
+			out = append(out, &cli.BoolWithInverseFlag{
+				Name: v.Name, Category: v.Category, Usage: v.Usage, Sources: v.Sources,
+				Value: v.Value, Aliases: v.Aliases, Action: v.Action,
+			})
 		default:
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// A struct copy would keep that a flag was set but not its value, so the copy
+// would read neither its environment variable nor metadata.mk.
+func freshFlag[T any, C any, V cli.ValueCreator[T, C]](f *cli.FlagBase[T, C, V]) *cli.FlagBase[T, C, V] {
+	return &cli.FlagBase[T, C, V]{
+		Name: f.Name, Category: f.Category, DefaultText: f.DefaultText, Usage: f.Usage, HideDefault: f.HideDefault,
+		Sources: f.Sources, Required: f.Required, Hidden: f.Hidden, Local: f.Local,
+		Value: f.Value, Destination: f.Destination, Aliases: f.Aliases, TakesFile: f.TakesFile,
+		Action: f.Action, Config: f.Config, OnlyOnce: f.OnlyOnce,
+		Validator: f.Validator, ValidateDefaults: f.ValidateDefaults,
+	}
 }
 
 func containsAll(args, want []string) bool {
@@ -235,6 +249,7 @@ func TestHashreleaseBuilds(t *testing.T) {
 			{name: "operator", flags: operatorBuildFlags},
 			{name: "manifests", flags: manifestsBuildFlags},
 			{name: "charts", flags: chartsBuildFlags},
+			{name: "binaries", flags: binariesBuildFlags},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var got pinnedversion.Config
@@ -364,6 +379,33 @@ func TestPinForRelease(t *testing.T) {
 		}
 		if pin.Operator.Version != "v1.38.0" {
 			t.Errorf("operator version = %q, want the manifests' v1.38.0", pin.Operator.Version)
+		}
+	})
+
+	t.Run("takes the product version from the manifests", func(t *testing.T) {
+		const described = "v3.30.0-0-g0123456789ab"
+		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
+			return &pinnedversion.Pin{
+				ProductVersion: described,
+				Components: map[string]registry.Component{
+					"node":    {Version: described},
+					"flannel": {Image: "coreos/flannel", Registry: "quay.io", Version: "v0.12.0"},
+				},
+			}, nil
+		}
+		pin, err := pinForRelease(&Config{RepoRootDir: root}, nil)
+		if err != nil {
+			t.Fatalf("pinForRelease: %v", err)
+		}
+		if pin.ProductVersion != "v3.30.0" {
+			t.Errorf("product version = %q, want the manifests' v3.30.0", pin.ProductVersion)
+		}
+		want := map[string]registry.Component{
+			"node":    {Version: "v3.30.0"},
+			"flannel": {Image: "coreos/flannel", Registry: "quay.io", Version: "v0.12.0"},
+		}
+		if diff := cmp.Diff(want, pin.Components); diff != "" {
+			t.Errorf("components (-want +got):\n%s", diff)
 		}
 	})
 

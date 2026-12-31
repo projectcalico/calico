@@ -34,6 +34,10 @@ CALICO_VERSION=${PRODUCT_VERSION:-$defaultCalicoVersion}
 
 defaultRegistry=$($YQ .node.registry <../charts/calico/values.yaml)
 REGISTRY=${REGISTRY:-$defaultRegistry}
+REGISTRY_ARGS="--set calico.registry=$REGISTRY \
+  --set cniPlugins.registry=$REGISTRY \
+  --set node.registry=$REGISTRY \
+  --set flannelMigration.registry=$REGISTRY"
 
 defaultOperatorVersion=$($YQ .tigeraOperator.version <../charts/tigera-operator/values.yaml)
 OPERATOR_VERSION=${OPERATOR_VERSION:-$defaultOperatorVersion}
@@ -85,9 +89,7 @@ for FILE in $(ls ../charts/calico/crds/*.yaml | xargs -n1 basename); do
 		--include-crds \
 		--show-only "crds/$FILE" \
 		--set version=$CALICO_VERSION \
-		--set calico.registry=$REGISTRY \
-		--set node.registry=$REGISTRY \
-		--set flannelMigration.registry=$REGISTRY \
+		$REGISTRY_ARGS \
 		-f ../charts/values/calico.yaml >> crds.yaml
 done
 
@@ -162,6 +164,7 @@ for FILE in $VALUES_FILES; do
 	${HELM} -n kube-system template \
 		../charts/calico \
 		--set version=$CALICO_VERSION \
+		$REGISTRY_ARGS \
 		--api-versions admissionregistration.k8s.io/v1/MutatingAdmissionPolicy \
 		-f ../charts/values/$FILE > $FILE
 done
@@ -172,6 +175,7 @@ done
 ${HELM} -n kube-system template \
 	../charts/calico \
 	--set version=$CALICO_VERSION \
+	$REGISTRY_ARGS \
 	--api-versions admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy \
 	-f ../charts/values/calico-v3-crds.yaml > calico-v3-crds-v1beta1.yaml
 

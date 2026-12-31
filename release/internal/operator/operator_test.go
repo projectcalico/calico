@@ -1212,26 +1212,83 @@ func TestMetadata(t *testing.T) {
 }
 
 func TestCanPublish(t *testing.T) {
-	o := oneRegistryOperator()
+	const bare = "quay.io/a/operator:v1.44.0"
 	for _, tc := range []struct {
 		name    string
-		label   string
-		err     error
-		wantErr bool
+		regs    []string
+		arches  []string
+		labels  map[string]string // the version other than the published one an image reports
+		absent  string
+		want    []string
+		wantErr []string
 	}{
-		{name: "the image reports the published version", label: "'" + o.Version + "'"},
-		{name: "the image reports another version", label: "'v1.41.0'", wantErr: true},
-		{name: "the image is missing", err: errors.New("no such image"), wantErr: true},
+		{name: "the image reports the published version", want: []string{bare}},
+		{
+			name:    "the image reports another version",
+			labels:  map[string]string{bare: "'v1.41.0'"},
+			want:    []string{bare},
+			wantErr: []string{"version does not match for image " + bare},
+		},
+		{name: "the image is missing", absent: bare, want: []string{bare}, wantErr: []string{"no such image"}},
+		{
+			name:   "checks the per-arch and bare tags",
+			arches: []string{"amd64", "arm64"},
+			want:   []string{bare, bare + "-amd64", bare + "-arm64"},
+		},
+		{
+			name:   "skips the bare tag without amd64",
+			arches: []string{"arm64"},
+			want:   []string{bare + "-arm64"},
+		},
+		{
+			name:   "checks every registry",
+			regs:   []string{"quay.io/a", "quay.io/b"},
+			arches: []string{"arm64"},
+			want:   []string{"quay.io/a/operator:v1.44.0-arm64", "quay.io/b/operator:v1.44.0-arm64"},
+		},
+		{
+			name:   "names every bad image",
+			arches: []string{"amd64", "arm64"},
+			labels: map[string]string{bare + "-amd64": "'v1.41.0'"},
+			absent: bare + "-arm64",
+			want:   []string{bare, bare + "-amd64", bare + "-arm64"},
+			wantErr: []string{
+				"version does not match for image " + bare + "-amd64",
+				"get version from operator image " + bare + "-arm64",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &command.Recorder{Reply: func(command.Call) (string, error) { return tc.label, tc.err }}
-			if err := CanPublish(o, WithRunner(f)); (err != nil) != tc.wantErr {
-				t.Errorf("CanPublish() = %v, want error %v", err, tc.wantErr)
+			o := oneRegistryOperator()
+			if len(tc.regs) > 0 {
+				o.Registries = tc.regs
 			}
-			calls := f.Calls()
-			want := Registry(o) + "/" + o.Image + ":" + o.Version
-			if len(calls) != 1 || calls[0].Name != "docker" || calls[0].Args[len(calls[0].Args)-1] != want {
-				t.Errorf("calls = %v, want one docker inspect of %s", calls, want)
+			var got []string
+			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if arches, ok := replyArches(c); ok {
+					return arches, nil
+				}
+				ref := c.Args[len(c.Args)-1]
+				got = append(got, ref)
+				if ref == tc.absent {
+					return "", errors.New("no such image")
+				}
+				if label, ok := tc.labels[ref]; ok {
+					return label, nil
+				}
+				return "'" + o.Version + "'", nil
+			}}
+			err := CanPublish(o, WithRunner(f), WithArches(tc.arches...))
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inspected (-want +got):\n%s", diff)
+			}
+			if (err != nil) != (len(tc.wantErr) > 0) {
+				t.Fatalf("CanPublish() = %v, want error containing %q", err, tc.wantErr)
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("CanPublish() = %v, want it to contain %q", err, want)
+				}
 			}
 		})
 	}
