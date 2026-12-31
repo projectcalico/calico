@@ -30,7 +30,9 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	kerror "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	apiregv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,6 +43,7 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/common"
 	"github.com/projectcalico/calico/operator/pkg/components"
 	"github.com/projectcalico/calico/operator/pkg/controller/certificatemanager"
+	"github.com/projectcalico/calico/operator/pkg/controller/migration/datastoremigration"
 	"github.com/projectcalico/calico/operator/pkg/controller/options"
 	"github.com/projectcalico/calico/operator/pkg/controller/status"
 	"github.com/projectcalico/calico/operator/pkg/controller/utils"
@@ -75,6 +78,11 @@ var _ = Describe("apiserver controller tests", func() {
 		Expect(appsv1.SchemeBuilder.AddToScheme(scheme)).ShouldNot(HaveOccurred())
 		Expect(rbacv1.SchemeBuilder.AddToScheme(scheme)).ShouldNot(HaveOccurred())
 		Expect(admregv1.SchemeBuilder.AddToScheme(scheme)).ShouldNot(HaveOccurred())
+		for _, gv := range []schema.GroupVersion{datastoremigration.GroupVersionV1, datastoremigration.GroupVersionV1beta1} {
+			scheme.AddKnownTypeWithName(gv.WithKind(datastoremigration.Kind), &unstructured.Unstructured{})
+			scheme.AddKnownTypeWithName(gv.WithKind(datastoremigration.ListKind), &unstructured.UnstructuredList{})
+			metav1.AddToGroupVersion(scheme, gv)
+		}
 
 		ctx = context.Background()
 		cli = ctrlrfake.DefaultFakeClientBuilder(scheme).Build()
@@ -909,6 +917,108 @@ var _ = Describe("apiserver controller tests", func() {
 			hold, err := holdAPIServiceCutover(ctx, cli)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(hold).To(BeFalse())
+		})
+	})
+
+	Context("datastore migration holding the APIService", func() {
+		var reconciler ReconcileAPIServer
+
+		BeforeEach(func() {
+			Expect(cli.Create(ctx, installation)).To(BeNil())
+			reconciler = ReconcileAPIServer{
+				ext:                 noopExtensions.APIServer(),
+				client:              cli,
+				scheme:              scheme,
+				status:              mockStatus,
+				tierWatchReady:      ready,
+				migrationWatchReady: ready,
+				opts: options.ControllerOptions{
+					Variant:          operatorv1.Calico,
+					DetectedProvider: operatorv1.ProviderNone,
+				},
+			}
+		})
+
+		// failedMigration returns a DatastoreMigration that failed after taking the v1 lock, so
+		// it deleted the APIService and hasn't rolled back yet.
+		failedMigration := func() *unstructured.Unstructured {
+			dm := &unstructured.Unstructured{}
+			dm.SetGroupVersionKind(datastoremigration.GroupVersionV1.WithKind(datastoremigration.Kind))
+			dm.SetName("v1-to-v3")
+			Expect(unstructured.SetNestedField(dm.Object, datastoremigration.PhaseFailed, "status", "phase")).To(Succeed())
+			Expect(unstructured.SetNestedField(dm.Object, "2026-12-18T10:00:00Z", "status", "datastoreLockedAt")).To(Succeed())
+			return dm
+		}
+
+		// createAutomanagedAPIService adds the CRD-backed APIService kube-aggregator registers
+		// once the migration deletes the aggregated one.
+		createAutomanagedAPIService := func() {
+			Expect(cli.Create(ctx, &apiregv1.APIService{
+				ObjectMeta: metav1.ObjectMeta{Name: render.APIServiceName, Labels: map[string]string{"kube-aggregator.kubernetes.io/automanaged": "true"}},
+				Spec:       apiregv1.APIServiceSpec{Group: "projectcalico.org", Version: "v3"},
+			})).To(Succeed())
+		}
+
+		apiService := func() *apiregv1.APIService {
+			s := &apiregv1.APIService{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: render.APIServiceName}, s)).To(Succeed())
+			return s
+		}
+
+		It("leaves kube-aggregator's APIService alone while a migration holds it", func() {
+			Expect(cli.Create(ctx, failedMigration())).To(Succeed())
+			createAutomanagedAPIService()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apiService().Spec.Service).To(BeNil())
+
+			// Everything else is still reconciled.
+			d := &appsv1.Deployment{}
+			Expect(cli.Get(ctx, types.NamespacedName{Name: render.APIServerName, Namespace: render.APIServerNamespace}, d)).To(Succeed())
+		})
+
+		It("does not recreate an APIService the migration deleted", func() {
+			Expect(cli.Create(ctx, failedMigration())).To(Succeed())
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			err = cli.Get(ctx, types.NamespacedName{Name: render.APIServiceName}, &apiregv1.APIService{})
+			Expect(kerror.IsNotFound(err)).To(BeTrue(), "expected no APIService, got %v", err)
+		})
+
+		It("renders the APIService again once a Failed migration has rolled back", func() {
+			dm := failedMigration()
+			rolledBack := map[string]any{
+				"type":   datastoremigration.ConditionTypeRolledBack,
+				"status": string(metav1.ConditionTrue),
+			}
+			Expect(unstructured.SetNestedSlice(dm.Object, []any{rolledBack}, "status", "conditions")).To(Succeed())
+			Expect(cli.Create(ctx, dm)).To(Succeed())
+			createAutomanagedAPIService()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apiService().Spec.Service).NotTo(BeNil())
+		})
+
+		It("renders the APIService for a Failed migration that never took the v1 lock", func() {
+			dm := failedMigration()
+			unstructured.RemoveNestedField(dm.Object, "status", "datastoreLockedAt")
+			Expect(cli.Create(ctx, dm)).To(Succeed())
+			createAutomanagedAPIService()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apiService().Spec.Service).NotTo(BeNil())
+		})
+
+		It("renders over kube-aggregator's APIService when no migration exists", func() {
+			createAutomanagedAPIService()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apiService().Spec.Service).NotTo(BeNil())
 		})
 	})
 })

@@ -388,6 +388,11 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		utils.WithExtension(r.ext, ci.RenderInputs),
 	)
 
+	// A migration deletes the APIService in Pending and restores it on rollback, so it owns the
+	// APIService until then. Writing ours meanwhile races kube-aggregator and briefly routes v3
+	// requests to v1 data.
+	migrationOwnsAPIService := !r.opts.UseV3CRDs && r.migrationWatchReady.IsReady() && datastoremigration.HoldsAPIService(r.client)
+
 	var holdCutover bool
 	if !r.opts.UseV3CRDs {
 		holdCutover, err = holdAPIServiceCutover(ctx, r.client)
@@ -414,6 +419,7 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		ClusterDomain:                r.opts.ClusterDomain,
 		RequiresAggregationServer:    !r.opts.UseV3CRDs,
 		HoldAPIServiceCutover:        holdCutover,
+		MigrationOwnsAPIService:      migrationOwnsAPIService,
 	}
 
 	var components []render.Component
