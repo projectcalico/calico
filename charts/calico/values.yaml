@@ -16,7 +16,7 @@ typha:
   enabled: false
 flannel:
   image: docker.io/flannel/flannel
-  tag: v0.24.4
+  tag: v0.29.0
 flannelMigration:
   image: flannel-migration
   registry: quay.io/calico

@@ -718,7 +718,7 @@ spec:
         # Runs the flannel daemon to enable vxlan networking between
         # container hosts.
         - name: flannel
-          image: docker.io/flannel/flannel:v0.24.4
+          image: docker.io/flannel/flannel:v0.29.0
           imagePullPolicy: IfNotPresent
           env:
             # The location of the etcd cluster.
