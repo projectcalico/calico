@@ -273,6 +273,11 @@ func (i bpfInterfaceInfo) ifaceIsUp() bool {
 	return i.isUP
 }
 
+// ifaceIsPresent reports whether the device exists, up or down.
+func (i bpfInterfaceInfo) ifaceIsPresent() bool {
+	return i.ifIndex != 0
+}
+
 type ifaceReadiness int
 
 const (
@@ -1309,8 +1314,9 @@ func (m *bpfEndpointManager) deleteIgnoredHostIfaceFromIfState(ifIndex int) {
 }
 
 func (m *bpfEndpointManager) updateIfaceStateMap(name string, iface *bpfInterface) {
-	k := ifstate.NewKey(uint32(iface.info.ifIndex))
-	if iface.info.ifaceIsUp() {
+	if iface.info.ifIndex != 0 {
+		// A present device keeps its entry while down; its attached programs still need it.
+		k := ifstate.NewKey(uint32(iface.info.ifIndex))
 		flags := m.getIfTypeFlags(name, iface.info.ifaceType)
 		if iface.dpState.v4Readiness != ifaceNotReady {
 			flags |= ifstate.FlgIPv4Ready
@@ -1331,16 +1337,20 @@ func (m *bpfEndpointManager) updateIfaceStateMap(name string, iface *bpfInterfac
 		)
 		m.ifStateMap.Desired().Set(k, v)
 	} else {
-		if m.v4 != nil {
-			m.reclaimPolicyIdx(name, 4, &iface.dpState)
-		}
-		if m.v6 != nil {
-			m.reclaimPolicyIdx(name, 6, &iface.dpState)
-		}
-		m.reclaimFilterIdx(name, &iface.dpState)
-		m.ifStateMap.Desired().Delete(k)
-		iface.dpState.clearJumps()
+		m.removeIfaceState(name, iface)
 	}
+}
+
+func (m *bpfEndpointManager) removeIfaceState(name string, iface *bpfInterface) {
+	if m.v4 != nil {
+		m.reclaimPolicyIdx(name, 4, &iface.dpState)
+	}
+	if m.v6 != nil {
+		m.reclaimPolicyIdx(name, 6, &iface.dpState)
+	}
+	m.reclaimFilterIdx(name, &iface.dpState)
+	m.ifStateMap.Desired().Delete(ifstate.NewKey(uint32(iface.info.ifIndex)))
+	iface.dpState.clearJumps()
 }
 
 func (m *bpfEndpointManager) deleteIfaceCounters(name string, ifindex int) {
@@ -1598,6 +1608,11 @@ func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 			iface.info.ifIndex = update.Index
 			iface.info.isUP = true
 			m.updateIfaceStateMap(update.Name, iface)
+		} else if update.State == ifacemonitor.StateDown {
+			// Attached programs need this state; the link may return while Felix is not running.
+			iface.info.ifIndex = update.Index
+			iface.info.isUP = false
+			m.updateIfaceStateMap(update.Name, iface)
 		} else {
 			if m.wildcardExists && googleproto.Equal(m.hostIfaceToEpMap[update.Name], m.wildcardHostEndpoint) {
 				logrus.Debugf("Unmap host-* endpoint for %v", update.Name)
@@ -1608,7 +1623,7 @@ func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 			iface.dpState.v4Readiness = ifaceNotReady
 			iface.dpState.v6Readiness = ifaceNotReady
 			iface.info.isUP = false
-			m.updateIfaceStateMap(update.Name, iface)
+			m.removeIfaceState(update.Name, iface)
 			iface.info.ifIndex = 0
 			iface.info.masterIfIndex = 0
 			iface.info.ifaceType = 0
@@ -1622,7 +1637,7 @@ func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 		// Capture the WEP binding + (possibly zero) ifIndex so we can
 		// refresh the connlimit pod info snapshot after the withIface
 		// callback returns. On iface up this picks up a WEP that arrived
-		// before the interface; on iface down it clears the entries.
+		// before the interface; on iface removal it clears the entries.
 		if iface.info.endpointID != nil {
 			ifaceEndpointID = iface.info.endpointID
 			ifaceIfIndex = uint32(iface.info.ifIndex)
@@ -1879,15 +1894,13 @@ func (m *bpfEndpointManager) syncIfStateMap() {
 		} else if m.isDataIface(netiface.Name) || m.isWorkloadIface(netiface.Name) || m.isL3Iface(netiface.Name) {
 			// We only add iface that we still manage as configuration could have changed.
 			m.withIface(netiface.Name, func(iface *bpfInterface) bool {
-				if netiface.Flags&net.FlagUp != 0 {
-					iface.info.ifIndex = netiface.Index
-					iface.info.isUP = true
-					if v.Flags()&ifstate.FlgIPv4Ready != 0 {
-						iface.dpState.v4Readiness = ifaceIsReadyNotAssured
-					}
-					if v.Flags()&ifstate.FlgIPv6Ready != 0 {
-						iface.dpState.v6Readiness = ifaceIsReadyNotAssured
-					}
+				iface.info.ifIndex = netiface.Index
+				iface.info.isUP = netiface.Flags&net.FlagUp != 0
+				if v.Flags()&ifstate.FlgIPv4Ready != 0 {
+					iface.dpState.v4Readiness = ifaceIsReadyNotAssured
+				}
+				if v.Flags()&ifstate.FlgIPv6Ready != 0 {
+					iface.dpState.v6Readiness = ifaceIsReadyNotAssured
 				}
 				// Netkit-attached workload interfaces allocate their jump map
 				// indices from netkitJumpMapAllocs rather than jumpMapAllocs (see
@@ -2365,7 +2378,7 @@ func hostIPAbsenceDetail(family string, since time.Time) string {
 func (m *bpfEndpointManager) doApplyPolicyToDataIface(iface, masterIface string, xdpMode XDPMode) (bpfInterfaceState, error) {
 	var (
 		err       error
-		up        bool
+		present   bool
 		ifIndex   int
 		ifaceType IfaceType
 		state     bpfInterfaceState
@@ -2373,15 +2386,15 @@ func (m *bpfEndpointManager) doApplyPolicyToDataIface(iface, masterIface string,
 
 	m.ifacesLock.Lock()
 	m.withIface(iface, func(iface *bpfInterface) bool {
-		up = iface.info.ifaceIsUp()
+		present = iface.info.ifaceIsPresent()
 		ifIndex = iface.info.ifIndex
 		ifaceType = iface.info.ifaceType
 		state = iface.dpState
 		return false
 	})
 	m.ifacesLock.Unlock()
-	if !up {
-		logrus.WithField("iface", iface).Debug("Ignoring interface that is down")
+	if !present {
+		logrus.WithField("iface", iface).Debug("Ignoring interface that is not present")
 		return state, nil
 	}
 	if ifaceType == IfaceTypeIPIP && !m.features.IPIPDeviceIsL3 {
@@ -2916,7 +2929,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	var (
 		state        bpfInterfaceState
 		endpointID   *types.WorkloadEndpointID
-		ifaceUp      bool
+		ifacePresent bool
 		ifindex      int
 		ifaceType    IfaceType
 		hasIstioDSCP bool
@@ -2925,7 +2938,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	// Other threads might be filling in jump map FDs in the map so take the lock.
 	m.ifacesLock.Lock()
 	m.withIface(ifaceName, func(iface *bpfInterface) (forceDirty bool) {
-		ifaceUp = iface.info.ifaceIsUp()
+		ifacePresent = iface.info.ifaceIsPresent()
 		ifindex = iface.info.ifIndex
 		endpointID = iface.info.endpointID
 		state = iface.dpState
@@ -2935,7 +2948,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	})
 	m.ifacesLock.Unlock()
 
-	if !ifaceUp {
+	if !ifacePresent {
 		// Interface is gone, nothing to do.
 		logrus.WithField("ifaceName", ifaceName).Debug(
 			"Ignoring request to program interface that is not present.")

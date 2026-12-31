@@ -497,8 +497,21 @@ func runAttachTest(t *testing.T, ipv6Enabled bool) {
 		Expect(len(pmEgr)).To(Equal((jumpMapLen)))
 	})
 
-	t.Run("bring first host ep down, should clean up its policies", func(t *testing.T) {
+	t.Run("bring first host ep down, should keep its policies", func(t *testing.T) {
 		bpfEpMgr.OnUpdate(linux.NewIfaceStateUpdate("hostep1", ifacemonitor.StateDown, host1.Attrs().Index))
+
+		err := bpfEpMgr.CompleteDeferredWork()
+		Expect(err).NotTo(HaveOccurred())
+
+		pmIng := jumpMapDump(commonMaps.JumpMaps[hook.Ingress])
+		pmEgr := jumpMapDump(commonMaps.JumpMaps[hook.Egress])
+		Expect(pmIng).To(HaveKey(hostep1State.IngressPolicyV4()))
+		Expect(pmEgr).To(HaveKey(hostep1State.EgressPolicyV4()))
+		Expect(ifstateMapDump(commonMaps.IfStateMap)).To(HaveKey(ifstate.NewKey(uint32(host1.Attrs().Index))))
+	})
+
+	t.Run("remove first host ep, should clean up its policies", func(t *testing.T) {
+		bpfEpMgr.OnUpdate(linux.NewIfaceStateUpdate("hostep1", ifacemonitor.StateNotPresent, host1.Attrs().Index))
 
 		err := bpfEpMgr.CompleteDeferredWork()
 		Expect(err).NotTo(HaveOccurred())
@@ -570,8 +583,8 @@ func runAttachTest(t *testing.T, ipv6Enabled bool) {
 		}
 	})
 
-	t.Run("bring first workload iface down, should clean up its policies", func(t *testing.T) {
-		bpfEpMgr.OnUpdate(linux.NewIfaceStateUpdate("workloadep1", ifacemonitor.StateDown, host1.Attrs().Index))
+	t.Run("remove first workload iface, should clean up its policies", func(t *testing.T) {
+		bpfEpMgr.OnUpdate(linux.NewIfaceStateUpdate("workloadep1", ifacemonitor.StateNotPresent, workload1.Attrs().Index))
 
 		err := bpfEpMgr.CompleteDeferredWork()
 		Expect(err).NotTo(HaveOccurred())
