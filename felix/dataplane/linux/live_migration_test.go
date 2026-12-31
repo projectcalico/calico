@@ -1499,9 +1499,16 @@ func TestVMINameTracking(t *testing.T) {
 		drainUpdates(m)
 		g.Expect(m.CompleteDeferredWork()).To(Succeed())
 
-		call := awaitSwap(t, calls)
-		g.Expect(call.targetPodName).To(Equal("virt-launcher-vm1-abc"))
-		g.Expect(call.requireActiveEmpty).To(BeFalse(), "a GARP was seen, so promotion shouldn't wait for the active owner to be cleared")
+		// The VM pod is now a non-target, so its reconciliation may make its own call, which waits
+		// for the active owner to be cleared, before or after the promotion.  A GARP was seen, so
+		// one call must be a promotion that doesn't wait.
+		for {
+			call := awaitSwap(t, calls)
+			g.Expect(call.targetPodName).To(Equal("virt-launcher-vm1-abc"))
+			if !call.requireActiveEmpty {
+				break
+			}
+		}
 	})
 
 	t.Run("no second forced promotion when going Live then TimeWait", func(t *testing.T) {
