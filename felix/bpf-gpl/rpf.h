@@ -99,6 +99,8 @@ static CALI_BPF_INLINE int hep_rpf_check(struct cali_tc_ctx *ctx, __u32 *rev_ifi
 	if (ip_multicast(rev_src)) {
 		ip_set_void(rev_src);
 	}
+	bool dst_on_link = ip_link_local(ctx->state->ip_dst) || ip_multicast(ctx->state->ip_dst);
+	barrier_var(dst_on_link);
 	ipv6_addr_t_to_be32_4_ip(fib_params.ipv6_src, &rev_src);
 	ipv6_addr_t_to_be32_4_ip(fib_params.ipv6_dst, &ctx->state->ip_src);
 #else
@@ -146,7 +148,7 @@ static CALI_BPF_INLINE int hep_rpf_check(struct cali_tc_ctx *ctx, __u32 *rev_ifi
 			/* IPv6 lookups always end here for link-local addresses; the kernel does not route them. */
 			if (ip_link_local(ctx->state->ip_src)) {
 #ifdef IPVER6
-				if (ip_link_local(ctx->state->ip_dst) || ip_multicast(ctx->state->ip_dst)) {
+				if (dst_on_link) {
 #else
 				if (ip_equal(ctx->state->ip_dst, HOST_IP)) {
 #endif
