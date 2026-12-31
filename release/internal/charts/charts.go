@@ -361,7 +361,7 @@ func operatorChartEdits(productVersion, productRegistry, operatorImage, operator
 		{Chart: TigeraOperatorChart, Edit: yamledit.Edit{Key: "tigeraOperator.image", To: operatorImage}},
 		{Chart: TigeraOperatorChart, Edit: yamledit.Edit{Key: "tigeraOperator.version", To: operatorVersion}},
 		{Chart: TigeraOperatorChart, Edit: yamledit.Edit{Key: "tigeraOperator.registry", To: operatorRegistry}},
-		{Chart: TigeraOperatorChart, Edit: yamledit.Edit{Key: "calicoctl.image", To: fmt.Sprintf("%s/calico", productRegistry)}},
+		{Chart: TigeraOperatorChart, Edit: yamledit.Edit{Key: "calicoctl.image", To: fmt.Sprintf("%s/ctl", productRegistry)}},
 		{Chart: TigeraOperatorChart, Edit: yamledit.Edit{Key: "calicoctl.tag", To: productVersion}},
 	}
 }
@@ -369,10 +369,15 @@ func operatorChartEdits(productVersion, productRegistry, operatorImage, operator
 func calicoChartEdits(productVersion, productRegistry string) []ValueEdit {
 	return []ValueEdit{
 		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "version", To: productVersion}},
-		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "calico.registry", To: productRegistry}},
-		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "cniPlugins.registry", To: productRegistry}},
 		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "node.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "calicoctl.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "typha.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "cni.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "kubeControllers.registry", To: productRegistry}},
 		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "flannelMigration.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "dikastes.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "csi-driver.registry", To: productRegistry}},
+		{Chart: CalicoChart, Edit: yamledit.Edit{Key: "webhooks.registry", To: productRegistry}},
 	}
 }
 

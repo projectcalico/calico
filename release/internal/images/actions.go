@@ -17,6 +17,7 @@ package images
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,7 +151,9 @@ func Archive(repoRoot, version string, imageDirs []string, opts ...ArchiveOption
 	units := s.units(s.env())
 	out := make([]archives.Contributor, 0, len(units))
 	for _, u := range units {
-		out = append(out, archiver{s: s, u: u})
+		if len(archived[u.dir]) > 0 {
+			out = append(out, archiver{s: s, u: u})
+		}
 	}
 	return out, nil
 }
@@ -177,17 +180,10 @@ func (a archiver) Contribute(dir string) error {
 	}
 	// Images come from the first registry: an archive holds one copy, whichever
 	// registry it is pulled from.
-	return saveUnit(s, a.u, s.Registries[0], dest)
-}
-
-func saveUnit(s settings, u unit, reg, dest string) error {
-	names, err := s.imageNames(u)
-	if err != nil {
-		return s.Errorf("%w", err)
-	}
-	for _, name := range names {
-		image := fmt.Sprintf("%s/%s:%s", reg, name, s.Version)
-		if err := save(s, image, filepath.Join(dest, name+".tar")); err != nil {
+	tars := archived[a.u.dir]
+	for _, name := range slices.Sorted(maps.Keys(tars)) {
+		image := fmt.Sprintf("%s/%s:%s", s.Registries[0], name, s.Version)
+		if err := save(s, image, filepath.Join(dest, tars[name])); err != nil {
 			return s.Errorf("%w", err)
 		}
 	}

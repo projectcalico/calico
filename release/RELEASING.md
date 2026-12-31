@@ -177,7 +177,7 @@ You need them for the steps you run yourself.
    - The job passed.
    - `gh release view vX.Y.Z -R projectcalico/calico` shows a draft release
      with its assets.
-   - `docker buildx imagetools inspect quay.io/calico/calico:vX.Y.Z` finds the
+   - `docker buildx imagetools inspect quay.io/calico/node:vX.Y.Z` finds the
      image.
 
    **If it fails:** fix the cause and run the job again on the same commit.

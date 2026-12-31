@@ -71,6 +71,24 @@ func Recursive(dir string, _ ...string) ([]string, error) {
 	return out, nil
 }
 
+// AddSymlinks adds the symlinks at any depth under dir to the files so far.
+func AddSymlinks(dir string, files ...string) ([]string, error) {
+	out := slices.Clone(files)
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("walking %s: %w", path, err)
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			out = append(out, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("add symlinks: %w", err)
+	}
+	return out, nil
+}
+
 // Match keeps the files keep accepts, given each file's path relative to dir.
 func Match(keep func(relPath string) bool) FileFilter {
 	return func(dir string, files ...string) ([]string, error) {

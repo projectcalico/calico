@@ -110,14 +110,20 @@ func (s settings) write(staging string) error {
 					return nil
 				}
 				written[name] = true
-			} else if !d.Type().IsRegular() {
-				return fmt.Errorf("%s is not a regular file", path)
+			}
+			var link string
+			if d.Type()&fs.ModeSymlink != 0 {
+				if link, err = os.Readlink(path); err != nil {
+					return err
+				}
+			} else if !d.IsDir() && !d.Type().IsRegular() {
+				return fmt.Errorf("%s is not a regular file or symlink", path)
 			}
 			info, err := d.Info()
 			if err != nil {
 				return err
 			}
-			hdr, err := tar.FileInfoHeader(info, "")
+			hdr, err := tar.FileInfoHeader(info, link)
 			if err != nil {
 				return err
 			}
@@ -128,7 +134,7 @@ func (s settings) write(staging string) error {
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
 			}
-			if d.IsDir() {
+			if !d.Type().IsRegular() {
 				return nil
 			}
 			src, err := os.Open(path)

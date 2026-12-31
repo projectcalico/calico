@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -189,15 +190,7 @@ var (
 			if b {
 				return nil
 			}
-			if c.Bool(branchCheckFlagName) {
-				return fmt.Errorf("--%s must be set when --%s is set", inverseFlagName(branchCheckFlagName), inverseFlagName(validationFlagName))
-			}
-			// image-scan is only registered on publish commands; only enforce the
-			// dependency where the flag actually exists.
-			if hasFlag(c, imageScanFlagName) && c.Bool(imageScanFlagName) {
-				return fmt.Errorf("--%s must be set when --%s is set", inverseFlagName(imageScanFlagName), inverseFlagName(validationFlagName))
-			}
-			return nil
+			return errors.Join(skipWithValidation(c, branchCheckFlagName), skipWithValidation(c, imageScanFlagName))
 		},
 	}
 	branchCheckFlagName = "branch-check"
@@ -802,4 +795,18 @@ func hasFlag(c *cli.Command, name string) bool {
 	return slices.ContainsFunc(c.Flags, func(f cli.Flag) bool {
 		return slices.Contains(f.Names(), name)
 	})
+}
+
+// skipWithValidation turns a check off when validation is.
+func skipWithValidation(c *cli.Command, name string) error {
+	if !hasFlag(c, name) {
+		return nil
+	}
+	if c.IsSet(name) {
+		if c.Bool(name) {
+			return fmt.Errorf("--%s cannot be used with --%s", name, inverseFlagName(validationFlagName))
+		}
+		return nil
+	}
+	return c.Set(inverseFlagName(name), "true")
 }

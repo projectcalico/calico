@@ -1208,7 +1208,11 @@ func TestBuildBinaries(t *testing.T) {
 			if err := m.buildBinaries(); err != nil {
 				t.Fatalf("buildBinaries: %v", err)
 			}
-			for _, want := range []string{root + "/felix $ make release-build", root + "/calicoctl $ make build-all"} {
+			for _, want := range []string{
+				root + "/felix $ make release-build",
+				root + "/calicoctl $ make build-all",
+				root + "/cni-plugin $ make release-binaries",
+			} {
 				if !f.ran(want) {
 					t.Errorf("did not run %q, ran: %v", want, f.calls())
 				}
@@ -1217,48 +1221,24 @@ func TestBuildBinaries(t *testing.T) {
 	}
 }
 
-func TestBuildE2EBinaries(t *testing.T) {
-	t.Run("publishes the config archive with the binaries", func(t *testing.T) {
-		f := newFakeRunner()
-		mgr, root := imageManager(t, f, "")
-		mgr.binaries = false
-		bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
-		cfg := filepath.Join(root, binaries.E2EComponent, "config", "iptables")
-		for path, content := range map[string]string{
-			filepath.Join(bin, "e2e-linux-amd64.test"): "x",
-			filepath.Join(bin, "e2e-linux-arm64.test"): "x",
-			filepath.Join(cfg, "xtables.yaml"):         "y",
-		} {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
+func TestBuildVariantsNameTheReleaseBranch(t *testing.T) {
+	m, _ := imageManager(t, newFakeRunner(), "")
+	variants := m.buildVariants()
+	if len(variants) == 0 {
+		t.Fatal("no build variants")
+	}
+	for _, v := range variants {
+		if want := "BRANCH_NAME=release-v3.30"; !slices.Contains(v.Env, want) {
+			t.Errorf("variant %s env %v, want %s", v.Name, v.Env, want)
+		}
+	}
+	for _, v := range images.BuildVariants {
+		for _, e := range v.Env {
+			if strings.HasPrefix(e, "BRANCH_NAME=") {
+				t.Errorf("shared variant %s was changed: %v", v.Name, v.Env)
 			}
 		}
-		if err := mgr.buildE2EBinaries(); err != nil {
-			t.Fatalf("buildE2EBinaries: %v", err)
-		}
-		if _, err := os.Stat(binaries.E2EConfigPath(mgr.uploadDir())); err != nil {
-			t.Errorf("config archive not published: %v", err)
-		}
-	})
-
-	t.Run("fails when the configs are missing", func(t *testing.T) {
-		f := newFakeRunner()
-		m, root := imageManager(t, f, "")
-		m.binaries = false
-		bin := filepath.Join(root, binaries.E2EComponent, binDir, "k8s")
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(bin, "e2e-linux-amd64.test"), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := m.buildE2EBinaries(); err == nil {
-			t.Fatal("buildE2EBinaries succeeded without e2e/config, want an error")
-		}
-	})
+	}
 }
 
 // felix/bin is build output: only calico-bpf ships, and the bpf/ subdirectory
@@ -1359,14 +1339,14 @@ func TestArchiveSourcesIsGatedPerSource(t *testing.T) {
 		images, binaries, manifests bool
 		want                        []string
 	}{
-		"all":            {true, true, true, []string{"images", "calicoctl binary", "felix calico-bpf binary", "manifests"}},
+		"all":            {true, true, true, []string{"images", "calicoctl binary", "felix calico-bpf binary", "cni-plugin binary", "manifests"}},
 		"none":           {false, false, false, nil},
 		"only images":    {true, false, false, []string{"images"}},
-		"no images":      {false, true, true, []string{"calicoctl binary", "felix calico-bpf binary", "manifests"}},
-		"only binaries":  {false, true, false, []string{"calicoctl binary", "felix calico-bpf binary"}},
+		"no images":      {false, true, true, []string{"calicoctl binary", "felix calico-bpf binary", "cni-plugin binary", "manifests"}},
+		"only binaries":  {false, true, false, []string{"calicoctl binary", "felix calico-bpf binary", "cni-plugin binary"}},
 		"no binaries":    {true, false, true, []string{"images", "manifests"}},
 		"only manifests": {false, false, true, []string{"manifests"}},
-		"no manifests":   {true, true, false, []string{"images", "calicoctl binary", "felix calico-bpf binary"}},
+		"no manifests":   {true, true, false, []string{"images", "calicoctl binary", "felix calico-bpf binary", "cni-plugin binary"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := &CalicoManager{
@@ -2037,16 +2017,16 @@ func TestPublishBranchTag(t *testing.T) {
 		}
 	})
 
-	// cni-plugin ships only a Windows image, so the standard branch tag target
-	// there retags arch images that were never built.
-	t.Run("windows split from standard", func(t *testing.T) {
+	// Windows images have no local arch images, so the standard branch tag
+	// target misses them.
+	t.Run("windows as well as standard", func(t *testing.T) {
 		f := newFakeRunner()
 		m, root := imageManager(t, f, "")
 		if err := m.publishContainerImages(); err != nil {
 			t.Fatalf("publishContainerImages: %v", err)
 		}
-		if got := root + "/cni-plugin $ make " + branchTagTarget; f.ran(got) {
-			t.Errorf("branch tag ran %q, which has no arch images to retag (calls: %v)", got, f.calls())
+		if want := root + "/cni-plugin $ make " + branchTagTarget; !f.ran(want) {
+			t.Errorf("did not run %q, ran: %v", want, f.calls())
 		}
 		want := root + "/cni-plugin $ make " + windowsBranchTagTarget
 		if !f.ran(want) {

@@ -44,6 +44,7 @@ const binDirName = "bin"
 const (
 	CalicoctlComponent = "calicoctl"
 	FelixComponent     = "felix"
+	CNIComponent       = "cni-plugin"
 	E2EComponent       = "e2e"
 
 	FelixBinary = "calico-bpf"
@@ -58,6 +59,7 @@ var all = func() map[string]string {
 	return map[string]string{
 		CalicoctlComponent: "build-all",
 		FelixComponent:     "release-build",
+		CNIComponent:       "release-binaries",
 	}
 }
 
@@ -197,6 +199,13 @@ var archived = func(repoRoot string) []archives.DirSource {
 			// Felix's bin/ holds build output; only the BPF tool ships.
 			Filter: []fsutil.FileFilter{fsutil.DirFiles, fsutil.Include(FelixBinary)},
 		},
+		{
+			Label: archiveLabel(CNIComponent),
+			To:    filepath.Join(binDirName, "cni"),
+			From:  sourceDir(repoRoot, CNIComponent),
+			// calico-ipam is a symlink to calico.
+			Filter: []fsutil.FileFilter{fsutil.Recursive, fsutil.AddSymlinks},
+		},
 	}
 }
 
@@ -208,9 +217,10 @@ var builtSources = func(repoRoot string) []archives.DirSource {
 // A leftover from another build can fill a source dir, so presence alone
 // does not show this build's arches were built.
 var archBinaries = func(repoRoot string, arches []string) []string {
-	out := make([]string, 0, len(arches))
+	out := make([]string, 0, 2*len(arches))
 	for _, arch := range arches {
 		out = append(out, filepath.Join(sourceDir(repoRoot, CalicoctlComponent), CalicoctlComponent+"-linux-"+arch))
+		out = append(out, filepath.Join(sourceDir(repoRoot, CNIComponent), arch, "calico"))
 	}
 	return out
 }

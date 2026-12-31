@@ -35,6 +35,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
@@ -833,7 +834,7 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 				Artifacts: []github.ReleaseArtifact{
 					{Name: archives.ArchiveFileName(r.archive()), Description: "container images, binaries, and kubernetes manifests."},
 					{Name: archives.WindowsFileName(ver), Description: "Calico for Windows."},
-					{Name: charts.FileName(charts.TigeraOperatorChart, ver), Description: "Calico Helm 3 chart."},
+					{Name: charts.FileName(charts.TigeraOperatorChart, ver), Description: "Calico Helm 3 chart (also hosted at oci://quay.io/calico/charts/tigera-operator)."},
 					{Name: charts.FileName(charts.ProjectCalicoV1CRDsChart, ver), Description: "Calico crd.projectcalico.org/v1 CRD chart."},
 					{Name: charts.FileName(charts.ProjectCalicoV3CRDsChart, ver), Description: "Calico projectcalico.org/v3 CRD chart (tech-preview)."},
 					{Name: manifests.OCPBundleFileName, Description: "Manifest bundle for OpenShift."},
@@ -1182,11 +1183,18 @@ func (r *CalicoManager) buildE2EBinaries() error {
 }
 
 func (r *CalicoManager) e2eBinariesBuilt() error {
-	return binaries.E2EShipped(r.architectures, r.uploadDir())
+	return binaries.E2EBuilt(r.architectures, r.uploadDir())
 }
 
+// Istio's base image is tagged by release branch, so a build on any other
+// branch has none of its own to pull.
 func (r *CalicoManager) buildVariants() []images.Variant {
-	return images.NarrowVariants(images.BuildVariants, r.imageReleaseDirs)
+	variants := slices.Clone(images.NarrowVariants(images.BuildVariants, r.imageReleaseDirs))
+	name := env.Var(env.BranchName, branch.ReleaseBranch(r.releaseBranchPrefix, r.calicoVersion))
+	for i, v := range variants {
+		variants[i].Env = append(slices.Clone(v.Env), name)
+	}
+	return variants
 }
 
 func (r *CalicoManager) buildContainerImages() error {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -154,6 +155,32 @@ func TestBuild(t *testing.T) {
 		}
 		if !got["calico-bpf"] || !got["README"] {
 			t.Errorf("archived %v, want calico-bpf and README", got)
+		}
+	})
+
+	t.Run("keeps a symlink the source lists", func(t *testing.T) {
+		from := t.TempDir()
+		if err := os.WriteFile(filepath.Join(from, "tool"), []byte("tool"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("./tool", filepath.Join(from, "alias")); err != nil {
+			t.Fatal(err)
+		}
+		a := testArchive(testOutputDir(t), DirSource{
+			Label: "bin", To: binDir, From: from,
+			Filter: []fsutil.FileFilter{fsutil.Recursive, fsutil.AddSymlinks},
+		})
+		if err := Build(a); err != nil {
+			t.Fatalf("Build() = %v", err)
+		}
+		links := map[string]string{}
+		for hdr := range readArchive(t, Path(a)) {
+			if hdr.Typeflag == tar.TypeSymlink {
+				links[filepath.Base(hdr.Name)] = hdr.Linkname
+			}
+		}
+		if want := map[string]string{"alias": "./tool"}; !maps.Equal(links, want) {
+			t.Errorf("archived symlinks %v, want %v", links, want)
 		}
 	})
 }
