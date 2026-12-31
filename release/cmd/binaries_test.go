@@ -31,8 +31,9 @@ const binariesCLITestVersion = "v3.30.0"
 // The components a release builds, and the target each is built with. Spelled
 // out rather than read from the package, so a change to either is visible here.
 var binariesCLIComponents = map[string]string{
-	"calicoctl": "build-all",
-	"felix":     "release-build",
+	"calicoctl":  "build-all",
+	"cni-plugin": "release-binaries",
+	"felix":      "release-build",
 }
 
 // Where a build collects the binaries it attaches individually, and which

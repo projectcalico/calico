@@ -662,13 +662,14 @@ func TestE2EDirIsUnderTheHashreleaseFilesDir(t *testing.T) {
 	}
 }
 
-// OSS ships every calicoctl binary under its own directory, and only felix's
-// BPF tool. Product data, so it lives outside the shared package test.
+// Every calicoctl and CNI binary ships under its own directory, and only
+// felix's BPF tool. Product data, so it lives outside the shared package test.
 func TestArchivedIsTheOSSArchiveLayout(t *testing.T) {
 	const root = "/repo"
 	want := map[string]struct {
 		to      string
 		ships   []string
+		links   []string
 		rejects []string
 	}{
 		sourceDir(root, CalicoctlComponent): {
@@ -679,6 +680,11 @@ func TestArchivedIsTheOSSArchiveLayout(t *testing.T) {
 			to:      "bin",
 			ships:   []string{FelixBinary},
 			rejects: []string{"calico-felix", filepath.Join("bpf", FelixBinary)},
+		},
+		sourceDir(root, CNIComponent): {
+			to:    filepath.Join("bin", "cni"),
+			ships: []string{"LICENSE", "amd64/calico", "amd64-fips/calico", "windows/calico.exe"},
+			links: []string{"amd64/calico-ipam"},
 		},
 	}
 	archived := archived(root)
@@ -704,6 +710,11 @@ func TestArchivedIsTheOSSArchiveLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		for _, name := range w.links {
+			if err := os.Symlink("./calico", filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		filters := got.Filter
 		if filters == nil {
 			filters = []fsutil.FileFilter{fsutil.Recursive}
@@ -713,7 +724,7 @@ func TestArchivedIsTheOSSArchiveLayout(t *testing.T) {
 			t.Errorf("%s: %v", got.Label, err)
 			continue
 		}
-		for _, name := range w.ships {
+		for _, name := range slices.Concat(w.ships, w.links) {
 			if !slices.Contains(listed, filepath.Join(dir, name)) {
 				t.Errorf("%s does not ship %s", got.Label, name)
 			}

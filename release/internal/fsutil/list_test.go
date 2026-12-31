@@ -96,6 +96,29 @@ func TestRecursive(t *testing.T) {
 	})
 }
 
+func TestAddSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"sub/tool": "tool"})
+	symlink(t, "./tool", filepath.Join(dir, "sub/alias"))
+
+	t.Run("adds symlinks at any depth to the files so far", func(t *testing.T) {
+		got, err := ListFiles(dir, Recursive, AddSymlinks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{filepath.Join(dir, "sub/tool"), filepath.Join(dir, "sub/alias")}
+		if !slices.Equal(got, want) {
+			t.Errorf("listed %v, want %v", got, want)
+		}
+	})
+
+	t.Run("fails on a missing directory", func(t *testing.T) {
+		if _, err := AddSymlinks(filepath.Join(dir, "missing")); err == nil {
+			t.Error("AddSymlinks error = nil, want an error")
+		}
+	})
+}
+
 func TestMatch(t *testing.T) {
 	t.Run("passes each file's path relative to dir", func(t *testing.T) {
 		files := []string{"/d/a.txt", "/d/sub/a.txt", "/d/b.log"}

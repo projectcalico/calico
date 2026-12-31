@@ -149,9 +149,9 @@ func TestReleased(t *testing.T) {
 		}
 	})
 
-	t.Run("names the calico image", func(t *testing.T) {
-		if got[calicoComponentName].Image != componentImage(calicoComponentName) {
-			t.Errorf("calico: want image %q, got %q", componentImage(calicoComponentName), got[calicoComponentName].Image)
+	t.Run("lists no calico image", func(t *testing.T) {
+		if img := got[calicoComponentName].Image; img != "" {
+			t.Errorf("calico image = %q, want none", img)
 		}
 	})
 

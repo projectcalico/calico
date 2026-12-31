@@ -25,6 +25,7 @@ const (
 
 	Release       = "RELEASE"
 	ReleaseBranch = "RELEASE_BRANCH"
+	BranchName    = "BRANCH_NAME"
 	Version       = "VERSION"
 	ImageTag      = "IMAGETAG"
 	Arches        = "ARCHES"

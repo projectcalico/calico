@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -339,6 +340,28 @@ func TestBuild(t *testing.T) {
 		}
 		if pruned(f) {
 			t.Error("build cache was pruned without being asked")
+		}
+	})
+
+	t.Run("one directory's variants never overlap", func(t *testing.T) {
+		var mu sync.Mutex
+		running := map[string]int{}
+		f := newFakeRunner(nil)
+		f.output = func(c command.Call) string {
+			mu.Lock()
+			running[c.Dir]++
+			if running[c.Dir] > 1 {
+				t.Errorf("%s runs two builds at once", c.Dir)
+			}
+			mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			running[c.Dir]--
+			mu.Unlock()
+			return "ok"
+		}
+		if err := Build(testRepoRoot, testVersion, ossVariants(), buildOpts(f)...); err != nil {
+			t.Fatalf("Build: %v", err)
 		}
 	})
 
@@ -965,12 +988,11 @@ func TestPrefixedVariantRecordsPrefixedRefs(t *testing.T) {
 	}
 }
 
-// The tarball ships what a user deploys: standard images only, since the
-// Windows images have an archive of their own.
-func TestArchiveSavesStandardImagesOnly(t *testing.T) {
+// Users unpack these by name, so a new image directory must not add to them.
+func TestArchiveSavesOnlyListedImages(t *testing.T) {
 	f := imageNameRunner{images: "node node-windows"}.runner()
 	dir := t.TempDir()
-	sources, err := Archive(testRepoRoot, testVersion, []string{"node"}, archiveOpts(f)...)
+	sources, err := Archive(testRepoRoot, testVersion, nil, archiveOpts(f)...)
 	if err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
@@ -979,16 +1001,23 @@ func TestArchiveSavesStandardImagesOnly(t *testing.T) {
 			t.Fatalf("Contribute(%s): %v", a.Name(), err)
 		}
 	}
-	var saved []string
+	got := map[string]string{}
 	for _, c := range f.Calls() {
-		if slices.Contains(c.Args, "save") {
-			saved = append(saved, c.Args[len(c.Args)-1])
+		if i := slices.Index(c.Args, "--output"); i >= 0 {
+			got[filepath.Base(c.Args[i+1])] = c.Args[len(c.Args)-1]
 		}
 	}
-	slices.Sort(saved)
-	want := []string{testRegistry + "/node:" + testVersion}
-	if !slices.Equal(saved, want) {
-		t.Errorf("archived\n got %v\nwant %v", saved, want)
+	want := map[string]string{
+		"calico-cni.tar":                          testRegistry + "/cni:" + testVersion,
+		"calico-dikastes.tar":                     testRegistry + "/dikastes:" + testVersion,
+		"calico-flannel-migration-controller.tar": testRegistry + "/flannel-migration-controller:" + testVersion,
+		"calico-kube-controllers.tar":             testRegistry + "/kube-controllers:" + testVersion,
+		"calico-node.tar":                         testRegistry + "/node:" + testVersion,
+		"calico-pod2daemon.tar":                   testRegistry + "/pod2daemon-flexvol:" + testVersion,
+		"calico-typha.tar":                        testRegistry + "/typha:" + testVersion,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("archived\n got %v\nwant %v", got, want)
 	}
 }
 

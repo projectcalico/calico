@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1228,6 +1229,31 @@ func TestCalicoChartEditsRewriteEveryImageRegistry(t *testing.T) {
 			t.Errorf("calicoChartEdits does not rewrite %s", key)
 		}
 	}
+}
+
+// The operator chart names its image in full, so an edit can point it at an
+// image the release does not publish.
+func TestOperatorChartEditsKeepTheImageName(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", DirName, TigeraOperatorChart, valuesFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Calicoctl struct{ Image string }
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range operatorChartEdits("v3.30.0", "example.com/calico", "tigera/operator", "v1.40.0", "quay.io") {
+		if edit.Key != "calicoctl.image" {
+			continue
+		}
+		if want := "example.com/calico/" + path.Base(values.Calicoctl.Image); edit.To != want {
+			t.Errorf("calicoctl.image = %q, want %q", edit.To, want)
+		}
+		return
+	}
+	t.Error("operatorChartEdits does not set calicoctl.image")
 }
 
 func writeChartValues(t *testing.T, root, chart, content string) string {
