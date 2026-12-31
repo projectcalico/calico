@@ -22,6 +22,24 @@ COPY bin/key-cert-provisioner-${TARGETARCH} /usr/bin/key-cert-provisioner
 
 FROM ${CALICO_BASE}
 
+ARG GIT_VERSION
+
+LABEL org.opencontainers.image.description="Key Cert Provisioner requests TLS certificates for Calico components."
+LABEL org.opencontainers.image.authors="maintainers@tigera.io"
+LABEL org.opencontainers.image.source="https://github.com/projectcalico/calico"
+LABEL org.opencontainers.image.title="Key Cert Provisioner"
+LABEL org.opencontainers.image.vendor="Project Calico"
+LABEL org.opencontainers.image.version="${GIT_VERSION}"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+LABEL description="Key Cert Provisioner requests TLS certificates for Calico components."
+LABEL maintainer="maintainers@tigera.io"
+LABEL name="Key Cert Provisioner"
+LABEL release=1
+LABEL summary="Key Cert Provisioner requests TLS certificates for Calico components."
+LABEL vendor="Project Calico"
+LABEL version="${GIT_VERSION}"
+
 COPY --from=source / /
 
 USER 10001:10001
