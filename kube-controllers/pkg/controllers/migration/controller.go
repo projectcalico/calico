@@ -249,14 +249,24 @@ func (m *migrationController) RunWithContext(ctx context.Context) {
 	factory := dynamicinformer.NewDynamicSharedInformerFactory(m.dynamicClient, resyncPeriod)
 	informer := factory.ForResource(gvr).Informer()
 
+	// On an operator install, kube-controllers may only list and watch DaemonSets
+	// and Deployments while a DatastoreMigration exists. Watching them at any
+	// other time fails, and logs an error, on every retry.
+	appsInformers := &demandRunner{ctx: ctx, run: m.runAppsInformers}
+	syncAppsInformers := func() {
+		appsInformers.set(len(informer.GetStore().ListKeys()) > 0)
+	}
+
 	handler := cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
+			syncAppsInformers()
 			m.enqueue(obj)
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			m.enqueue(newObj)
 		},
 		DeleteFunc: func(obj any) {
+			syncAppsInformers()
 			m.enqueue(obj)
 		},
 	}
@@ -266,41 +276,60 @@ func (m *migrationController) RunWithContext(ctx context.Context) {
 		return
 	}
 
-	// Watch DaemonSets and Deployments in the install namespace so changes
-	// to calico-node or calico-typha (e.g., setting CALICO_API_GROUP or
-	// completing a rollout) trigger a reconcile during the Converged phase.
-	appsFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(m.dynamicClient, resyncPeriod, names.OwnNamespace(), nil)
-	appsHandler := cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(_ any) { m.queue.Add(defaultMigrationName) },
-		UpdateFunc: func(_, _ any) { m.queue.Add(defaultMigrationName) },
-		DeleteFunc: func(_ any) { m.queue.Add(defaultMigrationName) },
-	}
-
-	dsGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}
-	dsInformer := appsFactory.ForResource(dsGVR).Informer()
-	if _, err = dsInformer.AddEventHandler(appsHandler); err != nil {
-		logrus.WithError(err).Fatal("Failed to add DaemonSet event handler")
-		return
-	}
-
-	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
-	deployInformer := appsFactory.ForResource(deployGVR).Informer()
-	if _, err = deployInformer.AddEventHandler(appsHandler); err != nil {
-		logrus.WithError(err).Fatal("Failed to add Deployment event handler")
-		return
-	}
-
 	go informer.Run(ctx.Done())
-	go dsInformer.Run(ctx.Done())
-	go deployInformer.Run(ctx.Done())
 
-	if !cache.WaitForCacheSync(ctx.Done(), informer.HasSynced, dsInformer.HasSynced, deployInformer.HasSynced) {
+	if !cache.WaitForCacheSync(ctx.Done(), informer.HasSynced) {
 		logrus.Error("Failed to sync informer caches")
 		return
 	}
 	logrus.Info("Migration informer caches synced")
 
 	for m.processNextWorkItem() {
+	}
+}
+
+var (
+	daemonSetGVR  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}
+	deploymentGVR = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+)
+
+// runAppsInformers watches DaemonSets and Deployments in the install namespace
+// so changes to calico-node or calico-typha (e.g., setting CALICO_API_GROUP or
+// completing a rollout) trigger a reconcile during the Converged phase.
+func (m *migrationController) runAppsInformers(ctx context.Context) {
+	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(m.dynamicClient, resyncPeriod, names.OwnNamespace(), nil)
+	handler := cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(_ any) { m.queue.Add(defaultMigrationName) },
+		UpdateFunc: func(_, _ any) { m.queue.Add(defaultMigrationName) },
+		DeleteFunc: func(_ any) { m.queue.Add(defaultMigrationName) },
+	}
+	for _, gvr := range []schema.GroupVersionResource{daemonSetGVR, deploymentGVR} {
+		informer := factory.ForResource(gvr).Informer()
+		if _, err := informer.AddEventHandler(handler); err != nil {
+			logrus.WithError(err).WithField("resource", gvr.Resource).Fatal("Failed to add event handler to informer")
+			return
+		}
+		go informer.Run(ctx.Done())
+	}
+}
+
+// demandRunner runs a function only while it's wanted, cancelling the context
+// it was given once it isn't. Not safe for concurrent use.
+type demandRunner struct {
+	ctx    context.Context
+	run    func(ctx context.Context)
+	cancel context.CancelFunc
+}
+
+func (r *demandRunner) set(wanted bool) {
+	switch {
+	case wanted && r.cancel == nil:
+		ctx, cancel := context.WithCancel(r.ctx)
+		r.cancel = cancel
+		r.run(ctx)
+	case !wanted && r.cancel != nil:
+		r.cancel()
+		r.cancel = nil
 	}
 }
 
