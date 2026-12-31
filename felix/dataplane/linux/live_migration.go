@@ -31,6 +31,7 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
+	"k8s.io/client-go/util/workqueue"
 
 	"github.com/projectcalico/calico/felix/ip"
 	"github.com/projectcalico/calico/felix/proto"
@@ -79,6 +80,18 @@ type garpHandle interface {
 	gopacket.PacketDataSource
 }
 
+// liveMigrationWEPData is the live-migration-related data that we track for each current local
+// WEP.
+type liveMigrationWEPData struct {
+	// Data derived directly from the proto.WorkloadEndpoint.
+	role      proto.LiveMigrationRole
+	ifaceName string
+
+	// vmiName and ips keep their last non-empty values when an update doesn't carry them.
+	vmiName string
+	ips     []cnet.IP
+}
+
 // liveMigrationMonitor tracks per-workload live migration state that cannot be inferred
 // statelessly from the datastore.  It sees WorkloadEndpoint updates, extracts the live migration
 // role, and drives a per-workload FSM, telling the endpoint managers how each state should modify
@@ -88,8 +101,9 @@ type garpHandle interface {
 // update must go to all of them: with only the IPv4 manager registered, IPv6 workload routes would
 // be left unsuppressed and unelevated.
 type liveMigrationMonitor struct {
-	roles map[types.WorkloadEndpointID]proto.LiveMigrationRole
-	fsms  map[types.WorkloadEndpointID]*liveMigrationFSM
+	wepData map[types.WorkloadEndpointID]liveMigrationWEPData
+
+	fsms map[types.WorkloadEndpointID]*liveMigrationFSM
 
 	// Latest route modifier for each WEP whose FSM has changed state in this batch; nil means
 	// remove the WEP's modifier.
@@ -98,14 +112,18 @@ type liveMigrationMonitor struct {
 	listeners       []wepLiveMigrationListener
 	timerC          chan types.WorkloadEndpointID
 	garpC           chan types.WorkloadEndpointID
-	ifaceNames      map[types.WorkloadEndpointID]string
-	vmiNames        map[types.WorkloadEndpointID]string
-	wepIPs          map[types.WorkloadEndpointID][]cnet.IP
 	newGARPHandle   func(string) (garpHandle, error)
 	convergenceTime time.Duration
 
-	// ipamClient is the Calico IPAM client used to swap owner attributes
-	// when live migration completes.
+	// The following fields relate to IPAM owner promotion for local KubeVirt VM WEPs.  The happy
+	// path is a single attempt to promote a migrated VM's pod as soon as we see the VM's GARP on
+	// its new node (i.e. where this Felix is running).  But that attempt can fail, or be
+	// interrupted by a Felix restart - which means we lose the context of a migration having just
+	// happened.  Hence we also reconcile IPAM for all local KubeVirt VM WEPs that are _not_ still
+	// migration targets, retrying until each is the active owner or can't become it.  This
+	// tracking is independent of live migration FSM state because it needs to continue after FSM
+	// state has been deleted, or when FSM state was lost by a Felix restart.
+	ipamReviewNeeded         set.Set[types.WorkloadEndpointID]
 	ipamClient               ipam.Interface
 	ensureActiveVMOwnerAttrs func(
 		ctx context.Context,
@@ -114,25 +132,51 @@ type liveMigrationMonitor struct {
 		namespace string,
 		vmiName string,
 		targetPodName string,
-	) error
+		requireActiveEmpty bool,
+	) (bool, error)
+	initialBackoff time.Duration
+	maxBackoff     time.Duration
+	callTimeout    time.Duration
+	ipamReqLock    sync.Mutex
+	ipamReqs       map[types.WorkloadEndpointID]*ipamRequirement
+	generation     int
+
+	// ipamQueue is created, and its worker started, by the first requirement, so that tests can
+	// set the backoff first.  ipamStopped, guarded by ipamReqLock, stops IPAM goroutines starting
+	// after stopIPAMReconciliation, so that ipamWG.Add never races with its Wait.
+	ipamQueue   workqueue.TypedRateLimitingInterface[types.WorkloadEndpointID]
+	ipamStopped bool
+	ipamWG      sync.WaitGroup
+}
+
+type ipamRequirement struct {
+	vmiName   string
+	namespace string
+	podName   string
+	ips       []cnet.IP
+
+	generation int
 }
 
 func newLiveMigrationMonitor(convergenceTime time.Duration, ipamClient ipam.Interface) *liveMigrationMonitor {
 	return &liveMigrationMonitor{
-		roles:          make(map[types.WorkloadEndpointID]proto.LiveMigrationRole),
+		wepData:        make(map[types.WorkloadEndpointID]liveMigrationWEPData),
 		fsms:           make(map[types.WorkloadEndpointID]*liveMigrationFSM),
 		pendingUpdates: make(map[types.WorkloadEndpointID]*wepLiveMigrationUpdate),
 		timerC:         make(chan types.WorkloadEndpointID),
 		garpC:          make(chan types.WorkloadEndpointID),
-		ifaceNames:     make(map[types.WorkloadEndpointID]string),
-		vmiNames:       make(map[types.WorkloadEndpointID]string),
-		wepIPs:         make(map[types.WorkloadEndpointID][]cnet.IP),
 		newGARPHandle: func(ifaceName string) (garpHandle, error) {
 			return pcapgo.NewEthernetHandle(ifaceName)
 		},
-		convergenceTime:          convergenceTime,
+		convergenceTime: convergenceTime,
+
+		ipamReviewNeeded:         set.New[types.WorkloadEndpointID](),
 		ipamClient:               ipamClient,
 		ensureActiveVMOwnerAttrs: vmipam.EnsureActiveVMOwnerAttrs,
+		initialBackoff:           100 * time.Millisecond,
+		maxBackoff:               30 * time.Second,
+		callTimeout:              30 * time.Second,
+		ipamReqs:                 map[types.WorkloadEndpointID]*ipamRequirement{},
 	}
 }
 
@@ -214,19 +258,34 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 	switch msg := protoBufMsg.(type) {
 	case *proto.WorkloadEndpointUpdate:
 		id := types.ProtoToWorkloadEndpointID(msg.GetId())
-		m.ifaceNames[id] = msg.Endpoint.Name
+		wepData := m.wepData[id]
+		wepData.ifaceName = msg.Endpoint.Name
 		if vmiName := msg.Endpoint.LiveMigrationVmiName; vmiName != "" {
-			m.vmiNames[id] = vmiName
+			if vmiName != wepData.vmiName {
+				// VMI name changing.
+				wepData.vmiName = vmiName
+				m.ipamReviewNeeded.Add(id)
+			}
 		}
 		if ips := parseWEPIPs(msg.Endpoint); len(ips) > 0 {
-			m.wepIPs[id] = ips
+			if !slices.EqualFunc(ips, wepData.ips, func(a, b cnet.IP) bool {
+				return a.Equal(b.IP)
+			}) {
+				// IPS changing.
+				wepData.ips = ips
+				m.ipamReviewNeeded.Add(id)
+			}
 		}
-		oldRole := m.roles[id]
-		newRole := msg.Endpoint.LiveMigrationRole
-		m.roles[id] = newRole
-		m.checkForMigrationUIDChange(id, newRole, msg.Endpoint.LiveMigrationUid)
-		if oldRole != newRole {
-			switch newRole {
+		oldRole := wepData.role
+		wepData.role = msg.Endpoint.LiveMigrationRole
+		if wepData.role != oldRole {
+			// Live migration role changing.
+			m.ipamReviewNeeded.Add(id)
+		}
+		m.wepData[id] = wepData
+		m.checkForMigrationUIDChange(id, wepData.role, msg.Endpoint.LiveMigrationUid)
+		if wepData.role != oldRole {
+			switch wepData.role {
 			case proto.LiveMigrationRole_NO_ROLE:
 				m.executeFSM(id, liveMigrationInputNoRole, "")
 			case proto.LiveMigrationRole_SOURCE:
@@ -237,10 +296,8 @@ func (m *liveMigrationMonitor) OnUpdate(protoBufMsg any) {
 		}
 	case *proto.WorkloadEndpointRemove:
 		id := types.ProtoToWorkloadEndpointID(msg.GetId())
-		delete(m.roles, id)
-		delete(m.ifaceNames, id)
-		delete(m.vmiNames, id)
-		delete(m.wepIPs, id)
+		delete(m.wepData, id)
+		m.ipamReviewNeeded.Add(id)
 		m.executeFSM(id, liveMigrationInputDeleted, "")
 	}
 }
@@ -384,12 +441,11 @@ type liveMigrationFSM struct {
 	// replaced.
 	latestMigrationUID string
 
-	timerStopC   chan struct{}
-	timerWG      sync.WaitGroup
-	pcapHandle   garpHandle
-	garpStopC    chan struct{}
-	garpWG       sync.WaitGroup
-	ipamSwapOnce sync.Once
+	timerStopC chan struct{}
+	timerWG    sync.WaitGroup
+	pcapHandle garpHandle
+	garpStopC  chan struct{}
+	garpWG     sync.WaitGroup
 
 	// garpDetectedAt is when the GARP detection goroutine saw a GARP/RARP, or zero if it hasn't.
 	// That goroutine writes it before exiting, so it is safe to read once stopGARPDetection has
@@ -462,6 +518,13 @@ func (f *liveMigrationFSM) handleInput(input liveMigrationInput) {
 		case liveMigrationStateTarget:
 			f.stopGARPDetection()
 			f.recordCompletion(input, next)
+
+			// A GARP proves that the migration succeeded, even if the role change overtook its
+			// report and we're not passing through Live.  stopGARPDetection has waited for the
+			// detection goroutine, so garpDetectedAt is safe to read.
+			if input == liveMigrationInputGARPDetected || !f.garpDetectedAt.IsZero() {
+				f.monitor.promoteAfterGARP(f.id)
+			}
 		case liveMigrationStateTimeWait:
 			f.stopElevatedRoutingTimer()
 		}
@@ -472,10 +535,7 @@ func (f *liveMigrationFSM) handleInput(input liveMigrationInput) {
 			f.routeReporter = nil
 		case liveMigrationStateTarget:
 			f.startGARPDetection()
-		case liveMigrationStateLive:
-			f.startIPAMOwnerSwap()
 		case liveMigrationStateTimeWait:
-			f.startIPAMOwnerSwap()
 			f.startElevatedRoutingTimer()
 		}
 
@@ -529,7 +589,7 @@ func (f *liveMigrationFSM) notifyStateChange(next liveMigrationState) {
 
 func (f *liveMigrationFSM) startGARPDetection() {
 	f.garpDetectedAt = time.Time{}
-	ifaceName := f.monitor.ifaceNames[f.id]
+	ifaceName := f.monitor.wepData[f.id].ifaceName
 	if ifaceName == "" {
 		f.logCtx.Warn("No interface name for workload, skipping GARP detection")
 		return
@@ -695,86 +755,230 @@ func isGARPOrRARP(packet gopacket.Packet) bool {
 	return false
 }
 
-// startIPAMOwnerSwap begins an asynchronous IPAM owner attribute swap when a
-// live migration completes.  It is called when entering both the Live state
-// (happy path: GARP detected) and the TimeWait state (missed GARP path:
-// Target→TimeWait).  sync.Once ensures the swap is initiated at most once per
-// FSM lifecycle, so the Live→TimeWait transition does not trigger a duplicate.
-func (f *liveMigrationFSM) startIPAMOwnerSwap() {
-	f.ipamSwapOnce.Do(f.doIPAMOwnerSwap)
+func (m *liveMigrationMonitor) CompleteDeferredWork() error {
+	// Review WEPs that have changed in the current update cycle.
+	for id := range m.ipamReviewNeeded.All() {
+		m.reviewIPAMRequirement(id)
+	}
+	m.ipamReviewNeeded.Clear()
+	return nil
 }
 
-// doIPAMOwnerSwap performs the actual IPAM owner attribute swap.  It uses the
-// VMI name from the proto.WorkloadEndpoint (extracted from the pod's labels by
-// the calc graph) and calls vmipam.EnsureActiveVMOwnerAttrs to atomically
-// promote the alternate (target) owner attributes to active.  Transient errors
-// are retried with backoff.  This runs in a goroutine to avoid blocking the
-// dataplane main loop.
-func (f *liveMigrationFSM) doIPAMOwnerSwap() {
-	vmiName := f.monitor.vmiNames[f.id]
-	if vmiName == "" {
-		f.logCtx.Debug("No VMI name available, skipping IPAM owner swap")
+// promoteAfterGARP makes one attempt to promote the VM pod to active owner of its IPs, without
+// waiting for the source pod's CNI DEL as the reconciliation loop does: a GARP proves that the VM
+// is running here.  Reaching the migrated VM through BPF NodePort forwarding or WireGuard depends
+// on the promotion, because routes to IPs not affine to their block follow the active owner.  If
+// the attempt fails, the reconciliation loop takes over once the WEP is no longer a target.
+func (m *liveMigrationMonitor) promoteAfterGARP(id types.WorkloadEndpointID) {
+	wepData, exists := m.wepData[id]
+	if !exists || wepData.vmiName == "" || len(wepData.ips) == 0 {
 		return
 	}
-	ips := f.monitor.wepIPs[f.id]
-	if len(ips) == 0 {
-		f.logCtx.Info("No IPs recorded for workload endpoint, skipping IPAM owner swap")
+	namespace, podName, ok := strings.Cut(id.WorkloadId, "/")
+	if !ok {
+		logrus.Warnf("Can't parse workload ID %q of VM pod", id.WorkloadId)
 		return
 	}
-
-	// Parse namespace and pod name from the workload ID (format: "namespace/podName").
-	parts := strings.SplitN(f.id.WorkloadId, "/", 2)
-	if len(parts) != 2 {
-		f.logCtx.WithField("workloadID", f.id.WorkloadId).Warn(
-			"Cannot parse workload ID for IPAM owner swap")
-		return
-	}
-	namespace := parts[0]
-	podName := parts[1]
-
-	logCtx := f.logCtx.WithFields(logrus.Fields{
+	logCtx := logrus.WithFields(logrus.Fields{
+		"id":        id,
+		"vmiName":   wepData.vmiName,
 		"namespace": namespace,
-		"pod":       podName,
-		"vmiName":   vmiName,
-		"ips":       ips,
+		"podName":   podName,
 	})
-	logCtx.Info("Starting IPAM owner attribute swap for live migration")
 
+	m.ipamReqLock.Lock()
+	defer m.ipamReqLock.Unlock()
+	if m.ipamStopped {
+		return
+	}
+	m.ipamWG.Add(1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer m.ipamWG.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), m.callTimeout)
 		defer cancel()
 
-		const maxRetries = 5
-		backoff := 100 * time.Millisecond
-		for attempt := 1; attempt <= maxRetries; attempt++ {
-			err := f.monitor.ensureActiveVMOwnerAttrs(ctx, f.monitor.ipamClient, ips, namespace, vmiName, podName)
-			if err == nil {
-				logCtx.Info("Successfully swapped IPAM owner attributes")
-				return
-			}
-			if errors.Is(err, vmipam.ErrAlternateOwnerMismatch) {
-				logCtx.WithError(err).Warn("Non-retryable error swapping IPAM owner attributes")
-				return
-			}
-			logCtx.WithError(err).WithField("attempt", attempt).Warn(
-				"Transient error swapping IPAM owner attributes, will retry")
-			if attempt < maxRetries {
-				select {
-				case <-time.After(backoff):
-					backoff *= 2
-				case <-ctx.Done():
-					logCtx.Warn("Context cancelled while retrying IPAM owner swap")
-					return
-				}
-			}
+		promoted, err := m.ensureActiveVMOwnerAttrs(ctx, m.ipamClient, wepData.ips, namespace, wepData.vmiName, podName, false)
+		switch {
+		case err != nil:
+			logCtx.WithError(err).Warn("Failed to promote live-migrated VM pod to active IPAM owner")
+		case promoted:
+			logCtx.Info("Promoted live-migrated VM pod to active IPAM owner")
+		default:
+			logCtx.Debug("Live-migrated VM pod is already the active IPAM owner")
 		}
-		logCtx.Warn("Exhausted retries for IPAM owner attribute swap")
 	}()
 }
 
-func (m *liveMigrationMonitor) CompleteDeferredWork() error {
-	// Nothing to do; route modifier updates are forwarded in ResolveUpdateBatch.
-	return nil
+func (m *liveMigrationMonitor) reviewIPAMRequirement(id types.WorkloadEndpointID) {
+	m.ipamReqLock.Lock()
+	defer m.ipamReqLock.Unlock()
+
+	// No IPAM reconciliation is needed for a WEP that isn't a KubeVirt VM or has no IPs.  A
+	// removed WEP has no wepData, so it lands here too, and must drop any requirement it had:
+	// otherwise the worker could promote a pod that no longer exists.  Nor is it needed for a
+	// migration target, which may yet be cancelled.
+	wepData, exists := m.wepData[id]
+	if !exists || wepData.vmiName == "" || len(wepData.ips) == 0 ||
+		wepData.role == proto.LiveMigrationRole_TARGET {
+		delete(m.ipamReqs, id)
+		return
+	}
+
+	namespace, podName, ok := strings.Cut(id.WorkloadId, "/")
+	if !ok {
+		logrus.Warnf("Can't parse workload ID %q of VM pod", id.WorkloadId)
+		delete(m.ipamReqs, id)
+		return
+	}
+
+	existingReq := m.ipamReqs[id]
+	if existingReq == nil {
+		m.ipamReqs[id] = &ipamRequirement{
+			vmiName:   wepData.vmiName,
+			namespace: namespace,
+			podName:   podName,
+			ips:       wepData.ips,
+		}
+		m.resetLocked(id, m.ipamReqs[id])
+		return
+	}
+
+	updated := false
+	if existingReq.vmiName != wepData.vmiName {
+		existingReq.vmiName = wepData.vmiName
+		updated = true
+	}
+	if !slices.EqualFunc(existingReq.ips, wepData.ips, func(a, b cnet.IP) bool {
+		return a.Equal(b.IP)
+	}) {
+		existingReq.ips = wepData.ips
+		updated = true
+	}
+	if updated {
+		m.resetLocked(id, existingReq)
+	}
+}
+
+// resetLocked queues a new or changed requirement for an immediate attempt, with its backoff reset.
+// The new generation tells the worker, if it is already calling IPAM for the old version, not to
+// act on that result; the queue runs the requirement again once the worker is done with it.
+func (m *liveMigrationMonitor) resetLocked(id types.WorkloadEndpointID, ipamReq *ipamRequirement) {
+	m.generation++
+	ipamReq.generation = m.generation
+	if m.ipamStopped {
+		return
+	}
+	if m.ipamQueue == nil {
+		m.ipamQueue = workqueue.NewTypedRateLimitingQueue(
+			workqueue.NewTypedItemExponentialFailureRateLimiter[types.WorkloadEndpointID](
+				m.initialBackoff, m.maxBackoff))
+		m.ipamWG.Add(1)
+		go m.ipamReconciliationWorker()
+	}
+	m.ipamQueue.Forget(id)
+	m.ipamQueue.Add(id)
+}
+
+// ipamReconciliationWorker runs on its own goroutine, so that IPAM calls never block the dataplane
+// main loop.
+func (m *liveMigrationMonitor) ipamReconciliationWorker() {
+	defer m.ipamWG.Done()
+	for {
+		id, shutdown := m.ipamQueue.Get()
+		if shutdown {
+			return
+		}
+		m.tryIPAMReconciliation(id)
+		m.ipamQueue.Done(id)
+	}
+}
+
+// stopIPAMReconciliation stops the IPAM goroutines, if any are running, and waits for them to exit.
+// Felix doesn't call it, because the monitor lives as long as the dataplane; tests do, so that no
+// goroutine outlives its test.
+func (m *liveMigrationMonitor) stopIPAMReconciliation() {
+	m.ipamReqLock.Lock()
+	m.ipamStopped = true
+	if m.ipamQueue != nil {
+		m.ipamQueue.ShutDown()
+	}
+	m.ipamReqLock.Unlock()
+	m.ipamWG.Wait()
+}
+
+func (m *liveMigrationMonitor) tryIPAMReconciliation(id types.WorkloadEndpointID) {
+	// Copy the requirement, so that the main loop can change it while we call IPAM without the
+	// lock.
+	m.ipamReqLock.Lock()
+	reqNow := m.ipamReqs[id]
+	if reqNow == nil || m.ipamStopped {
+		// Deleted, or a stale retry from before it was deleted.
+		m.ipamQueue.Forget(id)
+		m.ipamReqLock.Unlock()
+		return
+	}
+	req := *reqNow
+	m.ipamReqLock.Unlock()
+
+	logCtx := logrus.WithFields(logrus.Fields{
+		"id":        id,
+		"vmiName":   req.vmiName,
+		"namespace": req.namespace,
+		"podName":   req.podName,
+	})
+	logCtx.Debug("Attempt IPAM reconciliation")
+
+	ctx, cancel := context.WithTimeout(context.Background(), m.callTimeout)
+	defer cancel()
+
+	promoted, err := m.ensureActiveVMOwnerAttrs(ctx, m.ipamClient, req.ips, req.namespace, req.vmiName, req.podName, true)
+
+	m.handleReconciliationResult(logCtx, id, &req, promoted, err)
+}
+
+func (m *liveMigrationMonitor) handleReconciliationResult(logCtx *logrus.Entry, id types.WorkloadEndpointID, req *ipamRequirement, promoted bool, err error) {
+	m.ipamReqLock.Lock()
+	defer m.ipamReqLock.Unlock()
+
+	reqNow := m.ipamReqs[id]
+	if reqNow == nil {
+		logCtx.Debug("IPAM requirement has been deleted")
+		m.ipamQueue.Forget(id)
+		return
+	}
+
+	if reqNow.generation != req.generation {
+		// resetLocked has queued the new version already.
+		logCtx.Debug("IPAM requirement has been updated")
+		return
+	}
+
+	switch {
+	case err == nil:
+		if promoted {
+			logCtx.Info("Promoted VM pod to active IPAM owner after its previous owner was cleared")
+		} else {
+			logCtx.Debug("VM pod is already the active IPAM owner")
+		}
+		delete(m.ipamReqs, id)
+		m.ipamQueue.Forget(id)
+	case errors.Is(err, vmipam.ErrActiveOwnerPresent):
+		// Expected until the source pod's CNI DEL has cleared the active owner.
+		logCtx.WithError(err).Debug("VM pod is waiting for the active IPAM owner to be cleared")
+		m.ipamQueue.AddRateLimited(id)
+	case errors.Is(err, vmipam.ErrAlternateOwnerMismatch):
+		// The pod is neither active nor alternate owner, and another pod of the same VM is the
+		// alternate owner.  For a pod that isn't a migration target, that is unusual - for
+		// example, a re-migration away began before a missed completion was seen - and leaves the
+		// VM's address owned by a pod it may not be running in.
+		logCtx.WithError(err).Info("VM pod is not an IPAM owner to promote")
+		delete(m.ipamReqs, id)
+		m.ipamQueue.Forget(id)
+	default:
+		logCtx.WithError(err).WithField("retries", m.ipamQueue.NumRequeues(id)).Warn(
+			"Failed to update IPAM owner of VM pod, will retry")
+		m.ipamQueue.AddRateLimited(id)
+	}
 }
 
 // liveMigrationRouteReporter logs, and records in the route programming histogram, when each of a
