@@ -208,6 +208,12 @@ func (c *component) ObjectsBeforeOverrides() ([]client.Object, []client.Object) 
 		},
 	}
 
+	if c.cfg.KeyPair.UseCertificateManagement() {
+		dep.Spec.Template.Spec.InitContainers = []corev1.Container{
+			c.cfg.KeyPair.InitContainer(common.CalicoNamespace, securitycontext.NewNonRootContext()),
+		}
+	}
+
 	if c.cfg.Installation.ControlPlaneReplicas != nil && *c.cfg.Installation.ControlPlaneReplicas > 1 {
 		dep.Spec.Template.Spec.Affinity = podaffinity.NewPodAntiAffinity(WebhooksName, []string{common.CalicoNamespace})
 	}

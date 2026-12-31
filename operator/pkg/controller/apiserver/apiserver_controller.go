@@ -443,6 +443,7 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 	certKeyPairOptions := []rcertificatemanagement.KeyPairOption{
 		rcertificatemanagement.NewKeyPairOption(tlsSecret, true, true),
 	}
+	csrServiceAccounts := []string{render.APIServerServiceAccountName}
 	for _, kp := range extraKeyPairs {
 		certKeyPairOptions = append(certKeyPairOptions, rcertificatemanagement.NewKeyPairOption(kp, true, true))
 	}
@@ -480,6 +481,7 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		}
 		components = append(components, webhooks.Component(&webhooksCfg))
 		certKeyPairOptions = append(certKeyPairOptions, rcertificatemanagement.NewKeyPairOption(webhooksTLS, true, true))
+		csrServiceAccounts = append(csrServiceAccounts, webhooks.WebhooksName)
 	}
 
 	// Add in the API server component itself.
@@ -493,7 +495,7 @@ func (r *ReconcileAPIServer) Reconcile(ctx context.Context, request reconcile.Re
 		component,
 		rcertificatemanagement.CertificateManagement(&rcertificatemanagement.Config{
 			Namespace:       render.APIServerNamespace,
-			ServiceAccounts: []string{render.APIServerServiceAccountName},
+			ServiceAccounts: csrServiceAccounts,
 			KeyPairOptions:  certKeyPairOptions,
 			TrustedBundle:   trustedBundle,
 		}),
