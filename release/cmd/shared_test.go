@@ -152,6 +152,11 @@ func freshFlags(flags []cli.Flag) []cli.Flag {
 		case *cli.BoolFlag:
 			c := *v
 			out = append(out, &c)
+		case *cli.BoolWithInverseFlag:
+			out = append(out, &cli.BoolWithInverseFlag{
+				Name: v.Name, Category: v.Category, Usage: v.Usage, Sources: v.Sources,
+				Value: v.Value, Aliases: v.Aliases, Action: v.Action,
+			})
 		default:
 			out = append(out, f)
 		}
