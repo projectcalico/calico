@@ -256,6 +256,9 @@ var _ = Describe("API server rendering tests (Calico)", func() {
 		rtest.ExpectResourceInList(deleteResources, "calico-apiserver", "calico-system", "apps", "v1", "Deployment")
 		rtest.ExpectResourceInList(deleteResources, "calico-api", "calico-system", "", "v1", "Service")
 		rtest.ExpectResourceInList(deleteResources, "calico-apiserver", "calico-system", "policy", "v1", "PodDisruptionBudget")
+
+		rtest.ExpectResourceInList(deleteResources, render.ConfigMapParamsAccessName, "", "rbac.authorization.k8s.io", "v1", "ClusterRole")
+		rtest.ExpectResourceInList(deleteResources, render.ConfigMapParamsAccessName, "", "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding")
 	})
 
 	It("should render a write-only tiered policy passthrough in v3 CRD mode", func() {
