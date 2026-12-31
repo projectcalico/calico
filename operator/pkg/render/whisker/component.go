@@ -66,6 +66,8 @@ const (
 	configMapName    = "whisker-nginx-config"
 	configVolumeName = "nginx-config"
 	configMountPath  = "/etc/nginx/conf.d"
+
+	nginxConfigHashAnnotation = "hash.operator.tigera.io/whisker-nginx-config"
 )
 
 var (
@@ -252,12 +254,13 @@ func (c *Component) deployment() *appsv1.Deployment {
 		},
 	}
 
-	// Both key pairs are served at process startup (nginx and the backend), so
-	// rotate the pod when either changes. The trusted bundle is only used by a
+	// The key pairs and the nginx config are only read at process startup, so
+	// rotate the pod when any of them changes. The trusted bundle is only used by a
 	// client that picks up changes without a restart.
 	annotations := map[string]string{
 		c.cfg.WhiskerKeyPair.HashAnnotationKey():        c.cfg.WhiskerKeyPair.HashAnnotationValue(),
 		c.cfg.WhiskerBackendKeyPair.HashAnnotationKey(): c.cfg.WhiskerBackendKeyPair.HashAnnotationValue(),
+		nginxConfigHashAnnotation:                       rmeta.AnnotationHash(c.nginxConfig()),
 	}
 
 	return &appsv1.Deployment{
@@ -332,7 +335,7 @@ func (c *Component) networkPolicy() *v3.NetworkPolicy {
 	}
 }
 
-func (c *Component) nginxConfigMap() *corev1.ConfigMap {
+func (c *Component) nginxConfig() string {
 	// Determine which config to use based on supported IP families.
 	config := NginxConfigV4
 	if c.cfg.Installation.CalicoNetwork != nil && c.cfg.Installation.CalicoNetwork.NodeAddressAutodetectionV6 != nil {
@@ -344,6 +347,10 @@ func (c *Component) nginxConfigMap() *corev1.ConfigMap {
 		config = strings.Replace(config, "ssl_protocols TLSv1.2 TLSv1.3;", "ssl_protocols TLSv1.3;", 1)
 	}
 
+	return config
+}
+
+func (c *Component) nginxConfigMap() *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -351,7 +358,7 @@ func (c *Component) nginxConfigMap() *corev1.ConfigMap {
 			Namespace: WhiskerNamespace,
 		},
 		Data: map[string]string{
-			"default.conf": config,
+			"default.conf": c.nginxConfig(),
 		},
 	}
 }

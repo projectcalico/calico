@@ -35,6 +35,8 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/tls/certificatemanagement"
 )
 
+const nginxConfigHashAnnotation = "hash.operator.tigera.io/whisker-nginx-config"
+
 var (
 	defaultWhiskerKeyPair    = certificatemanagement.NewKeyPair(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: whisker.WhiskerKeyPairSecret}}, nil, "")
 	defaultTLSKeyPair        = certificatemanagement.NewKeyPair(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key-pair"}}, nil, "")
@@ -113,6 +115,7 @@ var _ = Describe("ComponentRendering", func() {
 							Annotations: map[string]string{
 								defaultWhiskerKeyPair.HashAnnotationKey(): defaultWhiskerKeyPair.HashAnnotationValue(),
 								defaultTLSKeyPair.HashAnnotationKey():     defaultTLSKeyPair.HashAnnotationValue(),
+								nginxConfigHashAnnotation:                 rmeta.AnnotationHash(whisker.NginxConfigV4),
 							},
 						},
 						Spec: corev1.PodSpec{
@@ -256,6 +259,10 @@ var _ = Describe("ComponentRendering", func() {
 		config, err := rtest.GetResourceOfType[*corev1.ConfigMap](objsToCreate, "whisker-nginx-config", whisker.WhiskerNamespace)
 		Expect(err).ShouldNot(HaveOccurred())
 		Expect(config.Data["default.conf"]).To(ContainSubstring(expected))
+
+		deployment, err := rtest.GetResourceOfType[*appsv1.Deployment](objsToCreate, whisker.WhiskerDeploymentName, whisker.WhiskerNamespace)
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(deployment.Spec.Template.Annotations).To(HaveKeyWithValue(nginxConfigHashAnnotation, rmeta.AnnotationHash(config.Data["default.conf"])))
 	},
 		Entry("IPv4, unset", nil, false, "ssl_protocols TLSv1.2 TLSv1.3;"),
 		Entry("IPv4, TLS 1.2", ptr.To(operatorv1.TLSVersion12), false, "ssl_protocols TLSv1.2 TLSv1.3;"),
@@ -442,10 +449,11 @@ var _ = Describe("ComponentRendering", func() {
 		deployment, err := GetOverriddenWhiskerDeployment(overrides)
 		Expect(err).ShouldNot(HaveOccurred())
 		Expect(deployment.Spec.Template.ObjectMeta.Labels).To(Equal(podLabels))
-		// Override annotations are merged on top of the rendered key pair hash annotations.
+		// Override annotations are merged on top of the rendered hash annotations.
 		expectedAnnotations := map[string]string{
 			defaultWhiskerKeyPair.HashAnnotationKey(): defaultWhiskerKeyPair.HashAnnotationValue(),
 			defaultTLSKeyPair.HashAnnotationKey():     defaultTLSKeyPair.HashAnnotationValue(),
+			nginxConfigHashAnnotation:                 rmeta.AnnotationHash(whisker.NginxConfigV4),
 		}
 		for k, v := range podAnnotations {
 			expectedAnnotations[k] = v
