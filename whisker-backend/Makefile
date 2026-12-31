@@ -18,7 +18,7 @@ image: $(IMAGE_BUILD_MARKER)
 build: bin/whisker-backend-$(ARCH)
 clean:
 	rm -rf bin
-	rm -f $(IMAGE_BUILD_MARKER)
+	rm -f *.created .release-*
 
 image-all: $(addprefix sub-image-,$(VALIDARCHES))
 sub-image-%:
@@ -70,12 +70,10 @@ cd: image-all cd-common
 
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	touch $@
 
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	touch $@
+.PHONY: release-publish
+release-publish: release-publish-images

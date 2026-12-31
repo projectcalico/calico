@@ -22,6 +22,24 @@ COPY bin/test-signer-${TARGETARCH} /usr/bin/test-signer
 
 FROM ${CALICO_BASE}
 
+ARG GIT_VERSION
+
+LABEL org.opencontainers.image.description="Test Signer signs certificate signing requests in tests."
+LABEL org.opencontainers.image.authors="maintainers@tigera.io"
+LABEL org.opencontainers.image.source="https://github.com/projectcalico/calico"
+LABEL org.opencontainers.image.title="Test Signer"
+LABEL org.opencontainers.image.vendor="Project Calico"
+LABEL org.opencontainers.image.version="${GIT_VERSION}"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+LABEL description="Test Signer signs certificate signing requests in tests."
+LABEL maintainer="maintainers@tigera.io"
+LABEL name="Test Signer"
+LABEL release=1
+LABEL summary="Test Signer signs certificate signing requests in tests."
+LABEL vendor="Project Calico"
+LABEL version="${GIT_VERSION}"
+
 COPY --from=source / /
 
 USER 10001:10001
