@@ -202,6 +202,8 @@ func TestCalicoComponents(t *testing.T) {
 		{"master", "master"},
 		{"release-v3.31", "release-v3.31"},
 		{"release-v3.31-1", "release-v3.31-1"},
+		{"build-v3.31.2", "release-v3.31"},
+		{"my-change", "my-change"},
 	} {
 		t.Run("networking-calico on "+tc.branch, func(t *testing.T) {
 			got, err := calicoComponents(fakeConfig(t, "", fakeRepo(fakeVersion)), tc.branch, "v3.31.0-0.dev-4-gfd40f1838223")

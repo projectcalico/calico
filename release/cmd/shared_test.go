@@ -152,6 +152,11 @@ func freshFlags(flags []cli.Flag) []cli.Flag {
 		case *cli.BoolFlag:
 			c := *v
 			out = append(out, &c)
+		case *cli.BoolWithInverseFlag:
+			out = append(out, &cli.BoolWithInverseFlag{
+				Name: v.Name, Category: v.Category, Usage: v.Usage, Sources: v.Sources,
+				Value: v.Value, Aliases: v.Aliases, Action: v.Action,
+			})
 		default:
 			out = append(out, f)
 		}
@@ -364,6 +369,33 @@ func TestPinForRelease(t *testing.T) {
 		}
 		if pin.Operator.Version != "v1.38.0" {
 			t.Errorf("operator version = %q, want the manifests' v1.38.0", pin.Operator.Version)
+		}
+	})
+
+	t.Run("takes the product version from the manifests", func(t *testing.T) {
+		const described = "v3.30.0-0-g0123456789ab"
+		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
+			return &pinnedversion.Pin{
+				ProductVersion: described,
+				Components: map[string]registry.Component{
+					"node":    {Version: described},
+					"flannel": {Image: "coreos/flannel", Registry: "quay.io", Version: "v0.12.0"},
+				},
+			}, nil
+		}
+		pin, err := pinForRelease(&Config{RepoRootDir: root}, nil)
+		if err != nil {
+			t.Fatalf("pinForRelease: %v", err)
+		}
+		if pin.ProductVersion != "v3.30.0" {
+			t.Errorf("product version = %q, want the manifests' v3.30.0", pin.ProductVersion)
+		}
+		want := map[string]registry.Component{
+			"node":    {Version: "v3.30.0"},
+			"flannel": {Image: "coreos/flannel", Registry: "quay.io", Version: "v0.12.0"},
+		}
+		if diff := cmp.Diff(want, pin.Components); diff != "" {
+			t.Errorf("components (-want +got):\n%s", diff)
 		}
 	})
 
