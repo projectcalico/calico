@@ -3775,6 +3775,38 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(xdpJumpMap.Contents).To(HaveLen(0))
 		})
 
+		It("should reprogram WL policy while iface is down", func() {
+			dp.ensureQdiscFn = func(iface string) (bool, error) {
+				return iface == "cali12345", nil
+			}
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genPolicy("default", "mypolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "mypolicy", Kind: v3.KindNetworkPolicy})()
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			snapshot := func() map[string]string {
+				c := make(map[string]string, len(jumpMapIng.Contents))
+				maps0.Copy(c, jumpMapIng.Contents)
+				return c
+			}
+			beforeChange := snapshot()
+
+			By("changing the policy while the iface is down")
+			genPolicy("default", "anotherpolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "anotherpolicy", Kind: v3.KindNetworkPolicy})()
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jumpMapIng.Contents).NotTo(Equal(beforeChange))
+			Expect(bpfEpMgr.dirtyIfaceNames.Contains("cali12345")).To(BeFalse())
+
+			By("removing the workload while the iface is down")
+			beforeRemove := snapshot()
+			genWLUpdateEpRemove("cali12345")()
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jumpMapIng.Contents).NotTo(Equal(beforeRemove))
+		})
+
 		It("should not update the wep log filter if only policy changes", func() {
 			dp.ensureQdiscFn = func(iface string) (bool, error) {
 				if iface == "cali12345" {

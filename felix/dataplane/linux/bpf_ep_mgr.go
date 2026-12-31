@@ -273,6 +273,11 @@ func (i bpfInterfaceInfo) ifaceIsUp() bool {
 	return i.isUP
 }
 
+// ifaceIsPresent reports whether the device exists, up or down.
+func (i bpfInterfaceInfo) ifaceIsPresent() bool {
+	return i.ifIndex != 0
+}
+
 type ifaceReadiness int
 
 const (
@@ -2373,7 +2378,7 @@ func hostIPAbsenceDetail(family string, since time.Time) string {
 func (m *bpfEndpointManager) doApplyPolicyToDataIface(iface, masterIface string, xdpMode XDPMode) (bpfInterfaceState, error) {
 	var (
 		err       error
-		up        bool
+		present   bool
 		ifIndex   int
 		ifaceType IfaceType
 		state     bpfInterfaceState
@@ -2381,15 +2386,15 @@ func (m *bpfEndpointManager) doApplyPolicyToDataIface(iface, masterIface string,
 
 	m.ifacesLock.Lock()
 	m.withIface(iface, func(iface *bpfInterface) bool {
-		up = iface.info.ifaceIsUp()
+		present = iface.info.ifaceIsPresent()
 		ifIndex = iface.info.ifIndex
 		ifaceType = iface.info.ifaceType
 		state = iface.dpState
 		return false
 	})
 	m.ifacesLock.Unlock()
-	if !up {
-		logrus.WithField("iface", iface).Debug("Ignoring interface that is down")
+	if !present {
+		logrus.WithField("iface", iface).Debug("Ignoring interface that is not present")
 		return state, nil
 	}
 	if ifaceType == IfaceTypeIPIP && !m.features.IPIPDeviceIsL3 {
@@ -2924,7 +2929,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	var (
 		state        bpfInterfaceState
 		endpointID   *types.WorkloadEndpointID
-		ifaceUp      bool
+		ifacePresent bool
 		ifindex      int
 		ifaceType    IfaceType
 		hasIstioDSCP bool
@@ -2933,7 +2938,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	// Other threads might be filling in jump map FDs in the map so take the lock.
 	m.ifacesLock.Lock()
 	m.withIface(ifaceName, func(iface *bpfInterface) (forceDirty bool) {
-		ifaceUp = iface.info.ifaceIsUp()
+		ifacePresent = iface.info.ifaceIsPresent()
 		ifindex = iface.info.ifIndex
 		endpointID = iface.info.endpointID
 		state = iface.dpState
@@ -2943,7 +2948,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	})
 	m.ifacesLock.Unlock()
 
-	if !ifaceUp {
+	if !ifacePresent {
 		// Interface is gone, nothing to do.
 		logrus.WithField("ifaceName", ifaceName).Debug(
 			"Ignoring request to program interface that is not present.")
