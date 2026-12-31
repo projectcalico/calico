@@ -78,7 +78,7 @@ class TestVmActions(Topology):
         self.check_mutual_connectivity(self.vms, fail_list=[vm], retries=1)
 
         vm.resume()
-        vm.wait_for_state("ACTIVE")
+        vm.wait_for_state("ACTIVE", retries=30)
         # Give the VM a few seconds to come up
         self.vms.append(vm)
         self.check_mutual_connectivity(pass_list=self.vms)

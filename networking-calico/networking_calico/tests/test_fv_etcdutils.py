@@ -123,7 +123,7 @@ class TestFVEtcdutils(unittest.TestCase):
         self.start_etcd_server()
 
         # Set up minimal config, so EtcdWatcher will use that etcd.
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
 
         # Ensure etcd server is ready.
         self.wait_etcd_ready()
@@ -152,7 +152,7 @@ class TestFVEtcdutils(unittest.TestCase):
     def test_auth_non_admin_user(self):
         # Start a real local etcd server.
         self.start_etcd_server()
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
         self.wait_etcd_ready()
 
         # Enable auth, with a non-admin user that can only read and write under
@@ -232,7 +232,7 @@ class TestFVEtcdutils(unittest.TestCase):
         self.start_etcd_server()
 
         # Set up minimal config, so EtcdWatcher will use that etcd.
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
 
         # Ensure etcd server is ready.
         self.wait_etcd_ready()
@@ -319,7 +319,7 @@ class TestFVEtcdutils(unittest.TestCase):
         # drain-then-cancel semantics (Etcd3AuthClient.watch) the event must
         # still be delivered.
         self.start_etcd_server()
-        calico_config.register_options(cfg.CONF)
+        cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
         self.wait_etcd_ready()
 
         events = []

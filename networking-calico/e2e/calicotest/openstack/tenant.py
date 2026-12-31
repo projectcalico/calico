@@ -37,6 +37,9 @@ _log = logging.getLogger(__name__)
 
 DEFAULT = object()
 
+# The most security group rules to create in one Neutron request.
+RULES_PER_REQUEST = 200
+
 
 class SystemCleanupException(Exception):
     pass
@@ -901,6 +904,7 @@ class Tenant(object):
         _log.info("Found group: %s", parent_group)
 
         changes_made = []
+        pending_cidrs = list(cidrs)
 
         def add_rules():
             # This is a rule involving IP addresses, etc.
@@ -919,22 +923,31 @@ class Tenant(object):
                 _log.debug("ip_proto=%s", proto)
                 _log.debug("from_port=%s", from_port)
                 _log.debug("to_port=%s", to_port)
-                body = {
-                    "security_group_rules": [
-                        {
-                            "security_group_id": parent_group["id"],
-                            "direction": direction,
-                            "protocol": proto,
-                            "port_range_min": from_port,
-                            "port_range_max": to_port,
-                            "remote_ip_prefix": cidr,
-                            "ethertype": ethertype,
-                        }
-                        for cidr in cidrs
-                    ],
-                }
-                self.neutron.create_security_group_rule(body)
-                changes_made.append(True)
+
+                # Create the rules in chunks, removing each chunk from
+                # pending_cidrs once it has been created, so that a retry
+                # doesn't try to create the same rules again.  Gazpacho's Ubuntu
+                # packaging runs neutron-api under Apache with LimitRequestBody
+                # 114688, so a single POST with hundreds of rules gets a 413.
+                while pending_cidrs:
+                    chunk = pending_cidrs[:RULES_PER_REQUEST]
+                    body = {
+                        "security_group_rules": [
+                            {
+                                "security_group_id": parent_group["id"],
+                                "direction": direction,
+                                "protocol": proto,
+                                "port_range_min": from_port,
+                                "port_range_max": to_port,
+                                "remote_ip_prefix": cidr,
+                                "ethertype": ethertype,
+                            }
+                            for cidr in chunk
+                        ],
+                    }
+                    self.neutron.create_security_group_rule(body)
+                    del pending_cidrs[: len(chunk)]
+                    changes_made.append(True)
 
         # If the security group was newly created, allow retries because
         # OpenStack can be a little sluggish in propagating new group info.

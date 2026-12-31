@@ -24,14 +24,11 @@
 #
 # It is implemented as a Neutron/ML2 mechanism driver.
 import inspect
-import multiprocessing
 import os
+import queue
+import socket
 import threading
 import time
-
-import eventlet
-from eventlet.queue import PriorityQueue
-from eventlet.semaphore import Semaphore
 
 from neutron.agent import rpc as agent_rpc
 from neutron.conf.agent import common as config
@@ -68,7 +65,8 @@ from networking_calico.common import intern_string
 from networking_calico.logutils import logging_exceptions
 from networking_calico.monotonic import monotonic_time
 from networking_calico.plugins.ml2.drivers.calico import qos_driver
-from networking_calico.plugins.ml2.drivers.calico.election import Elector, elector_opt
+from networking_calico.plugins.ml2.drivers.calico.election import Elector
+from networking_calico.plugins.ml2.drivers.calico.election import MasterChecker
 from networking_calico.plugins.ml2.drivers.calico.endpoints import (
     WorkloadEndpointSyncer,
     _port_is_endpoint_port,
@@ -80,6 +78,7 @@ from networking_calico.plugins.ml2.drivers.calico.status import (
 )
 from networking_calico.plugins.ml2.drivers.calico.subnets import SubnetSyncer
 from networking_calico.plugins.ml2.drivers.calico.workers import (
+    CalicoWorker,
     CalicoStartupResyncWorker,
     CalicoManagerWorker,
     CalicoAgentStatusWatcherWorker,
@@ -95,7 +94,17 @@ config.register_agent_state_opts_helper(cfg.CONF)
 LOG = log.getLogger(__name__)
 
 
-calico_opts = [
+# Register Calico related configuration options
+cfg.CONF.register_opts(calico_config.SHARED_OPTS, "calico")
+
+
+calico_driver_opts = [
+    cfg.StrOpt(
+        "elector_name",
+        # The node hostname is used as the default identity for leader election
+        default=socket.gethostname(),
+        help="A unique name to identify this node in leader election",
+    ),
     cfg.IntOpt(
         "num_port_status_threads",
         default=4,
@@ -197,7 +206,7 @@ calico_opts = [
         ),
     ),
 ]
-cfg.CONF.register_opts(calico_opts, "calico")
+cfg.CONF.register_opts(calico_driver_opts, "calico")
 
 # In order to rate limit warning logs about queue lengths, we check if we've
 # already logged within this interval (seconds) before logging.
@@ -284,6 +293,26 @@ def _check_mysql_driver():
         raise RuntimeError(msg)
 
 
+def _start_thread(fn, *args):
+    """Run ``fn(*args)`` in a new daemon thread, and return the thread.
+
+    This is a stdlib thread, which is a green thread when eventlet has monkey-patched
+    the process (neutron-server before Neutron 2026.1), and a real OS thread otherwise.
+    """
+    name = getattr(fn, "__name__", None)
+    thread = threading.Thread(target=fn, args=args, name=name, daemon=True)
+    thread.start()
+    return thread
+
+
+def _start_timer(delay, fn, *args):
+    """Run ``fn(*args)`` in a new daemon thread after ``delay`` seconds."""
+    timer = threading.Timer(delay, fn, args=args)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def _trigger_class(trigger):
     """Class of the bound-method ``trigger`` argument that Neutron passes to the
     AFTER_INIT callback.  Returns None for non-method triggers.
@@ -297,16 +326,16 @@ def _trigger_class(trigger):
 
 
 # The execution model of the Neutron server is complex.  It runs as multiple OS
-# processes, each of which has only one OS thread, but each process uses eventlet to run
-# multiple green threads in parallel.  In the near-ish future eventlet will be removed
-# and there will be multiple OS threads instead.  The Calico driver code (which,
-# broadly, maps between configuration in the Neutron DB and corresponding Calico data in
-# the etcd datastore) runs as part of the Neutron server, and so its entry points can be
-# called from any of those contexts: from multiple OS processes, or from multiple
-# threads within the same OS process, or from multiple green threads within the same OS
-# thread.  And the processing for such calls can be interleaved - e.g. one thread or
-# green thread yields for a while and allows others to run.  This makes it difficult to
-# follow through logs - for example, to tell if a given log line is part of an
+# processes.  Before Neutron 2026.1, each of those has only one OS thread, but uses
+# eventlet to run multiple green threads in parallel.  From 2026.1, eventlet is gone and
+# there are multiple OS threads instead.  The Calico driver code (which, broadly, maps
+# between configuration in the Neutron DB and corresponding Calico data in the etcd
+# datastore) runs as part of the Neutron server, and so its entry points can be called
+# from any of those contexts: from multiple OS processes, or from multiple threads
+# within the same OS process, or from multiple green threads within the same OS thread.
+# And the processing for such calls can be interleaved - e.g. one thread or green thread
+# yields for a while and allows others to run.  This makes it difficult to follow
+# through logs - for example, to tell if a given log line is part of an
 # UPDATE_PORT_POSTCOMMIT for port A or an earlier UPDATE_PORT_POSTCOMMIT for port B, or
 # some other trigger into our code.
 #
@@ -424,15 +453,10 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         self.db = None
         self.elector = None
         self._agent_update_context = None
-        self._etcd_watcher = None
-        self._etcd_watcher_thread = None
         self._my_pid = None
-        # Variable shared across all processes that are forked for the
-        # current Neutron server. Tracks whether or not this Neutron server
-        # is the master for its OpenStack region.
-        # "d" = double. Used for storing time.time(). See
-        # https://docs.python.org/3/library/array.html#module-array
-        self._is_master = multiprocessing.Value("d", 0)
+        # Tells us whether this server is the master for its OpenStack region.
+        # Created when first needed; see is_master().
+        self._master_checker = None
 
         # RPC client for fanning out agent state reports.
         self.state_report_rpc = None
@@ -464,14 +488,11 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         super(CalicoMechanismDriver, self).initialize()
         _check_mysql_driver()
 
-        # Pass every list that feeds the [calico] group, not just this
-        # module's: election.py registers SHARED_OPTS and elector_opt into the
-        # same group, and this module imports it, so all three are live in the
-        # neutron-server process.  Miss one and a deprecation there would go
-        # unreported.
+        # Pass every list that feeds the [calico] group, not just this module's.  Miss
+        # one and a deprecation there would go unreported.
         calico_config.read_deprecated_options(
             cfg.CONF,
-            calico_config.SHARED_OPTS + [elector_opt] + calico_opts,
+            calico_config.SHARED_OPTS + calico_driver_opts,
         )
 
         if cfg.CONF.calico.fairy_gc_diagnostics:
@@ -495,7 +516,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         """Workers that neutron-server should fork on our behalf.
 
         Returns a list of ``neutron_lib.worker.BaseWorker`` instances, each of which
-        becomes one OS process.
+        becomes one OS process.  (See workers.py for how.)
 
         Mastership architecture
         -----------------------
@@ -529,92 +550,86 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
           ``calico-resync`` from a CD pipeline, or by leaving ``always`` set on exactly
           one neutron-server in the deployment.
         """
-        # CalicoManagerWorker gets a back-reference to the driver so its
-        # stop() can reach self.elector and step down cleanly on graceful
-        # shutdown -- otherwise the elector greenlet is killed without
-        # running its finally _attempt_step_down, the election key stays
-        # in etcd until the lease expires, and the next neutron-server
-        # restart has to wait out that TTL before anyone can win.
+        # Each worker gets a back-reference to the driver, so that its start() can call
+        # our start_worker(), and so that CalicoManagerWorker's stop() can reach
+        # self.elector and step down cleanly on graceful shutdown.
         services = [
             CalicoManagerWorker(driver=self),
-            CalicoAgentStatusWatcherWorker(),
-            CalicoEndpointStatusWatcherWorker(),
+            CalicoAgentStatusWatcherWorker(driver=self),
+            CalicoEndpointStatusWatcherWorker(driver=self),
         ]
 
         if cfg.CONF.calico.startup_resync != "never":
-            services.append(CalicoStartupResyncWorker())
+            services.append(CalicoStartupResyncWorker(driver=self))
 
         return services
 
     def post_fork_initialize(self, resource, event, trigger, payload=None):
-        """Per-worker-process initialisation, fired by Neutron after fork.
+        """Per-process initialisation, fired by Neutron after fork.
 
-        ``trigger`` is the worker instance (its bound ``start`` method, in practice).
-        We dispatch on the worker's class so each worker process runs only the code
-        it's responsible for:
+        ``trigger`` is the bound ``start`` method of the worker that is starting, or
+        something else identifying the kind of process.
 
-        * ``CalicoStartupResyncWorker`` -> just the one-shot resync.
+        * Our own workers -> nothing.  Each of them calls ``start_worker()`` from its
+          ``start()``, which works whether or not Neutron publishes this notification
+          for it.  (See workers.py.)
 
-        * ``neutron.wsgi.WorkerService`` -> indicates an API worker process.
-          Per PR #11580, API workers must never run master-only jobs, because their
-          primary job is to serve API requests quickly: getting tied up running the
-          master-only background threads (status watcher, port-status writers,
-          periodic compaction) would hurt API response latency, and the resync work
-          specifically now lives in ``CalicoStartupResyncWorker`` anyway.
-
-        * Anything else (RPC / state-report / similar) -> connection state plus the
-          elector and master-only background threads.
+        * Anything else (API, RPC, state-report and similar) -> just the connection
+          state, for our mechanism driver entry points.  Per PR #11580, API workers must
+          never run master-only jobs, because their primary job is to serve API
+          requests quickly: getting tied up running the master-only background threads
+          (status watcher, port-status writers, periodic compaction) would hurt API
+          response latency.
         """
         trigger_cls = _trigger_class(trigger)
-
-        # ResyncWorker is special-cased because the function can be called by CLI as
-        # well. Thus, all necessary init will happen in the _do_startup_resync
-        # function.
-        if trigger_cls is CalicoStartupResyncWorker:
-            self._init_start_calico_resource_syncer()
+        if trigger_cls is not None and issubclass(trigger_cls, CalicoWorker):
             return
 
         self._post_fork_init()
-
-        worker_mapping = {
-            CalicoManagerWorker: self._init_start_calico_manager,
-            CalicoAgentStatusWatcherWorker: self._init_start_agent_status_watcher,
-            CalicoEndpointStatusWatcherWorker: (
-                self._init_start_endpoint_status_watcher
-            ),
-        }
-
-        if trigger_cls in worker_mapping:
-            self._stop_worker = False
-            worker_mapping[trigger_cls]()
-
         LOG.info(
             "Calico mechanism driver initialisation done for class %s",
             trigger_cls.__name__ if trigger_cls else trigger_cls,
         )
 
-    def is_master(self):
-        """Check whether the current instance of neutron-server is the master.
+    def start_worker(self, worker):
+        """Start the activity for one of our workers.
 
-        In order for a neutron-server to be considered as a master, it needs
-        to aquire the election key and actively maintain it.
+        Called from the worker's ``start()``, in the worker's own process.
+
+        * ``CalicoStartupResyncWorker`` -> just the one-shot resync.  That builds its
+          own connection state, because it's also used by the ``calico-resync`` CLI.
+
+        * Other workers -> connection state, plus the elector or master-only background
+          threads that the worker is responsible for.
         """
-        if self._is_master.value <= 0:
-            # We were not elected. We are not the master.
-            return False
+        if isinstance(worker, CalicoStartupResyncWorker):
+            self._init_start_calico_resource_syncer()
+            return
 
-        # Else, let's check if we refresh the time within timeout.
-        time_since_last_refreshed = time.time() - self._is_master.value
-        refreshed_in_time = time_since_last_refreshed < MASTER_TIMEOUT
+        self._post_fork_init()
+        self._stop_worker = False
+        if isinstance(worker, CalicoManagerWorker):
+            self._init_start_calico_manager()
+        elif isinstance(worker, CalicoAgentStatusWatcherWorker):
+            self._init_start_agent_status_watcher()
+        elif isinstance(worker, CalicoEndpointStatusWatcherWorker):
+            self._init_start_endpoint_status_watcher()
+        else:
+            raise ValueError("Unknown Calico worker %r" % worker)
+        LOG.info("Calico worker %s started", type(worker).__name__)
 
-        # If not, there is something wrong with elector!!
-        if not refreshed_in_time:
-            LOG.warning(
-                "The elector hasn't refreshed the lease in "
-                f"{time_since_last_refreshed}s."
+    def is_master(self):
+        """Check whether this server is the master for its OpenStack region.
+
+        The elector runs in the CalicoManagerWorker's process, but this can be called
+        from any process, because it reads the election key in etcd.  (See
+        MasterChecker.)
+        """
+        if self._master_checker is None:
+            self._master_checker = MasterChecker(
+                cfg.CONF.calico.elector_name, _election_key()
             )
-
-        return refreshed_in_time
+        return self._master_checker.is_master()
 
     def _post_fork_init(self):
         """Common post fork initialization.
@@ -632,14 +647,12 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         self.endpoint_syncer = WorkloadEndpointSyncer(self.db, self.policy_syncer)
 
     def _init_start_calico_resource_syncer(self):
-        self.start_up_resync_thread = eventlet.spawn(self._do_startup_resync)
+        self.start_up_resync_thread = _start_thread(self._do_startup_resync)
 
     def _init_start_calico_manager(self):
         self.elector = Elector(
             cfg.CONF.calico.elector_name,
-            datamodel_v2.neutron_election_key(calico_config.get_region_string()),
-            self._is_master,
-            old_key=datamodel_v1.NEUTRON_ELECTION_KEY,
+            _election_key(),
             interval=MASTER_REFRESH_INTERVAL,
             ttl=MASTER_TIMEOUT,
         )
@@ -647,9 +660,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         self.election_thread = self.elector.start()
 
         if cfg.CONF.calico.etcd_compaction_period_mins > 0:
-            self.periodic_compaction_thread = eventlet.spawn(
-                self.do_periodic_compaction
-            )
+            self.periodic_compaction_thread = _start_thread(self.do_periodic_compaction)
 
     def _init_start_agent_status_watcher(self):
         # Admin context used by (only) the thread that updates Felix agent
@@ -664,7 +675,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             state_report_topic = topics.PLUGIN
         self.state_report_rpc = agent_rpc.PluginReportStateAPI(state_report_topic)
 
-        self.agent_status_watch_thread = eventlet.spawn(
+        self.agent_status_watch_thread = _start_thread(
             self.watch_status_updates, AgentStatusWatcher
         )
 
@@ -680,18 +691,20 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         # * the queue contains tuples (priority, <status key>); we use a
         #   higher priority for events and a lower priority for snapshot
         #   keys, so that current data skips the queue.
-        self._port_status_queue = PriorityQueue()
-        self._port_status_locks = [Semaphore() for _ in range(PORT_STATUS_LOCK_COUNT)]
+        self._port_status_queue = queue.PriorityQueue()
+        self._port_status_locks = [
+            threading.Semaphore() for _ in range(PORT_STATUS_LOCK_COUNT)
+        ]
         self._port_status_queue_too_long = False
 
-        self.endpoint_status_watch_thread = eventlet.spawn(
+        self.endpoint_status_watch_thread = _start_thread(
             self.watch_status_updates, EndpointStatusWatcher
         )
 
         self.port_status_update_threads = []
         for _ in range(cfg.CONF.calico.num_port_status_threads):
             self.port_status_update_threads.append(
-                eventlet.spawn(self._loop_writing_port_statuses)
+                _start_thread(self._loop_writing_port_statuses)
             )
 
     @logging_exceptions(LOG)
@@ -707,45 +720,48 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
         TrackTask("STATUS_UPDATING")
         LOG.info("Status updating thread started for %s.", watcher.__name__)
 
+        # The current watcher, and the thread running it, while we're the master.
+        # These are local so that one process can run more than one of these loops.
+        etcd_watcher = None
+        etcd_watcher_thread = None
+
         while not self._stop_worker:
             # Only handle updates if we are the master node.
             if self.is_master():
-                if self._etcd_watcher is None:
+                if etcd_watcher is None:
                     LOG.info(
                         "Became the master, starting %s",
                         watcher.__name__,
                     )
-                    self._etcd_watcher = watcher(self)
+                    etcd_watcher = watcher(self)
 
-                    def start_etcd_watcher():
+                    def start_etcd_watcher(etcd_watcher):
                         TrackTask("STATUS_ETCD_WATCHER")
-                        self._etcd_watcher.start()
+                        etcd_watcher.start()
 
-                    self._etcd_watcher_thread = eventlet.spawn(start_etcd_watcher)
-                    LOG.info(
-                        "Started %s as %s",
-                        self._etcd_watcher,
-                        self._etcd_watcher_thread,
+                    etcd_watcher_thread = _start_thread(
+                        start_etcd_watcher, etcd_watcher
                     )
-                elif not self._etcd_watcher_thread:
+                    LOG.info("Started %s as %s", etcd_watcher, etcd_watcher_thread)
+                elif not etcd_watcher_thread.is_alive():
                     LOG.error(
                         "StatusWatcher %s died: %s",
-                        self._etcd_watcher,
+                        etcd_watcher,
                         watcher.__name__,
                     )
-                    self._etcd_watcher.stop()
-                    self._etcd_watcher = None
+                    etcd_watcher.stop()
+                    etcd_watcher = None
             else:
-                if self._etcd_watcher is not None:
+                if etcd_watcher is not None:
                     LOG.warning(
                         "No longer master, stopping StatusWatcher: %s.",
                         watcher.__name__,
                     )
-                    self._etcd_watcher.stop()
-                    self._etcd_watcher = None
+                    etcd_watcher.stop()
+                    etcd_watcher = None
                 # Short sleep interval before we check if we've become
                 # the master.
-            eventlet.sleep(MASTER_CHECK_INTERVAL_SECS)
+            time.sleep(MASTER_CHECK_INTERVAL_SECS)
 
     def on_felix_alive(self, felix_hostname, new):
         LOG.info("Felix on host %s is alive; fanning out status report", felix_hostname)
@@ -843,7 +859,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                     self._port_status_queue_too_long = True
                 # Queue is getting large, make sure the DB writer threads
                 # get CPU.
-                eventlet.sleep()
+                time.sleep(0)
             elif self._port_status_queue_too_long and qsize < 5:
                 self._port_status_queue_too_long = False
                 LOG.warning("Port status update queue back to normal: %s", qsize)
@@ -978,7 +994,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             # was queued, so a later resync would see no change and never re-queue it.
             # Retry on the same terms as the write below.
             LOG.warning("Failed to read port %s due to %r.", port_id, e)
-            eventlet.spawn_after(
+            _start_timer(
                 PORT_UPDATE_RETRY_DELAY_SECS,
                 self._retry_port_status_update,
                 port_status_key,
@@ -1031,7 +1047,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             # retry decorator in the neutron code.
             LOG.warning("Failed to update port status for %s due to %r.", port_id, e)
             # Queue up a retry after a delay.
-            eventlet.spawn_after(
+            _start_timer(
                 PORT_UPDATE_RETRY_DELAY_SECS,
                 self._retry_port_status_update,
                 port_status_key,
@@ -1044,7 +1060,7 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             # retry decorator in the neutron code.
             LOG.warning("Failed to update port status for %s due to %r.", port_id, e)
             # Queue up a retry after a delay.
-            eventlet.spawn_after(
+            _start_timer(
                 PORT_UPDATE_RETRY_DELAY_SECS,
                 self._retry_port_status_update,
                 port_status_key,
@@ -1545,13 +1561,13 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
                         LOG.exception("Error in periodic compaction thread")
 
                     # Reschedule ourselves.
-                    eventlet.sleep(60 * cfg.CONF.calico.etcd_compaction_period_mins)
+                    time.sleep(60 * cfg.CONF.calico.etcd_compaction_period_mins)
                 else:
                     # Shorter sleep interval before we check if we've become the master.
                     # Avoids waiting a whole etcd_compaction_period_mins if we just miss
                     # the master update.
                     LOG.debug("I am not master")
-                    eventlet.sleep(MASTER_CHECK_INTERVAL_SECS)
+                    time.sleep(MASTER_CHECK_INTERVAL_SECS)
         except Exception:
             # TODO(nj) Should we tear down the process.
             LOG.exception("Periodic compaction thread died!")
@@ -1561,6 +1577,11 @@ class CalicoMechanismDriver(mech_agent.SimpleAgentMechanismDriverBase):
             raise
         else:
             LOG.warning("Periodic compaction thread exiting.")
+
+
+def _election_key():
+    """The etcd key for electing the master among the Neutron servers in our region."""
+    return datamodel_v2.neutron_election_key(calico_config.get_region_string())
 
 
 def port_status_change(port, original):

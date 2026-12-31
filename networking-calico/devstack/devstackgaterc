@@ -62,6 +62,9 @@ r="$r)"
 # Run the remaining Tempest scenario tests, and the allowed address pair test.
 r="$r((tempest\.scenario)|(tempest\.api\.network\.test_allowed_address_pair)).*$"
 
+# Also run the minimum basic scenario, which Tempest 46.3.0 tags as slow.
+r="$r|^tempest\.scenario\.test_minimum_basic\.TestMinimumBasicScenario\.test_minimum_basic_scenario\[.*$"
+
 if [ -z $DEVSTACK_GATE_GRENADE ]; then
     # Do not run the tempest test cases on grenade jobs. By not setting this,
     # we still do run the tempest smoke tests. The pre-upgraded stack too runs

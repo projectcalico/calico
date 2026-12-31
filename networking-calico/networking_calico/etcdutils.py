@@ -15,10 +15,10 @@
 import collections
 import json
 import re
+import threading
+import time
 
 from etcd3gw.exceptions import ConnectionFailedError
-
-import eventlet
 
 from oslo_log import log
 
@@ -183,7 +183,7 @@ class EtcdWatcher(object):
             except ConnectionFailedError as e:
                 LOG.debug("%r", e)
                 LOG.warning("etcd not available, will retry in 5s")
-                eventlet.sleep(5)
+                time.sleep(5)
                 continue
 
             # Allow subclass to do pre-snapshot processing.
@@ -209,7 +209,7 @@ class EtcdWatcher(object):
             except ConnectionFailedError as e:
                 LOG.debug("%r", e)
                 LOG.warning("etcd not available, will retry in 5s")
-                eventlet.sleep(5)
+                time.sleep(5)
                 continue
 
             # Allow subclass to do post-snapshot reconciliation.
@@ -324,18 +324,22 @@ class EtcdWatcher(object):
                             )
 
                     # Sleep until time for next write.
-                    eventlet.sleep(WATCH_TIMEOUT_SECS / 3)
+                    time.sleep(WATCH_TIMEOUT_SECS / 3)
                     LOG.debug("Checked %s watch at %r", self.prefix, time_now)
 
                 # Cancel the watch
                 cancel()
                 return
 
-            # Spawn a greenlet to cancel the watch if it stops working, or if
+            # Start a thread to cancel the watch if it stops working, or if
             # stop() is called.  Cancelling the watch adds None to the event
             # stream, so the following for loop will see that.
             self.debug_reporter("Start _cancel_watch_if_broken")
-            eventlet.spawn(_cancel_watch_if_broken)
+            threading.Thread(
+                target=_cancel_watch_if_broken,
+                name="cancel_watch_if_broken",
+                daemon=True,
+            ).start()
 
             for event in event_stream:
                 LOG.debug("Event: %s", event)

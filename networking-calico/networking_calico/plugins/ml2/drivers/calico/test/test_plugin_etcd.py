@@ -21,11 +21,10 @@ Unit test for the Calico/OpenStack Plugin using etcd transport.
 import copy
 import json
 import logging
+import threading
 import unittest
 
 from etcd3gw.utils import _decode
-
-import eventlet
 
 import mock
 
@@ -305,63 +304,6 @@ class _TestEtcdBase(lib.Lib):
             del_request = txn["success"][0]["request_delete_range"]
             succeeded = self.etcd3gw_client_delete(_decode(del_request["key"]).decode())
         return {"succeeded": succeeded}
-
-    def etcd_read(self, key, wait=False, waitIndex=None, recursive=False, timeout=None):
-        """Read from the accumulated etcd database."""
-        self.maybe_reset_etcd()
-
-        # Slow down reading from etcd status subtree to allow threads to run
-        # more often
-        if wait and key == datamodel_v2.felix_status_dir():
-            eventlet.sleep(30)
-            self.driver.db.create_or_update_agent = mock.Mock()
-
-        self.etcd_data[datamodel_v2.felix_status_dir() + "/vm1/status"] = json.dumps(
-            {"time": "2015-08-14T10:37:54"}
-        )
-
-        # Prepare a read result object.
-        read_result = mock.Mock()
-        read_result.modifiedIndex = 123
-        read_result.key = key
-        read_result.etcd_index = 0
-
-        # Set the object's value - i.e. the value, if any, of exactly the
-        # specified key.
-        if key in self.etcd_data:
-            read_result.value = self.etcd_data[key]
-        else:
-            read_result.value = None
-            if not recursive:
-                raise lib.EtcdKeyNotFound()
-
-        # Print and return the result object.
-        _log.info("etcd read: %s; value: %s", key, read_result.value)
-
-        if recursive:
-            # Also see if this key has any children, and read those.
-            read_result.children = []
-            read_result.leaves = []
-            keylen = len(key) + 1
-            for k in self.etcd_data.keys():
-                if k[:keylen] == key + "/":
-                    child = mock.Mock()
-                    child.key = k
-                    child.value = self.etcd_data[k]
-                    read_result.children.append(child)
-                    read_result.leaves.append(child)
-            if read_result.value is None and read_result.children == []:
-                raise lib.EtcdKeyNotFound(self.etcd_data)
-            # Actual direct children of the dir in etcd response.
-            # Needed for status_dir, where children are dirs and
-            # needs to be iterated.
-            read_result._children = []
-            list_of_statuses = [{"key": K} for K in self.etcd_data.keys()]
-            read_result._children.append({"nodes": list_of_statuses})
-        else:
-            read_result.children = None
-
-        return read_result
 
 
 class TestPluginEtcdBase(_TestEtcdBase):
@@ -3022,7 +2964,7 @@ class TestLiveMigration(TestPluginEtcdBase):
             port_id,
         )
         self.driver._port_status_cache[key] = datamodel_v1.ENDPOINT_STATUS_UP
-        with mock.patch("eventlet.spawn_after", autospec=True):
+        with mock.patch.object(mech_calico, "_start_timer", autospec=True):
             self.driver._try_to_update_port_status(context, key)
 
     def test_vif_plug_notification(self):
@@ -3074,7 +3016,7 @@ class TestLiveMigration(TestPluginEtcdBase):
         self.driver._port_status_cache[key] = datamodel_v1.ENDPOINT_STATUS_UP
         with mock.patch.object(
             self.db, "get_port", side_effect=get_port_while_dest_goes_down
-        ), mock.patch("eventlet.spawn_after", autospec=True):
+        ), mock.patch.object(mech_calico, "_start_timer", autospec=True):
             self.driver._try_to_update_port_status(mock.Mock(), key)
 
         self.db.nova_notifier.notify_port_active_direct.assert_not_called()
@@ -3229,7 +3171,7 @@ class TestLiveMigration(TestPluginEtcdBase):
             self.driver._port_status_cache[key] = status
         self.db.update_port_status = mock.Mock()
         context = mock.Mock()
-        with mock.patch("eventlet.spawn_after", autospec=True):
+        with mock.patch.object(mech_calico, "_start_timer", autospec=True):
             self.driver._try_to_update_port_status(context, key)
         return self.db.update_port_status
 
@@ -3366,29 +3308,49 @@ class TestLiveMigration(TestPluginEtcdBase):
         self.driver._port_status_cache[dest_key] = datamodel_v1.ENDPOINT_STATUS_UP
 
         written = []
+        active_write_started = threading.Event()
+        finish_active_write = threading.Event()
 
         def slow_active_write(context, port_id, status, host=None):
             if status == mech_calico.constants.PORT_STATUS_ACTIVE:
-                eventlet.sleep()
+                active_write_started.set()
+                finish_active_write.wait(5)
             written.append(status)
 
+        # This test needs real threads, as the port status update threads are in
+        # production.
         self.db.update_port_status = slow_active_write
-        with mock.patch("eventlet.spawn_after", autospec=True):
-            source_update = self.real_eventlet_spawn(
-                self.driver._try_to_update_port_status,
-                mock.Mock(),
-                self._status_key(self.SOURCE_HOST),
-            )
-            self.real_eventlet_sleep(0)
+        source_update = threading.Thread(
+            target=self.driver._try_to_update_port_status,
+            args=(mock.Mock(), self._status_key(self.SOURCE_HOST)),
+        )
+        source_update.start()
+        self.assertTrue(active_write_started.wait(5))
 
-            self.driver._port_status_cache[dest_key] = datamodel_v1.ENDPOINT_STATUS_DOWN
-            dest_update = self.real_eventlet_spawn(
-                self.driver._try_to_update_port_status, mock.Mock(), dest_key
-            )
-            source_update.wait()
-            dest_update.wait()
+        # While the source's write is held up, the destination goes down.
+        self.driver._port_status_cache[dest_key] = datamodel_v1.ENDPOINT_STATUS_DOWN
+        dest_update = threading.Thread(
+            target=self.driver._try_to_update_port_status,
+            args=(mock.Mock(), dest_key),
+        )
+        dest_update.start()
 
-        self.assertEqual(mech_calico.constants.PORT_STATUS_DOWN, written[-1])
+        # The destination's update waits for the source's.  Without that, it would
+        # write DOWN well within this time.
+        dest_update.join(0.2)
+        self.assertTrue(dest_update.is_alive())
+        self.assertEqual([], written)
+
+        finish_active_write.set()
+        source_update.join(5)
+        dest_update.join(5)
+        self.assertEqual(
+            [
+                mech_calico.constants.PORT_STATUS_ACTIVE,
+                mech_calico.constants.PORT_STATUS_DOWN,
+            ],
+            written,
+        )
 
     def test_deletion_at_owning_host_still_reports_error(self):
         """A port still bound here, with no Calico endpoint, is a genuine error."""
@@ -3815,7 +3777,9 @@ class TestDriverStatusReporting(lib.Lib):
         def maybe_end_loop(*args, **kwargs):
             if count[0] == 2:
                 # Thread dies, should be restarted.
-                self.driver._etcd_watcher_thread = False
+                m_spawn.return_value.is_alive.return_value = False
+            if count[0] == 3:
+                m_spawn.return_value.is_alive.return_value = True
             if count[0] == 4:
                 # After a few loops, stop being the master...
                 self.driver.is_master.return_value = False
@@ -3824,21 +3788,20 @@ class TestDriverStatusReporting(lib.Lib):
                 self.driver._stop_worker = True
             count[0] += 1
 
-        with mock.patch("eventlet.spawn") as m_spawn:
-            with mock.patch("eventlet.sleep") as m_sleep:
+        with mock.patch.object(mech_calico, "_start_thread") as m_spawn:
+            with mock.patch.object(mech_calico.time, "sleep") as m_sleep:
                 m_sleep.side_effect = maybe_end_loop
                 self.driver.watch_status_updates(m_watcher)
 
         m_watcher = m_watcher.return_value
         self.assertEqual(
             [
-                mock.call(mock.ANY),
-                mock.call(mock.ANY),
+                mock.call(mock.ANY, m_watcher),
+                mock.call(mock.ANY, m_watcher),
             ],
             [c for c in m_spawn.mock_calls if c[0] == ""],
         )
         self.assertEqual(2, len(m_watcher.stop.mock_calls))
-        self.assertIsNone(self.driver._etcd_watcher)
 
     @mock.patch(
         "networking_calico.plugins.ml2.drivers.calico.status.StatusWatcher",
@@ -3853,7 +3816,9 @@ class TestDriverStatusReporting(lib.Lib):
         def maybe_end_loop(*args, **kwargs):
             if count[0] == 2:
                 # Thread dies, should be restarted.
-                self.driver._etcd_watcher_thread = False
+                m_spawn.return_value.is_alive.return_value = False
+            if count[0] == 3:
+                m_spawn.return_value.is_alive.return_value = True
             if count[0] == 4:
                 # After a few loops, stop being the master...
                 self.driver.is_master.return_value = False
@@ -3862,21 +3827,20 @@ class TestDriverStatusReporting(lib.Lib):
                 self.driver._stop_worker = True
             count[0] += 1
 
-        with mock.patch("eventlet.spawn") as m_spawn:
-            with mock.patch("eventlet.sleep") as m_sleep:
+        with mock.patch.object(mech_calico, "_start_thread") as m_spawn:
+            with mock.patch.object(mech_calico.time, "sleep") as m_sleep:
                 m_sleep.side_effect = maybe_end_loop
                 self.driver.watch_status_updates(m_watcher)
 
         m_watcher = m_watcher.return_value
         self.assertEqual(
             [
-                mock.call(mock.ANY),
-                mock.call(mock.ANY),
+                mock.call(mock.ANY, m_watcher),
+                mock.call(mock.ANY, m_watcher),
             ],
             [c for c in m_spawn.mock_calls if c[0] == ""],
         )
         self.assertEqual(2, len(m_watcher.stop.mock_calls))
-        self.assertIsNone(self.driver._etcd_watcher)
 
     def test_on_felix_alive(self):
         self.driver._get_db()
@@ -3900,7 +3864,7 @@ class TestDriverStatusReporting(lib.Lib):
             m_rpc.report_state.mock_calls,
         )
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_on_port_status_changed(self, _m_spawn):
         self.driver._init_start_endpoint_status_watcher()
         self.driver._last_status_queue_log_time = monotonic_time() - 100
@@ -3963,7 +3927,7 @@ class TestDriverStatusReporting(lib.Lib):
                 m_queue.put.mock_calls,
             )
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_loop_writing_port_statuses(self, _m_spawn):
         self.driver._init_start_endpoint_status_watcher()
         with mock.patch.object(
@@ -4003,7 +3967,7 @@ class TestDriverStatusReporting(lib.Lib):
         )
         return (host, device_id, port_id)
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_try_to_update_port_status(self, _m_spawn):
         self.driver._get_db()
         self.driver._init_start_endpoint_status_watcher()
@@ -4016,7 +3980,7 @@ class TestDriverStatusReporting(lib.Lib):
 
         self.db.update_port_status = m_update_port_status
         context = mock.Mock()
-        with mock.patch("eventlet.spawn_after", autospec=True) as m_spawn:
+        with mock.patch.object(mech_calico, "_start_timer", autospec=True) as m_spawn:
             self.driver._try_to_update_port_status(context, key)
         self.assertEqual(
             [
@@ -4031,7 +3995,7 @@ class TestDriverStatusReporting(lib.Lib):
         )
         self.assertEqual([], m_spawn.mock_calls)  # No retry on success
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_try_to_update_port_status_ignores_stale_workload(self, _m_spawn):
         """A status under a VM the port has left is not the port's status.
 
@@ -4052,12 +4016,12 @@ class TestDriverStatusReporting(lib.Lib):
         for old_status in [None, "up"]:
             if old_status:
                 self.driver._port_status_cache[old_key] = old_status
-            with mock.patch("eventlet.spawn_after", autospec=True):
+            with mock.patch.object(mech_calico, "_start_timer", autospec=True):
                 self.driver._try_to_update_port_status(mock.Mock(), old_key)
 
         self.db.update_port_status.assert_not_called()
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_try_to_update_port_status_port_gone(self, _m_spawn):
         self.driver._get_db()
         self.driver._init_start_endpoint_status_watcher()
@@ -4065,13 +4029,13 @@ class TestDriverStatusReporting(lib.Lib):
         self.db.get_port.side_effect = mech_calico.n_exc.PortNotFound(port_id="p1")
         self.db.update_port_status = mock.Mock()
 
-        with mock.patch("eventlet.spawn_after", autospec=True) as m_spawn:
+        with mock.patch.object(mech_calico, "_start_timer", autospec=True) as m_spawn:
             self.driver._try_to_update_port_status(mock.Mock(), key)
 
         self.db.update_port_status.assert_not_called()
         self.assertEqual([], m_spawn.mock_calls)
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_try_to_update_port_status_read_fail(self, _m_spawn):
         """A failed port read is retried, not dropped."""
         self.driver._get_db()
@@ -4081,7 +4045,9 @@ class TestDriverStatusReporting(lib.Lib):
 
         for error in [DBError(), SQLAlchemyError()]:
             self.db.get_port.side_effect = error
-            with mock.patch("eventlet.spawn_after", autospec=True) as m_spawn:
+            with mock.patch.object(
+                mech_calico, "_start_timer", autospec=True
+            ) as m_spawn:
                 self.driver._try_to_update_port_status(mock.Mock(), key)
             self.assertEqual(
                 [mock.call(5, self.driver._retry_port_status_update, key)],
@@ -4090,7 +4056,7 @@ class TestDriverStatusReporting(lib.Lib):
 
         self.db.update_port_status.assert_not_called()
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_try_to_update_port_status_fail(self, _m_spawn):
         self.driver._get_db()
         self.driver._init_start_endpoint_status_watcher()
@@ -4105,7 +4071,7 @@ class TestDriverStatusReporting(lib.Lib):
         self.db.update_port_status = m_update_port_status
         self.driver._port_status_cache[key] = "up"
         context = mock.Mock()
-        with mock.patch("eventlet.spawn_after", autospec=True) as m_spawn:
+        with mock.patch.object(mech_calico, "_start_timer", autospec=True) as m_spawn:
             self.driver._try_to_update_port_status(context, key)
         self.assertEqual(
             [
@@ -4123,7 +4089,7 @@ class TestDriverStatusReporting(lib.Lib):
             m_spawn.mock_calls,
         )
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_try_to_update_port_status_fail_sqlalchemy(self, _m_spawn):
         # As above, but for the non-DBError arm of the handler.  Worth its own
         # test because that "except sa_exc.SQLAlchemyError" is only evaluated
@@ -4138,7 +4104,7 @@ class TestDriverStatusReporting(lib.Lib):
         self.db.update_port_status = m_update_port_status
         self.driver._port_status_cache[key] = "up"
         context = mock.Mock()
-        with mock.patch("eventlet.spawn_after", autospec=True) as m_spawn:
+        with mock.patch.object(mech_calico, "_start_timer", autospec=True) as m_spawn:
             self.driver._try_to_update_port_status(context, key)
         self.assertEqual(
             [mock.call(5, self.driver._retry_port_status_update, key)],
@@ -4200,7 +4166,7 @@ class TestStatusWatcher(TestStatusWatcherBase):
         )
         _ = status.StatusWatcher(self.driver)
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_snapshot_agent(self, _m_spawn):
         felix_status_key = "/calico/felix/v2/no-region/host/hostname/status"
         felix_last_reported_status_key = (
@@ -4243,7 +4209,7 @@ class TestStatusWatcher(TestStatusWatcherBase):
         self.agent_watcher.start()
         self.driver.on_felix_alive.assert_not_called()
 
-    @mock.patch("eventlet.spawn")
+    @mock.patch.object(mech_calico, "_start_thread")
     def test_snapshot_endpoint(self, _m_spawn):
         # Populate initial status tree data, for initial snapshot testing.
 

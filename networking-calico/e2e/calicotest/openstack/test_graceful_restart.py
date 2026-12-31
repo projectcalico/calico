@@ -24,6 +24,7 @@ from calicotest.common import logutils
 from calicotest.common.testutils import retry_until_success
 from calicotest.openstack.basetest import LOGS_IGNORE_ALL_TESTS
 from calicotest.openstack.basetest import LOGS_IGNORE_GR_EXPECTED_LOGS
+from calicotest.openstack.basetest import restart_neutron
 from calicotest.openstack.config import LAYOUT, IPERF_PATH
 from calicotest.openstack.topology import Topology
 from calicotest.openstack.topology import Topology2SecurityGroupsUbuntu
@@ -148,11 +149,19 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
             len(LAYOUT.compute_nodes) >= 3
         ), "Require 3 compute nodes for migration testing"
 
-        def migrate_vm_to_node(vm, node):
+        # VMs whose migration onto compute_host_to_test was started while its
+        # Felix was stopped.  From Gazpacho, Nova waits for network-vif-plugged
+        # before starting a live migration, and we only send that when Felix on
+        # the destination reports the port up; so these migrations can only
+        # complete once Felix has been restarted.
+        migrations_awaiting_felix = []
+
+        def migrate_vm_to_node(vm, node, wait=True):
             """
             Helper function, that moves the given vm to the given node,
             and keeps attempting for a while if this does not work first time,
-            then waits for the vm to be active before returning.
+            then (if wait is True) waits for the vm to be active before
+            returning.
             It may require a few tries to migrate somewhere if the memory is
             being freed up.  The number of retries just needs to be long
             enough for the system to sort itself out, and then do the
@@ -167,7 +176,12 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
                 60,
                 context_string="TestGracefulRestart.test_migrate_vm.migrate_vm_to_node",
             )
-            vm.wait_for_state("ACTIVE", 20)
+            if wait:
+                vm.wait_for_state("ACTIVE", 20)
+
+        def wait_for_migrations_awaiting_felix():
+            while migrations_awaiting_felix:
+                migrations_awaiting_felix.pop().wait_for_state("ACTIVE", 60)
 
         def migrate_first_vm():
             """
@@ -177,9 +191,11 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
 
         def migrate_second_vm():
             """
-            Moves a CirrOS VM that starts on node 1 to node 0.
+            Moves a CirrOS VM that starts on node 1 to node 0, which is
+            compute_host_to_test.
             """
-            migrate_vm_to_node(self.cirros_vm_two, LAYOUT.compute_nodes[0])
+            migrate_vm_to_node(self.cirros_vm_two, LAYOUT.compute_nodes[0], wait=False)
+            migrations_awaiting_felix.append(self.cirros_vm_two)
 
         def migrate_second_vm_back():
             migrate_vm_to_node(self.cirros_vm_two, LAYOUT.compute_nodes[1])
@@ -188,7 +204,10 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
             migrate_vm_to_node(self.ubuntu_vm_one, LAYOUT.compute_nodes[0])
 
         self.default_check_connectivity()
-        self.graceful_restart_check([migrate_first_vm, migrate_second_vm])
+        self.graceful_restart_check(
+            [migrate_first_vm, migrate_second_vm],
+            after_felix_restart=wait_for_migrations_awaiting_felix,
+        )
         self.default_check_connectivity()
 
         # Return to original state - migrate in parallel to save time
@@ -339,7 +358,9 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
         self.delete_vm(vm_to_remove.name)
         self.default_group.pop()
 
-    def graceful_restart_check(self, test_actions=[lambda: True]):
+    def graceful_restart_check(
+        self, test_actions=[lambda: True], after_felix_restart=lambda: None
+    ):
         """
         For each given test action:
         - Check basic connectivity i.e. group1 can ping group1, group2 can ping
@@ -347,6 +368,7 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
         - Stop Felix, and check that basic connectivity persists.
         - Execute the test action.
         - Restart Felix, and check that basic connectivity persists.
+        - Call after_felix_restart.
         - Check basic connectivity again.
         """
         for test_action in test_actions:
@@ -363,6 +385,7 @@ class TestGracefulRestart(Topology2SecurityGroupsUbuntu):
             self.check_connectivity_across_action(
                 self.compute_host_to_test, self.compute_host_to_test.start_felix
             )
+            after_felix_restart()
 
         _log.info("Test waiting for datastore ready")
         self.check_connectivity_across_action(
@@ -488,8 +511,8 @@ class TestCompaction(Topology):
             "calico etcd_compaction_min_revisions 50"
         )
 
-        # restart neutron server to allow settings to take effect
-        cls.controller.execute("sudo service neutron-server restart")
+        # Restart Neutron to allow settings to take effect.
+        restart_neutron(cls.controller)
 
     @classmethod
     def tearDownClass(cls):
@@ -520,8 +543,8 @@ class TestCompaction(Topology):
                 % cls.original_compaction_revs
             )
 
-        # restart neutron server to allow settings to take effect
-        cls.controller.execute("sudo service neutron-server restart")
+        # Restart Neutron to allow settings to take effect.
+        restart_neutron(cls.controller)
 
         # Ensure we leave a little time for the Neutron server to come up
         # again, before the next test.
