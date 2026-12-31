@@ -175,7 +175,7 @@ bin/calico-felix-race-$(ARCH):  $(LIBBPF_A) $(SRC_FILES) ../go.mod
 	fi
 
 # Generate the protobuf bindings for go. The proto/felixbackend.pb.go file is included in SRC_FILES
-protobuf proto/felixbackend.pb.go: proto/felixbackend.proto
+protobuf proto/felixbackend.pb.go: $(TRUST_GENERATED) proto/felixbackend.proto
 	$(DOCKER_RUN) -v $(CURDIR)/proto:/proto:rw \
 		$(CALICO_BUILD) sh -c 'protoc --proto_path=/proto --go_out=/proto --go-grpc_out=. --go_opt=paths=source_relative felixbackend.proto'
 	# Make sure the generated code won't cause a static-checks failure.
@@ -230,10 +230,10 @@ clean-bpf:
 	$(DOCKER_GO_BUILD) sh -c "make -j$$(nproc) -C bpf-apache clean && \
 	                          make -j$$(nproc) -C bpf-gpl clean"
 
-bpf/asm/opcode_string.go: bpf/asm/asm.go
+bpf/asm/opcode_string.go: $(TRUST_GENERATED) bpf/asm/asm.go
 	$(DOCKER_GO_BUILD) go generate ./bpf/asm/
 
-routetable/routeclass_string.go: routetable/defs.go
+routetable/routeclass_string.go: $(TRUST_GENERATED) routetable/defs.go
 	$(DOCKER_GO_BUILD) go generate ./routetable/
 
 ###############################################################################
@@ -561,10 +561,10 @@ cd: cd-common
 ###############################################################################
 # Release
 ###############################################################################
-## Produces a clean build of release artifacts at the specified version.
+## Produces release artifacts at the specified version. Clean first for a fresh build.
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean build bin/calico-bpf
+	$(MAKE) build bin/calico-bpf
 	touch $@
 
 ###############################################################################

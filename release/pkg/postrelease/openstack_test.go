@@ -7,7 +7,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
+
+// Launchpad can hang without answering.
+const packageTimeout = 10 * time.Second
 
 // PackageRevision represents a package with all its various permutations
 type PackageRevision struct {
@@ -33,7 +37,8 @@ func (pr PackageRevision) URL() string {
 func (pr PackageRevision) Head() (*http.Response, error) {
 	url := pr.URL()
 
-	response, err := http.Head(url)
+	client := http.Client{Timeout: packageTimeout}
+	response, err := client.Head(url)
 	if err != nil {
 		return response, fmt.Errorf("could not fetch url: %w", err)
 	}
@@ -192,6 +197,9 @@ func GetPackages(releaseStream string) map[string][]PackageRevision {
 }
 
 func TestOpenStackPackages(t *testing.T) {
+	runWhen(t, false, actionRelease)
+	checkVersion(t, releaseVersion)
+
 	packageList := GetPackages(releaseVersion)
 	for packagePlatform, packageObjList := range packageList {
 		for _, packageObj := range packageObjList {
