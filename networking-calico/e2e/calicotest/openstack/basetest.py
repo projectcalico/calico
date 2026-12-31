@@ -47,7 +47,10 @@ FELIX_LOG_FORMAT = (
     r"(?P<logtext>.*)"
 )
 
+# Lines in neutron-api.log, Apache's ErrorLog for the neutron-api WSGI app, have
+# Apache's own timestamp, with microseconds, before the oslo.log line.
 NEUTRON_LOG_FORMAT = (
+    r"(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6} )?"
     r"(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"
     r".\d{0,3} (?P<pid>\d+) "
     r"(?P<loglevel>\w+) "
@@ -185,6 +188,56 @@ NETCAT_MSG = (
 # else the commands will grow too long to type.
 NETCAT_MSG_AMOUNT = 4
 
+# The Neutron log files that exist on the control node, once found.
+_existing_neutron_log_files = None
+
+
+def _neutron_log_files():
+    """
+    Return those of LAYOUT.neutron_log_files that exist on the control node.
+
+    Fail if none of them do, so that a change in Neutron's log locations cannot
+    silently stop the tests from checking Neutron's logs.
+    """
+    global _existing_neutron_log_files
+    if _existing_neutron_log_files is None:
+        _existing_neutron_log_files = [
+            f
+            for f in LAYOUT.neutron_log_files
+            if LAYOUT.control_node.execute("sudo test -f %s" % f).return_code == 0
+        ]
+        _log.info("Neutron log files: %s", _existing_neutron_log_files)
+    assert _existing_neutron_log_files, "No Neutron log files on %s: tried %s" % (
+        LAYOUT.control_node.fqdn,
+        LAYOUT.neutron_log_files,
+    )
+    return _existing_neutron_log_files
+
+
+def restart_neutron(node):
+    """
+    Restart all of the Neutron server processes on the given control node, for
+    example so that they pick up a change to neutron.conf.
+
+    With Caracal's Ubuntu packages, that is the single neutron-server service.  With
+    Gazpacho's, it is neutron-rpc-server, neutron-periodic-workers, and the
+    neutron-api WSGI app, which a graceful reload of Apache restarts.
+    """
+    if node.execute("systemctl cat neutron-server.service").return_code == 0:
+        cmds = ["sudo systemctl restart neutron-server"]
+    else:
+        cmds = [
+            "sudo systemctl restart neutron-rpc-server neutron-periodic-workers",
+            "sudo systemctl reload apache2",
+        ]
+    for cmd in cmds:
+        result = node.execute(cmd)
+        assert result.return_code == 0, "%r failed on %s: %r" % (
+            cmd,
+            node.fqdn,
+            result,
+        )
+
 
 class TestBase(TestWithHooks):
 
@@ -211,18 +264,18 @@ class TestBase(TestWithHooks):
         """
         cls.log_analyzers = []
 
-        # Add a log analyzer to look at the neutron server logs on the control
-        # node, and log analyzers to each compute node to look at the felix
-        # logs.
-        cls.log_analyzers.append(
-            LogAnalyzer(
-                LAYOUT.control_node,
-                LAYOUT.neutron_log_file,
-                NEUTRON_LOG_FORMAT,
-                TIMESTAMP_FORMAT,
-                continuation_level="TRACE",
+        # Add log analyzers to look at the Neutron logs on the control node, and
+        # to each compute node to look at the felix logs.
+        for filename in _neutron_log_files():
+            cls.log_analyzers.append(
+                LogAnalyzer(
+                    LAYOUT.control_node,
+                    filename,
+                    NEUTRON_LOG_FORMAT,
+                    TIMESTAMP_FORMAT,
+                    continuation_level="TRACE",
+                )
             )
-        )
         for node in LAYOUT.compute_nodes:
             cls.log_analyzers.append(
                 LogAnalyzer(

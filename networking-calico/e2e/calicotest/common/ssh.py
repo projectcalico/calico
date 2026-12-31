@@ -317,6 +317,17 @@ class SSH(object):
         if self._rebooted:
             _log.debug("self._rebooted = True, so reconnecting")
             self.connect()
+            return
+
+        # If the transport has died - for example because the server dropped the
+        # connection - every later command would fail with "SSH session not
+        # active", so reconnect now.  No command has run on the dead transport
+        # yet, so this is safe for non-idempotent commands too.
+        transport = self._ssh.get_transport()
+        if transport is None or not transport.is_active():
+            _log.info("SSH transport to %s is no longer active, reconnecting", self)
+            self._rebooted = True
+            self.connect()
 
     def __repr__(self):
         if self.desc:

@@ -73,8 +73,17 @@ class ClusterLayout(object):
 
         # Log file locations.
         self.felix_log_file = "/var/log/calico/felix.log"
-        self.neutron_log_file = "/var/log/neutron/neutron-server.log"
-        _log.info("LAYOUT.neutron_log_file is %s", self.neutron_log_file)
+
+        # With Caracal's Ubuntu packages, Neutron runs as a single neutron-server
+        # service.  With Gazpacho's, it is split into the neutron-api WSGI app
+        # under Apache (whose ErrorLog is neutron-api.log), neutron-rpc-server and
+        # neutron-periodic-workers.  Tests analyse whichever of these files exist.
+        self.neutron_log_files = [
+            "/var/log/neutron/neutron-server.log",
+            "/var/log/neutron/neutron-api.log",
+            "/var/log/neutron/neutron-rpc-server.log",
+            "/var/log/neutron/neutron-periodic-workers.log",
+        ]
 
         self._populate_nodes()
 
