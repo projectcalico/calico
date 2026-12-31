@@ -278,6 +278,13 @@ func (i bpfInterfaceInfo) ifaceIsPresent() bool {
 	return i.ifIndex != 0
 }
 
+// ifaceNeedsPrograms reports whether Felix keeps the device programmed: it is up,
+// or down but still holding jump slots from earlier programming.
+func ifaceNeedsPrograms(info bpfInterfaceInfo, state bpfInterfaceState) bool {
+	return info.ifaceIsPresent() &&
+		(info.isUP || state.hasJumps() || state.v4.policyIdx[hook.XDP] >= 0 || state.v6.policyIdx[hook.XDP] >= 0)
+}
+
 type ifaceReadiness int
 
 const (
@@ -1553,6 +1560,13 @@ func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 	)
 
 	m.withIface(update.Name, func(iface *bpfInterface) (forceDirty bool) {
+		if update.State == ifacemonitor.StateNotPresent && update.Index != 0 &&
+			iface.info.ifIndex != 0 && update.Index != iface.info.ifIndex {
+			// A late removal of an ifindex this name no longer uses; leave the live device alone.
+			m.deleteIfaceCounters(update.Name, update.Index)
+			m.ifStateMap.Desired().Delete(ifstate.NewKey(uint32(update.Index)))
+			return false
+		}
 		ifaceIsUp := update.State == ifacemonitor.StateUp
 		iface.info.masterIfIndex = masterIfIndex
 		// Only update ifaceType when we successfully determined it;
@@ -1562,9 +1576,22 @@ func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 		if curIfaceType != IfaceTypeUnknown {
 			iface.info.ifaceType = curIfaceType
 		}
-		// Note, only need to handle the mapping and unmapping of the host-* endpoint here.
-		// For specific host endpoints OnHEPUpdate doesn't depend on iface state, and has
-		// already stored and mapped as needed.
+		if update.State != ifacemonitor.StateNotPresent {
+			if iface.info.ifIndex != 0 && iface.info.ifIndex != update.Index {
+				// The device was replaced; drop what belonged to its old ifindex.
+				m.deleteIfaceCounters(update.Name, iface.info.ifIndex)
+				m.removeIfaceState(update.Name, iface)
+				iface.dpState = zeroIface.dpState
+			}
+			// Note, only need to handle the mapping and unmapping of the host-* endpoint here.
+			// For specific host endpoints OnHEPUpdate doesn't depend on iface state, and has
+			// already stored and mapped as needed.
+			if _, hostEpConfigured := m.hostIfaceToEpMap[update.Name]; m.wildcardExists && !hostEpConfigured {
+				logrus.Debugf("Map host-* endpoint for %v", update.Name)
+				m.addHEPToIndexes(update.Name, m.wildcardHostEndpoint)
+				m.hostIfaceToEpMap[update.Name] = m.wildcardHostEndpoint
+			}
+		}
 		if ifaceIsUp {
 			delete(m.initAttaches, update.Name)
 			// We require host interfaces to be in non-strict RPF mode so that
@@ -1600,11 +1627,6 @@ func (m *bpfEndpointManager) onInterfaceUpdate(update *ifaceStateUpdate) {
 				_ = m.dp.setAcceptLocal(update.Name, true)
 			}
 
-			if _, hostEpConfigured := m.hostIfaceToEpMap[update.Name]; m.wildcardExists && !hostEpConfigured {
-				logrus.Debugf("Map host-* endpoint for %v", update.Name)
-				m.addHEPToIndexes(update.Name, m.wildcardHostEndpoint)
-				m.hostIfaceToEpMap[update.Name] = m.wildcardHostEndpoint
-			}
 			iface.info.ifIndex = update.Index
 			iface.info.isUP = true
 			m.updateIfaceStateMap(update.Name, iface)
@@ -2378,7 +2400,7 @@ func hostIPAbsenceDetail(family string, since time.Time) string {
 func (m *bpfEndpointManager) doApplyPolicyToDataIface(iface, masterIface string, xdpMode XDPMode) (bpfInterfaceState, error) {
 	var (
 		err       error
-		present   bool
+		needsProg bool
 		ifIndex   int
 		ifaceType IfaceType
 		state     bpfInterfaceState
@@ -2386,15 +2408,15 @@ func (m *bpfEndpointManager) doApplyPolicyToDataIface(iface, masterIface string,
 
 	m.ifacesLock.Lock()
 	m.withIface(iface, func(iface *bpfInterface) bool {
-		present = iface.info.ifaceIsPresent()
+		needsProg = ifaceNeedsPrograms(iface.info, iface.dpState)
 		ifIndex = iface.info.ifIndex
 		ifaceType = iface.info.ifaceType
 		state = iface.dpState
 		return false
 	})
 	m.ifacesLock.Unlock()
-	if !present {
-		logrus.WithField("iface", iface).Debug("Ignoring interface that is not present")
+	if !needsProg {
+		logrus.WithField("iface", iface).Debug("Ignoring interface that is not present or never programmed")
 		return state, nil
 	}
 	if ifaceType == IfaceTypeIPIP && !m.features.IPIPDeviceIsL3 {
@@ -2929,7 +2951,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	var (
 		state        bpfInterfaceState
 		endpointID   *types.WorkloadEndpointID
-		ifacePresent bool
+		needsProg    bool
 		ifindex      int
 		ifaceType    IfaceType
 		hasIstioDSCP bool
@@ -2938,7 +2960,7 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	// Other threads might be filling in jump map FDs in the map so take the lock.
 	m.ifacesLock.Lock()
 	m.withIface(ifaceName, func(iface *bpfInterface) (forceDirty bool) {
-		ifacePresent = iface.info.ifaceIsPresent()
+		needsProg = ifaceNeedsPrograms(iface.info, iface.dpState)
 		ifindex = iface.info.ifIndex
 		endpointID = iface.info.endpointID
 		state = iface.dpState
@@ -2948,10 +2970,10 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	})
 	m.ifacesLock.Unlock()
 
-	if !ifacePresent {
-		// Interface is gone, nothing to do.
+	if !needsProg {
+		// Interface is gone, or down and never programmed.
 		logrus.WithField("ifaceName", ifaceName).Debug(
-			"Ignoring request to program interface that is not present.")
+			"Ignoring request to program interface that is not present or never programmed.")
 		return state, nil
 	}
 

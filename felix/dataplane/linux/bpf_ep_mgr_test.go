@@ -994,6 +994,29 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(dp.programAttached("br0:xdp")).To(BeFalse())
 		})
 
+		It("should reprogram XDP policy of a bond slave while it is down", func() {
+			dataIfacePattern = "^eth|bond*"
+			newBpfEpMgr(false)
+			genUntracked("default", "untracked1")()
+			hep := googleproto.Clone(hostEp).(*proto.HostEndpoint)
+			hep.UntrackedTiers = []*proto.TierInfo{{
+				Name:            "default",
+				IngressPolicies: []*proto.PolicyID{{Name: "untracked1", Kind: v3.KindGlobalNetworkPolicy}},
+			}}
+			Expect(dp.createIface("bond0", 10, "bond")).To(Succeed())
+			Expect(dp.createBondSlaves("eth10", 20, 10)).To(Succeed())
+			genHEPUpdate("bond0", hep)()
+			genIfaceUpdate("bond0", ifacemonitor.StateUp, 10)()
+			genIfaceUpdate("eth10", ifacemonitor.StateUp, 20)()
+			Expect(dp.programAttached("eth10:xdp")).To(BeTrue())
+
+			Expect(dp.getRules("eth10:xdp")).NotTo(BeNil())
+
+			genIfaceUpdate("eth10", ifacemonitor.StateDown, 20)()
+			genHEPUpdate("bond0", hostEp)()
+			Expect(dp.getRules("eth10:xdp")).To(BeNil())
+		})
+
 		It("should attach/detach programs when ifaces are added/deleted", func() {
 			dataIfacePattern = "^eth|bond*|br*"
 			newBpfEpMgr(false)
@@ -2372,6 +2395,14 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			genHEPUpdate(allInterfaces, hostEp)()
 		})
 
+		Context("with eth0 first seen down", func() {
+			JustBeforeEach(genIfaceUpdate("eth0", ifacemonitor.StateDown, 10))
+
+			It("stores host endpoint for eth0", func() {
+				Expect(bpfEpMgr.hostIfaceToEpMap["eth0"]).To(Equal(hostEp))
+			})
+		})
+
 		Context("with eth0 up", func() {
 			JustBeforeEach(genIfaceUpdate("eth0", ifacemonitor.StateUp, 10))
 
@@ -3209,6 +3240,27 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(ifStateMap.ContainsKey(ifstate.NewKey(15).AsBytes())).To(BeFalse())
 		})
 
+		It("drops the old ifindex's state when a device is replaced, and ignores its late removal", func() {
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genWLUpdate("cali12345")()
+			err := counters.EnsureExists(countersMap, 15, hook.Ingress)
+			Expect(err).NotTo(HaveOccurred())
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 16)()
+			Expect(ifStateMap.ContainsKey(ifstate.NewKey(15).AsBytes())).To(BeFalse())
+			Expect(ifStateMap.ContainsKey(ifstate.NewKey(16).AsBytes())).To(BeTrue())
+			Expect(countersMap.Contents).NotTo(HaveKey(string(counters.NewKey(15, hook.Ingress).AsBytes())))
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 15)()
+			Expect(ifStateMap.ContainsKey(ifstate.NewKey(16).AsBytes())).To(BeTrue())
+		})
+
+		It("does not program a device that has never been up", func() {
+			genIfaceUpdate("eth0", ifacemonitor.StateDown, 10)()
+			Expect(dp.numOfAttaches("eth0:ingress")).To(BeZero())
+			Expect(dp.numOfAttaches("eth0:egress")).To(BeZero())
+		})
+
 		It("iface up -> wl -> iface down -> iface up", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genWLUpdate("cali12345")()
@@ -3810,6 +3862,29 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			err = bpfEpMgr.CompleteDeferredWork()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(jumpMapIng.Contents).NotTo(Equal(beforeRemove))
+		})
+
+		It("should reprogram WL policy while iface is down after everything is marked dirty", func() {
+			dp.ensureQdiscFn = func(iface string) (bool, error) {
+				return iface == "cali12345", nil
+			}
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genPolicy("default", "mypolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "mypolicy", Kind: v3.KindNetworkPolicy})()
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			// As on a host IP change.
+			bpfEpMgr.markEverythingDirty()
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			before := make(map[string]string, len(jumpMapIng.Contents))
+			maps0.Copy(before, jumpMapIng.Contents)
+			genPolicy("default", "anotherpolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "anotherpolicy", Kind: v3.KindNetworkPolicy})()
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jumpMapIng.Contents).NotTo(Equal(before))
 		})
 
 		It("should not update the wep log filter if only policy changes", func() {
