@@ -106,12 +106,12 @@ endif
 # 2. build proto for healthz
 ###############################################################################
 
-../felix/proto/felixbackend.pb.go: ../felix/proto/felixbackend.proto
+../felix/proto/felixbackend.pb.go: $(TRUST_GENERATED) ../felix/proto/felixbackend.proto
 	$(MAKE) --directory ../felix protobuf
 
 protobuf: $(GENERATED_FILES)
 
-proto/healthz.pb.go: proto/healthz.proto
+proto/healthz.pb.go: $(TRUST_GENERATED) proto/healthz.proto
 	$(DOCKER_RUN) -v $(CURDIR)/proto:/proto:rw \
 		$(CALICO_BUILD) \
 			sh -c 'protoc --proto_path=/proto --go_out=/proto --go-grpc_out=. --go_opt=paths=source_relative healthz.proto'
@@ -180,10 +180,10 @@ cd: image-all cd-common
 ###############################################################################
 # Release
 ###############################################################################
-## Produces a clean build of release artifacts at the specified version.
+## Produces release artifacts at the specified version. Clean first for a fresh build.
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries IMAGETAG=$(VERSION) RELEASE=true
 	# Generate the `latest` images.
 	$(MAKE) retag-build-images-with-registries IMAGETAG=latest RELEASE=true
@@ -192,11 +192,9 @@ release-build: .release-$(VERSION).created
 	touch $@
 
 ## Pushes a github release and release artifacts produced by `make release-build`.
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	$(MAKE) FIPS=true push-images-to-registries push-manifests IMAGETAG=$(VERSION)-fips RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	touch $@
+.PHONY: release-publish
+release-publish: release-publish-images
+	$(MAKE) FIPS=true release-publish-images RELEASE_IMAGE_TAG=$(VERSION)-fips
 
 # WARNING: Only run this target if this release is the latest stable release. Do NOT
 # run this target for alpha / beta / release candidate builds, or patches to earlier Calico versions.

@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,13 +19,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/libcalico-go/lib/logutils"
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/utils"
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/images"
 )
 
 // Config contains overall configuration for the release tool inputs and outputs
@@ -38,19 +40,49 @@ type Config struct {
 
 	// TmpDir is the directory for temporary files
 	TmpDir string
+
+	// LogsDir is the base directory under which per-step build/publish logs
+	// are written. The release tool appends a per-version subdirectory when
+	// passing it down to the manager, so logs from concurrent or sequential
+	// runs don't clobber each other. CI may override the default by setting
+	// the LOGS_DIR environment variable.
+	LogsDir string
+
+	images releaseImages
+}
+
+type releaseImages struct {
+	list []string
+	err  error
+	once sync.Once
+}
+
+// ReleaseImages sweeps every release dir with make on first use, so the pin
+// and the publish checks share one list.
+func (c *Config) ReleaseImages() ([]string, error) {
+	c.images.once.Do(func() {
+		c.images.list, c.images.err = images.ReleaseImages(commandRunner, c.RepoRootDir)
+	})
+	return c.images.list, c.images.err
 }
 
 // loadConfig loads the configuration for the release tool.
 func loadConfig() (*Config, error) {
-	repoRoot, err := command.GitDir()
+	repoRoot, err := command.Git(commandRunner).RepoRoot()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get repo root dir: %w", err)
 	}
 
+	logsDir := os.Getenv("LOGS_DIR")
+	if logsDir == "" {
+		logsDir = filepath.Join(repoRoot, releaseDirName, "_logs")
+	}
+
 	config := &Config{
 		RepoRootDir: repoRoot,
-		OutputDir:   filepath.Join(repoRoot, utils.ReleaseFolderName, "_output"),
-		TmpDir:      filepath.Join(repoRoot, utils.ReleaseFolderName, "tmp"),
+		OutputDir:   filepath.Join(repoRoot, releaseDirName, "_output"),
+		TmpDir:      filepath.Join(repoRoot, releaseDirName, "tmp"),
+		LogsDir:     logsDir,
 	}
 	return config, nil
 }
@@ -61,6 +93,10 @@ func Commands(cfg *Config) []*cli.Command {
 		hashreleaseCommand(cfg),
 		releaseCommand(cfg),
 		branchCommand(cfg),
+		binariesCommand(cfg),
+		imagesCommand(cfg),
+		chartsCommand(cfg),
+		manifestsCommand(cfg),
 	}
 }
 
@@ -74,7 +110,7 @@ func main() {
 
 	app := &cli.Command{
 		Name:                  "release",
-		Usage:                 fmt.Sprintf("release tool for %s", utils.ProductName),
+		Usage:                 fmt.Sprintf("release tool for %s", defaults.ProductName),
 		Flags:                 globalFlags,
 		Commands:              Commands(cfg),
 		EnableShellCompletion: true,

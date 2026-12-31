@@ -194,6 +194,7 @@ $(BIN)/flannel: $(FLANNEL_CNI_PLUGIN_CLONED)
 
 $(WINDOWS_BIN)/flannel.exe: $(FLANNEL_CNI_PLUGIN_CLONED)
 	docker run \
+		$(EXTRA_DOCKER_ARGS) \
 		-v $(CURDIR)/flannel-cni-plugin:/go/src/github.com/flannel-io/cni-plugin:z \
 		-e LOCAL_USER_ID=$(LOCAL_USER_ID) -w /go/src/github.com/flannel-io/cni-plugin --rm $(CALICO_BUILD) \
 		/bin/sh -xe -c ' \
@@ -307,22 +308,30 @@ $(WINDOWS_BIN)/win-fv.exe: $(WINFV_SRCFILES)
 ###############################################################################
 # Release
 ###############################################################################
-## Produces a clean build of release artifacts at the specified version.
+## Builds the binaries the release archive ships.
+.PHONY: release-binaries
+release-binaries: $(addprefix sub-release-binaries-,$(VALIDARCHES))
+	$(MAKE) bin/LICENSE
+sub-release-binaries-%:
+	$(MAKE) build build-cni-bins ARCH=$* RELEASE=true
+sub-release-binaries-amd64:
+	$(MAKE) build build-cni-bins build-win-cni-bins ARCH=amd64 RELEASE=true
+	$(MAKE) build build-cni-bins ARCH=amd64 FIPS=true RELEASE=true
+
+## Produces release artifacts at the specified version. Clean first for a fresh build.
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	$(MAKE) FIPS=true retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)-fips LATEST_IMAGE_TAG=latest-fips
 	$(MAKE) FIPS=true retag-build-images-with-registries RELEASE=true IMAGETAG=latest-fips LATEST_IMAGE_TAG=latest-fips
 	touch $@
 
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	$(MAKE) FIPS=true push-images-to-registries push-manifests IMAGETAG=$(VERSION)-fips RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
+.PHONY: release-publish
+release-publish: release-publish-images
+	$(MAKE) FIPS=true release-publish-images RELEASE_IMAGE_TAG=$(VERSION)-fips
 	# Windows images are pushed separately via release-windows; the release tool runs it after all Linux publishes.
-	touch $@
 
 # WARNING: Only run this target if this release is the latest stable release. Do NOT
 # run this target for alpha / beta / release candidate builds, or patches to earlier Calico versions.
