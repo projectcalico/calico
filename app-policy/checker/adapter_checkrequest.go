@@ -72,18 +72,14 @@ func (a *CheckRequestToFlowAdapter) GetProtocol() int {
 	return 6
 }
 
+// GetHttpMethod returns an empty method, not nil, if the request isn't HTTP. Nil means that L7 is
+// unknown, which matches every HTTP clause.
 func (a *CheckRequestToFlowAdapter) GetHttpMethod() *string {
-	if a.flow == nil || a.flow.GetAttributes().GetRequest().GetHttp() == nil {
-		return nil
-	}
 	method := a.flow.GetAttributes().GetRequest().GetHttp().GetMethod()
 	return &method
 }
 
 func (a *CheckRequestToFlowAdapter) GetHttpPath() *string {
-	if a.flow == nil || a.flow.GetAttributes().GetRequest().GetHttp() == nil {
-		return nil
-	}
 	path := a.flow.GetAttributes().GetRequest().GetHttp().GetPath()
 	return &path
 }
