@@ -134,16 +134,11 @@ static CALI_BPF_INLINE bool encap_needs_key(struct __sk_buff *skb)
 SEC("tc")
 int calico_tc_main(struct __sk_buff *skb)
 {
-	if (CALI_F_LO && CALI_F_TO_HOST) {
-		/* Do nothing, it is a packet that just looped around. */
-		return TC_ACT_UNSPEC;
-	}
-
-	if (CALI_F_TO_HOST && skb->pkt_type == PACKET_LOOPBACK) {
-		/* Our own multicast or broadcast, looped back to local listeners
-		 * by dev_loopback_xmit(). It is host-to-self traffic, like the lo
-		 * case above, and it has no L2 header even on L2 devices, so
-		 * parsing it would read the IP header at the wrong offset.
+	if (CALI_F_TO_HOST && (CALI_F_LO || skb->pkt_type == PACKET_LOOPBACK)) {
+		/* Do nothing, it is a packet that just looped around: either on lo,
+		 * or our own multicast or broadcast looped back to local listeners
+		 * by dev_loopback_xmit(). The latter has no L2 header even on L2
+		 * devices, so parsing it would read the IP header at the wrong offset.
 		 */
 		return TC_ACT_UNSPEC;
 	}
