@@ -193,6 +193,11 @@ func (c *componentHandler) delete(ctx context.Context, obj client.Object, opts .
 		return nil
 	}
 
+	if _, ok := obj.(*batchv1.Job); ok {
+		// Unlike other workloads, the API server orphans a Job's pods unless told otherwise.
+		opts = append([]client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationBackground)}, opts...)
+	}
+
 	// If the object is not in the cache, we can send the delete.
 	err := c.client.Delete(ctx, obj, opts...)
 	if err != nil {
