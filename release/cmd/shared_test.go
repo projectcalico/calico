@@ -149,6 +149,11 @@ func freshFlags(flags []cli.Flag) []cli.Flag {
 			out = append(out, freshFlag(v))
 		case *cli.BoolFlag:
 			out = append(out, freshFlag(v))
+		case *cli.BoolWithInverseFlag:
+			out = append(out, &cli.BoolWithInverseFlag{
+				Name: v.Name, Category: v.Category, Usage: v.Usage, Sources: v.Sources,
+				Value: v.Value, Aliases: v.Aliases, Action: v.Action,
+			})
 		default:
 			out = append(out, f)
 		}
@@ -206,17 +211,27 @@ var fakeChartValues = map[string]string{
   version: master
   registry: quay.io
 calicoctl:
-  image: quay.io/calico/calico
+  image: quay.io/calico/ctl
   tag: master
 `,
 	"calico": `version: master
-calico:
-  registry: quay.io/calico
-cniPlugins:
-  registry: quay.io/calico
 node:
   registry: quay.io/calico
+calicoctl:
+  registry: quay.io/calico
+typha:
+  registry: quay.io/calico
+cni:
+  registry: quay.io/calico
+kubeControllers:
+  registry: quay.io/calico
 flannelMigration:
+  registry: quay.io/calico
+dikastes:
+  registry: quay.io/calico
+csi-driver:
+  registry: quay.io/calico
+webhooks:
   registry: quay.io/calico
 `,
 }

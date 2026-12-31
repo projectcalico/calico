@@ -69,6 +69,35 @@ func TestOutputReleaseNotes(t *testing.T) {
 		approvals.Options().AddScrubber(approvals.CreateRegexScrubber(dateRegex, "[Date]")))
 }
 
+func TestOutputReleaseNotesLeavesOutEmptySections(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		isBug bool
+		want  string
+		empty string
+	}{
+		{"no bug fixes", false, "#### Other changes", "#### Bug fixes"},
+		{"only bug fixes", true, "#### Bug fixes", "#### Other changes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "release-notes.md")
+			if err := outputReleaseNotes([]*ReleaseNoteIssueData{{ID: 1, Note: "A note.", Repo: "calico", IsBug: tc.isBug}}, path); err != nil {
+				t.Fatalf("outputReleaseNotes: %v", err)
+			}
+			notes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(notes), tc.want) {
+				t.Errorf("notes lack %q:\n%s", tc.want, notes)
+			}
+			if strings.Contains(string(notes), tc.empty) {
+				t.Errorf("notes keep the empty section %q:\n%s", tc.empty, notes)
+			}
+		})
+	}
+}
+
 func TestExtractReleaseNoteFromIssue(t *testing.T) {
 	for _, tc := range []struct {
 		name string

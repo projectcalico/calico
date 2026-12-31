@@ -182,8 +182,7 @@ func (d *Driver) validateFreshCut(g command.GitRunner, p *CutPlan) error {
 		logrus.WithField("branch", p.Derived).Info("derived branch already exists; skipping fresh-cut checks")
 		return nil // resuming an existing cut
 	}
-	// --no-validation turns off only the dirty-tree reject; the base check always
-	// runs. Plan mode previews both without acting.
+	// Plan mode previews the checks without acting.
 	if d.Validate && !d.Plan {
 		if dirty, err := g.Dirty(); err != nil {
 			return err

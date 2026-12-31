@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sirupsen/logrus"
 
@@ -55,29 +56,46 @@ const (
 
 var (
 	// StandardReleaseDirs are the component directories whose Makefiles
-	// publish standalone images via release-build/release-publish.
-	// Components bundled into the combined calico image (kube-controllers,
-	// apiserver, dikastes, webhooks, typha, goldmane, guardian,
-	// whisker-backend, key-cert-provisioner, CSI, flexvol, Linux CNI) live
-	// under cmd/calico and are not listed here.
+	// publish images via release-build/release-publish.
 	StandardReleaseDirs = []string{
-		"cmd/calico",
+		"apiserver",
+		"app-policy",
+		"calicoctl",
+		"cni-plugin",
+		"goldmane",
+		"guardian",
 		"istio",
+		"key-cert-provisioner",
+		"kube-controllers",
 		"node",
-		"third_party/cni-plugins",
+		"pod2daemon",
 		"third_party/envoy-gateway",
 		"third_party/envoy-proxy",
 		"third_party/envoy-ratelimit",
+		"typha",
+		"webhooks",
 		"whisker",
+		"whisker-backend",
 	}
 
 	// WindowsReleaseDirs are the component directories that ship a Windows
-	// image. Some (node) also ship a standard image; others (cni-plugin) ship
-	// only a Windows image, their Linux counterparts being bundled into the
-	// combined calico image.
+	// image as well as a standard one.
 	WindowsReleaseDirs = []string{
 		"cni-plugin",
 		"node",
+	}
+
+	// archived maps each image in the release archive to its tar, by directory.
+	archived = map[string]map[string]string{
+		"app-policy": {"dikastes": "calico-dikastes.tar"},
+		"cni-plugin": {"cni": "calico-cni.tar"},
+		"kube-controllers": {
+			"kube-controllers":             "calico-kube-controllers.tar",
+			"flannel-migration-controller": "calico-flannel-migration-controller.tar",
+		},
+		"node":       {"node": "calico-node.tar"},
+		"pod2daemon": {"pod2daemon-flexvol": "calico-pod2daemon.tar"},
+		"typha":      {"typha": "calico-typha.tar"},
 	}
 
 	BuildVariants = []Variant{
@@ -545,7 +563,15 @@ func (c Image) env() []string {
 // runUnits returns the units that finished. A failed unit can leave some of
 // its tags pushed, so only a finished one may count as published.
 func (s settings) runUnits(units []unit) ([]unit, error) {
+	// One directory's Linux and Windows builds share source checkouts, so they
+	// take turns.
+	busy := map[string]*sync.Mutex{}
+	for _, u := range units {
+		busy[u.dir] = &sync.Mutex{}
+	}
 	ok, err := steps.Go(units, func(u unit) (bool, error) {
+		busy[u.dir].Lock()
+		defer busy[u.dir].Unlock()
 		if err := s.runUnit(u); err != nil {
 			return false, err
 		}
