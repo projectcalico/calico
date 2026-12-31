@@ -20,6 +20,24 @@ COPY bin/guardian-${TARGETARCH} /usr/bin/guardian
 
 FROM calico/base
 
+ARG GIT_VERSION
+
+LABEL org.opencontainers.image.description="Guardian is a secure tunnel proxy for management cluster connections."
+LABEL org.opencontainers.image.authors="maintainers@tigera.io"
+LABEL org.opencontainers.image.source="https://github.com/projectcalico/calico"
+LABEL org.opencontainers.image.title="Guardian"
+LABEL org.opencontainers.image.vendor="Project Calico"
+LABEL org.opencontainers.image.version="${GIT_VERSION}"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+LABEL description="Guardian is a secure tunnel proxy for management cluster connections."
+LABEL maintainer="maintainers@tigera.io"
+LABEL name="Guardian"
+LABEL release=1
+LABEL summary="Guardian is a secure tunnel proxy for management cluster connections."
+LABEL vendor="Project Calico"
+LABEL version="${GIT_VERSION}"
+
 COPY --from=source / /
 
 USER 10001:10001

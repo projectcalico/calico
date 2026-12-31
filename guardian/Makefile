@@ -91,7 +91,7 @@ ci: static-checks ut fv
 
 clean:
 	rm -rf $(BINDIR)
-	rm -f $(GUARDIAN_CONTAINER_CREATED)
+	rm -f .guardian.created-* .release-*
 
 #############################################
 # Deploy images to registry
@@ -101,12 +101,10 @@ cd: image-all cd-common
 
 release-build: .release-$(VERSION).created
 .release-$(VERSION).created:
-	$(MAKE) clean image-all RELEASE=true
+	$(MAKE) image-all RELEASE=true
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=$(VERSION)
 	$(MAKE) retag-build-images-with-registries RELEASE=true IMAGETAG=latest
 	touch $@
 
-release-publish: release-prereqs .release-$(VERSION).published
-.release-$(VERSION).published:
-	$(MAKE) push-images-to-registries push-manifests IMAGETAG=$(VERSION) RELEASE=$(RELEASE) CONFIRM=$(CONFIRM)
-	touch $@
+.PHONY: release-publish
+release-publish: release-publish-images

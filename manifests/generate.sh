@@ -29,6 +29,15 @@ CALICO_VERSION=${PRODUCT_VERSION:-$defaultCalicoVersion}
 
 defaultRegistry=$($YQ .node.registry <../charts/calico/values.yaml)
 REGISTRY=${REGISTRY:-$defaultRegistry}
+REGISTRY_ARGS="--set node.registry=$REGISTRY \
+  --set calicoctl.registry=$REGISTRY \
+  --set typha.registry=$REGISTRY \
+  --set cni.registry=$REGISTRY \
+  --set kubeControllers.registry=$REGISTRY \
+  --set flannelMigration.registry=$REGISTRY \
+  --set dikastes.registry=$REGISTRY \
+  --set csi-driver.registry=$REGISTRY \
+  --set webhooks.registry=$REGISTRY"
 
 defaultOperatorVersion=$($YQ .tigeraOperator.version <../charts/tigera-operator/values.yaml)
 OPERATOR_VERSION=${OPERATOR_VERSION:-$defaultOperatorVersion}
@@ -80,14 +89,7 @@ for FILE in $(ls ../charts/calico/crds); do
 		--include-crds \
 		--show-only $FILE \
 		--set version=$CALICO_VERSION \
-		--set node.registry=$REGISTRY \
-		--set calicoctl.registry=$REGISTRY \
-		--set typha.registry=$REGISTRY \
-		--set cni.registry=$REGISTRY \
-		--set kubeControllers.registry=$REGISTRY \
-		--set flannelMigration.registry=$REGISTRY \
-		--set dikastes.registry=$REGISTRY \
-		--set csi-driver.registry=$REGISTRY \
+		$REGISTRY_ARGS \
 		-f ../charts/values/calico.yaml >> crds.yaml
 done
 
@@ -152,6 +154,7 @@ for FILE in $VALUES_FILES; do
 	${HELM} -n kube-system template \
 		../charts/calico \
 		--set version=$CALICO_VERSION \
+		$REGISTRY_ARGS \
 		-f ../charts/values/$FILE > $FILE
 done
 
@@ -159,6 +162,7 @@ done
 ${HELM} -n kube-system template \
 	../charts/calico \
 	--set version=$CALICO_VERSION \
+	$REGISTRY_ARGS \
 	--api-versions admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy \
 	-f ../charts/values/calico-v3-crds.yaml > calico-v3-crds-v1beta1.yaml
 
