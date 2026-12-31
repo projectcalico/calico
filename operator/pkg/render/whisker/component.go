@@ -17,6 +17,7 @@ package whisker
 import (
 	_ "embed"
 	"fmt"
+	"strings"
 
 	v3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 	appsv1 "k8s.io/api/apps/v1"
@@ -336,6 +337,11 @@ func (c *Component) nginxConfigMap() *corev1.ConfigMap {
 	config := NginxConfigV4
 	if c.cfg.Installation.CalicoNetwork != nil && c.cfg.Installation.CalicoNetwork.NodeAddressAutodetectionV6 != nil {
 		config = NginxConfigDual
+	}
+
+	// Unlike the Go components, nginx doesn't read the TLS_MIN_VERSION environment variable.
+	if v := c.cfg.Installation.TLSMinVersion; v != nil && *v == operatorv1.TLSVersion13 {
+		config = strings.Replace(config, "ssl_protocols TLSv1.2 TLSv1.3;", "ssl_protocols TLSv1.3;", 1)
 	}
 
 	return &corev1.ConfigMap{

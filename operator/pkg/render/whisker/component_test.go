@@ -235,6 +235,36 @@ var _ = Describe("ComponentRendering", func() {
 		Expect(actual).To(Equal(whisker.NginxConfigDual))
 	})
 
+	DescribeTable("NGINX minimum TLS version", func(version *operatorv1.TLSVersion, dualStack bool, expected string) {
+		cfg := &whisker.Configuration{
+			Installation: &operatorv1.InstallationSpec{
+				Variant:       operatorv1.Calico,
+				TLSMinVersion: version,
+			},
+			TrustedCertBundle:     defaultTrustedCertBundle,
+			WhiskerKeyPair:        defaultWhiskerKeyPair,
+			WhiskerBackendKeyPair: defaultTLSKeyPair,
+			Whisker:               &operatorv1.Whisker{Spec: operatorv1.WhiskerSpec{Notifications: ptr.To(operatorv1.Enabled)}},
+		}
+		if dualStack {
+			cfg.Installation.CalicoNetwork = &operatorv1.CalicoNetworkSpec{
+				NodeAddressAutodetectionV6: &operatorv1.NodeAddressAutodetection{FirstFound: ptr.To(true)},
+			}
+		}
+		objsToCreate, _ := whisker.Whisker(cfg).Objects()
+
+		config, err := rtest.GetResourceOfType[*corev1.ConfigMap](objsToCreate, "whisker-nginx-config", whisker.WhiskerNamespace)
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(config.Data["default.conf"]).To(ContainSubstring(expected))
+	},
+		Entry("IPv4, unset", nil, false, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("IPv4, TLS 1.2", ptr.To(operatorv1.TLSVersion12), false, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("IPv4, TLS 1.3", ptr.To(operatorv1.TLSVersion13), false, "ssl_protocols TLSv1.3;"),
+		Entry("dual-stack, unset", nil, true, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("dual-stack, TLS 1.2", ptr.To(operatorv1.TLSVersion12), true, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("dual-stack, TLS 1.3", ptr.To(operatorv1.TLSVersion13), true, "ssl_protocols TLSv1.3;"),
+	)
+
 	It("should add a gateway ingress rule to the NetworkPolicy when the ingress gateway is configured", func() {
 		cfg := &whisker.Configuration{
 			Installation: &operatorv1.InstallationSpec{
