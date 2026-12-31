@@ -370,16 +370,41 @@ var _ = Describe("qualifyPools errors", func() {
 		Expect(err).To(MatchError(ErrNoQualifiedPool))
 	})
 
-	It("reports no pool for the node when the only pool has an unparseable node selector", func() {
+	It("reports no pool for the node, with the parse error, when the only pool has an unparseable node selector", func() {
 		_, err := qualifyPools(poolRequest{host: "node1", use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32}, buildPools([]testPool{{cidr: v4Pool1, nodeSelector: "has("}}))
-		Expect(err).To(MatchError("no configured Calico pools for node node1"))
+		Expect(err).To(MatchError(errInvalidSelector))
+		Expect(err).To(MatchError(HavePrefix(`no configured Calico pools for node node1; invalid selector: pool ` + v4Pool1 + ` nodeSelector "has(": `)))
 	})
 
-	It("reports no pool for the node when the only pool has an unparseable namespace selector", func() {
+	It("reports no pool for the node, with the parse error, when the only pool has an unparseable namespace selector", func() {
 		_, err := qualifyPools(
 			poolRequest{host: "node1", use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32, namespace: testNamespace(nil)},
 			buildPools([]testPool{{cidr: v4Pool1, namespaceSelector: "has("}}),
 		)
+		Expect(err).To(MatchError(errInvalidSelector))
+		Expect(err).To(MatchError(HavePrefix(`no configured Calico pools for node node1; invalid selector: pool ` + v4Pool1 + ` namespaceSelector "has(": `)))
+	})
+
+	It("reports the parse error of every skipped pool", func() {
+		_, err := qualifyPools(
+			poolRequest{host: "node1", use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32},
+			buildPools([]testPool{{cidr: v4Pool1, nodeSelector: "has("}, {cidr: v4Pool2, nodeSelector: "all("}}),
+		)
+		Expect(err).To(MatchError(ContainSubstring(`pool ` + v4Pool1 + ` nodeSelector "has("`)))
+		Expect(err).To(MatchError(ContainSubstring(`pool ` + v4Pool2 + ` nodeSelector "all("`)))
+	})
+
+	It("reports the parse error when the pools that parse don't allow the use", func() {
+		_, err := qualifyPools(
+			poolRequest{host: "node1", use: v3.IPPoolAllowedUseLoadBalancer, maxPrefixLen: 32},
+			buildPools([]testPool{{cidr: v4Pool1, nodeSelector: "has("}, {cidr: v4Pool2}}),
+		)
+		Expect(err).To(MatchError(ErrNoQualifiedPool))
+		Expect(err).To(MatchError(errInvalidSelector))
+	})
+
+	It("reports no parse error when no pool selects the node and every selector parses", func() {
+		_, err := qualifyPools(poolRequest{host: "node1", use: v3.IPPoolAllowedUseWorkload, maxPrefixLen: 32}, buildPools([]testPool{{cidr: v4Pool1, nodeSelector: "has(foo)"}}))
 		Expect(err).To(MatchError("no configured Calico pools for node node1"))
 	})
 })
@@ -627,6 +652,14 @@ var _ = Describe("PoolClaim.MayUse errors", func() {
 		claim := NewPoolClaim(v3.IPPoolAllowedUseWorkload, nil, fixedSelectors{untouchable: true})
 		ok, err := claim.MayUse(&pool)
 		Expect(err).To(MatchError(errSelectorsConsulted))
+		Expect(ok).To(BeFalse())
+	})
+
+	It("returns false, without an error, for a pool whose selector does not parse", func() {
+		pool := testPool{cidr: v4Pool1, nodeSelector: "has("}.build()
+		claim := NewPoolClaim(v3.IPPoolAllowedUseWorkload, nil, claimSelectors{})
+		ok, err := claim.MayUse(&pool)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeFalse())
 	})
 
