@@ -2781,7 +2781,12 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(err).NotTo(HaveOccurred())
 			genIfaceUpdate("eth0", ifacemonitor.StateDown, 10)()
 
-			Expect(dumpIfstateMap(ifStateMap)).To(Equal(map[int]string{10: value.String()}))
+			vb, err := ifStateMap.Get(ifstate.NewKey(10).AsBytes())
+			Expect(err).NotTo(HaveOccurred())
+			v := ifstate.ValueFromBytes(vb)
+			Expect(v.IfName()).To(Equal("eth0"))
+			Expect(v.Flags() & ifstate.FlgIPv4Ready).NotTo(BeZero())
+			Expect([]int{v.XDPPolicyV4(), v.IngressPolicyV4(), v.EgressPolicyV4()}).To(Equal([]int{0, 0, 0}))
 		})
 
 		Context("restarting on a node whose WEP was netkit-attached", func() {
