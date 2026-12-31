@@ -114,6 +114,8 @@ var (
 	})
 	errApplyingPolicy = errors.New("error applying policy")
 	errLayoutLookup   = errors.New("error looking up program layout")
+	// errIfaceNotProgrammed: the interface was skipped, so its traffic must not pass the iptables allow list.
+	errIfaceNotProgrammed = errors.New("interface not programmed")
 	// errIPIPDeviceNotL3 is permanent: the l3 program cannot parse the L2 frames of a pre-5.14 IPIP device.
 	errIPIPDeviceNotL3 = errors.New("the kernel's IPIP device is not an L3 device (needs kernel 5.14+ or RHEL 4.18.0-330+)")
 )
@@ -2703,7 +2705,7 @@ func (m *bpfEndpointManager) updateWEPsInDataplane() {
 			m.dirtyIfaceNames.Discard(ifaceName)
 		} else {
 			if wlID != nil && m.happyWEPs[*wlID] != nil {
-				if !isLinkNotFoundError(err) {
+				if !isLinkNotFoundError(err) && !errors.Is(err, errIfaceNotProgrammed) {
 					logrus.WithField("id", *wlID).WithError(err).Warning(
 						"Failed to add policy to workload, removing from iptables allow list")
 				}
@@ -2711,7 +2713,10 @@ func (m *bpfEndpointManager) updateWEPsInDataplane() {
 				m.happyWEPsDirty = true
 			}
 
-			if errors.Is(err, hook.ErrPermanentLoadFailure) {
+			if errors.Is(err, errIfaceNotProgrammed) {
+				// Re-dirtied when the interface comes up.
+				m.dirtyIfaceNames.Discard(ifaceName)
+			} else if errors.Is(err, hook.ErrPermanentLoadFailure) {
 				logrus.WithField("wep", wlID).WithError(err).Error(
 					"BPF program load failed permanently (kernel BPF verifier rejected the program). " +
 						bpfKernelRequirement + " See logs above for verifier output.")
@@ -2936,10 +2941,9 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 	m.ifacesLock.Unlock()
 
 	if !ifaceUp {
-		// Interface is gone, nothing to do.
 		logrus.WithField("ifaceName", ifaceName).Debug(
 			"Ignoring request to program interface that is not present.")
-		return state, nil
+		return state, errIfaceNotProgrammed
 	}
 
 	// Otherwise, the interface appears to be present but we may or may not have an endpoint from the
@@ -2964,10 +2968,9 @@ func (m *bpfEndpointManager) doApplyPolicy(ifaceName string) (bpfInterfaceState,
 		existed, err := m.dp.ensureQdisc(ifaceName)
 		if err != nil {
 			if isLinkNotFoundError(err) {
-				// Interface is gone, nothing to do.
 				logrus.WithField("ifaceName", ifaceName).Debug(
 					"Ignoring request to program interface that is not present.")
-				return state, nil
+				return state, errIfaceNotProgrammed
 			}
 			return state, err
 		}
