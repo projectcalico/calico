@@ -29,7 +29,7 @@ type testNode struct {
 func buildNodesInfo(nodes ...testNode) *nodesInfo {
 	n := &nodesInfo{ips: map[IPFamily][]string{}, tunnelIPs: map[IPFamily][]string{}}
 	for _, tn := range nodes {
-		n.addNode(tn.name, tn.name, tn.ips, tn.annotations)
+		n.addNode(tn.name, tn.ips, tn.annotations)
 	}
 	return n
 }
