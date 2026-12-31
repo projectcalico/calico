@@ -35,8 +35,10 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/controller/certificatemanager"
 	ctrlrfake "github.com/projectcalico/calico/operator/pkg/ctrlruntime/client/fake"
 	"github.com/projectcalico/calico/operator/pkg/dns"
+	rmeta "github.com/projectcalico/calico/operator/pkg/render/common/meta"
 	rtest "github.com/projectcalico/calico/operator/pkg/render/common/test"
 	"github.com/projectcalico/calico/operator/pkg/render/webhooks"
+	"github.com/projectcalico/calico/operator/pkg/tls"
 	"github.com/projectcalico/calico/webhooks/pkg/validation"
 )
 
@@ -208,6 +210,53 @@ var _ = Describe("Webhooks rendering tests", func() {
 
 		dep := rtest.GetResource(resources, webhooks.WebhooksName, common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
 		Expect(dep.Spec.Template.Spec.NodeSelector).To(HaveKeyWithValue("foo", "bar"))
+	})
+
+	It("should request its serving certificate through a CSR when certificate management is enabled", func() {
+		ca, err := tls.MakeCA(rmeta.DefaultOperatorCASignerName())
+		Expect(err).NotTo(HaveOccurred())
+		caCert, _, err := ca.Config.GetPEMBytes()
+		Expect(err).NotTo(HaveOccurred())
+		installation.CertificateManagement = &operatorv1.CertificateManagement{CACert: caCert, SignerName: "example.com/signer"}
+
+		// A fresh client, since an existing operator-issued secret would be reused.
+		scheme := runtime.NewScheme()
+		Expect(apis.AddToScheme(scheme, false)).NotTo(HaveOccurred())
+		cli = ctrlrfake.DefaultFakeClientBuilder(scheme).Build()
+		certificateManager, err = certificatemanager.Create(cli, installation, clusterDomain, common.OperatorNamespace(), certificatemanager.AllowCACreation())
+		Expect(err).NotTo(HaveOccurred())
+		cfg.KeyPair, err = certificateManager.GetOrCreateKeyPair(cli, webhooks.WebhooksTLSSecretName, common.OperatorNamespace(),
+			dns.GetServiceDNSNames(webhooks.WebhooksName, common.CalicoNamespace, clusterDomain))
+		Expect(err).NotTo(HaveOccurred())
+
+		component := webhooks.Component(cfg)
+		Expect(component.ResolveImages(nil)).NotTo(HaveOccurred())
+		resources, _ := component.Objects()
+
+		dep := rtest.GetResource(resources, webhooks.WebhooksName, common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
+		Expect(dep.Spec.Template.Spec.InitContainers).To(HaveLen(1))
+		csrInit := dep.Spec.Template.Spec.InitContainers[0]
+		Expect(csrInit.Name).To(Equal("calico-webhooks-tls-key-cert-provisioner"))
+		Expect(csrInit.Env).To(ContainElements(
+			corev1.EnvVar{Name: "SIGNER", Value: "example.com/signer"},
+			corev1.EnvVar{Name: "COMMON_NAME", Value: "calico-webhooks"},
+		))
+		Expect(csrInit.VolumeMounts).To(ConsistOf(HaveField("Name", webhooks.WebhooksTLSSecretName)))
+		Expect(dep.Spec.Template.Spec.Volumes).To(ConsistOf(And(
+			HaveField("Name", webhooks.WebhooksTLSSecretName),
+			HaveField("EmptyDir", Not(BeNil())),
+		)))
+
+		// The API server must trust the user's CA, since it signs the webhook's certificate.
+		vwc, err := rtest.GetResourceOfType[*admissionregistrationv1.ValidatingWebhookConfiguration](resources, "api.projectcalico.org", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(vwc.Webhooks).To(HaveEach(HaveField("ClientConfig.CABundle", caCert)))
+	})
+
+	It("should not render an init container without certificate management", func() {
+		resources, _ := webhooks.Component(cfg).Objects()
+		dep := rtest.GetResource(resources, webhooks.WebhooksName, common.CalicoNamespace, "apps", "v1", "Deployment").(*appsv1.Deployment)
+		Expect(dep.Spec.Template.Spec.InitContainers).To(BeEmpty())
 	})
 
 	It("should render a readiness probe on the webhook container", func() {

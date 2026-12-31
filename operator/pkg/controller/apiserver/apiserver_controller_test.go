@@ -737,6 +737,43 @@ var _ = Describe("apiserver controller tests", func() {
 			Expect(d.Spec.Template.Spec.Containers[0].Name).To(Equal("calico-webhooks"))
 		})
 
+		It("should let the webhooks issue CSRs when certificate management is enabled", func() {
+			installation.Spec.CertificateManagement = certificateManagement
+			Expect(cli.Create(ctx, installation)).To(BeNil())
+
+			r := ReconcileAPIServer{
+				ext:                 noopExtensions.APIServer(),
+				client:              cli,
+				scheme:              scheme,
+				status:              mockStatus,
+				tierWatchReady:      ready,
+				migrationWatchReady: &utils.ReadyFlag{},
+				opts: options.ControllerOptions{
+					Variant:          operatorv1.Calico,
+					DetectedProvider: operatorv1.ProviderNone,
+					UseV3CRDs:        true,
+					ClusterDomain:    dns.DefaultClusterDomain,
+				},
+			}
+			_, err := r.Reconcile(ctx, reconcile.Request{})
+			Expect(err).ShouldNot(HaveOccurred())
+
+			d := appsv1.Deployment{
+				TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
+				ObjectMeta: metav1.ObjectMeta{Name: "calico-webhooks", Namespace: common.CalicoNamespace},
+			}
+			Expect(test.GetResource(cli, &d)).To(BeNil())
+			csrInit := test.GetContainer(d.Spec.Template.Spec.InitContainers, "calico-webhooks-tls-key-cert-provisioner")
+			Expect(csrInit).NotTo(BeNil())
+			Expect(csrInit.Image).To(Equal(d.Spec.Template.Spec.Containers[0].Image))
+
+			for _, sa := range []string{"calico-apiserver", "calico-webhooks"} {
+				crb := rbacv1.ClusterRoleBinding{}
+				Expect(cli.Get(ctx, client.ObjectKey{Name: sa + ":csr-creator"}, &crb)).NotTo(HaveOccurred())
+				Expect(crb.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: sa, Namespace: common.CalicoNamespace}))
+			}
+		})
+
 		It("should create webhook deployment for OSS with UseV3CRDs", func() {
 			replicas := int32(2)
 			ossInstallation := &operatorv1.Installation{
