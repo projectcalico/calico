@@ -1,4 +1,4 @@
-// Copyright (c) 2016-2025 Tigera, Inc. All rights reserved.
+// Copyright (c) 2016-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,9 +16,12 @@ package ipam
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -27,11 +30,70 @@ import (
 	bapi "github.com/projectcalico/calico/libcalico-go/lib/backend/api"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/clientv3"
-	"github.com/projectcalico/calico/libcalico-go/lib/errors"
+	cerrors "github.com/projectcalico/calico/libcalico-go/lib/errors"
 	libipam "github.com/projectcalico/calico/libcalico-go/lib/ipam"
+	"github.com/projectcalico/calico/libcalico-go/lib/ipam/accounting"
 	"github.com/projectcalico/calico/libcalico-go/lib/options"
 )
 
+// ReleaseIP releases one address by hand. Releasing an address something still uses lets IPAM hand it to a second
+// workload, so unless force is set it refuses an address that a WorkloadEndpoint or Node references. It does not
+// check Services or KubeVirt VMs.
+func ReleaseIP(ctx context.Context, c clientv3.Interface, ip string, force bool) error {
+	// Check that the argument is an IP address at all, before touching the datastore.
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return fmt.Errorf("invalid IP address specified: %q", ip)
+	}
+
+	// Only look for users of the address when the caller has not overridden the check.
+	if !force {
+		users, err := addressUsers(ctx, c, parsed)
+		if err != nil {
+			return err
+		}
+
+		// If any endpoint or node still holds the address, we refuse and name them so the caller can decide.
+		if len(users) > 0 {
+			return fmt.Errorf("IP address %s is in use by %s; releasing it would let IPAM assign it again. Use --force to release it anyway", ip, strings.Join(users, ", "))
+		}
+	}
+
+	unallocated, _, err := c.IPAM().ReleaseIPs(ctx, libipam.ReleaseOptions{Address: parsed.String()})
+	if err != nil {
+		return err
+	}
+
+	// IPAM hands back any address it had no allocation for, so a non-empty result means there was nothing to release.
+	if len(unallocated) != 0 {
+		return fmt.Errorf("IP address %s is not assigned", parsed)
+	}
+	fmt.Printf("Successfully released IP address %s\n", parsed)
+	return nil
+}
+
+// addressUsers names each WorkloadEndpoint and Node whose spec holds ip, such as a pod's address or a node's tunnel
+// address. The tracker matches IPv4 in either form and names each one once.
+func addressUsers(ctx context.Context, c clientv3.Interface, ip net.IP) ([]string, error) {
+	// No Kubernetes client, so Services are left out, as the release help text says.
+	holders, err := collectAddressRefs(ctx, c, nil)
+	if err != nil {
+		return nil, err
+	}
+	tracker := accounting.NewTracker()
+	tracker.AddRefs(holders.nodes...)
+	tracker.AddRefs(holders.workloads...)
+
+	// The tracker holds every address reference, so ask it only for those that hold this one.
+	var users []string
+	for _, r := range tracker.Refs(ip) {
+		users = append(users, r.Referrer.String())
+	}
+	return users, nil
+}
+
+// ReleaseFromReports releases the addresses and handles that every report lists as leaked. It refuses a report from
+// another cluster, and a stale or unlocked one unless force is set, and fails when any release or handle deletion fails.
 func ReleaseFromReports(ctx context.Context, c clientv3.Interface, force bool, reportFiles []string, version string) error {
 	// Grab the cluster info for checking against the report metadata.
 	clusterInfo, err := c.ClusterInformation().Get(ctx, "default", options.GetOptions{})
@@ -91,24 +153,27 @@ func ReleaseFromReports(ctx context.Context, c clientv3.Interface, force bool, r
 	// Take the intersection of the reports, we only want to release the "leaked" values that show in all the reports.
 	notInUseIPs, notInUseHandles := mergeReports(reports)
 
-	// Release any leaked IPs.
+	// Release any leaked IPs. A failure here still lets the handles below be cleaned up, and both errors are returned.
+	var ipErr, handleErr error
 	if len(notInUseIPs) > 0 {
-		releaseIPs(ctx, c, notInUseIPs)
+		ipErr = releaseIPs(ctx, c, notInUseIPs)
 	} else {
 		fmt.Println("Report didn't contain any leaked IPs to clean up.")
 	}
 
 	// Release any leaked handles.
 	if len(notInUseHandles) > 0 {
-		releaseHandles(notInUseHandles, c)
+		handleErr = releaseHandles(notInUseHandles, c)
 	} else {
 		fmt.Println("Report didn't contain any handles to clean up.")
 	}
 
-	return nil
+	return errors.Join(ipErr, handleErr)
 }
 
-func releaseIPs(ctx context.Context, c clientv3.Interface, notInUseIPs map[string]libipam.ReleaseOptions) {
+// releaseIPs releases the leaked addresses in one batch. It returns the release error, which most often means the
+// report is out of date.
+func releaseIPs(ctx context.Context, c clientv3.Interface, notInUseIPs map[string]libipam.ReleaseOptions) error {
 	var ipsToRelease []libipam.ReleaseOptions
 	for _, opts := range notInUseIPs {
 		ipsToRelease = append(ipsToRelease, opts)
@@ -116,16 +181,16 @@ func releaseIPs(ctx context.Context, c clientv3.Interface, notInUseIPs map[strin
 	fmt.Printf("Releasing %d old IPs...\n", len(ipsToRelease))
 
 	unallocated, _, err := c.IPAM().ReleaseIPs(ctx, ipsToRelease...)
-	if err != nil {
-		fmt.Printf("An error occurred while releasing some IPs: %s.  "+
-			"Problems are often caused by an out-of-date IPAM report.  "+
-			"Try regenerating the IPAM report and retry.\n", err)
-	} else {
-		fmt.Printf("Released %d IPs successfully\n", len(ipsToRelease)-len(unallocated))
-	}
 	if len(unallocated) != 0 {
 		fmt.Printf("%d addresses marked as leaked in the report had already been cleaned up.\n", len(unallocated))
 	}
+	if err != nil {
+		return fmt.Errorf("an error occurred while releasing some IPs: %w. "+
+			"Problems are often caused by an out-of-date IPAM report. "+
+			"Try regenerating the IPAM report and retry", err)
+	}
+	fmt.Printf("Released %d IPs successfully\n", len(ipsToRelease)-len(unallocated))
+	return nil
 }
 
 func mergeReports(reports []CheckReport) (notInUseIPs map[string]libipam.ReleaseOptions, notInUseHandles map[string]HandleInfo) {
@@ -163,7 +228,9 @@ func mergeReports(reports []CheckReport) (notInUseIPs map[string]libipam.Release
 	return notInUseIPs, notInUseHandles
 }
 
-func releaseHandles(notInUseHandles map[string]HandleInfo, c clientv3.Interface) {
+// releaseHandles deletes the leaked handles in parallel. A handle that changed or vanished since the report is
+// skipped, and any other failure makes it return an error.
+func releaseHandles(notInUseHandles map[string]HandleInfo, c clientv3.Interface) error {
 	fmt.Printf("Deleting %d handles...\n", len(notInUseHandles))
 	fmt.Println("Key: '.' = Deleted OK; 'x' = skip, handle missing/changed.")
 	// Get the backend client.
@@ -199,10 +266,10 @@ func releaseHandles(notInUseHandles map[string]HandleInfo, c clientv3.Interface)
 		result := <-resultsC
 		err := result.Err
 		if err != nil {
-			if _, ok := err.(errors.ErrorResourceDoesNotExist); ok {
+			if _, ok := err.(cerrors.ErrorResourceDoesNotExist); ok {
 				numConflict++
 				fmt.Print("x")
-			} else if _, ok := err.(errors.ErrorResourceUpdateConflict); ok {
+			} else if _, ok := err.(cerrors.ErrorResourceUpdateConflict); ok {
 				numConflict++
 				fmt.Print("x")
 			} else {
@@ -217,6 +284,10 @@ func releaseHandles(notInUseHandles map[string]HandleInfo, c clientv3.Interface)
 	fmt.Println()
 	fmt.Printf("Released %d handles; %d skipped; %d errors.\n",
 		numReleased, numConflict, numErrors)
+	if numErrors > 0 {
+		return fmt.Errorf("failed to delete %d of %d handles", numErrors, len(notInUseHandles))
+	}
+	return nil
 }
 
 func deleteHandle(bc bapi.Client, handleInfo HandleInfo) error {
@@ -232,7 +303,7 @@ func deleteHandle(bc bapi.Client, handleInfo HandleInfo) error {
 		return err
 	}
 	if kvp.Revision != handleInfo.Revision || !uidsEqual(handleInfo.UID, kvp.UID) {
-		return errors.ErrorResourceUpdateConflict{
+		return cerrors.ErrorResourceUpdateConflict{
 			Err:        fmt.Errorf("IPAM handle revision or UID didn't match"),
 			Identifier: handleKey,
 		}

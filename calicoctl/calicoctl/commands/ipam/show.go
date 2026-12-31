@@ -16,8 +16,10 @@ package ipam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"reflect"
 	"sort"
@@ -139,9 +141,11 @@ func ShowBorrowedDetails(ctx context.Context, ippoolClient clientv3.IPPoolInterf
 	return nil
 }
 
-func ShowIP(ctx context.Context, ipamClient ipam.Interface, passedIP string) error {
+// ShowIP prints whether one address is assigned and, if so, its handle and owner attributes. An address in cooldown
+// has no owner in IPAM, so it names whatever WorkloadEndpoint or Node still uses it instead.
+func ShowIP(ctx context.Context, c clientv3.Interface, passedIP string) error {
 	ip := argutils.ValidateIP(passedIP)
-	allocAttr, err := ipamClient.GetAssignmentAttributes(ctx, ip)
+	allocAttr, err := c.IPAM().GetAssignmentAttributes(ctx, ip)
 	if err != nil {
 		if _, ok := err.(cerrors.ErrorResourceDoesNotExist); ok {
 			// IP address is not assigned.  The detailed error message here is either
@@ -150,6 +154,10 @@ func ShowIP(ctx context.Context, ipamClient ipam.Interface, passedIP string) err
 			// the block, but we don't want to expose that detail here.
 			fmt.Printf("%v is not assigned\n", ip)
 			return nil
+		}
+		if cooling := (cerrors.ErrorIPInCooldown{}); errors.As(err, &cooling) {
+			// A released address keeps its slot until its cooldown ends, so say so rather than failing.
+			return showCoolingIP(ctx, c, ip.IP)
 		}
 		return err
 	}
@@ -178,6 +186,24 @@ func ShowIP(ctx context.Context, ipamClient ipam.Interface, passedIP string) err
 		fmt.Print(alternate)
 	}
 
+	return nil
+}
+
+// showCoolingIP reports an address in cooldown and anything still using it. Something using a released address is a
+// problem, because IPAM can hand the address to a second workload once the cooldown ends.
+func showCoolingIP(ctx context.Context, c clientv3.Interface, ip net.IP) error {
+	fmt.Printf("IP %s is in cooldown\n", ip)
+	users, err := addressUsers(ctx, c, ip)
+	if err != nil {
+		return err
+	}
+
+	// If something still uses the address, name it so the operator can see who will clash once the address is reused.
+	if len(users) > 0 {
+		fmt.Printf("Still in use by: %s\n", strings.Join(users, ", "))
+	} else {
+		fmt.Println("No workload endpoint or node is using it")
+	}
 	return nil
 }
 
@@ -260,6 +286,8 @@ func bigToFloat(n *big.Int) float64 {
 	return f
 }
 
+// ShowConfiguration prints each IPAM configuration field and its value. A pointer field prints the value it points
+// to, or <unset> when nil, rather than an address.
 func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {
 	ipamConfig, err := ipamClient.GetIPAMConfig(ctx)
 	if err != nil {
@@ -273,9 +301,21 @@ func ShowConfiguration(ctx context.Context, ipamClient ipam.Interface) error {
 	for i := 0; i < e.NumField(); i++ {
 		t.AppendRow(table.Row{
 			e.Type().Field(i).Name,
-			fmt.Sprintf("%#v", e.Field(i).Interface()),
+			configValue(e.Field(i)),
 		})
 	}
 	t.Render()
 	return nil
+}
+
+// configValue formats one configuration field, following a pointer to its value.
+func configValue(v reflect.Value) string {
+	if v.Kind() == reflect.Pointer {
+		// A nil field was never set, so the API's documented default applies.
+		if v.IsNil() {
+			return "<unset>"
+		}
+		return fmt.Sprintf("%v", v.Elem().Interface())
+	}
+	return fmt.Sprintf("%#v", v.Interface())
 }
