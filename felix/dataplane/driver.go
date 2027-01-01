@@ -228,6 +228,24 @@ func StartDataplaneDriver(
 			log.WithError(err).Warning("Unable to assign table index for IPv6 wireguard")
 		}
 
+		// Like wireguard's, allocated even when disabled so that a previously-programmed table is cleaned up.
+		remoteHostOverlayRoutes := configParams.RemoteHostOverlayRoutesEnabled
+		if remoteHostOverlayRoutes && configParams.BPFEnabled {
+			log.Warn("RemoteHostOverlayRoutesEnabled is not supported by the eBPF dataplane; ignoring it.")
+			remoteHostOverlayRoutes = false
+		}
+		var remoteHostOverlayTableIndex, remoteHostOverlayTableIndexV6 int
+		if idx, err := routeTableIndexAllocator.GrabIndex(); err == nil {
+			remoteHostOverlayTableIndex = idx
+		} else {
+			log.WithError(err).Warning("Unable to assign table index for IPv4 remote host overlay routes")
+		}
+		if idx, err := routeTableIndexAllocator.GrabIndex(); err == nil {
+			remoteHostOverlayTableIndexV6 = idx
+		} else {
+			log.WithError(err).Warning("Unable to assign table index for IPv6 remote host overlay routes")
+		}
+
 		// Extract node labels from the hosts such they could be referenced later
 		// e.g. Topology Aware Hints.
 		felixHostname := configParams.FelixHostname
@@ -381,6 +399,10 @@ func StartDataplaneDriver(
 			RemoveExternalRoutes:           configParams.RemoveExternalRoutes,
 			ProgramIPIPClusterRoutes:       configParams.ProgramIPIPClusterRoutes(),
 			ProgramNoEncapClusterRoutes:    configParams.ProgramNoEncapClusterRoutes(),
+			RemoteHostOverlayRoutes:        remoteHostOverlayRoutes,
+			RemoteHostOverlayPeerSelector:  configParams.RemoteHostOverlayRoutesPeerSelector,
+			RemoteHostOverlayTableIndex:    remoteHostOverlayTableIndex,
+			RemoteHostOverlayTableIndexV6:  remoteHostOverlayTableIndexV6,
 			NoEncapNeeded:                  configParams.Encapsulation.NoEncapNeeded,
 			IPForwarding:                   configParams.IPForwarding,
 			IPSetsRefreshInterval:          configParams.IpsetsRefreshInterval,
