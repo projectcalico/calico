@@ -9,9 +9,6 @@ steps:
     timeout: 4h
     services:
       - docker
-    env:
-      - name: HASHRELEASE_SERVER_BUCKET
-        value: hashreleaseserver-static
     prologue: |
       . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/hashrelease_prologue.sh"
     commands: |

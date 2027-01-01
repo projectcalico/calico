@@ -17,6 +17,8 @@ package distribution
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"mime"
@@ -25,6 +27,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -208,6 +211,48 @@ func TestGCSStorePut(t *testing.T) {
 			}
 			if meta.Name != "hash/"+tc.file || meta.ContentType != tc.wantType || meta.CacheControl != tc.cacheControl {
 				t.Errorf("uploaded %q as %q with cache %q, want hash/%s as %s with cache %q", meta.Name, meta.ContentType, meta.CacheControl, tc.file, tc.wantType, tc.cacheControl)
+			}
+		})
+	}
+
+	src := filepath.Join(writeTree(t, time.Now(), "a.txt"), "a.txt")
+	sum, err := crc32cFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		status  int
+		have    uint32
+		wantErr string
+	}{
+		{name: "a new object", status: http.StatusOK},
+		{name: "keeps the same content", status: http.StatusPreconditionFailed, have: sum},
+		{name: "fails on other content", status: http.StatusPreconditionFailed, have: sum + 1, wantErr: "a different file is already there"},
+		{name: "a refused upload", status: http.StatusForbidden, have: sum, wantErr: "403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodPost {
+					if got := req.URL.Query().Get("ifGenerationMatch"); got != "0" {
+						t.Errorf("ifGenerationMatch = %q, want 0", got)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, "{}")
+					return
+				}
+				crc := base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, tc.have))
+				_ = json.NewEncoder(w).Encode(map[string]string{"bucket": "bucket", "name": "hr/a.txt", "crc32c": crc})
+			}))
+			defer srv.Close()
+			client, err := storage.NewClient(context.Background(), option.WithEndpoint(srv.URL+"/storage/v1/"), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			err = gcsStore{bucket: client.Bucket("bucket"), createOnly: true}.put(context.Background(), "hr/a.txt", src)
+			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("put() = %v, want %q", err, tc.wantErr)
 			}
 		})
 	}

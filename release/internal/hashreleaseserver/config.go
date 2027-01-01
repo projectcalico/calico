@@ -14,33 +14,15 @@
 
 package hashreleaseserver
 
-import (
-	"context"
-	"fmt"
-
-	"cloud.google.com/go/storage"
-)
-
 // Config holds the configuration for hashrelease publishing.
 type Config struct {
-
-	// cloud storage bucket name
+	// BucketName is the bucket, and any folder in it, that builds go under.
 	BucketName string
 
-	gcsClient *storage.Client
+	// APIURL is the base URL of the hashreleaseserver API, which records builds.
+	APIURL string
 }
 
 func (s *Config) Valid() bool {
-	return s.BucketName != ""
-}
-
-func (s *Config) Bucket() (*storage.BucketHandle, error) {
-	if s.gcsClient == nil {
-		cli, err := storage.NewClient(context.Background())
-		if err != nil {
-			return nil, fmt.Errorf("failed to create storage client: %w", err)
-		}
-		s.gcsClient = cli
-	}
-	return s.gcsClient.Bucket(s.BucketName), nil
+	return s.BucketName != "" && s.APIURL != ""
 }
