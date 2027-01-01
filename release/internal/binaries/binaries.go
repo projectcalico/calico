@@ -139,6 +139,8 @@ func Release(outputDir string, arches ...string) []Builder {
 	return out
 }
 
+var releaseShipped = []fsutil.FileFilter{fsutil.Recursive}
+
 type releaseBinaries struct {
 	name      string
 	target    string
@@ -154,7 +156,7 @@ func (c releaseBinaries) Output() (string, []fsutil.FileFilter) {
 	if c.outputDir == "" {
 		return "", nil
 	}
-	return c.outputDir, []fsutil.FileFilter{fsutil.Recursive}
+	return c.outputDir, releaseShipped
 }
 
 func E2E(arches []string, outputDir string) Builder {

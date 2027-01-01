@@ -319,7 +319,7 @@ Commands run from `release/`, after `make build`.
    set. See [Flags](#flags) for the others.
 
    ```sh
-   ARCHS=amd64 ./bin/release hashrelease build --no-validation --images \
+   ./bin/release hashrelease build --no-validation --images \
      --registry <YOUR REGISTRY> --operator-registry <YOUR REGISTRY>
    ```
 
