@@ -389,6 +389,7 @@ var _ = Describe("Kubernetes CNI tests", func() {
 				LinkIndex: hostVeth.Attrs().Index,
 				Scope:     netlink.SCOPE_LINK,
 				Dst:       &result.IPs[0].Address,
+				Priority:  1024,
 				Protocol:  syscall.RTPROT_BOOT,
 				Table:     syscall.RT_TABLE_MAIN,
 				Type:      syscall.RTN_UNICAST,
