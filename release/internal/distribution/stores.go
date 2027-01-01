@@ -29,6 +29,7 @@ import (
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -147,6 +148,7 @@ func (s s3Store) remove(ctx context.Context, key string) error {
 type gcsStore struct {
 	bucket       *storage.BucketHandle
 	cacheControl string
+	createOnly   bool
 }
 
 func (s gcsStore) list(ctx context.Context, prefix string) (map[string]object, error) {
@@ -170,18 +172,46 @@ func (s gcsStore) put(ctx context.Context, key, src string) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	out := s.bucket.Object(key).NewWriter(ctx)
+	obj := s.bucket.Object(key)
+	if s.createOnly {
+		obj = obj.If(storage.Conditions{DoesNotExist: true})
+	}
+	// Closing the writer would store a partial file; cancelling drops it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	out := obj.NewWriter(ctx)
 	// An empty type makes the writer sniff the content.
 	out.ContentType = gcsDefaultType
 	if ct := contentType(key); ct != "" {
 		out.ContentType = ct
 	}
 	out.CacheControl = s.cacheControl
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err = io.Copy(out, in); err != nil {
+		cancel()
 		_ = out.Close()
+	} else {
+		err = out.Close()
+	}
+	if refused, ok := errors.AsType[*googleapi.Error](err); s.createOnly && ok && refused.Code == http.StatusPreconditionFailed {
+		return s.sameContent(context.WithoutCancel(ctx), key, src)
+	}
+	return err
+}
+
+// sameContent fails unless the object at key holds what src does.
+func (s gcsStore) sameContent(ctx context.Context, key, src string) error {
+	have, err := s.bucket.Object(key).Attrs(ctx)
+	if err != nil {
 		return err
 	}
-	return out.Close()
+	sum, err := crc32cFile(src)
+	if err != nil {
+		return err
+	}
+	if sum != have.CRC32C {
+		return fmt.Errorf("a different file is already there and can't be replaced")
+	}
+	return nil
 }
 
 func (s gcsStore) get(ctx context.Context, key, dest string) error {

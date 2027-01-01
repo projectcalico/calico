@@ -217,6 +217,7 @@ func (p *Pin) Hashrelease(srcBaseDir string, latest bool) (*hashreleaseserver.Ha
 		Hash:           p.Hash,
 		Note:           p.Note,
 		Stream:         stream,
+		Branch:         p.branch,
 		ProductVersion: p.ProductVersion,
 		ChartVersion:   p.ChartVersion,
 		Operator:       p.Operator,

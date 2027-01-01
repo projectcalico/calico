@@ -33,7 +33,7 @@ else
   if [[ -z "${RUN_LOCAL_TESTS:-}" && -z "${HASHREL_URL:-}" ]]; then
     # Seed and verify must run the same binary, or verify can select a
     # scenario that seed's older binary never had.
-    HASHREL_URL=$(curl --retry 9 --retry-all-errors -fsS "https://latest-os.hashrelease.tools.tigera.net/${UPLEVEL_RELEASE_STREAM}.txt") || HASHREL_URL=""
+    HASHREL_URL=$(curl --retry 9 --retry-all-errors -fsS "https://latest.os.hashrelease.tools.tigera.net/${UPLEVEL_RELEASE_STREAM}.txt") || HASHREL_URL=""
     export HASHREL_URL
   fi
   # The test phase exits when it finishes, hence a child shell. The component-log
