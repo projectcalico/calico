@@ -994,6 +994,29 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(dp.programAttached("br0:xdp")).To(BeFalse())
 		})
 
+		It("should reprogram XDP policy of a bond slave while it is down", func() {
+			dataIfacePattern = "^eth|bond*"
+			newBpfEpMgr(false)
+			genUntracked("default", "untracked1")()
+			hep := googleproto.Clone(hostEp).(*proto.HostEndpoint)
+			hep.UntrackedTiers = []*proto.TierInfo{{
+				Name:            "default",
+				IngressPolicies: []*proto.PolicyID{{Name: "untracked1", Kind: v3.KindGlobalNetworkPolicy}},
+			}}
+			Expect(dp.createIface("bond0", 10, "bond")).To(Succeed())
+			Expect(dp.createBondSlaves("eth10", 20, 10)).To(Succeed())
+			genHEPUpdate("bond0", hep)()
+			genIfaceUpdate("bond0", ifacemonitor.StateUp, 10)()
+			genIfaceUpdate("eth10", ifacemonitor.StateUp, 20)()
+			Expect(dp.programAttached("eth10:xdp")).To(BeTrue())
+
+			Expect(dp.getRules("eth10:xdp")).NotTo(BeNil())
+
+			genIfaceUpdate("eth10", ifacemonitor.StateDown, 20)()
+			genHEPUpdate("bond0", hostEp)()
+			Expect(dp.getRules("eth10:xdp")).To(BeNil())
+		})
+
 		It("should attach/detach programs when ifaces are added/deleted", func() {
 			dataIfacePattern = "^eth|bond*|br*"
 			newBpfEpMgr(false)
@@ -2372,6 +2395,14 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			genHEPUpdate(allInterfaces, hostEp)()
 		})
 
+		Context("with eth0 first seen down", func() {
+			JustBeforeEach(genIfaceUpdate("eth0", ifacemonitor.StateDown, 10))
+
+			It("stores host endpoint for eth0", func() {
+				Expect(bpfEpMgr.hostIfaceToEpMap["eth0"]).To(Equal(hostEp))
+			})
+		})
+
 		Context("with eth0 up", func() {
 			JustBeforeEach(genIfaceUpdate("eth0", ifacemonitor.StateUp, 10))
 
@@ -2386,12 +2417,12 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Context("with eth0 down", func() {
 				JustBeforeEach(genIfaceUpdate("eth0", ifacemonitor.StateDown, 10))
 
-				It("clears host endpoint for eth0", func() {
-					Expect(bpfEpMgr.hostIfaceToEpMap).To(BeEmpty())
+				It("keeps host endpoint for eth0", func() {
+					Expect(bpfEpMgr.hostIfaceToEpMap["eth0"]).To(Equal(hostEp))
 					Expect(bpfEpMgr.policiesToWorkloads[types.PolicyID{
 						Name: "default.mypolicy",
 						Kind: v3.KindNetworkPolicy,
-					}]).NotTo(HaveKey("eth0"))
+					}]).To(HaveKey("eth0"))
 				})
 			})
 			Context("with eth0 deleted", func() {
@@ -2614,7 +2645,7 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			// The BPF programs will create the counters the first time they
 		})
 
-		It("should GC counters when dev goes down", func() {
+		It("should keep counters when dev goes down and GC them when it is removed", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 12345)()
 			genWLUpdate("cali12345")()
 
@@ -2626,9 +2657,9 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(countersMap.Contents).To(HaveLen(2))
 
 			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 12345)()
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
+			Expect(countersMap.Contents).To(HaveLen(2))
 
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 12345)()
 			Expect(countersMap.Contents).To(HaveLen(0))
 		})
 	})
@@ -2764,6 +2795,29 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(dumpJumpMap(xdpJumpMap)).To(Equal(map[int]int{
 				1: 2001,
 			}))
+		})
+
+		It("should keep the state of a device that is down across a restart", func() {
+			value := ifstate.NewValue(ifstate.FlgHEP|ifstate.FlgIPv4Ready, "eth0", 0, 0, 0, -1, -1, -1, -1, -1)
+			_ = ifStateMap.Update(ifstate.NewKey(10).AsBytes(), value.AsBytes())
+
+			dp.interfaceByIndexFn = func(ifindex int) (*net.Interface, error) {
+				if ifindex == 10 {
+					return &net.Interface{Name: "eth0", Index: 10}, nil
+				}
+				return nil, errors.New("no such network interface")
+			}
+
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			genIfaceUpdate("eth0", ifacemonitor.StateDown, 10)()
+
+			vb, err := ifStateMap.Get(ifstate.NewKey(10).AsBytes())
+			Expect(err).NotTo(HaveOccurred())
+			v := ifstate.ValueFromBytes(vb)
+			Expect(v.IfName()).To(Equal("eth0"))
+			Expect(v.Flags() & ifstate.FlgIPv4Ready).NotTo(BeZero())
+			Expect([]int{v.XDPPolicyV4(), v.IngressPolicyV4(), v.EgressPolicyV4()}).To(Equal([]int{0, 0, 0}))
 		})
 
 		Context("restarting on a node whose WEP was netkit-attached", func() {
@@ -3068,7 +3122,7 @@ var _ = Describe("BPF Endpoint Manager", func() {
 				err := bpfEpMgr.CompleteDeferredWork()
 				Expect(err).NotTo(HaveOccurred())
 
-				genIfaceUpdate(name, ifacemonitor.StateDown, 1000+i)()
+				genIfaceUpdate(name, ifacemonitor.StateNotPresent, 1000+i)()
 
 				err = bpfEpMgr.CompleteDeferredWork()
 				Expect(err).NotTo(HaveOccurred())
@@ -3138,7 +3192,7 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			checkIfState(15, "cali12345", flags)
 		})
 
-		It("iface up -> wl -> iface down", func() {
+		It("iface up -> wl -> iface down keeps ifstate", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genWLUpdate("cali12345")()
 
@@ -3146,6 +3200,39 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			checkIfState(15, "cali12345", ifstate.FlgWEP|ifstate.FlgIPv4Ready)
+		})
+
+		It("iface up -> wl -> iface down, up, down keeps ifstate", func() {
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genWLUpdate("cali12345")()
+
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			checkIfState(15, "cali12345", ifstate.FlgWEP|ifstate.FlgIPv4Ready)
+		})
+
+		It("iface up -> wl -> iface down -> iface removed", func() {
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genWLUpdate("cali12345")()
+
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 15)()
 
 			err = bpfEpMgr.CompleteDeferredWork()
 			Expect(err).NotTo(HaveOccurred())
@@ -3153,21 +3240,25 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			Expect(ifStateMap.ContainsKey(ifstate.NewKey(15).AsBytes())).To(BeFalse())
 		})
 
-		It("iface up -> wl -> iface down, up, down", func() {
+		It("drops the old ifindex's state when a device is replaced, and ignores its late removal", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genWLUpdate("cali12345")()
-
-			err := bpfEpMgr.CompleteDeferredWork()
+			err := counters.EnsureExists(countersMap, 15, hook.Ingress)
 			Expect(err).NotTo(HaveOccurred())
 
-			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
-			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
-			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
-
-			err = bpfEpMgr.CompleteDeferredWork()
-			Expect(err).NotTo(HaveOccurred())
-
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 16)()
 			Expect(ifStateMap.ContainsKey(ifstate.NewKey(15).AsBytes())).To(BeFalse())
+			Expect(ifStateMap.ContainsKey(ifstate.NewKey(16).AsBytes())).To(BeTrue())
+			Expect(countersMap.Contents).NotTo(HaveKey(string(counters.NewKey(15, hook.Ingress).AsBytes())))
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 15)()
+			Expect(ifStateMap.ContainsKey(ifstate.NewKey(16).AsBytes())).To(BeTrue())
+		})
+
+		It("does not program a device that has never been up", func() {
+			genIfaceUpdate("eth0", ifacemonitor.StateDown, 10)()
+			Expect(dp.numOfAttaches("eth0:ingress")).To(BeZero())
+			Expect(dp.numOfAttaches("eth0:egress")).To(BeZero())
 		})
 
 		It("iface up -> wl -> iface down -> iface up", func() {
@@ -3601,7 +3692,7 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			checkIfState(15, "cali12345", flags)
 		})
 
-		It("iface up -> wl -> iface down", func() {
+		It("iface up -> wl -> iface down keeps ifstate", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genWLUpdate("cali12345")()
 
@@ -3613,10 +3704,10 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			err = bpfEpMgr.CompleteDeferredWork()
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(ifStateMap.ContainsKey(ifstate.NewKey(15).AsBytes())).To(BeFalse())
+			checkIfState(15, "cali12345", ifstate.FlgWEP|ifstate.FlgIPv4Ready|ifstate.FlgIPv6Ready)
 		})
 
-		It("iface up -> wl -> iface down, up, down", func() {
+		It("iface up -> wl -> iface down, up, down keeps ifstate", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genWLUpdate("cali12345")()
 
@@ -3626,6 +3717,22 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			checkIfState(15, "cali12345", ifstate.FlgWEP|ifstate.FlgIPv4Ready|ifstate.FlgIPv6Ready)
+		})
+
+		It("iface up -> wl -> iface down -> iface removed", func() {
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genWLUpdate("cali12345")()
+
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 15)()
 
 			err = bpfEpMgr.CompleteDeferredWork()
 			Expect(err).NotTo(HaveOccurred())
@@ -3666,7 +3773,7 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			bpfEpMgr.logFilters = map[string]string{"all": "tcp"}
 		})
 
-		It("should clean up WL policies and log filters when iface down", func() {
+		It("should keep WL policies and log filters when iface down and clean them up when removed", func() {
 			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
 			genPolicy("default", "mypolicy")()
 			genWLUpdate("cali12345", &proto.PolicyID{Name: "mypolicy", Kind: v3.KindNetworkPolicy})()
@@ -3683,11 +3790,16 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			err = bpfEpMgr.CompleteDeferredWork()
 			Expect(err).NotTo(HaveOccurred())
 
+			Expect(jumpMapIng.Contents).To(HaveLen(2))
+			Expect(jumpMapEgr.Contents).To(HaveLen(2))
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 15)()
+
 			Expect(jumpMapIng.Contents).To(HaveLen(0))
 			Expect(xdpJumpMap.Contents).To(HaveLen(0))
 		})
 
-		It("should clean up HEP policies and log filters when iface down", func() {
+		It("should keep HEP policies and log filters when iface down and clean them up when removed", func() {
 			genIfaceUpdate("eth0", ifacemonitor.StateUp, 10)()
 			genUntracked("default", "untracked1")()
 			genPolicy("default", "mypolicy")()
@@ -3710,8 +3822,69 @@ var _ = Describe("BPF Endpoint Manager", func() {
 			err = bpfEpMgr.CompleteDeferredWork()
 			Expect(err).NotTo(HaveOccurred())
 
+			Expect(jumpMapIng.Contents).To(HaveLen(2))
+			Expect(jumpMapEgr.Contents).To(HaveLen(2))
+			Expect(xdpJumpMap.Contents).To(HaveLen(1))
+
+			genIfaceUpdate("eth0", ifacemonitor.StateNotPresent, 10)()
+
 			Expect(jumpMapIng.Contents).To(HaveLen(0))
 			Expect(xdpJumpMap.Contents).To(HaveLen(0))
+		})
+
+		It("should reprogram WL policy while iface is down", func() {
+			dp.ensureQdiscFn = func(iface string) (bool, error) {
+				return iface == "cali12345", nil
+			}
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genPolicy("default", "mypolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "mypolicy", Kind: v3.KindNetworkPolicy})()
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			snapshot := func() map[string]string {
+				c := make(map[string]string, len(jumpMapIng.Contents))
+				maps0.Copy(c, jumpMapIng.Contents)
+				return c
+			}
+			beforeChange := snapshot()
+
+			By("changing the policy while the iface is down")
+			genPolicy("default", "anotherpolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "anotherpolicy", Kind: v3.KindNetworkPolicy})()
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jumpMapIng.Contents).NotTo(Equal(beforeChange))
+			Expect(bpfEpMgr.dirtyIfaceNames.Contains("cali12345")).To(BeFalse())
+
+			By("removing the workload while the iface is down")
+			beforeRemove := snapshot()
+			genWLUpdateEpRemove("cali12345")()
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jumpMapIng.Contents).NotTo(Equal(beforeRemove))
+		})
+
+		It("should reprogram WL policy while iface is down after everything is marked dirty", func() {
+			dp.ensureQdiscFn = func(iface string) (bool, error) {
+				return iface == "cali12345", nil
+			}
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			genPolicy("default", "mypolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "mypolicy", Kind: v3.KindNetworkPolicy})()
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+
+			// As on a host IP change.
+			bpfEpMgr.markEverythingDirty()
+			err := bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+
+			before := make(map[string]string, len(jumpMapIng.Contents))
+			maps0.Copy(before, jumpMapIng.Contents)
+			genPolicy("default", "anotherpolicy")()
+			genWLUpdate("cali12345", &proto.PolicyID{Name: "anotherpolicy", Kind: v3.KindNetworkPolicy})()
+			err = bpfEpMgr.CompleteDeferredWork()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jumpMapIng.Contents).NotTo(Equal(before))
 		})
 
 		It("should not update the wep log filter if only policy changes", func() {
