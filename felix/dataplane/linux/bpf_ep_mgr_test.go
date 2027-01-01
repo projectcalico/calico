@@ -1660,6 +1660,37 @@ var _ = Describe("BPF Endpoint Manager", func() {
 		})
 	})
 
+	Context("iptables allow list", func() {
+		JustBeforeEach(func() {
+			newBpfEpMgr(true)
+		})
+
+		It("allows a workload only while its programs are attached", func() {
+			genWLUpdate("cali12345")()
+			Expect(bpfEpMgr.happyWEPs).To(BeEmpty(), "no interface yet")
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateDown, 15)()
+			Expect(bpfEpMgr.happyWEPs).To(BeEmpty(), "interface down")
+			Expect(dp.programAttached("cali12345:ingress")).To(BeFalse())
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			Expect(dp.programAttached("cali12345:ingress")).To(BeTrue())
+			Expect(bpfEpMgr.happyWEPs).To(HaveLen(1))
+
+			genIfaceUpdate("cali12345", ifacemonitor.StateNotPresent, 15)()
+			Expect(bpfEpMgr.happyWEPs).To(BeEmpty(), "interface removed")
+		})
+
+		It("does not allow a workload whose interface vanished before attach", func() {
+			dp.ensureQdiscFn = func(string) (bool, error) {
+				return false, tc.ErrDeviceNotFound
+			}
+			genWLUpdate("cali12345")()
+			genIfaceUpdate("cali12345", ifacemonitor.StateUp, 15)()
+			Expect(bpfEpMgr.happyWEPs).To(BeEmpty())
+		})
+	})
+
 	Context("with netkit workload endpoint", func() {
 		var (
 			origIsNetkitSupported func() bool
