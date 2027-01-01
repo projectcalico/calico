@@ -52,6 +52,15 @@ func WithAddr(addr string) Option {
 	}
 }
 
+// WithTLSConfig sets the base TLS configuration, such as the minimum version.
+// It replaces any earlier TLS settings, so pass it before WithTLSFiles.
+func WithTLSConfig(cfg *tls.Config) Option {
+	return func(srv *httpServer) error {
+		srv.tlsConfig = cfg.Clone()
+		return nil
+	}
+}
+
 // WithTLSFiles sets the cert and key to be used for the TLS
 // connections for internal traffic (this includes in-cluster requests or
 // ones coming from Voltron tunnel).

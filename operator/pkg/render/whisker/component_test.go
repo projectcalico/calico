@@ -35,6 +35,8 @@ import (
 	"github.com/projectcalico/calico/operator/pkg/tls/certificatemanagement"
 )
 
+const nginxConfigHashAnnotation = "hash.operator.tigera.io/whisker-nginx-config"
+
 var (
 	defaultWhiskerKeyPair    = certificatemanagement.NewKeyPair(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: whisker.WhiskerKeyPairSecret}}, nil, "")
 	defaultTLSKeyPair        = certificatemanagement.NewKeyPair(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key-pair"}}, nil, "")
@@ -113,6 +115,7 @@ var _ = Describe("ComponentRendering", func() {
 							Annotations: map[string]string{
 								defaultWhiskerKeyPair.HashAnnotationKey(): defaultWhiskerKeyPair.HashAnnotationValue(),
 								defaultTLSKeyPair.HashAnnotationKey():     defaultTLSKeyPair.HashAnnotationValue(),
+								nginxConfigHashAnnotation:                 rmeta.AnnotationHash(whisker.NginxConfigV4),
 							},
 						},
 						Spec: corev1.PodSpec{
@@ -234,6 +237,40 @@ var _ = Describe("ComponentRendering", func() {
 		Expect(ok).To(BeTrue(), "expected default.conf to be present in config map")
 		Expect(actual).To(Equal(whisker.NginxConfigDual))
 	})
+
+	DescribeTable("NGINX minimum TLS version", func(version *operatorv1.TLSVersion, dualStack bool, expected string) {
+		cfg := &whisker.Configuration{
+			Installation: &operatorv1.InstallationSpec{
+				Variant:       operatorv1.Calico,
+				TLSMinVersion: version,
+			},
+			TrustedCertBundle:     defaultTrustedCertBundle,
+			WhiskerKeyPair:        defaultWhiskerKeyPair,
+			WhiskerBackendKeyPair: defaultTLSKeyPair,
+			Whisker:               &operatorv1.Whisker{Spec: operatorv1.WhiskerSpec{Notifications: ptr.To(operatorv1.Enabled)}},
+		}
+		if dualStack {
+			cfg.Installation.CalicoNetwork = &operatorv1.CalicoNetworkSpec{
+				NodeAddressAutodetectionV6: &operatorv1.NodeAddressAutodetection{FirstFound: ptr.To(true)},
+			}
+		}
+		objsToCreate, _ := whisker.Whisker(cfg).Objects()
+
+		config, err := rtest.GetResourceOfType[*corev1.ConfigMap](objsToCreate, "whisker-nginx-config", whisker.WhiskerNamespace)
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(config.Data["default.conf"]).To(ContainSubstring(expected))
+
+		deployment, err := rtest.GetResourceOfType[*appsv1.Deployment](objsToCreate, whisker.WhiskerDeploymentName, whisker.WhiskerNamespace)
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(deployment.Spec.Template.Annotations).To(HaveKeyWithValue(nginxConfigHashAnnotation, rmeta.AnnotationHash(config.Data["default.conf"])))
+	},
+		Entry("IPv4, unset", nil, false, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("IPv4, TLS 1.2", ptr.To(operatorv1.TLSVersion12), false, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("IPv4, TLS 1.3", ptr.To(operatorv1.TLSVersion13), false, "ssl_protocols TLSv1.3;"),
+		Entry("dual-stack, unset", nil, true, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("dual-stack, TLS 1.2", ptr.To(operatorv1.TLSVersion12), true, "ssl_protocols TLSv1.2 TLSv1.3;"),
+		Entry("dual-stack, TLS 1.3", ptr.To(operatorv1.TLSVersion13), true, "ssl_protocols TLSv1.3;"),
+	)
 
 	It("should add a gateway ingress rule to the NetworkPolicy when the ingress gateway is configured", func() {
 		cfg := &whisker.Configuration{
@@ -412,10 +449,11 @@ var _ = Describe("ComponentRendering", func() {
 		deployment, err := GetOverriddenWhiskerDeployment(overrides)
 		Expect(err).ShouldNot(HaveOccurred())
 		Expect(deployment.Spec.Template.ObjectMeta.Labels).To(Equal(podLabels))
-		// Override annotations are merged on top of the rendered key pair hash annotations.
+		// Override annotations are merged on top of the rendered hash annotations.
 		expectedAnnotations := map[string]string{
 			defaultWhiskerKeyPair.HashAnnotationKey(): defaultWhiskerKeyPair.HashAnnotationValue(),
 			defaultTLSKeyPair.HashAnnotationKey():     defaultTLSKeyPair.HashAnnotationValue(),
+			nginxConfigHashAnnotation:                 rmeta.AnnotationHash(whisker.NginxConfigV4),
 		}
 		for k, v := range podAnnotations {
 			expectedAnnotations[k] = v
