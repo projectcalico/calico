@@ -83,8 +83,10 @@ var resourceDisplayMap map[string]string = map[string]string{
 }
 
 var namespacedResources map[string]struct{} = map[string]struct{}{
-	"networkpolicies": {},
-	"networksets":     {},
+	"networkpolicies":                 {},
+	"stagednetworkpolicies":           {},
+	"stagedkubernetesnetworkpolicies": {},
+	"networksets":                     {},
 }
 
 // Export exports the contents of the etcdv3 datastore in yaml and json format
@@ -134,7 +136,7 @@ func Export(config string, allowVersionMismatch bool) error {
 		}
 
 		// Add options for pulling resources from all namespaces for namespaced resources.
-		if r == "networksets" || r == "networkpolicies" {
+		if _, ok := namespacedResources[r]; ok {
 			mockArgs["--all-namespaces"] = true
 		}
 

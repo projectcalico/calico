@@ -21,6 +21,7 @@ import (
 	. "github.com/onsi/gomega"
 	apiv3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 
+	"github.com/projectcalico/calico/calicoctl/calicoctl/resourcemgr"
 	"github.com/projectcalico/calico/libcalico-go/lib/backend/model"
 	"github.com/projectcalico/calico/libcalico-go/lib/set"
 )
@@ -108,5 +109,23 @@ var _ = Describe("Etcd to KDD Migration Export handling", func() {
 		}
 		Expect(keys).To(ConsistOf(allV3Resources),
 			"expected to see names for the listed calico resources (only)")
+	})
+
+	It("should query all namespaces for every namespaced resource", func() {
+		var expected []string
+		for _, r := range allV3Resources {
+			resources, err := resourcemgr.GetResourcesFromArgs(map[string]any{"<KIND>": r, "<NAME>": ""})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resources).To(HaveLen(1))
+			if resourcemgr.GetResourceManager(resources[0]).IsNamespaced() {
+				expected = append(expected, r)
+			}
+		}
+
+		var keys []string
+		for k := range namespacedResources {
+			keys = append(keys, k)
+		}
+		Expect(keys).To(ConsistOf(expected))
 	})
 })
