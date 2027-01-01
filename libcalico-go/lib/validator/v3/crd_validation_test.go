@@ -15,6 +15,7 @@
 package v3
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -1100,6 +1101,89 @@ func TestCRDValidation_BGPConfiguration(t *testing.T) {
 			},
 		},
 		{
+			name: "prometheusMetricsPort 0 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsPort: ptr.To(0),
+				},
+			},
+			errSubstr: "prometheusMetricsPort",
+		},
+		{
+			name: "prometheusMetricsPort 65536 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsPort: ptr.To(65536),
+				},
+			},
+			errSubstr: "prometheusMetricsPort",
+		},
+		{
+			name: "prometheusMetricsPort 9900 passes",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsEnabled: ptr.To(true),
+					PrometheusMetricsPort:    ptr.To(9900),
+				},
+			},
+		},
+		{
+			name: "prometheusMetricsEnabled on a per-node BGPConfiguration fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "node.node-1"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsEnabled: ptr.To(false),
+				},
+			},
+			errSubstr: "can only be set on the default BGPConfiguration",
+		},
+		{
+			name: "prometheusMetricsPort on a per-node BGPConfiguration fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "node.node-1"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsPort: ptr.To(9901),
+				},
+			},
+			errSubstr: "can only be set on the default BGPConfiguration",
+		},
+		{
+			name: "enabled metrics on the default BGP listenPort fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					PrometheusMetricsEnabled: ptr.To(true),
+					PrometheusMetricsPort:    ptr.To(179),
+				},
+			},
+			errSubstr: "prometheusMetricsPort must differ from the BGP listenPort",
+		},
+		{
+			name: "enabled metrics on their default port with BGP listenPort 9900 fails",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					ListenPort:               9900,
+					PrometheusMetricsEnabled: ptr.To(true),
+				},
+			},
+			errSubstr: "prometheusMetricsPort must differ from the BGP listenPort",
+		},
+		{
+			name: "disabled metrics on the BGP listenPort passes",
+			obj: &apiv3.BGPConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: apiv3.BGPConfigurationSpec{
+					ListenPort:               9900,
+					PrometheusMetricsEnabled: ptr.To(false),
+					PrometheusMetricsPort:    ptr.To(9900),
+				},
+			},
+		},
+		{
 			name: "nodeMeshPassword with nodeToNodeMeshEnabled false fails",
 			obj: &apiv3.BGPConfiguration{
 				ObjectMeta: metav1.ObjectMeta{Name: "default"},
@@ -1136,6 +1220,20 @@ func TestCRDValidation_BGPConfiguration(t *testing.T) {
 			},
 		},
 	})
+}
+
+// The legacy crd.projectcalico.org CRD, which shares the default-only rule, does not require a spec.
+func TestCRDValidation_BGPConfiguration_DefaultOnlyRuleWithoutSpec(t *testing.T) {
+	obj := map[string]any{
+		"apiVersion": "projectcalico.org/v3",
+		"kind":       apiv3.KindBGPConfiguration,
+		"metadata":   map[string]any{"name": "node.node-1"},
+	}
+	for _, err := range (&crdSchemaRegistry{}).DefaultAndValidate(context.Background(), apiv3.KindBGPConfiguration, obj, nil) {
+		if strings.Contains(err.Error(), "default BGPConfiguration") {
+			t.Errorf("default-only rule failed on a BGPConfiguration without spec: %v", err)
+		}
+	}
 }
 
 // TestCRDValidation_IPPool_CrossField tests CEL cross-field rules on IPPoolSpec.

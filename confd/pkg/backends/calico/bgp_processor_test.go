@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"sync"
 	"testing"
@@ -2774,4 +2775,89 @@ func TestBuildExportFilter_iBGP_CustomPriority(t *testing.T) {
 	result := c.buildExportFilter(nil, "64512", "64512", 4, 2000)
 	assert.Contains(t, result, "bgp_local_pref = 2147483647 - krt_metric;")
 	assert.Contains(t, result, "calico_export_to_bgp_peers(true)")
+}
+
+func TestBGPListenPortForMetrics(t *testing.T) {
+	c := &client{nodeListenPorts: map[string]uint16{"other-node": 1791}}
+	assert.Equal(t, 179, c.bgpListenPortLockHeld(), "BIRD's default")
+
+	c.globalListenPort = 1790
+	assert.Equal(t, 1790, c.bgpListenPortLockHeld())
+
+	c.nodeListenPorts[template.NodeName] = 9900
+	assert.Equal(t, 9900, c.bgpListenPortLockHeld(), "this node's BGPConfiguration overrides the default one")
+}
+
+type fakeBGPMetrics struct {
+	cfg  *v3.BGPConfiguration
+	port int
+}
+
+func (f *fakeBGPMetrics) OnConfigUpdate(cfg *v3.BGPConfiguration, bgpListenPort int) {
+	f.cfg, f.port = cfg, bgpListenPort
+}
+
+func (f *fakeBGPMetrics) Stop() {}
+
+func TestBGPMetricsServerNeverListensOnWindows(t *testing.T) {
+	l, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	port := l.Addr().(*net.TCPAddr).Port
+	require.NoError(t, l.Close())
+
+	metrics := newBGPMetricsServer("windows")
+	defer metrics.Stop()
+	metrics.OnConfigUpdate(&v3.BGPConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: globalConfigName},
+		Spec: v3.BGPConfigurationSpec{
+			PrometheusMetricsEnabled: ptr.To(true),
+			PrometheusMetricsPort:    ptr.To(port),
+		},
+	}, 179)
+
+	// A server that bound the port would fail this until well after OnConfigUpdate returned.
+	require.Never(t, func() bool {
+		l, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			return true
+		}
+		_ = l.Close()
+		return false
+	}, 500*time.Millisecond, 50*time.Millisecond)
+}
+
+func TestBGPMetricsOnlyUseSyncedDefaultBGPConfiguration(t *testing.T) {
+	metricsEnabled := &v3.BGPConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: globalConfigName},
+		Spec:       v3.BGPConfigurationSpec{PrometheusMetricsEnabled: ptr.To(true)},
+	}
+	newSyncingClient := func() (*client, *fakeBGPMetrics) {
+		metrics := &fakeBGPMetrics{}
+		c := &client{
+			cache:           map[string]string{},
+			nodeListenPorts: map[string]uint16{},
+			sourceReady:     map[string]bool{SourceRouteGenerator: true, SourceLocalBGPPeerWatcher: true},
+			// As read at startup, before the syncer starts.
+			globalBGPConfig: metricsEnabled,
+			bgpMetrics:      metrics,
+		}
+		c.waitForSync.Add(1)
+		return c, metrics
+	}
+
+	t.Run("deleted before the syncer's snapshot", func(t *testing.T) {
+		c, metrics := newSyncingClient()
+		c.OnSyncChange(SourceSyncer, true)
+		assert.Nil(t, metrics.cfg)
+		assert.Equal(t, 179, metrics.port)
+	})
+
+	t.Run("in the syncer's snapshot", func(t *testing.T) {
+		c, metrics := newSyncingClient()
+		var svcAdvertisement, updatePeers bool
+		var reasons []string
+		c.updateBGPConfigCache(globalConfigName, metricsEnabled, &svcAdvertisement, &updatePeers, &reasons)
+		c.OnSyncChange(SourceSyncer, true)
+		assert.Same(t, metricsEnabled, metrics.cfg)
+	})
 }

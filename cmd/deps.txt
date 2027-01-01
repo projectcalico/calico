@@ -321,6 +321,7 @@ local:cni-plugin/pkg/wait
 local:confd/pkg/backends
 local:confd/pkg/backends/calico
 local:confd/pkg/backends/types
+local:confd/pkg/bgpmetrics
 local:confd/pkg/config
 local:confd/pkg/resource/template
 local:confd/pkg/run
