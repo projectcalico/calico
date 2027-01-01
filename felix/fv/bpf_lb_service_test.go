@@ -180,6 +180,17 @@ func bpfLoadBalancerServiceTests(bt *bpfTestContext) {
 				},
 			}
 			bt.pol = bt.updatePolicy(bt.pol)
+
+			// The test sends a single probe. Before felix-0 has the frontend, the
+			// probe misses NAT and the host stack's RST also reads as "connection
+			// refused", but no ICMP unreachable is sent. The frontend can land
+			// late because the local route above makes felix-0 restart its
+			// service syncer.
+			Eventually(func() bool {
+				m, _, _ := dumpNATMapsAny(bt.ipFamily(), bt.tc.Felixes[0])
+				v, ok := m[bt.natFrontendKey(ip[0], port)]
+				return ok && v.Count() == 0
+			}, "10s", "200ms").Should(BeTrue(), "felix-0 did not program the no-backend external IP frontend")
 		})
 
 		It("should not have connectivity from external client, and return connection refused", func() {
