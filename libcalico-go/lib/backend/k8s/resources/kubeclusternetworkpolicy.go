@@ -47,7 +47,7 @@ func NewKubernetesClusterNetworkPolicyClient(
 // Implements the api.Client interface for Kubernetes ClusterNetworkPolicy.
 type clusterNetworkPolicyClient struct {
 	conversion.Converter
-	client *client.PolicyV1alpha2Client
+	client client.ClusterNetworkPoliciesGetter
 }
 
 func (c *clusterNetworkPolicyClient) Create(ctx context.Context, kvp *model.KVPair) (*model.KVPair, error) {
@@ -94,13 +94,8 @@ func (c *clusterNetworkPolicyClient) List(ctx context.Context, list model.ListIn
 		return c.client.ClusterNetworkPolicies().List(ctx, opts)
 	}
 	convertFunc := func(r Resource) ([]*model.KVPair, error) {
-		kcnp := r.(*clusternetpol.ClusterNetworkPolicy)
-		kvp, err := c.K8sClusterNetworkPolicyToCalico(kcnp)
-		// Silently ignore rule conversion errors. We don't expect any conversion errors
-		// since the data given to us here is validated by the Kubernetes API. The conversion
-		// code ignores any rules that it cannot parse, and we will pass the valid ones to Felix.
-		var e cerrors.ErrorClusterNetworkPolicyConversion
-		if err != nil && !errors.As(err, &e) {
+		kvp, err := c.convert(r)
+		if err != nil {
 			return nil, err
 		}
 		return []*model.KVPair{kvp}, nil
@@ -119,15 +114,24 @@ func (c *clusterNetworkPolicyClient) Watch(ctx context.Context, list model.ListI
 	if err != nil {
 		return nil, K8sErrorToCalico(err, list)
 	}
-	converter := func(r Resource) (*model.KVPair, error) {
-		kcnp, ok := r.(*clusternetpol.ClusterNetworkPolicy)
-		if !ok {
-			return nil, errors.New("Kubernetes ClusterNetworkPolicy conversion with incorrect k8s resource type")
-		}
+	return newK8sWatcherConverter(ctx, "Kubernetes ClusterNetworkPolicy", c.convert, k8sRawWatch), nil
+}
 
-		return c.K8sClusterNetworkPolicyToCalico(kcnp)
+// convert returns the Calico form of a ClusterNetworkPolicy, tolerating rules that can't be converted.
+//
+// The converted policy already fails closed for those rules. Returning their error would withhold
+// the whole policy and, on a watch, force a restart.
+func (c *clusterNetworkPolicyClient) convert(r Resource) (*model.KVPair, error) {
+	kcnp, ok := r.(*clusternetpol.ClusterNetworkPolicy)
+	if !ok {
+		return nil, errors.New("Kubernetes ClusterNetworkPolicy conversion with incorrect k8s resource type")
 	}
-	return newK8sWatcherConverter(ctx, "Kubernetes ClusterNetworkPolicy", converter, k8sRawWatch), nil
+	kvp, err := c.K8sClusterNetworkPolicyToCalico(kcnp)
+	var ruleErr cerrors.ErrorClusterNetworkPolicyConversion
+	if err != nil && !errors.As(err, &ruleErr) {
+		return nil, err
+	}
+	return kvp, nil
 }
 
 func (c *clusterNetworkPolicyClient) EnsureInitialized() error {
