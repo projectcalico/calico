@@ -328,8 +328,12 @@ func (m nftMatch) ConntrackStatus(statusNames string) generictables.MatchCriteri
 	return m
 }
 
+// NotConntrackStatus matches packets whose conntrack status has none of the named flags
+// set. A conntrack status holds several flags at once (for example dnat together with
+// confirmed), so "ct status != dnat" would compare the whole word and match nearly every
+// DNAT'd packet. Masking first tests only the named flags.
 func (m nftMatch) NotConntrackStatus(statusNames string) generictables.MatchCriteria {
-	m.clauses = append(m.clauses, fmt.Sprintf("ct status != %s", strings.ToLower(statusNames)))
+	m.clauses = append(m.clauses, fmt.Sprintf("ct status & %s == 0", strings.ToLower(statusNames)))
 	return m
 }
 
