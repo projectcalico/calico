@@ -1,17 +1,3 @@
-// Copyright (c) 2025-2026 Tigera, Inc. All rights reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 package postrelease
 
 import (
@@ -21,7 +7,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
+
+// Launchpad can hang without answering.
+const packageTimeout = 10 * time.Second
 
 // PackageRevision represents a package with all its various permutations
 type PackageRevision struct {
@@ -45,11 +35,9 @@ func (pr PackageRevision) URL() string {
 
 // Head fetches and returns the HTTP HEAD response for a given PackageRevision
 func (pr PackageRevision) Head() (*http.Response, error) {
-	client := http.Client{
-		Timeout: httpTimeout,
-	}
 	url := pr.URL()
 
+	client := http.Client{Timeout: packageTimeout}
 	response, err := client.Head(url)
 	if err != nil {
 		return response, fmt.Errorf("could not fetch url: %w", err)
@@ -112,10 +100,11 @@ var (
 		{Name: "dnsmasq-debuginfo", Native: true},
 		{Name: "dnsmasq-utils", Native: true},
 
-		// Non-native components (i.e. 'noarch')
+		// Arch-independent (Python) components (i.e. 'noarch')
 		{Name: "calico-compute", Native: false},
 		{Name: "calico-control", Native: false},
 		{Name: "calico-dhcp-agent", Native: false},
+		{Name: "calico-resync", Native: false},
 		{Name: "networking-calico", Native: false},
 	}
 	ubuntuComponents = [...]ubuntuComponent{
@@ -123,6 +112,7 @@ var (
 		{Name: "calico-compute", ComponentName: "networking-calico"},
 		{Name: "calico-control", ComponentName: "networking-calico"},
 		{Name: "calico-dhcp-agent", ComponentName: "networking-calico"},
+		{Name: "calico-resync", ComponentName: "networking-calico"},
 		{Name: "networking-calico", ComponentName: "networking-calico"},
 		// Components filed under 'felix' on the PPA
 		{Name: "calico-common", ComponentName: "felix"},
@@ -207,6 +197,9 @@ func GetPackages(releaseStream string) map[string][]PackageRevision {
 }
 
 func TestOpenStackPackages(t *testing.T) {
+	runWhen(t, false, actionRelease)
+	checkVersion(t, releaseVersion)
+
 	packageList := GetPackages(releaseVersion)
 	for packagePlatform, packageObjList := range packageList {
 		for _, packageObj := range packageObjList {

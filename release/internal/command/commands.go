@@ -1,4 +1,4 @@
-// Copyright (c) 2024 Tigera, Inc. All rights reserved.
+// Copyright (c) 2024-2026 Tigera, Inc. All rights reserved.
 
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,92 +21,137 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sirupsen/logrus"
 )
 
 // CommandRunner runs the given command. Useful for mocking commands in unit tests.
 type CommandRunner interface {
-	// Run takes the command to run, a list of args, and list of environment variables
-	// in the form A=B, and returns stdout / error.
-	Run(string, []string, []string) (string, error)
-	RunNoCapture(string, []string, []string) error
-
-	RunInDir(string, string, []string, []string) (string, error)
-	RunInDirNoCapture(string, string, []string, []string) error
+	// Run returns the command's trimmed stdout. A command that fails returns an *Error.
+	// For git and make, call Git(r) or Make(r, dir) instead.
+	Run(name string, args []string, opts ...Option) (string, error)
 }
 
-// RealCommandRunner runs a command for real on the host.
-type RealCommandRunner struct{}
+// realCommandRunner runs a command for real on the host.
+type realCommandRunner struct{}
 
-func (r *RealCommandRunner) RunInDir(dir, name string, args []string, env []string) (string, error) {
+// RealRunner is the runner for commands that must run on the host.
+var RealRunner CommandRunner = &realCommandRunner{}
+
+// Runner returns r, or RealRunner when r is nil, so a zero-value
+// config runs real commands.
+func Runner(r CommandRunner) CommandRunner {
+	if r == nil {
+		return RealRunner
+	}
+	return r
+}
+
+func (r *realCommandRunner) Run(name string, args []string, opts ...Option) (string, error) {
+	s := newSettings(opts)
 	cmd := exec.Command(name, args...)
-	if len(env) != 0 {
-		cmd.Env = env
+	if len(s.env) != 0 {
+		cmd.Env = append(os.Environ(), s.env...)
 	}
-	cmd.Dir = dir
+	cmd.Dir = s.dir
+	if s.stdin != "" {
+		cmd.Stdin = strings.NewReader(s.stdin)
+	}
+
+	// We deliberately don't pipe through logrus.WriterLevel: it sits on a
+	// synchronous io.Pipe whose scanner goroutine bails out on any line longer
+	// than bufio.MaxScanTokenSize, and after that the pipe has no reader and
+	// the next write from the child deadlocks. docker buildx progress output
+	// is exactly the kind of input that trips this.
 	var outb, errb bytes.Buffer
-	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		// If debug level is enabled, also write to stdout.
-		cmd.Stdout = io.MultiWriter(os.Stdout, &outb)
-		cmd.Stderr = io.MultiWriter(os.Stderr, &errb)
-	} else {
-		// Otherwise, just capture the output to return.
-		cmd.Stdout = io.MultiWriter(&outb)
-		cmd.Stderr = io.MultiWriter(&errb)
+	stdoutWriters := []io.Writer{&outb}
+	stderrWriters := []io.Writer{&errb}
+	streamed := s.stream || logrus.IsLevelEnabled(logrus.DebugLevel)
+	if streamed {
+		stdoutWriters = append(stdoutWriters, os.Stdout)
+		stderrWriters = append(stderrWriters, os.Stderr)
 	}
+	if s.logFile != "" {
+		f, err := createLogFile(s.logFile)
+		if err != nil {
+			return "", err
+		}
+		defer func() {
+			if cerr := f.Close(); cerr != nil {
+				logrus.WithError(cerr).Warnf("Failed to close log file %s", s.logFile)
+			}
+		}()
+		stdoutWriters = append(stdoutWriters, f)
+		stderrWriters = append(stderrWriters, f)
+	}
+	cmd.Stdout = io.MultiWriter(stdoutWriters...)
+	cmd.Stderr = io.MultiWriter(stderrWriters...)
+
 	logrus.WithFields(logrus.Fields{
 		"cmd": cmd.String(),
-		"dir": dir,
+		"dir": s.dir,
 	}).Debugf("Running %s command", name)
+	start := time.Now()
 	err := cmd.Run()
-	if err != nil {
-		msg := fmt.Sprintf("%s: %s", err, strings.TrimSpace(errb.String()))
-		// Many tools (make in particular) report the actual failure on stdout, which would
-		// otherwise be lost unless debug logging was on.
-		if !logrus.IsLevelEnabled(logrus.DebugLevel) {
-			if tail := lastLines(outb.String(), errorStdoutLines); tail != "" {
-				msg = fmt.Sprintf("%s\nlast %d lines of stdout:\n%s", msg, errorStdoutLines, tail)
-			}
-		}
-		err = errors.New(msg)
+	if s.timing != nil {
+		s.timing.WithFields(logrus.Fields{"duration": time.Since(start).Round(time.Second), "failed": err != nil}).Info("Finished")
 	}
-	return strings.TrimSpace(outb.String()), err
+	out := strings.TrimSpace(outb.String())
+	if err != nil {
+		code := -1
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			code = exit.ExitCode()
+		}
+		return out, &Error{Stdout: out, Stderr: strings.TrimSpace(errb.String()), Err: err, ExitCode: code, streamed: streamed}
+	}
+	return out, nil
 }
 
-// errorStdoutLines is how much of a failed command's stdout RunInDir includes in its error.
+func createLogFile(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create log dir %s: %w", filepath.Dir(path), err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return nil, fmt.Errorf("create log file %s: %w", path, err)
+	}
+	return f, nil
+}
+
+// Error is a command that ran and failed. Many tools (make in particular)
+// report the actual failure on stdout, so it is kept alongside stderr.
+type Error struct {
+	Stdout string
+	Stderr string
+	Err    error
+	// ExitCode is -1 when the command did not exit normally.
+	ExitCode int
+
+	// streamed means stdout already reached the terminal, so Error leaves it out.
+	streamed bool
+}
+
 const errorStdoutLines = 50
 
-// lastLines returns at most the last n lines of s, without surrounding whitespace.
+func (e *Error) Error() string {
+	msg := fmt.Sprintf("%s: %s", e.Err, e.Stderr)
+	if !e.streamed {
+		if tail := lastLines(e.Stdout, errorStdoutLines); tail != "" {
+			msg = fmt.Sprintf("%s\nlast %d lines of stdout:\n%s", msg, errorStdoutLines, tail)
+		}
+	}
+	return msg
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
-}
-
-func (r *RealCommandRunner) RunInDirNoCapture(dir, name string, args []string, env []string) error {
-	cmd := exec.Command(name, args...)
-	if len(env) != 0 {
-		cmd.Env = env
-	}
-	cmd.Dir = dir
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	logrus.WithFields(logrus.Fields{
-		"cmd": cmd.String(),
-		"dir": dir,
-	}).Debugf("Running %s command", name)
-	err := cmd.Run()
-	return err
-}
-
-func (r *RealCommandRunner) Run(name string, args []string, env []string) (string, error) {
-	return r.RunInDir("", name, args, env)
-}
-
-func (r *RealCommandRunner) RunNoCapture(name string, args []string, env []string) error {
-	return r.RunInDirNoCapture("", name, args, env)
 }

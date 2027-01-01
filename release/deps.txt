@@ -16,6 +16,25 @@ github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.53
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.53.0
 github.com/Masterminds/semver/v3 v3.4.0
 github.com/ProtonMail/go-crypto v1.0.0
+github.com/aws/aws-sdk-go-v2 v1.41.5
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.8
+github.com/aws/aws-sdk-go-v2/config v1.31.16
+github.com/aws/aws-sdk-go-v2/credentials v1.18.20
+github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.12
+github.com/aws/aws-sdk-go-v2/feature/s3/manager v1.17.41
+github.com/aws/aws-sdk-go-v2/internal/configsources v1.4.21
+github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.7.21
+github.com/aws/aws-sdk-go-v2/internal/ini v1.8.4
+github.com/aws/aws-sdk-go-v2/internal/v4a v1.4.22
+github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.7
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.9.13
+github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.13.21
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.19.21
+github.com/aws/aws-sdk-go-v2/service/s3 v1.97.3
+github.com/aws/aws-sdk-go-v2/service/sso v1.30.0
+github.com/aws/aws-sdk-go-v2/service/ssooidc v1.35.4
+github.com/aws/aws-sdk-go-v2/service/sts v1.39.0
+github.com/aws/smithy-go v1.24.2
 github.com/beorn7/perks v1.0.1
 github.com/cespare/xxhash/v2 v2.3.0
 github.com/cloudflare/circl v1.6.1
@@ -56,7 +75,7 @@ github.com/slack-go/slack v0.23.1
 github.com/snowzach/rotatefilehook v0.0.0-20220211133110-53752135082d
 github.com/spiffe/go-spiffe/v2 v2.8.1
 github.com/urfave/cli v1.22.16
-github.com/urfave/cli/v3 v3.3.8
+github.com/urfave/cli/v3 v3.10.0
 github.com/vbatts/tar-split v0.11.6
 go.opentelemetry.io/auto/sdk v1.2.1
 go.opentelemetry.io/contrib/detectors/gcp v1.44.0
@@ -85,22 +104,33 @@ google.golang.org/grpc v1.84.0
 google.golang.org/grpc/stats/opentelemetry v0.0.0-20240907200651-3ffb98b2c93a
 google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af
 gopkg.in/natefinch/lumberjack.v2 v2.2.1
-gopkg.in/yaml.v3 v3.0.1
 
 local:libcalico-go/lib/logutils
 local:release/cmd
-local:release/internal/ci
+local:release/internal/archives
+local:release/internal/binaries
+local:release/internal/branch
+local:release/internal/charts
+local:release/internal/cliext
 local:release/internal/command
 local:release/internal/defaults
+local:release/internal/distribution
+local:release/internal/docs
+local:release/internal/env
+local:release/internal/fsutil
+local:release/internal/github
 local:release/internal/hashreleaseserver
+local:release/internal/images
 local:release/internal/imagescanner
+local:release/internal/manifests
+local:release/internal/operator
 local:release/internal/outputs
 local:release/internal/pinnedversion
+local:release/internal/plan
 local:release/internal/registry
 local:release/internal/slack
-local:release/internal/utils
+local:release/internal/steps
 local:release/internal/version
-local:release/pkg/manager/branch
+local:release/internal/yamledit
 local:release/pkg/manager/calico
-local:release/pkg/manager/operator
 local:release/pkg/tasks
