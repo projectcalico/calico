@@ -35,6 +35,8 @@ notifications:
 steps:
   # The machine is stock Ubuntu, with no docker for make to build this in.
   - name: perf-results
+    # Release branches carry this file too, but only master is benchmarked.
+    when: "GIT_REF_TYPE != 'NIGHTLY' || GIT_BRANCH == 'master'"
     timeout: 30m
     env:
       - name: NATIVE_GO_BUILD
@@ -47,6 +49,7 @@ steps:
 
   - name: resync-scale
     depends: [perf-results]
+    when: "GIT_REF_TYPE != 'NIGHTLY' || GIT_BRANCH == 'master'"
 
     # Deliberately far above the ~60 minutes a full run takes: its job is to
     # catch a genuinely stuck run, not to enforce the time budget.  A run killed
