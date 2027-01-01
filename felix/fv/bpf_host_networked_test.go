@@ -152,10 +152,6 @@ func bpfHostInterfaceTests(bt *bpfTestContext) {
 		Describe("CNI installs NAT outgoing iptable rules", func() {
 			var extWorkload *workload.Workload
 			BeforeEach(func() {
-				if NFTMode() {
-					Skip("NFT does not support third-party rules")
-				}
-
 				c := infrastructure.RunExtClient(bt.infra, "ext-workload")
 				extWorkload = &workload.Workload{
 					C:        c,
@@ -168,9 +164,13 @@ func bpfHostInterfaceTests(bt *bpfTestContext) {
 				err := extWorkload.Start(bt.infra) // FIXME
 				Expect(err).NotTo(HaveOccurred())
 
+				// On an nftables node, the CNI writes its rule through iptables-nft.
 				tool := "iptables"
 				if bt.testOpts.ipv6 {
 					tool = "ip6tables"
+				}
+				if NFTMode() {
+					tool += "-nft"
 				}
 
 				for _, felix := range bt.tc.Felixes {
