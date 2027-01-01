@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	operatorv1 "github.com/projectcalico/calico/operator/api/v1"
@@ -862,6 +863,59 @@ var _ = Describe("Component handler tests", func() {
 			Expect(ps.Containers[0].ImagePullPolicy).To(Equal(corev1.PullNever))
 			Expect(ps.Containers[1].ImagePullPolicy).To(Equal(corev1.PullNever), "configured policy must win over renderer defaults")
 			Expect(ps.InitContainers[0].ImagePullPolicy).To(Equal(corev1.PullNever))
+		})
+	})
+
+	Context("Job deletion", func() {
+		var (
+			policies []*metav1.DeletionPropagation
+			job      *batchv1.Job
+		)
+
+		BeforeEach(func() {
+			policies = nil
+			// The fake client has no garbage collector, so assert on the requested policy instead of on pods.
+			c = ctrlrfake.DefaultFakeClientBuilder(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					policies = append(policies, (&client.DeleteOptions{}).ApplyOptions(opts).PropagationPolicy)
+					return cl.Delete(ctx, obj, opts...)
+				},
+			}).Build()
+			handler = NewComponentHandler(logf.Log, c, scheme, instance)
+
+			job = &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-job", Namespace: "default"},
+				Spec: batchv1.JobSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "job", Image: "image:old"}}},
+					},
+				},
+			}
+			Expect(handler.CreateOrUpdateOrDelete(ctx, &fakeComponent{
+				supportedOSType: rmeta.OSTypeLinux,
+				objs:            []client.Object{job.DeepCopy()},
+			}, sm)).NotTo(HaveOccurred())
+			Expect(policies).To(BeEmpty())
+		})
+
+		It("deletes the old pods when recreating a Job for a new image", func() {
+			updated := job.DeepCopy()
+			updated.Spec.Template.Spec.Containers[0].Image = "image:new"
+			Expect(handler.CreateOrUpdateOrDelete(ctx, &fakeComponent{
+				supportedOSType: rmeta.OSTypeLinux,
+				objs:            []client.Object{updated},
+			}, sm)).NotTo(HaveOccurred())
+
+			Expect(policies).To(ConsistOf(HaveValue(Equal(metav1.DeletePropagationBackground))))
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(job), job)).NotTo(HaveOccurred())
+			Expect(job.Spec.Template.Spec.Containers[0].Image).To(Equal("image:new"))
+		})
+
+		It("deletes the pods when removing a Job", func() {
+			Expect(handler.CreateOrUpdateOrDelete(ctx, render.NewDeletionPassthrough(job.DeepCopy()), sm)).NotTo(HaveOccurred())
+
+			Expect(policies).To(ConsistOf(HaveValue(Equal(metav1.DeletePropagationBackground))))
+			Expect(errors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(job), job))).To(BeTrue())
 		})
 	})
 
