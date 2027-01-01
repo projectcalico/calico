@@ -20,6 +20,7 @@
 #include <linux/icmp.h>
 #include <linux/icmpv6.h>
 #include <linux/if_ether.h>
+#include <linux/if_packet.h>
 #include <linux/in.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
@@ -133,8 +134,12 @@ static CALI_BPF_INLINE bool encap_needs_key(struct __sk_buff *skb)
 SEC("tc")
 int calico_tc_main(struct __sk_buff *skb)
 {
-	if (CALI_F_LO && CALI_F_TO_HOST) {
-		/* Do nothing, it is a packet that just looped around. */
+	if (CALI_F_TO_HOST && (CALI_F_LO || skb->pkt_type == PACKET_LOOPBACK)) {
+		/* Do nothing, it is a packet that just looped around: either on lo,
+		 * or our own multicast or broadcast looped back to local listeners
+		 * by dev_loopback_xmit(). The latter has no L2 header even on L2
+		 * devices, so parsing it would read the IP header at the wrong offset.
+		 */
 		return TC_ACT_UNSPEC;
 	}
 

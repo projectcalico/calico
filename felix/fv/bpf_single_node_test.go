@@ -21,6 +21,7 @@ import (
 	"net"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,6 +116,35 @@ func bpfSingleNodeTests(bt *bpfTestContext) {
 				return bpfCheckIfGlobalNetworkPolicyProgrammed(bt.tc.Felixes[0], w[1].InterfaceName, "egress", "policy-1", "allow", true)
 			}, "5s", "200ms").Should(BeTrue())
 		})
+
+		ItIn(bt.variants().proto("tcp").ct(true).when(bt.testOpts.bpfLogLevel == "debug").because("the looped-back copy never reaches NAT, so one variant per IP family is enough"),
+			"should deliver the host's own multicast and broadcast back to itself", func() {
+				felix := bt.tc.Felixes[0]
+
+				// Other containers on the network answer too, so only a reply from our own address counts.
+				expectOwnReply := func(ownIP string, pingArgs ...string) {
+					args := append([]string{"ping", "-n", "-c", "3", "-w", "5"}, pingArgs...)
+					Eventually(felix.ExecOutputFn(args...), "20s", "1s").Should(ContainSubstring("bytes from " + ownIP))
+				}
+				eth0Addr := func(family, scope, field string) string {
+					out, err := felix.ExecOutput("ip", family, "-o", "addr", "show", "dev", "eth0", "scope", scope)
+					Expect(err).NotTo(HaveOccurred())
+					fields := strings.Fields(out)
+					i := slices.Index(fields, field)
+					Expect(i).To(BeNumerically(">=", 0), "no %q in %q", field, out)
+					return strings.Split(fields[i+1], "/")[0]
+				}
+
+				if bt.testOpts.ipv6 {
+					expectOwnReply(eth0Addr("-6", "link", "inet6"), "-6", "ff02::1%eth0")
+					return
+				}
+
+				felix.Exec("sysctl", "-w", "net.ipv4.icmp_echo_ignore_broadcasts=0")
+				ownIP := eth0Addr("-4", "global", "inet")
+				expectOwnReply(ownIP, "-I", "eth0", "224.0.0.1")
+				expectOwnReply(ownIP, "-b", eth0Addr("-4", "global", "brd"))
+			})
 
 		if bt.testOpts.bpfLogLevel == "debug" && bt.testOpts.protocol == "tcp" {
 			Describe("with custom IptablesMarkMask", func() {
