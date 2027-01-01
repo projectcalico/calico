@@ -769,7 +769,7 @@ func bpfClusterIPServiceTests(bt *bpfTestContext) {
 			bt.cc.CheckConnectivity()
 		})
 
-		ItIn(bt.variants().except(bt.variants().proto("udp").ct(true)).because("with CTLB, a connected UDP socket keeps the backend it got at connect time"), "should have connectivity after a backend is replaced by a new one", func() {
+		ItIn(bt.variants().except(bt.variants().proto("udp").ct(true)).alsoLogOff().because("with CTLB, a connected UDP socket keeps the backend it got at connect time"), "should have connectivity after a backend is replaced by a new one", func() {
 			var (
 				testSvc          *v1.Service
 				testSvcNamespace string
