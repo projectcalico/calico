@@ -17,9 +17,11 @@ package statusrep
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -50,7 +52,7 @@ type mockFilesys struct {
 	createCB  func(string)
 	removeCB  func(string)
 	mkdirCB   func(name string)
-	readdirCB func(name string)
+	readdirCB func(name string) error
 	writeCB   func(name string, data []byte, perm os.FileMode)
 }
 
@@ -77,7 +79,9 @@ func (f *mockFilesys) Mkdir(name string, perm os.FileMode) error {
 
 func (f *mockFilesys) ReadDir(name string) ([]os.DirEntry, error) {
 	if f.readdirCB != nil {
-		f.readdirCB(name)
+		if err := f.readdirCB(name); err != nil {
+			return nil, err
+		}
 	}
 	return os.ReadDir(name)
 }
@@ -169,8 +173,9 @@ var _ = Describe("Endpoint Policy Status Reports [file-reporting]", func() {
 		}
 		readdirC := make(chan string, 100)
 		mockfs := mockFilesys{
-			readdirCB: func(name string) {
+			readdirCB: func(name string) error {
 				readdirC <- name
+				return nil
 			},
 		}
 
@@ -332,5 +337,42 @@ var _ = Describe("Endpoint Policy Status Reports [file-reporting]", func() {
 		epStatus, err := epstatus.GetWorkloadEndpointStatusFromFile(filename)
 		Expect(err).ShouldNot(HaveOccurred())
 		Expect(reflect.DeepEqual(*epStatus, *endpointStatus)).To(BeTrue())
+	})
+
+	It("should keep re-applying periodically after recovering from an error", func() {
+		var readDirCalls atomic.Int32
+		mockfs := mockFilesys{
+			readdirCB: func(name string) error {
+				if readDirCalls.Add(1) == 1 {
+					return errors.New("injected ReadDir failure")
+				}
+				return nil
+			},
+		}
+		newMockBackoff := func() Backoff {
+			return &mockBackoff{C: make(chan struct{}), StepDuration: 100 * time.Millisecond}
+		}
+		reporter := NewEndpointStatusFileReporter(endpointUpdatesC, tmpPath,
+			WithHostname("host"), WithFilesys(&mockfs), WithNewBackoffFunc(newMockBackoff))
+		reporter.reapplyInterval = 200 * time.Millisecond
+
+		go func() {
+			defer close(doneC)
+			reporter.SyncForever(ctx)
+		}()
+
+		Eventually(endpointUpdatesC, "10s").Should(BeSent(&proto.WorkloadEndpointStatusUpdate{
+			Id:       wepID,
+			Status:   &proto.EndpointStatus{Status: "up"},
+			Endpoint: endpoint,
+		}))
+		Eventually(endpointUpdatesC, "10s").Should(BeSent(&proto.DataplaneInSync{}))
+
+		By("Recovering from the injected failure via the retry")
+		Eventually(filename, "5s").Should(BeAnExistingFile())
+
+		By("Deleting the status file behind the reporter's back")
+		Expect(os.Remove(filename)).To(Succeed())
+		Eventually(filename, "5s").Should(BeAnExistingFile(), "Periodic re-apply did not restore the status file")
 	})
 })
