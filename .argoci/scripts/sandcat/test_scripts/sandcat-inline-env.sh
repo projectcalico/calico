@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behaviour test for `sandcat.sh inline-env`, mostly its refusals. sandcat and
-# calico-mcp are stubbed, so no network, cluster or Gemini key is needed.
+# Mylo are stubbed, so no network, cluster or Gemini key is needed.
 
 set -uo pipefail
 
@@ -11,7 +11,7 @@ unset CI_WORKFLOW_NAME
 # Callers eval the payload, so this exact key set is a contract.
 PAYLOAD_KEYS=(
   SANDCAT_INLINE_BIN
-  SANDCAT_INLINE_CALICO_MCP_BIN
+  SANDCAT_INLINE_MYLO_BIN
   SANDCAT_INLINE_PR_CONTEXT
   SANDCAT_INLINE_GEMINI_KEY
   SANDCAT_INLINE_SHA
@@ -93,7 +93,7 @@ newhome() {
   HOME=$(mktemp -d -p "${TEST_ROOT}")
   export HOME
   mkdir -p "${HOME}/.local/bin"
-  # STUB_MCP_RC sets check-mcp's exit code (3 is "calico-mcp unavailable");
+  # STUB_MCP_RC sets check-mcp's exit code (3 is "Mylo unavailable");
   # STUB_PR=0 is a branch run, where fetch-pr writes nothing.
   cat > "${HOME}/.local/bin/sandcat" <<'STUB'
 #!/usr/bin/env bash
@@ -103,7 +103,7 @@ case "$1" in
     # exists to catch, so the stub must be just as chatty. The `(` and `;` are
     # from its no-reachability variant, which eval treats as a syntax error
     # rather than an unknown command.
-    echo "calico-mcp ok: 18 tools registered (no reachability probe; unverified)"
+    echo "Mylo ok: 18 tools registered (no reachability probe; unverified)"
     exit "${STUB_MCP_RC:-0}"
     ;;
   fetch-pr)
@@ -119,13 +119,13 @@ case "$1" in
 esac
 STUB
   chmod +x "${HOME}/.local/bin/sandcat"
-  CALICO_MCP_LOCAL_BIN="${HOME}/.local/bin/calico-mcp"
-  export CALICO_MCP_LOCAL_BIN
-  printf '#!/bin/sh\necho "calico-mcp 0.0-stub"\n' > "${CALICO_MCP_LOCAL_BIN}"
-  chmod +x "${CALICO_MCP_LOCAL_BIN}"
+  MYLO_LOCAL_BIN="${HOME}/.local/bin/mylo-stdio"
+  export MYLO_LOCAL_BIN
+  printf '#!/bin/sh\necho "mylo-stdio 0.0-stub"\n' > "${MYLO_LOCAL_BIN}"
+  chmod +x "${MYLO_LOCAL_BIN}"
   SANDCAT_PR_CONTEXT_FILE="${HOME}/pr-context.json"
   export SANDCAT_PR_CONTEXT_FILE
-  unset SANDCAT_GEMINI_KEY GEMINI_API_KEY SANDCAT_CALICO_MCP STUB_MCP_RC STUB_PR
+  unset SANDCAT_GEMINI_KEY GEMINI_API_KEY SANDCAT_MYLO STUB_MCP_RC STUB_PR
   unset SANDCAT_SIG_DIR SANDCAT_MAX_DIAGNOSES SANDCAT_TOTAL_BUDGET
   # Restored per case so a shadowed gcloud never leaks into a later case.
   PATH="${ORIGINAL_PATH}"
@@ -139,48 +139,45 @@ check "no key: off, and says so" 1 \
 newhome
 export SANDCAT_GEMINI_KEY=key-a
 check "everything present" 0 \
-  "inline per-spec diagnosis enabled (calico-mcp: on)" \
+  "inline per-spec diagnosis enabled (Mylo: on)" \
   "SANDCAT_INLINE_GEMINI_KEY=key-a" \
-  "SANDCAT_INLINE_BIN=" "SANDCAT_INLINE_CALICO_MCP_BIN=" "SANDCAT_INLINE_PR_CONTEXT=" \
+  "SANDCAT_INLINE_BIN=" "SANDCAT_INLINE_MYLO_BIN=" "SANDCAT_INLINE_PR_CONTEXT=" \
   "SANDCAT_SIG_DIR=/tmp/sandcat-sigs" "SANDCAT_MAX_DIAGNOSES=10" "SANDCAT_TOTAL_BUDGET=25m"
 
 # A job may carry gemini-api-key without sandcat-nightly.
 newhome
 export GEMINI_API_KEY=key-b
-check "GEMINI_API_KEY is accepted too" 0 "SANDCAT_INLINE_GEMINI_KEY=key-b" "calico-mcp: on"
+check "GEMINI_API_KEY is accepted too" 0 "SANDCAT_INLINE_GEMINI_KEY=key-b" "Mylo: on"
 
 newhome
 export SANDCAT_GEMINI_KEY=key-a STUB_MCP_RC=3
-check "probe says calico-mcp is unusable: refuse" 1 \
-  "calico-mcp unavailable" "could not wire it to the cluster" \
+check "probe says Mylo is unusable: refuse" 1 \
+  "Mylo unavailable" "could not wire it to the cluster" \
   '!inline per-spec diagnosis enabled'
 
 # Other non-zero codes may come from an old sandcat without check-mcp.
 newhome
 export SANDCAT_GEMINI_KEY=key-a STUB_MCP_RC=1
-check "ambiguous probe result: still enabled" 0 "calico-mcp: on"
+check "ambiguous probe result: still enabled" 0 "Mylo: on"
 
 newhome
-export SANDCAT_GEMINI_KEY=key-a SANDCAT_CALICO_MCP=0
-check "SANDCAT_CALICO_MCP=0 is a real off switch" 0 \
-  "calico-mcp: off" "SANDCAT_INLINE_CALICO_MCP_BIN=''"
+export SANDCAT_GEMINI_KEY=key-a SANDCAT_MYLO=0
+check "SANDCAT_MYLO=0 is a real off switch" 0 \
+  "Mylo: off" "SANDCAT_INLINE_MYLO_BIN=''"
 
-# Shadow gcloud with a failing stub so no real `gcloud storage cp` can run.
+# A file:// base URL that does not exist fails the download without the network.
 newhome
 export SANDCAT_GEMINI_KEY=key-a
-rm -f "${CALICO_MCP_LOCAL_BIN}"
-printf '#!/bin/sh\necho "stub gcloud: refusing" >&2\nexit 1\n' > "${HOME}/.local/bin/gcloud"
-chmod +x "${HOME}/.local/bin/gcloud"
-export PATH="${HOME}/.local/bin:${PATH}"
-export CALICO_MCP_BUCKET=gs://sandcat-test-no-such-bucket
-check "calico-mcp cannot be fetched: refuse" 1 \
-  "calico-mcp unavailable" "download or its --version check failed"
-unset CALICO_MCP_BUCKET
+rm -f "${MYLO_LOCAL_BIN}"
+export MYLO_BASE_URL=file:///nonexistent/sandcat-test
+check "Mylo cannot be fetched: refuse" 1 \
+  "Mylo unavailable" "download or its --version check failed"
+unset MYLO_BASE_URL
 
 newhome
 export SANDCAT_GEMINI_KEY=key-a STUB_PR=0
 check "branch run: no PR context, still enabled" 0 \
-  "SANDCAT_INLINE_PR_CONTEXT=''" "calico-mcp: on"
+  "SANDCAT_INLINE_PR_CONTEXT=''" "Mylo: on"
 
 # The sig dir is fixed because the banzai lane injects it into the run container.
 newhome
@@ -213,21 +210,21 @@ check "metrics reported as off, naming what was missing" 0 \
   "metrics off" "did not provide SANDCAT_DB_TOKEN" '!did not provide SANDCAT_DB_URL'
 unset SANDCAT_DB_URL
 
-# The secret's state is reported even when calico-mcp is refused.
+# The secret's state is reported even when Mylo is refused.
 newhome
 export SANDCAT_GEMINI_KEY=key-a STUB_MCP_RC=3 SANDCAT_DB_URL=postgres://broker SANDCAT_DB_TOKEN=t
-check "metrics still reported when calico-mcp is refused" 1 \
-  "metrics enabled" "!postgres://broker" "calico-mcp unavailable"
+check "metrics still reported when Mylo is refused" 1 \
+  "metrics enabled" "!postgres://broker" "Mylo unavailable"
 unset SANDCAT_DB_URL SANDCAT_DB_TOKEN
 
-# A calico-mcp that outlives check-mcp must not hold the caller's $( ) open.
+# A Mylo that outlives check-mcp must not hold the caller's $( ) open.
 newhome
 export SANDCAT_GEMINI_KEY=key-a
 cat > "${HOME}/.local/bin/sandcat" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   check-mcp)
-    # An orphan that outlives us, as a wedged calico-mcp server would. It
+    # An orphan that outlives us, as a wedged Mylo server would. It
     # reaps itself well after the probe is timed out below -- long enough to
     # block a caller that still shares its pipe, short enough to leave nothing
     # behind on an agent.

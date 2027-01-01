@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set up sandcat's inline per-spec failure diagnosis, then exec the wrapped
-# command. Runs after the cluster is up because calico-mcp's probe needs it.
+# command. Runs after the cluster is up because Mylo's probe needs it.
 # Inert without a Gemini key: the command runs exactly as it would have.
 
 set -uo pipefail
@@ -28,8 +28,8 @@ if _inline_env=$("${_dir}/sandcat.sh" inline-env \
   export E2E_SANDCAT_SHA="${SANDCAT_INLINE_SHA}"
 
   # The hook reads both as paths, so an empty value must not be exported.
-  if [[ -n "${SANDCAT_INLINE_CALICO_MCP_BIN}" ]]; then
-    export CALICO_MCP_BIN="${SANDCAT_INLINE_CALICO_MCP_BIN}"
+  if [[ -n "${SANDCAT_INLINE_MYLO_BIN}" ]]; then
+    export MYLO_BIN="${SANDCAT_INLINE_MYLO_BIN}"
   fi
   if [[ -n "${SANDCAT_INLINE_PR_CONTEXT}" ]]; then
     export SANDCAT_PR_CONTEXT="${SANDCAT_INLINE_PR_CONTEXT}"

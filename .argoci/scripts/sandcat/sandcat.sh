@@ -14,13 +14,13 @@
 #   sandcat.sh download            fetch the binary, print its path
 #   sandcat.sh fetch-pr            fetch the PR context file, print its path
 #   sandcat.sh publish-pr-context  fetch the PR context once, push it for the workflow's lanes
-#   sandcat.sh download-calico-mcp fetch calico-mcp, print its path
+#   sandcat.sh download-mylo        fetch Mylo, print its path
 #   sandcat.sh inline-env          print the inline hook setup as KEY=VALUE lines;
 #     --kubeconfig PATH --source-dir DIR   non-zero means do not run the hook
 #
 # Env: SANDCAT_DB_URL and SANDCAT_DB_TOKEN gate analyze and build-failure (skipped when unset).
 # SANDCAT_BIN_DOWNLOAD_TOKEN downloads the binary. SANDCAT_PR_READ_TOKEN, when set, lets publish-pr-context read the PR.
-# SANDCAT_CALICO_MCP=0 disables calico-mcp for the inline hook; CALICO_MCP_VERSION pins it.
+# SANDCAT_MYLO=0 disables Mylo for the inline hook; MYLO_VERSION pins it.
 
 set -uo pipefail
 
@@ -28,11 +28,11 @@ set -uo pipefail
 SANDCAT_VERSION="${SANDCAT_VERSION:-latest}"
 SANDCAT_BIN="${HOME}/.local/bin/sandcat"
 
-# Either the moving "dev-latest" or an immutable "<ver>-<commit>" build.
-CALICO_MCP_VERSION="${CALICO_MCP_VERSION:-dev-latest}"
-CALICO_MCP_BUCKET="${CALICO_MCP_BUCKET:-gs://calico-mcp}"
+# A Mylo release, vX.Y.Z, or "latest" (the newest non-prerelease).
+MYLO_VERSION="${MYLO_VERSION:-latest}"
+MYLO_BASE_URL="${MYLO_BASE_URL:-https://downloads.tigera.io/ee/mylo}"
 # Versioned path: the cached download would otherwise survive a version change.
-CALICO_MCP_LOCAL_BIN="${CALICO_MCP_LOCAL_BIN:-${HOME}/.local/bin/calico-mcp-${CALICO_MCP_VERSION}}"
+MYLO_LOCAL_BIN="${MYLO_LOCAL_BIN:-${HOME}/.local/bin/mylo-stdio-${MYLO_VERSION}}"
 
 # Outside the repo so it never dirties the working copy.
 SANDCAT_PR_CONTEXT_FILE="${SANDCAT_PR_CONTEXT_FILE:-${HOME}/sandcat-pr-context.json}"
@@ -66,26 +66,32 @@ _github_curl() {
   curl -fsSL -K - "$@" <<<"header = \"Authorization: token ${SANDCAT_BIN_DOWNLOAD_TOKEN}\""
 }
 
-# The --version call proves the binary runs here (wrong arch, missing libc).
-_calico_mcp_download() {
-  if [[ -x "${CALICO_MCP_LOCAL_BIN}" ]]; then
+# Checked against the release's SHA256SUMS; --version proves it runs here (wrong arch, missing libc).
+_mylo_download() {
+  if [[ -x "${MYLO_LOCAL_BIN}" ]]; then
     return 0
   fi
-  if ! command -v gcloud >/dev/null; then
-    echo "[WARN] calico-mcp: gcloud not installed; cannot download" >&2
+  local name=mylo-stdio-linux-amd64
+  local remote="${MYLO_BASE_URL}/${MYLO_VERSION}"
+  echo "[INFO] Mylo: downloading ${remote}/${name}..." >&2
+  mkdir -p "$(dirname "${MYLO_LOCAL_BIN}")"
+  local tmp="${MYLO_LOCAL_BIN}.tmp"
+  curl -fsSL --retry 3 -o "${tmp}" "${remote}/${name}" >&2 || return 1
+  local want got
+  want=$(curl -fsSL --retry 3 "${remote}/SHA256SUMS" | awk -v n="${name}" '$2 == n {print $1}')
+  got=$(sha256sum "${tmp}" | awk '{print $1}')
+  if [[ -z "${want}" || "${want}" != "${got}" ]]; then
+    echo "[WARN] Mylo: checksum mismatch for ${name} (want '${want}', got '${got}')" >&2
+    rm -f "${tmp}"
     return 1
   fi
-  local remote="${CALICO_MCP_BUCKET}/calico-mcp-${CALICO_MCP_VERSION}-linux-amd64"
-  echo "[INFO] calico-mcp: downloading ${remote}..." >&2
-  mkdir -p "$(dirname "${CALICO_MCP_LOCAL_BIN}")"
-  gcloud storage cp "${remote}" "${CALICO_MCP_LOCAL_BIN}" >&2 || return 1
-  chmod +x "${CALICO_MCP_LOCAL_BIN}" || return 1
+  chmod +x "${tmp}" && mv "${tmp}" "${MYLO_LOCAL_BIN}" || return 1
   local ver
-  if ! ver=$("${CALICO_MCP_LOCAL_BIN}" --version 2>&1); then
-    echo "[WARN] calico-mcp: downloaded binary does not run: ${ver}" >&2
+  if ! ver=$("${MYLO_LOCAL_BIN}" --version 2>&1); then
+    echo "[WARN] Mylo: downloaded binary does not run: ${ver}" >&2
     return 1
   fi
-  echo "[INFO] calico-mcp: ${ver}" >&2
+  echo "[INFO] Mylo: ${ver}" >&2
 }
 
 # Print the PR context file's path; non-zero on a branch run, which has no PR.
@@ -164,20 +170,20 @@ cmd_inline_env() {
     echo "[INFO] sandcat: metrics off - the sandcat-db secret did not provide ${db_missing[*]}; check it is enabled in this project's secret settings"
   fi
 
-# Without calico-mcp the agent has no cluster access; SANDCAT_CALICO_MCP=0 opts out.
+# Without Mylo the agent has no cluster access; SANDCAT_MYLO=0 opts out.
   local mcp_bin="" mcp_state=off
-  if [[ "${SANDCAT_CALICO_MCP:-1}" != "0" ]]; then
+  if [[ "${SANDCAT_MYLO:-1}" != "0" ]]; then
     local mcp_why=""
-    mcp_bin=$(_calico_mcp_download 3>&- && echo "${CALICO_MCP_LOCAL_BIN}")
+    mcp_bin=$(_mylo_download 3>&- && echo "${MYLO_LOCAL_BIN}")
     if [[ ! -x "${mcp_bin}" ]]; then
-      mcp_why="download or its --version check failed (see the calico-mcp lines above)"
+      mcp_why="download or its --version check failed (see the Mylo lines above)"
     else
-      # Only exit 3 means calico-mcp is unavailable; other codes may come from an
+      # Only exit 3 means Mylo is unavailable; other codes may come from an
       # old sandcat without check-mcp. fd 3 is closed so an orphaned server cannot
       # hold the caller's $( ) open, and the timeout bounds a hang.
       local probe_rc=0
       timeout "${SANDCAT_MCP_PROBE_TIMEOUT:-120}" \
-        "${bin}" check-mcp --calico-mcp "${mcp_bin}" --kubeconfig "${kubeconfig}" 3>&- || probe_rc=$?
+        "${bin}" check-mcp --mylo "${mcp_bin}" --kubeconfig "${kubeconfig}" 3>&- || probe_rc=$?
       case "${probe_rc}" in
         3)   mcp_why="check-mcp could not wire it to the cluster (reason above)" ;;
         124) mcp_why="check-mcp did not finish within ${SANDCAT_MCP_PROBE_TIMEOUT:-120}s" ;;
@@ -185,7 +191,7 @@ cmd_inline_env() {
     fi
     if [[ -n "${mcp_why}" ]]; then
       # A diagnosis without live-cluster tools spends the budget on a weak verdict.
-      echo "[ERROR] sandcat: calico-mcp unavailable — ${mcp_why}; skipping inline per-spec diagnosis" >&2
+      echo "[ERROR] sandcat: Mylo unavailable — ${mcp_why}; skipping inline per-spec diagnosis" >&2
       return 1
     fi
     mcp_state=on
@@ -199,7 +205,7 @@ cmd_inline_env() {
   # relative output is never collected.
   printf '%s=%q\n' >&3 \
     SANDCAT_INLINE_BIN "${bin}" \
-    SANDCAT_INLINE_CALICO_MCP_BIN "${mcp_bin}" \
+    SANDCAT_INLINE_MYLO_BIN "${mcp_bin}" \
     SANDCAT_INLINE_PR_CONTEXT "${pr_ctx}" \
     SANDCAT_INLINE_GEMINI_KEY "${gemini_key}" \
     SANDCAT_INLINE_SHA "$(git -C "${source_dir}" rev-parse HEAD 2>/dev/null || echo "")" \
@@ -207,7 +213,7 @@ cmd_inline_env() {
     SANDCAT_MAX_DIAGNOSES "${SANDCAT_MAX_DIAGNOSES:-10}" \
     SANDCAT_TOTAL_BUDGET "${SANDCAT_TOTAL_BUDGET:-25m}"
 
-  echo "[INFO] sandcat: inline per-spec diagnosis enabled (calico-mcp: ${mcp_state})" >&2
+  echo "[INFO] sandcat: inline per-spec diagnosis enabled (Mylo: ${mcp_state})" >&2
 }
 
 _sandcat_common_vars() {
@@ -534,9 +540,9 @@ if [[ "${subcmd}" == "inline-env" ]]; then
   exit 0
 fi
 
-if [[ "${subcmd}" == "download-calico-mcp" ]]; then
-  _calico_mcp_download || exit 1
-  echo "${CALICO_MCP_LOCAL_BIN}"
+if [[ "${subcmd}" == "download-mylo" ]]; then
+  _mylo_download || exit 1
+  echo "${MYLO_LOCAL_BIN}"
   exit 0
 fi
 

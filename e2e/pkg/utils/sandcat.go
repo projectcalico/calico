@@ -32,12 +32,12 @@ import (
 	"k8s.io/kubernetes/test/e2e/framework"
 )
 
-// sandcatExitMCPUnavailable is sandcat's exit code when calico-mcp cannot reach
+// sandcatExitMCPUnavailable is sandcat's exit code when Mylo cannot reach
 // the cluster, which every later spec would hit too.
 const sandcatExitMCPUnavailable = 3
 
 // sandcatDisabled stops inline diagnosis for the rest of this process once
-// calico-mcp is unusable.
+// Mylo is unusable.
 var sandcatDisabled atomic.Bool
 
 // registerInlineDiagnosis diagnoses a failing spec with sandcat while its
@@ -125,7 +125,7 @@ func runInlineDiagnosis(ctx context.Context, report ginkgo.SpecReport, namespace
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == sandcatExitMCPUnavailable {
 			sandcatDisabled.Store(true)
-			framework.Logf("[sandcat] calico-mcp is no longer usable; disabling inline diagnosis for the rest of this process")
+			framework.Logf("[sandcat] Mylo is no longer usable; disabling inline diagnosis for the rest of this process")
 		}
 	}
 }
