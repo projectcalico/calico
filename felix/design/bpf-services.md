@@ -462,6 +462,11 @@ one backend at any timeout value (known limitation, `XXX` in
 - Interacts with `externalTrafficPolicy=Local`: affinity only pins
   to an eligible backend; if the previously-pinned backend is no
   longer eligible (policy excluded it), the entry is re-resolved.
+- Interacts with NodePort forwarding between nodes: each node has its
+  own affinity map, so two nodes can pin the same client to different
+  backends. For a packet that arrives through the tunnel only a local
+  backend is eligible. An entry that points to another node is
+  re-resolved, else the packet would be forwarded a second time.
 
 ### Review notes
 

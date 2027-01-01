@@ -198,7 +198,16 @@ static CALI_BPF_INLINE struct calico_nat_dest* calico_nat_lookup(ipv46_addr_t *i
 		 * wrapped-around, expired age.
 		 */
 		__s64 age = now - affval->ts;
-		if (age <= aff_timeo * 1000000000LL) {
+		if (from_tun && !cali_rt_flags_local(cali_rt_lookup_flags(&affval->nat_dest.addr))) {
+			/* The node which sent us the packet through the tunnel has
+			 * picked a backend on this node. Our own entry may point to
+			 * a backend elsewhere, as each node keeps its own affinity
+			 * map. Following it would forward the packet again, so pick
+			 * a local backend and pin the client to that one.
+			 */
+			CALI_DEBUG("NAT: affinity backend " IP_FMT ":%d not local, ignored for tunnel",
+					debug_ip(affval->nat_dest.addr), affval->nat_dest.port);
+		} else if (age <= aff_timeo * 1000000000LL) {
 			CALI_DEBUG("NAT: using affinity backend " IP_FMT ":%d",
 					debug_ip(affval->nat_dest.addr), affval->nat_dest.port);
 			if (affinity_tmr_update) {
@@ -206,8 +215,9 @@ static CALI_BPF_INLINE struct calico_nat_dest* calico_nat_lookup(ipv46_addr_t *i
 			}
 
 			return &affval->nat_dest;
+		} else {
+			CALI_DEBUG("NAT: affinity expired for " IP_FMT ":%d", debug_ip(dst), dport);
 		}
-		CALI_DEBUG("NAT: affinity expired for " IP_FMT ":%d", debug_ip(dst), dport);
 	} else {
 		CALI_DEBUG("no previous affinity for " IP_FMT ":%d", debug_ip(dst), dport);
 	}
