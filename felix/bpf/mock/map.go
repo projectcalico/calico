@@ -17,7 +17,6 @@
 package mock
 
 import (
-	"fmt"
 	maps0 "maps"
 	"sync"
 
@@ -129,10 +128,12 @@ func (m *Map) UpdateWithFlags(k, v []byte, flags int) error {
 	m.Lock()
 	defer m.Unlock()
 
-	if (flags & unix.BPF_EXIST) != 0 {
-		if _, ok := m.Contents[string(k)]; ok {
-			return fmt.Errorf("key exists")
-		}
+	_, exists := m.Contents[string(k)]
+	if flags&unix.BPF_EXIST != 0 && !exists {
+		return unix.ENOENT
+	}
+	if flags&unix.BPF_NOEXIST != 0 && exists {
+		return unix.EEXIST
 	}
 
 	return m.updateUnlocked(k, v)
