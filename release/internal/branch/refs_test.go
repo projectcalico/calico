@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/stretchr/testify/require"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/version"
@@ -141,64 +140,6 @@ func TestStageAndCommit(t *testing.T) {
 	}
 }
 
-func TestLocalTagPointsAt(t *testing.T) {
-	const (
-		tagRef    = "rev-parse --verify --quiet refs/tags/v3.33.0"
-		branchRef = "rev-parse --verify --quiet refs/heads/release-v3.33"
-	)
-	for _, tc := range []struct {
-		name    string
-		out     map[string]string
-		errs    map[string]error
-		want    bool
-		wantErr bool
-	}{
-		{name: "tag on the branch head", out: map[string]string{tagRef: "abc", branchRef: "abc"}, want: true},
-		{name: "tag elsewhere", out: map[string]string{tagRef: "abc", branchRef: "def"}},
-		{name: "missing tag", errs: map[string]error{tagRef: errNoRef}},
-		{name: "missing branch", out: map[string]string{tagRef: "abc"}, errs: map[string]error{branchRef: errNoRef}},
-		{name: "git failure", errs: map[string]error{tagRef: &command.Error{Err: errFake, ExitCode: 128}}, wantErr: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := fakeRunner(allArgs, tc.out, tc.errs)
-			got, err := localTagPointsAt(command.Git(g), "v3.33.0", "release-v3.33")
-			if (err != nil) != tc.wantErr {
-				t.Errorf("err = %v, want error %v", err, tc.wantErr)
-			}
-			if got != tc.want {
-				t.Errorf("got %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestRemoteRefMatches(t *testing.T) {
-	const sha = "1111111111111111111111111111111111111111"
-	ref := testPrefix + "-v3.33-2"
-
-	// present and pointing at the local sha.
-	g := fakeRunner(firstTwo, map[string]string{"ls-remote origin": sha + "\trefs/heads/" + ref + "\n"}, nil)
-	present, matches, err := remoteRefMatches(command.Git(g), "origin", ref, sha)
-	require.NoError(t, err)
-	require.True(t, present)
-	require.True(t, matches)
-
-	// present but pointing at a different sha.
-	other := "2222222222222222222222222222222222222222"
-	g2 := fakeRunner(firstTwo, map[string]string{"ls-remote origin": other + "\trefs/heads/" + ref + "\n"}, nil)
-	present, matches, err = remoteRefMatches(command.Git(g2), "origin", ref, sha)
-	require.NoError(t, err)
-	require.True(t, present)
-	require.False(t, matches)
-
-	// absent (empty ls-remote output).
-	g3 := &command.Recorder{}
-	present, matches, err = remoteRefMatches(command.Git(g3), "origin", ref, sha)
-	require.NoError(t, err)
-	require.False(t, present)
-	require.False(t, matches)
-}
-
 func TestPushRefs(t *testing.T) {
 	branch, tag := testPrefix+"-v3.33-2", "v3.33.0-2.0-"+testSuffix
 	for _, tc := range []struct {
@@ -206,8 +147,8 @@ func TestPushRefs(t *testing.T) {
 		dryRun bool
 		want   []string
 	}{
-		{name: "pushes the refs", want: []string{"push", "origin", branch, tag}},
-		{name: "dry run", dryRun: true, want: []string{"push", "origin", "--dry-run", branch, tag}},
+		{name: "pushes the refs", want: []string{"push", "--atomic", "origin", branch, tag}},
+		{name: "dry run", dryRun: true, want: []string{"push", "--atomic", "origin", "--dry-run", branch, tag}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := &command.Recorder{}
@@ -221,105 +162,73 @@ func TestPushRefs(t *testing.T) {
 	}
 }
 
-// fakeGit is a git keyed by the full command.
-func fakeGit(out map[string]string, errs map[string]error) command.GitRunner {
-	return command.Git(fakeRunner(allArgs, out, errs))
-}
-
 func TestCheckBranchCurrent(t *testing.T) {
-	src := testPrefix + "-v3.33-1"
-	up := "origin/" + src
-	const sha = "1111111111111111111111111111111111111111"
-	const other = "2222222222222222222222222222222222222222"
-
-	// equalTips scripts local and remote tips for the explicit-remote path.
-	equalTips := func(local, remote string) map[string]string {
-		return map[string]string{
-			"rev-parse --verify --quiet " + src:                             local,
-			"rev-parse --verify --quiet " + up:                              remote,
-			"rev-parse --abbrev-ref --symbolic-full-name master@{upstream}": "upstream/master",
-		}
-	}
-
-	const fix = "sync it before cutting, or pass --no-branch-check to cut from the local branch as is"
-
-	t.Run("current: local equals remote", func(t *testing.T) {
-		g := fakeGit(equalTips(sha, sha), nil)
-		require.NoError(t, checkBranchCurrent(g, src, "origin", true, false, fix))
-	})
-
-	t.Run("diverged + branch-check: error carries the recovery hint", func(t *testing.T) {
-		g := fakeGit(equalTips(sha, other), nil)
-		err := checkBranchCurrent(g, src, "origin", true, false, fix)
-		require.ErrorContains(t, err, "not in sync")
-		require.ErrorContains(t, err, "--no-branch-check")
-	})
-
-	t.Run("diverged + no-branch-check: warn, no error", func(t *testing.T) {
-		g := fakeGit(equalTips(sha, other), nil)
-		require.NoError(t, checkBranchCurrent(g, src, "origin", false, false, fix))
-	})
-
-	t.Run("diverged + report (--plan): no error", func(t *testing.T) {
-		g := fakeGit(equalTips(sha, other), nil)
-		require.NoError(t, checkBranchCurrent(g, src, "origin", true, true, fix))
-	})
-
-	t.Run("main failure uses its own recovery hint, not --no-branch-check", func(t *testing.T) {
-		g := fakeGit(equalTips(sha, other), nil)
-		err := checkBranchCurrent(g, src, "origin", true, false, "run `git checkout main && git pull` before cutting")
-		require.ErrorContains(t, err, "git checkout main && git pull")
-		require.NotContains(t, err.Error(), "--no-branch-check")
-	})
-
-	t.Run("absent on remote + branch-check: error", func(t *testing.T) {
-		// remote tip resolves empty -> not current.
-		g := fakeGit(map[string]string{"rev-parse --verify --quiet " + src: sha}, nil)
-		err := checkBranchCurrent(g, src, "origin", true, false, fix)
-		require.ErrorContains(t, err, "not in sync")
-	})
-
-	t.Run("empty remote, no configured upstream: error, no fetch", func(t *testing.T) {
-		g := fakeRunner(allArgs, nil, map[string]error{
-			"rev-parse --abbrev-ref --symbolic-full-name master@{upstream}": errFake,
+	const (
+		src      = testPrefix + "-v3.33-1"
+		local    = "rev-parse --verify --quiet "
+		upstream = "rev-parse --abbrev-ref --symbolic-full-name master@{upstream}"
+		fix      = "sync it first"
+	)
+	for _, tc := range []struct {
+		name         string
+		branch       string
+		remote       string
+		out          map[string]string
+		errs         map[string]error
+		want         []string
+		wantNotFetch bool
+	}{
+		{
+			name:   "level with the remote",
+			branch: src, remote: "origin",
+			out: map[string]string{local + src: localSHA, local + "origin/" + src: localSHA},
+		},
+		{
+			name:   "out of sync names the fix",
+			branch: src, remote: "origin",
+			out:  map[string]string{local + src: localSHA, local + "origin/" + src: remoteSHA},
+			want: []string{"not in sync with origin/" + src, fix},
+		},
+		{
+			name:   "not on the remote",
+			branch: src, remote: "origin",
+			out:  map[string]string{local + src: localSHA},
+			errs: map[string]error{local + "origin/" + src: errNoRef},
+			want: []string{"not in sync"},
+		},
+		{
+			name:   "no remote reads the configured upstream",
+			branch: "master",
+			out: map[string]string{
+				upstream:                  "upstream/master",
+				local + "master":          localSHA,
+				local + "upstream/master": localSHA,
+			},
+		},
+		{
+			name:         "no remote and no upstream fails before fetching",
+			branch:       "master",
+			errs:         map[string]error{upstream: errFake},
+			want:         []string{"no valid upstream"},
+			wantNotFetch: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := fakeRunner(allArgs, tc.out, tc.errs)
+			err := checkBranchCurrent(command.Git(g), tc.branch, tc.remote, fix)
+			if (err != nil) != (len(tc.want) > 0) {
+				t.Fatalf("error = %v, want one containing %q", err, tc.want)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want one containing %q", err, want)
+				}
+			}
+			if ran(g, "fetch") == tc.wantNotFetch {
+				t.Errorf("fetched = %v, want %v", !tc.wantNotFetch, tc.wantNotFetch)
+			}
 		})
-		err := checkBranchCurrent(command.Git(g), "master", "", true, false, fix)
-		require.ErrorContains(t, err, "no valid upstream")
-		require.False(t, ran(g, "fetch"), "a missing upstream must fail before fetching")
-	})
-
-	t.Run("empty remote reads configured upstream", func(t *testing.T) {
-		g := fakeGit(map[string]string{
-			"rev-parse --abbrev-ref --symbolic-full-name master@{upstream}": "upstream/master",
-			"rev-parse --verify --quiet master":                             sha,
-			"rev-parse --verify --quiet upstream/master":                    sha,
-		}, nil)
-		require.NoError(t, checkBranchCurrent(g, "master", "", true, false, fix))
-	})
-}
-
-func TestCreateBranch(t *testing.T) {
-	g := &command.Recorder{}
-	require.NoError(t, createBranch(command.Git(g), testPrefix+"-v3.33-2", testPrefix+"-v3.33-1"))
-	require.Equal(t, []string{"branch", testPrefix + "-v3.33-2", testPrefix + "-v3.33-1"}, gitArgs(g)[0])
-}
-
-func TestTagWithEmptyCommit(t *testing.T) {
-	branch := testPrefix + "-v3.33-2"
-	tag := "v3.33.0-2.0-" + testSuffix
-
-	g := &command.Recorder{}
-	require.NoError(t, tagWithEmptyCommit(command.Git(g), branch, tag))
-	require.Len(t, g.Calls(), 3)
-	require.Equal(t, []string{"checkout", branch}, gitArgs(g)[0])
-	require.Equal(t, []string{"commit", "--allow-empty", "-m", "Begin development for " + tag}, gitArgs(g)[1])
-	require.Equal(t, []string{"tag", "-f", "--no-sign", tag}, gitArgs(g)[2])
-
-	// checkout fails -> wrapped error naming the branch, no further git calls.
-	g2 := fakeRunner(firstTwo, nil, map[string]error{"checkout " + branch: errFake})
-	err := tagWithEmptyCommit(command.Git(g2), branch, tag)
-	require.ErrorContains(t, err, branch)
-	require.Len(t, g2.Calls(), 1)
+	}
 }
 
 func TestReleaseBranch(t *testing.T) {

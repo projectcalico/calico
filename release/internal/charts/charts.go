@@ -402,6 +402,11 @@ var ValueEditsFor = func(productVersion, productRegistry, operatorImage, operato
 	)
 }
 
+// VersionSourceDirs returns the chart directories that name the versions of a release.
+func VersionSourceDirs(repoRoot string) (calico, operator string) {
+	return filepath.Join(repoRoot, DirName, CalicoChart), filepath.Join(repoRoot, DirName, TigeraOperatorChart)
+}
+
 func DigestSource(recordsDir string) (registry.DigestSource, error) {
 	return outputs.DigestSourceFor(recordsDir, PublishStep)
 }

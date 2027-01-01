@@ -60,8 +60,7 @@ steps:
       - name: SECRET_KEY
         value: /root/secrets/launchpad-key.gpg
     commands: |
-      # Versioned from the chart rather than the ref, so these are the
-      # release's packages.
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/fetch_tags.sh"
       MAKE_TARGET=publish-openstack .argoci/scripts/with-openstack-packaging.sh
     epilogue: |
       cd "${CI_HOME}/${CI_GIT_DIR}"

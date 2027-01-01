@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/operator"
@@ -168,24 +169,12 @@ func containsAll(args, want []string) bool {
 	return true
 }
 
-// fakeRepo writes the manifests a version is resolved from, so the step
-// commands run without a checkout. It is a var because a product reads a
-// different image name, and may read more than these two files.
+// fakeRepo writes the chart values a version is read from, so the step commands
+// run without a checkout. It is a var because a product may read more than these.
 var fakeRepo = func(t *testing.T, version string) string {
 	t.Helper()
 	root := t.TempDir()
-	manifests := filepath.Join(root, "manifests", "ocp")
-	if err := os.MkdirAll(manifests, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	write := func(path, content string) {
-		if err := os.WriteFile(filepath.Join(root, "manifests", path), []byte(content), 0o644); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-	}
-	write(filepath.Join("ocp", "02-tigera-operator.yaml"), "          image: quay.io/calico/calico:"+version+"\n")
-	write("tigera-operator.yaml", "          image: quay.io/calico/operator:"+version+"\n")
-	writeChartValues(t, root)
+	writeChartValues(t, root, version, version)
 	return root
 }
 
@@ -212,7 +201,7 @@ flannelMigration:
 `,
 }
 
-func writeChartValues(t *testing.T, root string) {
+func writeChartValues(t *testing.T, root, productVersion, operatorVersion string) {
 	t.Helper()
 	for chart, values := range fakeChartValues {
 		dir := filepath.Join(root, "charts", chart)
@@ -222,6 +211,10 @@ func writeChartValues(t *testing.T, root string) {
 		if err := os.WriteFile(filepath.Join(dir, "values.yaml"), []byte(values), 0o644); err != nil {
 			t.Fatalf("write values: %v", err)
 		}
+	}
+	err := charts.ModifyValues(charts.Values{RepoRoot: root, Edits: charts.ValueEditsFor(productVersion, "quay.io/calico", "calico/operator", operatorVersion, "quay.io")})
+	if err != nil {
+		t.Fatalf("set versions: %v", err)
 	}
 }
 
@@ -343,15 +336,12 @@ func TestRecordsDir(t *testing.T) {
 }
 
 func TestPinForRelease(t *testing.T) {
-	root := fakeRepo(t, "v3.30.0")
-	operatorManifest := filepath.Join(root, "manifests", "tigera-operator.yaml")
-	if err := os.WriteFile(operatorManifest, []byte("          image: quay.io/calico/operator:v1.38.0\n"), 0o644); err != nil {
-		t.Fatalf("write operator manifest: %v", err)
-	}
+	root := t.TempDir()
+	writeChartValues(t, root, "v3.30.0", "v1.38.0")
 	prev := loadPin
 	t.Cleanup(func() { loadPin = prev })
 
-	t.Run("takes the operator version from the manifests", func(t *testing.T) {
+	t.Run("takes the operator version from the chart values", func(t *testing.T) {
 		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
 			return &pinnedversion.Pin{
 				ProductVersion: "v3.30.0",
@@ -363,14 +353,14 @@ func TestPinForRelease(t *testing.T) {
 			t.Fatalf("pinForRelease: %v", err)
 		}
 		if pin.Operator.Version != "v1.38.0" {
-			t.Errorf("operator version = %q, want the manifests' v1.38.0", pin.Operator.Version)
+			t.Errorf("operator version = %q, want the chart values' v1.38.0", pin.Operator.Version)
 		}
 	})
 
-	t.Run("fails when the manifests name no operator", func(t *testing.T) {
+	t.Run("fails when the chart values name no operator", func(t *testing.T) {
 		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) { return &pinnedversion.Pin{}, nil }
 		if _, err := pinForRelease(&Config{RepoRootDir: t.TempDir()}, nil); err == nil {
-			t.Error("pinForRelease succeeded without manifests")
+			t.Error("pinForRelease succeeded without chart values")
 		}
 	})
 }

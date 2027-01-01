@@ -1,7 +1,7 @@
-# Calico Version master
-# https://projectcalico.docs.tigera.io/releases#master
+# Calico Version v3.35.0
+# https://projectcalico.docs.tigera.io/releases#v3.35.0
 # This manifest includes the following component versions:
-#   calico/calico:master
+#   calico/calico:v3.35.0
 
 apiVersion: v1
 kind: Pod
@@ -14,7 +14,7 @@ spec:
   hostNetwork: true
   containers:
     - name: calicoctl
-      image: quay.io/calico/calico:master
+      image: quay.io/calico/calico:v3.35.0
       command:
         - /usr/bin/calicoctl
       args:

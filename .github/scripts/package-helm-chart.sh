@@ -35,8 +35,10 @@ cp -r "${CHART_DIR}" "${WORK_DIR}/tigera-operator"
 
 # Patch chart values with the custom operator image coordinates.
 sed -i "s|image: calico/operator|image: ${IMAGE_PATH}/operator|" "${WORK_DIR}/tigera-operator/values.yaml"
-sed -i "s|version: master|version: ${TAG}|" "${WORK_DIR}/tigera-operator/values.yaml"
+sed -i -E "s|^( +version:).*|\1 ${TAG}|" "${WORK_DIR}/tigera-operator/values.yaml"
 sed -i "s|registry: quay.io|registry: ${REGISTRY}|" "${WORK_DIR}/tigera-operator/values.yaml"
+sed -i "s|image: quay.io/calico/calico|image: ${REGISTRY}/${IMAGE_PATH}/calico|" "${WORK_DIR}/tigera-operator/values.yaml"
+sed -i -E "s|^( +tag:).*|\1 ${TAG}|" "${WORK_DIR}/tigera-operator/values.yaml"
 
 CHART_VERSION="0.0.0-${TAG}"
 "${HELM}" package "${WORK_DIR}/tigera-operator" --version "${CHART_VERSION}" --destination "${WORK_DIR}"

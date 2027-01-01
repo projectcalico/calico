@@ -25,7 +25,6 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/github"
-	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
@@ -388,7 +387,7 @@ var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli
 	return func(_ context.Context, c *cli.Command) error {
 		configureLogging("postrelease-validation.log")
 
-		ver, operatorVer, err := manifests.Versions(commandRunner, cfg.RepoRootDir)
+		ver, operatorVer, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
 		if err != nil {
 			return err
 		}

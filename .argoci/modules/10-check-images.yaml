@@ -7,4 +7,5 @@ defaults:
 steps:
   - name: check-images
     commands: |
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/fetch_tags.sh"
       make check-images-availability
