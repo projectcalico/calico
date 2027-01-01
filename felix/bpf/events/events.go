@@ -203,28 +203,30 @@ const (
 	evtHdrSize    = unsafe.Offsetof(state.State{}.SrcAddr)
 	offsetSrcAddr = unsafe.Offsetof(state.State{}.SrcAddr) - evtHdrSize
 	// The event reports the pre-NAT destination.
-	offsetDstAddr        = unsafe.Offsetof(state.State{}.PreNATDstAddr) - evtHdrSize
-	offsetPostNATDstAddr = unsafe.Offsetof(state.State{}.PostNATDstAddr) - evtHdrSize
-	offsetNATTunSrcAddr  = unsafe.Offsetof(state.State{}.TunIP) - evtHdrSize
-	offsetPolicyRC       = unsafe.Offsetof(state.State{}.PolicyRC) - evtHdrSize
-	offsetSrcPort        = unsafe.Offsetof(state.State{}.SrcPort) - evtHdrSize
-	offsetDstPort        = unsafe.Offsetof(state.State{}.PreNATDstPort) - evtHdrSize
-	offsetPostNATDstPort = unsafe.Offsetof(state.State{}.PostNATDstPort) - evtHdrSize
-	offsetIPProto        = unsafe.Offsetof(state.State{}.IPProto) - evtHdrSize
-	offsetIPSize         = unsafe.Offsetof(state.State{}.IPSize) - evtHdrSize
-	offsetRulesHit       = unsafe.Offsetof(state.State{}.RulesHit) - evtHdrSize
-	offsetRuleIDs        = unsafe.Offsetof(state.State{}.RuleIDs) - evtHdrSize
+	offsetDstAddr           = unsafe.Offsetof(state.State{}.PreNATDstAddr) - evtHdrSize
+	offsetPostNATDstAddr    = unsafe.Offsetof(state.State{}.PostNATDstAddr) - evtHdrSize
+	offsetNATTunSrcAddr     = unsafe.Offsetof(state.State{}.TunIP) - evtHdrSize
+	offsetPolicyRC          = unsafe.Offsetof(state.State{}.PolicyRC) - evtHdrSize
+	offsetSrcPort           = unsafe.Offsetof(state.State{}.SrcPort) - evtHdrSize
+	offsetDstPort           = unsafe.Offsetof(state.State{}.PreNATDstPort) - evtHdrSize
+	offsetPostNATDstPort    = unsafe.Offsetof(state.State{}.PostNATDstPort) - evtHdrSize
+	offsetIPProto           = unsafe.Offsetof(state.State{}.IPProto) - evtHdrSize
+	offsetTransitPolicyHits = unsafe.Offsetof(state.State{}.TransitPolicyHits) - evtHdrSize
+	offsetIPSize            = unsafe.Offsetof(state.State{}.IPSize) - evtHdrSize
+	offsetRulesHit          = unsafe.Offsetof(state.State{}.RulesHit) - evtHdrSize
+	offsetRuleIDs           = unsafe.Offsetof(state.State{}.RuleIDs) - evtHdrSize
 )
 
 func ParsePolicyVerdict(data []byte, isIPv6 bool) PolicyVerdict {
 	fl := PolicyVerdict{
-		PolicyRC:       state.PolicyResult(binary.LittleEndian.Uint32(data[offsetPolicyRC : offsetPolicyRC+4])),
-		SrcPort:        binary.LittleEndian.Uint16(data[offsetSrcPort : offsetSrcPort+2]),
-		DstPort:        binary.LittleEndian.Uint16(data[offsetDstPort : offsetDstPort+2]),
-		PostNATDstPort: binary.LittleEndian.Uint16(data[offsetPostNATDstPort : offsetPostNATDstPort+2]),
-		IPProto:        data[offsetIPProto],
-		IPSize:         binary.BigEndian.Uint16(data[offsetIPSize : offsetIPSize+2]),
-		RulesHit:       binary.LittleEndian.Uint32(data[offsetRulesHit : offsetRulesHit+4]),
+		PolicyRC:          state.PolicyResult(binary.LittleEndian.Uint32(data[offsetPolicyRC : offsetPolicyRC+4])),
+		SrcPort:           binary.LittleEndian.Uint16(data[offsetSrcPort : offsetSrcPort+2]),
+		DstPort:           binary.LittleEndian.Uint16(data[offsetDstPort : offsetDstPort+2]),
+		PostNATDstPort:    binary.LittleEndian.Uint16(data[offsetPostNATDstPort : offsetPostNATDstPort+2]),
+		IPProto:           data[offsetIPProto],
+		TransitPolicyHits: data[offsetTransitPolicyHits],
+		IPSize:            binary.BigEndian.Uint16(data[offsetIPSize : offsetIPSize+2]),
+		RulesHit:          binary.LittleEndian.Uint32(data[offsetRulesHit : offsetRulesHit+4]),
 	}
 
 	if fl.RulesHit > state.MaxRuleIDs {
@@ -252,19 +254,19 @@ func ParsePolicyVerdict(data []byte, isIPv6 bool) PolicyVerdict {
 // PolicyVerdict describes the policy verdict event and must match the initial part of
 // bpf/state.State after the space reserved for the event header.
 type PolicyVerdict struct {
-	SrcAddr        net.IP
-	DstAddr        net.IP
-	PostNATDstAddr net.IP
-	NATTunSrcAddr  net.IP
-	PolicyRC       state.PolicyResult
-	SrcPort        uint16
-	DstPort        uint16
-	PostNATDstPort uint16
-	IPProto        uint8
-	pad8           uint8 //nolint:unused // Ignore U1000 unused
-	IPSize         uint16
-	RulesHit       uint32
-	RuleIDs        [state.MaxRuleIDs]uint64
+	SrcAddr           net.IP
+	DstAddr           net.IP
+	PostNATDstAddr    net.IP
+	NATTunSrcAddr     net.IP
+	PolicyRC          state.PolicyResult
+	SrcPort           uint16
+	DstPort           uint16
+	PostNATDstPort    uint16
+	IPProto           uint8
+	TransitPolicyHits uint8
+	IPSize            uint16
+	RulesHit          uint32
+	RuleIDs           [state.MaxRuleIDs]uint64
 }
 
 // Type return TypePolicyVerdict
