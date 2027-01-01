@@ -72,8 +72,9 @@ Special cases:
 
 - ICMPv6: bypasses RPF (link-local traffic is essential for IPv6
   operation and wouldn't survive strict checks).
-- Link-local source with host-local destination is accepted
-  (DHCP-style address resolution).
+- Link-local source is accepted with a host-local destination (IPv4,
+  DHCP-style address resolution), or with a link-local or multicast
+  destination (IPv6, e.g. VRRP).
 
 ### Why the kernel's rp_filter is relaxed
 
