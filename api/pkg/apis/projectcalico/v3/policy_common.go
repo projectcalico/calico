@@ -216,7 +216,8 @@ type EntityRule struct {
 	// +kubebuilder:validation:MaxItems=50
 	// +kubebuilder:validation:items:XIntOrString
 	// +kubebuilder:validation:items:MaxLength=15
-	// +kubebuilder:validation:items:XValidation:rule="type(self) != string || !self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1])",message="port ranges must be written low:high",reason=FieldValueInvalid
+	// +kubebuilder:validation:items:Pattern=`^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$`
+	// +kubebuilder:validation:items:XValidation:rule="type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))",message="port ranges must be written low:high, with ports from 0 to 65535",reason=FieldValueInvalid
 	// +listType=atomic
 	Ports []numorstring.Port `json:"ports,omitempty" validate:"omitempty,dive"`
 
@@ -239,7 +240,8 @@ type EntityRule struct {
 	// +kubebuilder:validation:MaxItems=50
 	// +kubebuilder:validation:items:XIntOrString
 	// +kubebuilder:validation:items:MaxLength=15
-	// +kubebuilder:validation:items:XValidation:rule="type(self) != string || !self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1])",message="port ranges must be written low:high",reason=FieldValueInvalid
+	// +kubebuilder:validation:items:Pattern=`^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$`
+	// +kubebuilder:validation:items:XValidation:rule="type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))",message="port ranges must be written low:high, with ports from 0 to 65535",reason=FieldValueInvalid
 	// +listType=atomic
 	NotPorts []numorstring.Port `json:"notPorts,omitempty" validate:"omitempty,dive"`
 

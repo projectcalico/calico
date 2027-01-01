@@ -141,18 +141,20 @@ spec:
                               Since only some protocols have ports, if any ports are specified it requires the
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -172,18 +174,20 @@ spec:
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                               Named ports are at most 15 characters, like Kubernetes port names.
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -489,18 +493,20 @@ spec:
                               Since only some protocols have ports, if any ports are specified it requires the
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -520,18 +526,20 @@ spec:
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                               Named ports are at most 15 characters, like Kubernetes port names.
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -821,18 +829,20 @@ spec:
                               Since only some protocols have ports, if any ports are specified it requires the
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -852,18 +862,20 @@ spec:
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                               Named ports are at most 15 characters, like Kubernetes port names.
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -1169,18 +1181,20 @@ spec:
                               Since only some protocols have ports, if any ports are specified it requires the
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
@@ -1200,18 +1214,20 @@ spec:
                               Protocol match in the Rule to be set to "TCP", "UDP", or "SCTP".
                               Named ports are at most 15 characters, like Kubernetes port names.
                             items:
+                              allOf:
+                                - pattern: ^.*
+                                - pattern: ^(0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})(:0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?|[a-zA-Z0-9_.-]*[a-zA-Z_.-][a-zA-Z0-9_.-]*)$
                               anyOf:
                                 - type: integer
                                 - type: string
                               maxLength: 15
-                              pattern: ^.*
                               x-kubernetes-int-or-string: true
                               x-kubernetes-validations:
-                                - message: port ranges must be written low:high
+                                - message:
+                                    port ranges must be written low:high, with
+                                    ports from 0 to 65535
                                   reason: FieldValueInvalid
-                                  rule:
-                                    type(self) != string || !self.contains(':') ||
-                                    int(self.split(':')[0]) <= int(self.split(':')[1])
+                                  rule: "type(self) == int ? (self >= 0 && self <= 65535) : (!self.contains(':') || int(self.split(':')[0]) <= int(self.split(':')[1]))"
                             maxItems: 50
                             type: array
                             x-kubernetes-list-type: atomic
