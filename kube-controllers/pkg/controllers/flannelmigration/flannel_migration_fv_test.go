@@ -74,14 +74,13 @@ var _ = Describe("flannel-migration-controller FV test", Label("docker"), Ordere
 		logrus.Infof("--- kubectl output --- \n%s", out)
 	}
 
-	startController := func() {
-		// Add 3 seconds delay before main thread starts, this is to make sure FV can add watch channels
-		// before controller logs out to stdout.
-		// (container.Run returns after 'docker ps' shows the container, the polling interval is 1 second.)
-		// Add 60 seconds delay before main thread exits, this is to make sure controller is still running
-		// after test case completed and stopped by AfterEach.
-		migrationController = testutils.RunFlannelMigrationController(kconfigfile, controllerNodeName, flannelSubnetEnv, 3, 60)
+	// The 3 s start delay lets the FV add watch channels first; the 60 s exit delay keeps the
+	// controller running until AfterEach stops it.
+	startControllerInNamespace := func(flannelNamespace string) {
+		migrationController = testutils.RunFlannelMigrationController(kconfigfile, controllerNodeName, flannelSubnetEnv, flannelNamespace, 3, 60)
 	}
+	// The FV cluster runs flannel in kube-system.
+	startController := func() { startControllerInNamespace("kube-system") }
 
 	stopController := func() {
 		migrationController.Stop()
@@ -221,6 +220,24 @@ var _ = Describe("flannel-migration-controller FV test", Label("docker"), Ordere
 			flannelCluster.AddCanalDaemonset("canal")
 
 			startController()
+			checkCalicoIPAM()
+		})
+
+		It("Should find Canal in kube-system with the default flannel namespace", func() {
+			p := api.NewIPPool()
+			p.Name = "default-ipv4-ippool"
+			p.Spec.CIDR = "192.168.0.0/16"
+			p.Spec.BlockSize = 26
+			p.Spec.NodeSelector = "all()"
+			p.Spec.Disabled = false
+			_, err := calicoClient.IPPools().Create(context.Background(), p, options.SetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = apiserver.ExecOutput("kubectl", "delete", "daemonset", flannelDs, "-n", "kube-system")
+			Expect(err).ShouldNot(HaveOccurred())
+			flannelCluster.AddCanalDaemonset("canal")
+
+			startControllerInNamespace("")
 			checkCalicoIPAM()
 		})
 	})
