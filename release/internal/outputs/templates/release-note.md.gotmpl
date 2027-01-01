@@ -1,14 +1,13 @@
 {{.Date}}
-
-#### Bug fixes
 {{if .BugFixes}}
-{{- range .BugFixes}}
+#### Bug fixes
+{{range .BugFixes}}
 - {{.Note}} [{{.Repo}} {{.ID}}]({{.URL}}) (@{{.Author}})
 {{- end}}
 {{end}}
+{{- if .OtherChanges}}
 #### Other changes
-{{if .OtherChanges}}
-{{- range .OtherChanges}}
+{{range .OtherChanges}}
 - {{.Note}} [{{.Repo}} {{.ID}}]({{.URL}}) (@{{.Author}})
 {{- end}}
 {{- end}}
