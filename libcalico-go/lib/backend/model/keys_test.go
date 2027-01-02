@@ -87,6 +87,7 @@ var interestingPaths = []string{
 	"/calico/resources/v3/projectcalico.org/networkpolicies/default/my-network-policy",
 	"/calico/resources/v3/projectcalico.org/felixconfigurations/default/my-network-policy",
 	"/calico/felix/v2/region-Europe/host/h1/workload/o1/w1/endpoint/e1",
+	"/calico/v1/policy/profile/foo",
 }
 
 // FuzzKeyFromDefaultPath fuzzes KeyFromDefaultPath, makings sure it doesn't panic and comparing its
