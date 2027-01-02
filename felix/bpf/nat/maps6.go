@@ -698,6 +698,15 @@ func (k SendRecvMsgKeyV6) Port() uint16 {
 	return uint16(port >> 16)
 }
 
+// NewSendRecvMsgKeyV6 is the IPv6 counterpart of NewSendRecvMsgKey.
+func NewSendRecvMsgKeyV6(cookie uint64, ip net.IP, port uint16) SendRecvMsgKeyV6 {
+	var k SendRecvMsgKeyV6
+	binary.LittleEndian.PutUint64(k[0:8], cookie)
+	copy(k[8:24], ip.To16())
+	binary.BigEndian.PutUint16(k[24:26], port)
+	return k
+}
+
 func (k SendRecvMsgKeyV6) String() string {
 	return fmt.Sprintf("SendRecvMsgKeyV6{Cookie: 0x%016x, IP: %+v, Port: %+v}", k.Cookie(), k.IP(), k.Port())
 }

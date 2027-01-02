@@ -144,6 +144,15 @@ func WithCTLBUDPAffinityTimeout(timeo time.Duration) Option {
 	})
 }
 
+// WithUDPSocketCleaner makes the syncer report the UDP frontends and the
+// backends that leave them to c.
+func WithUDPSocketCleaner(c UDPSocketCleaner) Option {
+	return makeKubeProxyOption(func(kp *KubeProxy) error {
+		kp.udpSocketCleaner = c
+		return nil
+	})
+}
+
 func WithHealthCheck(hc Healthcheck) Option {
 	return makeOption(func(p *proxy) error {
 		if hc != nil {

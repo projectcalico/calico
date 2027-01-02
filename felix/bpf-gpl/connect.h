@@ -1,5 +1,5 @@
 // Project Calico BPF dataplane programs.
-// Copyright (c) 2020-2022 Tigera, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Tigera, Inc. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
 
 #ifndef __CALI_CONNECT_H__
@@ -105,14 +105,18 @@ static CALI_BPF_INLINE int do_connect(struct bpf_sock_addr *ctx, ipv46_addr_t *d
 		goto out;
 	}
 
+	__u8 protos = ctlb_protos(ctx);
 	__u8 ip_proto;
 	switch (ctx->type) {
 	case SOCK_STREAM:
+		if (!(protos & CTLB_PROTO_TCP)) {
+			goto out;
+		}
 		CALI_DEBUG("SOCK_STREAM -> assuming TCP");
 		ip_proto = IPPROTO_TCP;
 		break;
 	case SOCK_DGRAM:
-		if (CTLB_EXCLUDE_UDP) {
+		if (!(protos & CTLB_PROTO_UDP)) {
 			goto out;
 		}
 		CALI_DEBUG("SOCK_DGRAM -> assuming UDP");

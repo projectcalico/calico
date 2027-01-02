@@ -1,5 +1,5 @@
 // Project Calico BPF dataplane programs.
-// Copyright (c) 2020-2022 Tigera, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Tigera, Inc. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
 
 /* Log prefix for this program.  log.h only defines CALI_LOG if it is not
@@ -52,7 +52,7 @@ out:
 SEC("cgroup/sendmsg6")
 int calico_sendmsg_v46(struct bpf_sock_addr *ctx)
 {
-	if (CTLB_EXCLUDE_UDP) {
+	if (!(ctlb_protos(ctx) & CTLB_PROTO_UDP)) {
 		goto out;
 	}
 
@@ -84,7 +84,7 @@ out:
 SEC("cgroup/recvmsg6")
 int calico_recvmsg_v46(struct bpf_sock_addr *ctx)
 {
-	if (CTLB_EXCLUDE_UDP) {
+	if (!(ctlb_protos(ctx) & CTLB_PROTO_UDP)) {
 		goto out;
 	}
 

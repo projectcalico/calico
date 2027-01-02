@@ -635,13 +635,33 @@ any packet is built:
   a UDP application sees the service IP/port in the received packet
   even though the packet on the wire carried a pod IP.
 
+### Scopes
+
+The hooks attach at the cgroup v2 root, so they fire for every socket on
+the node. Each invocation compares `bpf_get_netns_cookie()` with the host
+netns cookie, which Felix reads with `SO_NETNS_COOKIE` at install time, and
+picks a protocol mask:
+
+| Scope | Protocols |
+|---|---|
+| Host netns (including host-networked pods) | TCP and UDP, always |
+| Any other netns | From `BPFConnectTimeLoadBalancing`: TCP (default), TCP and UDP (`Enabled`), or none (`Disabled`) |
+
+The cookie and both masks are load-time constants in `struct
+cali_ctlb_globals` (`ctlb.h`, `globals.h`). A zero cookie classifies every
+socket as pod scope.
+
+Felix exits at startup if the programs fail to attach or if a
+`SOCK_DESTROY` self-test on a scratch socket fails, naming the failed step
+(`felix/bpf/nat/connecttime.go`, `felix/bpf/nat/sockterm/selftest.go`).
+
 Source: `felix/bpf-gpl/connect_balancer.c` (IPv4),
 `connect_balancer_v6.c` (IPv6 on an IPv6-only cgroup),
 `connect_balancer_v46.c` (dual-stack), with shared helpers in
 `connect.h` and `ctlb.h`. Userspace lifecycle is in
 `felix/bpf/nat/connecttime.go`.
 
-### Why it is an optimisation, not the default
+### Why host sockets need it
 
 CTLB eliminates per-packet NAT work: one lookup at connect time and
 the kernel's socket is talking directly to the backend for the life
@@ -655,16 +675,25 @@ dropped if there is no route). With CTLB the backend is already
 resolved by the time the packet is built, so the routing question
 answers itself.
 
-The downsides are significant enough that Calico wants CTLB to be an
-optimisation rather than a prerequisite. The bpfnat veth workaround
-([bpf-host-networking.md → Host-networked workaround (bpfnat veth)](./bpf-host-networking.md)) is what lets Felix run without CTLB.
+For host sockets CTLB is therefore a prerequisite. Felix no longer steers
+host service traffic through the bpfnat veth
+([bpf-host-networking.md → Host-networked workaround (bpfnat veth)](./bpf-host-networking.md)).
+For pod sockets it stays an optimisation: per-packet NAT at the pod's veth
+handles whatever the pod mask leaves out.
 
 ### Limitations
 
 - **Connected UDP.** `connect(2)` on a UDP socket records the chosen
   backend once. If the backend goes away, the socket keeps sending
   to the dead backend. TCP is not affected because each new
-  connection runs the CTLB again.
+  connection runs the CTLB again. For host sockets, Felix destroys
+  the socket when its backend leaves the service's endpoint set, as
+  the UDP conntrack cleanup sees that set, and the application gets
+  `ECONNABORTED` on its next receive. Only sockets whose `cali_srmsg`
+  entry names that service are destroyed. On every start Felix also
+  destroys connected host UDP sockets whose peer is still a service
+  frontend, since CTLB never translated them
+  (`felix/bpf/nat/sockterm/`). Pod sockets are not covered.
 - **Raw sockets bypass CTLB.** Any process using a raw socket builds
   the packet itself and the cgroup hook never fires. Such packets go
   through the regular TC path instead, which means they depend on
@@ -675,11 +704,8 @@ optimisation rather than a prerequisite. The bpfnat veth workaround
   non-consistent-hash backend. Since Maglev is intended for external
   traffic anyway, this is acceptable.
 
-The `ExcludeUDP` knob (`CTLB_EXCLUDE_UDP` in `ctlb.h`,
-`LibBPF CTLBGlobalData.ExcludeUDP` on the userspace side) lets an
-operator disable the UDP sendmsg/recvmsg hooks while keeping TCP
-connect-time resolution, limiting exposure to the UDP stuck-backend
-issue.
+The sendmsg/recvmsg hooks are attached whenever either scope covers UDP,
+which is always, since the host scope does.
 
 ### Review notes for this section
 
@@ -688,10 +714,9 @@ issue.
   matching `recvmsg` must un-rewrite it for the same 5-tuple.
   Otherwise applications see the pod IP in response messages and
   reject them.
-- A change that adds a new CTLB hook or removes the `ExcludeUDP`
-  knob must preserve the ability to run without CTLB entirely — the
-  bpfnat workaround depends on CTLB not being required for
-  correctness, only for performance.
+- A change to the scope check must keep a zero host cookie
+  classifying sockets as pod scope: a missing cookie must never
+  translate a pod socket that the pod mask excludes.
 
 
 

@@ -46,6 +46,7 @@ import (
 	bpfipsets "github.com/projectcalico/calico/felix/bpf/ipsets"
 	bpfmaps "github.com/projectcalico/calico/felix/bpf/maps"
 	bpfnat "github.com/projectcalico/calico/felix/bpf/nat"
+	"github.com/projectcalico/calico/felix/bpf/nat/sockterm"
 	bpfproxy "github.com/projectcalico/calico/felix/bpf/proxy"
 	"github.com/projectcalico/calico/felix/bpf/qos"
 	bpfringbuf "github.com/projectcalico/calico/felix/bpf/ringbuf"
@@ -217,6 +218,7 @@ type Config struct {
 	WatchdogTimeout     time.Duration
 	RouteTableManager   *idalloc.IndexAllocator
 	bpfProxyHealthCheck bpfproxy.Healthcheck
+	udpSocketCleaner    *sockterm.Cleaner
 
 	DebugSimulateDataplaneHangAfter  time.Duration
 	DebugSimulateDataplaneApplyDelay time.Duration
@@ -244,7 +246,6 @@ type Config struct {
 	BPFCgroupV2                        string
 	BPFConnTimeLBEnabled               bool
 	BPFConnTimeLB                      string
-	BPFHostNetworkedNAT                string
 	BPFNodePortDSREnabled              bool
 	BPFDSROptoutCIDRs                  []string
 	BPFPSNATPorts                      numorstring.Port
@@ -316,22 +317,26 @@ type Config struct {
 	NewNftablesDataplane nftables.NewNftablesDataplaneFn
 }
 
-// ctlbExcludesUDP returns whether the connect-time load balancer leaves UDP to
-// the TC programs.
-func (config *Config) ctlbExcludesUDP() bool {
-	return config.BPFConnTimeLB == string(apiv3.BPFConnectTimeLBTCP) &&
-		config.BPFHostNetworkedNAT == string(apiv3.BPFHostNetworkedNATEnabled)
+// ctlbScopes returns the protocols that the connect-time load balancer
+// translates. Host sockets always get TCP and UDP; BPFConnectTimeLoadBalancing
+// only covers pod sockets.
+func (config *Config) ctlbScopes() bpfnat.CTLBScopes {
+	var pod uint8
+	switch config.BPFConnTimeLB {
+	case string(apiv3.BPFConnectTimeLBEnabled):
+		pod = bpfnat.CTLBProtoTCP | bpfnat.CTLBProtoUDP
+	case string(apiv3.BPFConnectTimeLBTCP):
+		pod = bpfnat.CTLBProtoTCP
+	}
+	return bpfnat.CTLBScopes{Host: bpfnat.CTLBProtoTCP | bpfnat.CTLBProtoUDP, Pod: pod}
 }
 
 // ctlbUDPAffinityTimeout returns how long the connect-time load balancer holds a
-// backend affine to an unconnected UDP socket, or 0 if the CTLB does not handle
-// UDP on this node. The CTLB uses this so that consecutive datagrams from one
-// socket reach one backend; the BPF kube-proxy needs the same value so that its
-// affinity map cleanup leaves those entries alone until they really have expired.
+// backend affine to an unconnected UDP socket. The CTLB uses this so that
+// consecutive datagrams from one socket reach one backend; the BPF kube-proxy
+// needs the same value so that its affinity map cleanup leaves those entries
+// alone until they really have expired. Host UDP is always covered.
 func (config *Config) ctlbUDPAffinityTimeout() time.Duration {
-	if config.BPFConnTimeLB == string(apiv3.BPFConnectTimeLBDisabled) || config.ctlbExcludesUDP() {
-		return 0
-	}
 	// The BPF programs are given the timeout in whole seconds.
 	return config.BPFConntrackTimeouts.UDPTimeout.Truncate(time.Second)
 }
@@ -1113,6 +1118,7 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 		if err != nil {
 			log.WithError(err).Panic("error creating bpf maps")
 		}
+		config.udpSocketCleaner = newUDPSocketCleaner(bpfMaps)
 
 		// Register map managers first since they create the maps that will be used by the endpoint manager.
 		// Important that we create the maps before we load a BPF program with TC since we make sure the map
@@ -1158,12 +1164,6 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 
 		workloadIfaceRegex := regexp.MustCompile(strings.Join(interfaceRegexes, "|"))
 
-		if config.BPFConnTimeLB == string(apiv3.BPFConnectTimeLBDisabled) &&
-			config.BPFHostNetworkedNAT == string(apiv3.BPFHostNetworkedNATDisabled) {
-			log.Warn("Host-networked access to services from host networked process won't work properly " +
-				"- BPFHostNetworkedNAT is disabled.")
-		}
-
 		if config.LookupsCache != nil {
 			config.LookupsCache.EnableID64()
 		}
@@ -1182,8 +1182,6 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 			filterTableV6,
 			dp.reportHealth,
 			dp.loopSummarizer,
-			routeTableV4,
-			routeTableV6,
 			config.LookupsCache,
 			config.HealthAggregator,
 			dataplaneFeatures,
@@ -1197,49 +1195,24 @@ func NewIntDataplaneDriver(config Config) *InternalDataplane {
 
 		dp.RegisterManager(bpfEndpointManager)
 
-		// HostNetworkedNAT is Enabled and CTLB enabled.
-		// HostNetworkedNAT is Disabled and CTLB is either disabled/TCP.
-		// The above cases are invalid configuration. Revert to CTLB enabled.
-		if config.BPFHostNetworkedNAT == string(apiv3.BPFHostNetworkedNATEnabled) {
-			if config.BPFConnTimeLB == string(apiv3.BPFConnectTimeLBEnabled) {
-				log.Warn("Both BPFConnectTimeLoadBalancing and BPFHostNetworkedNATWithoutCTLB are enabled. " +
-					"Disabling BPFHostNetworkedNATWithoutCTLB. " +
-					"Set BPFConnectTimeLoadBalancing=TCP if you want disable it for other protocols.")
-				config.BPFHostNetworkedNAT = string(apiv3.BPFHostNetworkedNATDisabled)
-			}
-		} else {
-			if config.BPFConnTimeLB != string(apiv3.BPFConnectTimeLBEnabled) {
-				if config.BPFHostNetworkedNAT == string(apiv3.BPFHostNetworkedNATDisabled) {
-					log.Warnf("Access to (some) services from host may not work properly because "+
-						"BPFConnectTimeLoadBalancing is %s and BPFHostNetworkedNATWithoutCTLB is disabled",
-						config.BPFConnTimeLB)
-				}
+		logLevel := strings.ToLower(config.BPFLogLevel)
+		if config.BPFLogFilters != nil {
+			if logLevel != "off" && config.BPFCTLBLogFilter != "all" {
+				logLevel = "off"
 			}
 		}
 
-		if config.BPFConnTimeLB != string(apiv3.BPFConnectTimeLBDisabled) {
-			excludeUDP := config.ctlbExcludesUDP()
-			logLevel := strings.ToLower(config.BPFLogLevel)
-			if config.BPFLogFilters != nil {
-				if logLevel != "off" && config.BPFCTLBLogFilter != "all" {
-					logLevel = "off"
-				}
-			}
-
-			// Activate the connect-time load balancer.
-			err = bpfnat.InstallConnectTimeLoadBalancer(true, config.BPFIpv6Enabled,
-				config.BPFCgroupV2, logLevel, config.BPFConntrackTimeouts.UDPTimeout, excludeUDP, bpfMaps.CommonMaps.CTLBProgramsMaps)
-			if err != nil {
-				log.WithError(err).Panic("BPFConnTimeLBEnabled but failed to attach connect-time load balancer, bailing out.")
-			}
-			log.Infof("Connect time load balancer enabled: %s", config.BPFConnTimeLB)
-		} else {
-			// Deactivate the connect-time load balancer.
-			err = bpfnat.RemoveConnectTimeLoadBalancer(true, config.BPFCgroupV2)
-			if err != nil {
-				log.WithError(err).Warn("Failed to detach connect-time load balancer. Ignoring.")
-			}
+		// Host CTLB is always on, so either check failing is fatal.
+		err = bpfnat.InstallConnectTimeLoadBalancer(true, config.BPFIpv6Enabled,
+			config.BPFCgroupV2, logLevel, config.BPFConntrackTimeouts.UDPTimeout, config.ctlbScopes(), bpfMaps.CommonMaps.CTLBProgramsMaps)
+		if err != nil {
+			log.WithError(err).Fatal("Failed to start the connect-time load balancer.")
 		}
+		if err := sockterm.SelfTest(sockterm.NetlinkDiag{}); err != nil {
+			log.WithError(err).Fatal("Failed to start the connect-time load balancer.")
+		}
+		log.Infof("Connect time load balancer enabled for host sockets; pods: %s", config.BPFConnTimeLB)
+		config.udpSocketCleaner.Start(context.Background())
 
 		if config.Collector != nil && bpfEventPoller != nil {
 			policyEventListener := events.NewCollectorPolicyListener(config.LookupsCache)
@@ -3184,6 +3157,27 @@ func (d *InternalDataplane) reportHealth() {
 	}
 }
 
+// newUDPSocketCleaner builds the cleaner for connected host UDP sockets. It
+// reads the UDP frontends from the pinned NAT maps now, before the BPF
+// kube-proxy rewrites them, so that the sweep also covers services deleted
+// while Felix was down.
+func newUDPSocketCleaner(bpfMaps *bpfmap.Maps) *sockterm.Cleaner {
+	owners := sockterm.SendRecvOwners{V4: bpfMaps.V4.SrMsgMap}
+	pinned, err := sockterm.UDPFrontends(bpfMaps.V4.FrontendMap, bpfnat.FrontendKeyFromBytes)
+	if err != nil {
+		log.WithError(err).Warn("Failed to read UDP frontends from the pinned NAT map")
+	}
+	if bpfMaps.V6 != nil {
+		owners.V6 = bpfMaps.V6.SrMsgMap
+		pinnedV6, err := sockterm.UDPFrontends(bpfMaps.V6.FrontendMap, bpfnat.FrontendKeyV6FromBytes)
+		if err != nil {
+			log.WithError(err).Warn("Failed to read UDP frontends from the pinned IPv6 NAT map")
+		}
+		pinned = append(pinned, pinnedV6...)
+	}
+	return sockterm.NewCleaner(sockterm.New(sockterm.NetlinkDiag{}, owners), pinned)
+}
+
 func startBPFDataplaneComponents(
 	ipFamily proto.IPVersion,
 	maps *bpfmap.IPMaps,
@@ -3220,6 +3214,7 @@ func startBPFDataplaneComponents(
 		bpfproxy.WithMinSyncPeriod(config.KubeProxyMinSyncPeriod),
 		bpfproxy.WithMaglevLUTSize(config.BPFMaglevLUTSize),
 		bpfproxy.WithCTLBUDPAffinityTimeout(config.ctlbUDPAffinityTimeout()),
+		bpfproxy.WithUDPSocketCleaner(config.udpSocketCleaner),
 	}
 
 	if config.bpfProxyHealthCheck != nil {
