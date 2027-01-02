@@ -509,6 +509,14 @@ func (m *endpointManager) ResolveUpdateBatch() error {
 				log.WithField("ifaceName", ifaceName).Info(
 					"Workload interface came up, marking for reconfiguration.")
 				m.wlIfaceNamesToReconfigure.Add(ifaceName)
+				// QoS can only be programmed once the interface exists, and the endpoint
+				// may have arrived first, so re-process it.
+				if id, ok := m.activeWlIfaceNameToID[ifaceName]; ok {
+					ep := m.activeWlEndpoints[id]
+					if _, alreadyPending := m.pendingWlEpUpdates[id]; !alreadyPending && ep.QosControls != nil {
+						m.pendingWlEpUpdates[id] = ep
+					}
+				}
 			}
 		} else {
 			m.activeUpIfaces.Discard(ifaceName)
