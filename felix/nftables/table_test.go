@@ -1422,6 +1422,42 @@ var _ = Describe("Table with flowtable offload enabled", func() {
 		Expect(f.Fake().Dump()).To(ContainSubstring("devices = { cali1234, eth0, vxlan.calico }"))
 	})
 
+	// Narrowing the data interface pattern drops interfaces from the desired list. "add
+	// flowtable" only adds devices to an existing flowtable, so stale ones must be deleted.
+	It("should remove flowtable devices that no longer match the desired device list", func() {
+		newDataplane := func(fam knftables.Family, name string, options ...knftables.Option) (knftables.Interface, error) {
+			f = NewFake(fam, name)
+			return f, nil
+		}
+		table = nftables.NewTable(
+			"calico",
+			4,
+			rulesdefs.RuleHashPrefix,
+			environment.NewFeatureDetector(nil),
+			nftables.TableOptions{
+				NewDataplane:     newDataplane,
+				LookPathOverride: testutils.LookPathNoLegacy,
+				OpRecorder:       logrusr.NewSummarizer("test loop"),
+				ListInterfacesOverride: func() ([]string, error) {
+					return []string{"ens3", "ens4", "vxlan.calico", "lo"}, nil
+				},
+			},
+			true,
+		)
+
+		table.SetOverlayDevices([]string{"vxlan.calico"})
+		table.SetExternalDevices([]string{"ens3", "ens4"})
+		Expect(table.Apply()).To(BeNumerically("<", 100*time.Millisecond))
+		Expect(f.Fake().Dump()).To(ContainSubstring("devices = { ens3, ens4, vxlan.calico }"))
+
+		// ens4 no longer matches the pattern, but it still exists in the kernel.
+		table.SetExternalDevices([]string{"ens3"})
+		Expect(table.Apply()).To(BeNumerically("<", 100*time.Millisecond))
+
+		Expect(f.Fake().Dump()).To(ContainSubstring("devices = { ens3, vxlan.calico }"))
+		Expect(f.Fake().Dump()).NotTo(ContainSubstring("ens4"))
+	})
+
 	// A full resync must re-assert the flowtable even with no devices, otherwise the always-present
 	// FORWARD rule would reference a flowtable that the resync failed to recreate.
 	It("should re-assert the flowtable on a resync with no devices", func() {

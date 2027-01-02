@@ -18,12 +18,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
 	"sigs.k8s.io/knftables"
 
+	"github.com/projectcalico/calico/felix/dataplane/linux/dataplanedefs"
 	"github.com/projectcalico/calico/felix/ip"
 )
 
@@ -108,6 +110,41 @@ func (f *fakeNFT) AdvanceTimeBy(amount time.Duration) {
 
 func (f *fakeNFT) Fake() *knftables.Fake {
 	return f.fake
+}
+
+// ListFlowtableDevices models reading the flowtable's device list from the kernel.
+func (f *fakeNFT) ListFlowtableDevices() ([]string, error) {
+	f.fake.RLock()
+	defer f.fake.RUnlock()
+
+	if f.fake.Table == nil || f.fake.Table.Flowtables[dataplanedefs.FlowtableName] == nil {
+		return nil, fmt.Errorf("flowtable %q not found: %w", dataplanedefs.FlowtableName, os.ErrNotExist)
+	}
+	ft := f.fake.Table.Flowtables[dataplanedefs.FlowtableName]
+	return append([]string(nil), ft.Devices...), nil
+}
+
+// DeleteFlowtableDevices models "delete flowtable ... { devices = ... }" against the fake.
+func (f *fakeNFT) DeleteFlowtableDevices(devices []string) error {
+	f.fake.Lock()
+	defer f.fake.Unlock()
+
+	if f.fake.Table == nil || f.fake.Table.Flowtables[dataplanedefs.FlowtableName] == nil {
+		return fmt.Errorf("flowtable %q not found: %w", dataplanedefs.FlowtableName, os.ErrNotExist)
+	}
+	ft := f.fake.Table.Flowtables[dataplanedefs.FlowtableName]
+	remove := make(map[string]bool, len(devices))
+	for _, device := range devices {
+		remove[device] = true
+	}
+	remaining := make([]string, 0, len(ft.Devices))
+	for _, device := range ft.Devices {
+		if !remove[device] {
+			remaining = append(remaining, device)
+		}
+	}
+	ft.Devices = remaining
+	return nil
 }
 
 func (f *fakeNFT) NewTransaction() *knftables.Transaction {
