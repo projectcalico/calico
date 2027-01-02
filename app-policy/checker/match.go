@@ -67,6 +67,9 @@ type L4Flow interface {
 }
 
 // L7Flow abstracts the common l7 data and behavior needed for the match algorithms.
+//
+// A nil HTTP method or path means that L7 is unknown, so it matches any HTTP clause. An empty method
+// means that the flow isn't HTTP, so it matches none.
 type L7Flow interface {
 	GetHttpMethod() *string
 	GetHttpPath() *string
@@ -278,6 +281,12 @@ func matchHTTP(rule *proto.HTTPMatch, httpMethod, httpPath *string) bool {
 	if rule == nil {
 		log.Debug("nil HTTPRule. Return true")
 		return true
+	}
+	// Every HTTP request has a method, so an empty one means that Envoy checked a plain TCP
+	// connection. A nil method means that the caller can't see L7.
+	if httpMethod != nil && *httpMethod == "" {
+		log.Debug("Request is not HTTP. HTTP rule not matched.")
+		return false
 	}
 
 	return matchHTTPMethods(rule.GetMethods(), httpMethod) && matchHTTPPaths(rule.GetPaths(), httpPath)
