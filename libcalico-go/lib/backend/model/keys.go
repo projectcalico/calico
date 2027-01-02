@@ -345,6 +345,9 @@ func keyFromDefaultPathInner(path string, parts []string) Key {
 					return parseLegacyPolicyName(unescapeName(parts[4]), unescapeName(parts[6]))
 				}
 			case "profile":
+				if len(parts) != 6 {
+					return nil
+				}
 				pk := unescapeName(parts[4])
 				switch parts[5] {
 				case "rules":
