@@ -16,8 +16,11 @@ package nftables
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"reflect"
 	"regexp"
@@ -81,6 +84,15 @@ type FlowTableHandler interface {
 	// SetExternalDevices updates the set of host/external interfaces to include in the
 	// flowtable, so traffic forwarded between them and local workloads is offloaded.
 	SetExternalDevices(ifces []string)
+}
+
+// flowtableDeviceManager lists the devices attached to the flowtable in the kernel and removes
+// stale ones. knftables can create a flowtable or add devices to it, but it cannot express
+// "delete flowtable ... { devices = ... }", so those operations go through the nft CLI. The test
+// fake implements this interface to model the kernel's device list.
+type flowtableDeviceManager interface {
+	ListFlowtableDevices() ([]string, error)
+	DeleteFlowtableDevices(devices []string) error
 }
 
 var (
@@ -304,6 +316,10 @@ type NftablesTable struct {
 	// flowtableCounter programs the flowtable's counter flag, from TableOptions.
 	flowtableCounter bool
 
+	// flowtableDevicesClient lists and removes devices on the kernel flowtable. knftables only
+	// grows the device list on re-add, so stale devices have to be removed separately.
+	flowtableDevicesClient flowtableDeviceManager
+
 	// chainToDataplaneHashes contains the rule hashes that we think are in the dataplane.
 	// it is updated when we write to the dataplane but it can also be read back and compared
 	// to what we calculate from chainToContents.
@@ -518,6 +534,17 @@ func newTable(
 			return nil
 		}
 	}
+	var flowtableDevicesClient flowtableDeviceManager
+	if client, ok := nft.(flowtableDeviceManager); ok {
+		flowtableDevicesClient = client
+	} else {
+		flowtableDevicesClient = &nftCLIFlowtableDevices{
+			newCmd:        newCmd,
+			family:        nftFamily,
+			tableName:     name,
+			flowtableName: dataplanedefs.FlowtableName,
+		}
+	}
 	ipv := ipsets.NewIPVersionConfig(ipsetFamily, ipsets.IPSetNamePrefix, nil, nil)
 
 	table := &NftablesTable{
@@ -553,6 +580,8 @@ func newTable(
 		listInterfaces: listInterfaces,
 
 		flowtableCounter: options.FlowtableCounter,
+
+		flowtableDevicesClient: flowtableDevicesClient,
 
 		gaugeNumChains:                  gaugeNumChains.WithLabelValues(gaugeLabel),
 		gaugeNumRules:                   gaugeNumRules.WithLabelValues(gaugeLabel),
@@ -667,6 +696,143 @@ func realInterfaceNames() ([]string, error) {
 		names = append(names, iface.Name)
 	}
 	return names, nil
+}
+
+// nftCLIFlowtableDevices reads and removes devices on the flowtable with the nft CLI.
+// knftables supports adding a flowtable but not the "delete flowtable ... { devices = ... }"
+// form that removes individual devices.
+type nftCLIFlowtableDevices struct {
+	newCmd        cmdshim.CmdFactory
+	family        knftables.Family
+	tableName     string
+	flowtableName string
+}
+
+func (c *nftCLIFlowtableDevices) ListFlowtableDevices() ([]string, error) {
+	args := []string{"-j", "list", "flowtable", string(c.family), c.tableName, c.flowtableName}
+	cmd := c.newCmd("nft", args...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, nftCLIError(args, err)
+	}
+	devices, err := parseFlowtableDevices(out)
+	if err != nil {
+		return nil, fmt.Errorf("parse nft flowtable device list: %w", err)
+	}
+	return devices, nil
+}
+
+func (c *nftCLIFlowtableDevices) DeleteFlowtableDevices(devices []string) error {
+	if len(devices) == 0 {
+		return nil
+	}
+	command := fmt.Sprintf("delete flowtable %s %s %s { devices = { %s }; }",
+		c.family, c.tableName, c.flowtableName, strings.Join(devices, ", "))
+	cmd := c.newCmd("nft", command)
+	if _, err := cmd.Output(); err != nil {
+		return nftCLIError([]string{command}, err)
+	}
+	return nil
+}
+
+func nftCLIError(args []string, err error) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		return fmt.Errorf("nft %s: %s: %w", strings.Join(args, " "), strings.TrimSpace(string(exitErr.Stderr)), err)
+	}
+	return fmt.Errorf("nft %s: %w", strings.Join(args, " "), err)
+}
+
+func parseFlowtableDevices(out []byte) ([]string, error) {
+	var parsed struct {
+		Nftables []struct {
+			Flowtable *struct {
+				Dev json.RawMessage `json:"dev"`
+			} `json:"flowtable"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return nil, err
+	}
+
+	var devices []string
+	for _, entry := range parsed.Nftables {
+		if entry.Flowtable == nil {
+			continue
+		}
+		raw := strings.TrimSpace(string(entry.Flowtable.Dev))
+		if raw == "" || raw == "null" {
+			continue
+		}
+		switch raw[0] {
+		case '[':
+			var devs []string
+			if err := json.Unmarshal(entry.Flowtable.Dev, &devs); err != nil {
+				return nil, err
+			}
+			devices = append(devices, devs...)
+		case '"':
+			var dev string
+			if err := json.Unmarshal(entry.Flowtable.Dev, &dev); err != nil {
+				return nil, err
+			}
+			devices = append(devices, dev)
+		default:
+			return nil, fmt.Errorf("unexpected flowtable devices value %q", raw)
+		}
+	}
+	sort.Strings(devices)
+	return slices.Compact(devices), nil
+}
+
+func isFlowtableNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return strings.Contains(string(exitErr.Stderr), "No such file or directory")
+	}
+	return strings.Contains(err.Error(), "No such file or directory")
+}
+
+// removeStaleFlowtableDevices deletes devices from the kernel flowtable that are no longer in the
+// desired list. nft's "add flowtable" only adds devices to an existing flowtable, so narrowing a
+// device pattern would otherwise leave the removed devices offloaded forever.
+func (t *NftablesTable) removeStaleFlowtableDevices(desired []string) error {
+	if t.flowtableDevicesClient == nil {
+		return nil
+	}
+	current, err := t.flowtableDevicesClient.ListFlowtableDevices()
+	if err != nil {
+		if isFlowtableNotFound(err) {
+			// No flowtable yet; the transaction will create it with the desired devices.
+			return nil
+		}
+		// Don't let a failed read block programming the rest of the table. The next resync
+		// retries the cleanup.
+		t.logCxt.WithError(err).Warn("Failed to list flowtable devices, skipping stale device cleanup")
+		return nil
+	}
+	desiredSet := set.FromArray(desired)
+	var stale []string
+	for _, device := range current {
+		if !desiredSet.Contains(device) {
+			stale = append(stale, device)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	sort.Strings(stale)
+	if err := t.flowtableDevicesClient.DeleteFlowtableDevices(stale); err != nil {
+		return fmt.Errorf("failed to delete stale flowtable devices %v: %w", stale, err)
+	}
+	t.logCxt.WithField("devices", stale).Info("Deleted flowtable devices that no longer match the desired device list")
+	return nil
 }
 
 // pruneToExistingDevices drops any device that the kernel no longer has, and reports whether it
@@ -1340,6 +1506,9 @@ func (t *NftablesTable) applyUpdates() error {
 	// transaction, after the referencing rule has been flushed away.
 	if t.flowtableDirty && t.flowtableEnabled {
 		devices, dropped := t.pruneToExistingDevices(t.flowtableDevices)
+		if err := t.removeStaleFlowtableDevices(devices); err != nil {
+			return err
+		}
 		prio := knftables.FilterIngressPriority
 		tx.Add(&knftables.Flowtable{
 			Name:     dataplanedefs.FlowtableName,
